@@ -12,6 +12,7 @@ type StartRequest = Omit<BugFixVerification, 'candidate'> & {
   eventId: string
   deadlineAt: number
   maxAttempts: number
+  implementationFingerprint?: string
 }
 
 export interface WorkflowImplementationAdapter {
@@ -26,8 +27,10 @@ interface BugFixWorkflowOptions {
   store: WorkflowStore
   now: () => number
   authorized(run: WorkflowRun): boolean
-  verification?: { id: string; verify(commit: string): Promise<VerificationEvidence> }
-  implementation?: { id: string; implement(run: WorkflowRun, claim: WorkflowClaim): Promise<string> }
+  verification?: { id: string; verify(commit: string, signal: AbortSignal): Promise<VerificationEvidence> }
+  implementation?: { id: string; implement(run: WorkflowRun, claim: WorkflowClaim, signal: AbortSignal): Promise<string> }
+  commit?: <T>(work: () => T) => T
+  onSucceeded?: (run: WorkflowRun) => void
 }
 
 /** Host-side coordinator. Adapters are selected by runtime configuration. */
@@ -47,11 +50,11 @@ export class BugFixWorkflow {
     })
   }
 
-  async advance(ownerId: string, runId: string, leaseMs: number): Promise<WorkflowRun | undefined> {
+  async advance(ownerId: string, runId: string, leaseMs: number, stop?: AbortSignal): Promise<WorkflowRun | undefined> {
     const { store, now, authorized, verification, implementation } = this.options
     const run = store.get(ownerId, runId)
     if (!run || run.workflowId !== WORKFLOW_ID || run.workflowVersion !== WORKFLOW_VERSION) return undefined
-    if (!authorized(run)) return undefined
+    if (stop?.aborted || !authorized(run)) return undefined
     const next = run.steps.find(step => step.status === 'ready' || step.status === 'running')
     if (!next) return run
     const adapter = next.id === 'implement' ? implementation : verification
@@ -59,33 +62,43 @@ export class BugFixWorkflow {
       now: now(), leaseMs, executor: adapter?.id ?? 'workflow-coordinator',
       expectedStepId: next.id, recoverExpired: next.id !== 'implement',
     }, () => authorized(run))
-    if (!claim) return store.get(ownerId, runId)
+    if (!claim) return undefined
 
-    if (!authorized(run)) return undefined
+    if (stop?.aborted || !authorized(run)) return undefined
+    const remainingMs = claim.leaseUntil - now()
+    if (remainingMs <= 0) return undefined
+    const deadline = AbortSignal.timeout(Math.min(remainingMs, 2_147_483_647))
+    const signal = stop ? AbortSignal.any([deadline, stop]) : deadline
     let outcome: WorkflowOutcome
     try {
-      outcome = await this.execute(run, claim)
+      outcome = await this.execute(run, claim, signal)
     } catch {
       outcome = { status: 'waiting', reason: claim.stepId === 'implement' ? WORKFLOW_RECONCILIATION_REQUIRED : 'executor-error' }
     }
-    const saved = store.finish(claim, now(), outcome, () => authorized(run))
-    return saved ? store.get(ownerId, runId) : undefined
+    if (signal.aborted) return undefined
+    const write = () => {
+      const saved = store.finish(claim, now(), outcome, () => authorized(run))
+      const result = saved ? store.get(ownerId, runId) : undefined
+      if (result?.status === 'succeeded') this.options.onSucceeded?.(result)
+      return result
+    }
+    return this.options.commit ? this.options.commit(write) : write()
   }
 
-  private async execute(run: WorkflowRun, claim: WorkflowClaim): Promise<WorkflowOutcome> {
+  private async execute(run: WorkflowRun, claim: WorkflowClaim, signal: AbortSignal): Promise<WorkflowOutcome> {
     const { implementation, verification } = this.options
     const input = readContract(run)
     if (!input) return { status: 'failed', reason: 'invalid-workflow-contract' }
     if (claim.stepId === 'implement') {
       if (!implementation) return { status: 'waiting', reason: 'implementation-adapter-unavailable' }
-      const commit = await implementation.implement(run, claim)
+      const commit = await implementation.implement(run, claim, signal)
       return isCommit(commit) && commit !== input.baseline
         ? { status: 'succeeded', evidence: { commit } }
         : { status: 'waiting', reason: 'candidate-commit-required' }
     }
     if (!verification) return { status: 'waiting', reason: 'verification-adapter-unavailable' }
     if (claim.stepId === 'baseline') {
-      const observation = await verification.verify(input.baseline)
+      const observation = await verification.verify(input.baseline, signal)
       if (observation.repository !== input.repository || observation.commit !== input.baseline) {
         return { status: 'waiting', reason: 'subject' }
       }
@@ -103,7 +116,7 @@ export class BugFixWorkflow {
     if (claim.stepId !== 'candidate' || !before || !isCommit(candidate)) {
       return { status: 'failed', reason: 'missing-workflow-evidence' }
     }
-    const after = await verification.verify(candidate)
+    const after = await verification.verify(candidate, signal)
     const decision = checkBugFixVerification({ ...input, candidate }, before, after)
     return decision.ok
       ? { status: 'succeeded', evidence: { ...after } }

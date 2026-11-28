@@ -40,6 +40,14 @@ interface WorkflowStep {
   reason?: string
 }
 
+export interface WorkflowTicketProgress {
+  id: string
+  kind: string
+  version: number
+  status: WorkflowStatus
+  steps: Array<{ id: string; status: WorkflowStepStatus; attempts: number; reason?: string }>
+}
+
 export interface WorkflowClaim {
   ownerId: string
   runId: string
@@ -135,6 +143,26 @@ export class WorkflowStore {
       const row = this.db.prepare(`${SELECT_RUN} WHERE owner_id = ? AND ticket_id = ?`)
         .get(ownerId, ticketId) as RunRow | undefined
       return row && this.readRun(row)
+    })
+  }
+
+  /** Host-local receipt projection. Model and connector reads use the owner-scoped API. */
+  blocksTicketDelivery(ticketId: string): boolean {
+    if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return false
+    return this.db.prepare("SELECT 1 FROM workflow_runs WHERE ticket_id = ? AND status <> 'succeeded'")
+      .get(ticketId) !== undefined
+  }
+
+  ticketProgress(ticketId: string): WorkflowTicketProgress | undefined {
+    if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return undefined
+    return this.snapshot(() => {
+      const run = this.db.prepare(`SELECT id, workflow_id AS kind, workflow_version AS version, status
+        FROM workflow_runs WHERE ticket_id = ?`).get(ticketId) as Omit<WorkflowTicketProgress, 'steps'> | undefined
+      if (!run) return undefined
+      const steps = this.db.prepare(`SELECT id, status, attempt_count AS attempts, reason
+        FROM workflow_steps WHERE run_id = ? ORDER BY position`).all(run.id) as unknown as
+        Array<Omit<WorkflowTicketProgress['steps'][number], 'reason'> & { reason: string | null }>
+      return { ...run, steps: steps.map(({ reason, ...step }) => ({ ...step, ...(reason ? { reason } : {}) })) }
     })
   }
 

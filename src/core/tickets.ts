@@ -72,6 +72,9 @@ export class Tickets {
     }
     ticket.refs = refsForTicket(ticket)
     this.host.repo.putDoc('ticket', id, ticket)
+    if (!speculative && ticket.mandate.strength === 'explicit' && input.primary.human) {
+      this.host.attachWorkflow?.(ticket)
+    }
     grantTicketSpill(this.host.repo, spillId, id)
     for (const row of ticket.inputs) grantTicketSpill(this.host.repo, row.spillId, id)
     for (const key of threadKeys) {

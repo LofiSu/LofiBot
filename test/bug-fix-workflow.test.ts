@@ -36,7 +36,7 @@ describe('native bug-fix workflow', () => {
       expect(store.workflows.get('owner', run.id)?.status).not.toBe('succeeded')
       await service().advance('owner', run.id, 1000)
       expect(store.workflows.get('owner', run.id)?.status).toBe('succeeded')
-      expect(verify.mock.calls).toEqual([[baseline], [candidate]])
+      expect(verify.mock.calls.map(([commit]) => commit)).toEqual([baseline, candidate])
       expect(implement).toHaveBeenCalledOnce()
     } finally {
       store.close()
@@ -66,7 +66,8 @@ describe('native bug-fix workflow', () => {
       await service.advance('owner', run.id, 100)
       expect(store.workflows.claim('owner', run.id, { now, executor: 'dead-implementer', leaseMs: 100 })?.stepId).toBe('implement')
       now += 100
-      const parked = await service.advance('owner', run.id, 100)
+      await service.advance('owner', run.id, 100)
+      const parked = store.workflows.get('owner', run.id)
       expect(parked).toMatchObject({ status: 'waiting', reason: 'execution-reconciliation-required' })
       expect(store.workflows.control('owner', run.id, 'pause', now)).toBe(true)
       expect(store.workflows.control('owner', run.id, 'resume', now)).toBe(false)

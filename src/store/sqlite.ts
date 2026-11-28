@@ -587,9 +587,9 @@ export class Store {
     return 'ok'
   }
 
-  atomic<T>(work: () => T): T {
+  atomic<T>(work: () => T, mode?: 'immediate'): T {
     this.assertWritable()
-    return this.transaction(work)
+    return this.transaction(work, mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN')
   }
 
   /** Keep related reads on one SQLite snapshot, including on inspect stores. */
