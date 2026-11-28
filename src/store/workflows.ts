@@ -1,0 +1,287 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { WORKFLOW_SCHEMA_VERSION } from './schema.ts'
+
+export type WorkflowStatus = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
+type WorkflowStepStatus = 'pending' | 'ready' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled'
+type WorkflowAttemptStatus = Exclude<WorkflowStepStatus, 'pending' | 'ready'> | 'expired'
+type Evidence = Record<string, unknown>
+
+export interface NewWorkflowRun {
+  ownerId: string
+  ticketId: string
+  source: string
+  eventId: string
+  workflowId: string
+  workflowVersion: number
+  targetRevision: string
+  input: Record<string, unknown>
+  steps: readonly string[]
+  now: number
+  deadlineAt: number
+  maxAttempts: number
+}
+
+export interface WorkflowRun extends Omit<NewWorkflowRun, 'steps' | 'now'> {
+  id: string
+  createdAt: number
+  status: WorkflowStatus
+  reason?: string
+  steps: WorkflowStep[]
+}
+
+interface WorkflowStep {
+  id: string
+  status: WorkflowStepStatus
+  attemptCount: number
+  evidence?: Evidence
+  reason?: string
+}
+
+export interface WorkflowClaim {
+  ownerId: string
+  runId: string
+  stepId: string
+  targetRevision: string
+  attempt: number
+  leaseGeneration: number
+  executor: string
+  startedAt: number
+  leaseUntil: number
+}
+
+interface WorkflowAttempt extends WorkflowClaim {
+  status: WorkflowAttemptStatus
+  finishedAt?: number
+  reason?: string
+  evidence?: Evidence
+}
+
+export type WorkflowOutcome =
+  | { status: 'succeeded'; evidence?: Evidence }
+  | { status: 'failed' | 'waiting'; reason: string }
+
+type RunRow = Omit<WorkflowRun, 'input' | 'steps' | 'reason'> & { input: string; reason: string | null }
+type StepRow = Omit<WorkflowStep, 'evidence' | 'reason'> & {
+  evidence: string | null
+  reason: string | null
+}
+
+const SELECT_RUN = `SELECT id, owner_id AS ownerId, ticket_id AS ticketId, source, event_id AS eventId,
+  workflow_id AS workflowId, workflow_version AS workflowVersion, target_revision AS targetRevision,
+  input, created_at AS createdAt, deadline_at AS deadlineAt, max_attempts AS maxAttempts, status, reason
+  FROM workflow_runs`
+
+export class WorkflowStore {
+  private readonly db: DatabaseSync
+  private readonly schemaVersion: number
+  private readonly write: <T>(work: () => T) => T
+  private readonly snapshot: <T>(work: () => T) => T
+
+  constructor(db: DatabaseSync, schemaVersion: number, write: <T>(work: () => T) => T, snapshot: <T>(work: () => T) => T) {
+    this.db = db
+    this.schemaVersion = schemaVersion
+    this.write = write
+    this.snapshot = snapshot
+  }
+
+  create(input: NewWorkflowRun): WorkflowRun {
+    assertTimestamp(input.now)
+    assertTimestamp(input.deadlineAt)
+    if (input.deadlineAt <= input.now || !positiveInteger(input.workflowVersion) || !positiveInteger(input.maxAttempts)) {
+      throw new Error('invalid workflow version or budget')
+    }
+    if (input.steps.length === 0 || new Set(input.steps).size !== input.steps.length ||
+        [...input.steps, input.ownerId, input.ticketId, input.source, input.eventId, input.workflowId, input.targetRevision]
+          .some(value => !value.trim())) {
+      throw new Error('workflow requires a scope, revision, and unique nonempty steps')
+    }
+    return this.write(() => {
+      const duplicate = this.db.prepare(`${SELECT_RUN} WHERE owner_id = ? AND source = ? AND event_id = ?`)
+        .get(input.ownerId, input.source, input.eventId) as RunRow | undefined
+      if (duplicate) return this.readRun(duplicate)
+      if (!this.db.prepare("SELECT 1 FROM documents WHERE kind = 'ticket' AND id = ?").get(input.ticketId)) {
+        throw new Error('workflow requires an existing ticket')
+      }
+      const id = randomUUID()
+      const inserted = this.db.prepare(`INSERT INTO workflow_runs
+        (id, owner_id, ticket_id, source, event_id, workflow_id, workflow_version, target_revision,
+          input, created_at, deadline_at, max_attempts, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued') ON CONFLICT(ticket_id) DO NOTHING`)
+        .run(id, input.ownerId, input.ticketId, input.source, input.eventId, input.workflowId,
+          input.workflowVersion, input.targetRevision, JSON.stringify(input.input), input.now, input.deadlineAt,
+          input.maxAttempts)
+      if (Number(inserted.changes) === 0) throw new Error('ticket already has a workflow')
+      const insertStep = this.db.prepare(`INSERT INTO workflow_steps(run_id, id, position, status)
+        VALUES (?, ?, ?, ?)`)
+      input.steps.forEach((stepId, position) => insertStep.run(id, stepId, position, position === 0 ? 'ready' : 'pending'))
+      return this.readRun(this.find(input.ownerId, id)!)
+    })
+  }
+
+  get(ownerId: string, runId: string): WorkflowRun | undefined {
+    if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return undefined
+    return this.snapshot(() => {
+      const row = this.find(ownerId, runId)
+      return row && this.readRun(row)
+    })
+  }
+
+  findByTicket(ownerId: string, ticketId: string): WorkflowRun | undefined {
+    if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return undefined
+    return this.snapshot(() => {
+      const row = this.db.prepare(`${SELECT_RUN} WHERE owner_id = ? AND ticket_id = ?`)
+        .get(ownerId, ticketId) as RunRow | undefined
+      return row && this.readRun(row)
+    })
+  }
+
+  claim(ownerId: string, runId: string, options: { now: number; leaseMs: number; executor: string }): WorkflowClaim | undefined {
+    const { now, leaseMs, executor } = options
+    assertTimestamp(now)
+    if (!positiveInteger(leaseMs) || !executor.trim()) throw new Error('invalid workflow lease or executor')
+    return this.write(() => {
+      const run = this.find(ownerId, runId)
+      if (!run || (run.status !== 'queued' && run.status !== 'running')) return undefined
+      const step = this.db.prepare(`SELECT id, status, attempt_count AS attemptCount, lease_until AS leaseUntil
+        FROM workflow_steps WHERE run_id = ? AND status IN ('ready', 'running') ORDER BY position LIMIT 1`)
+        .get(runId) as { id: string; status: 'ready' | 'running'; attemptCount: number; leaseUntil: number | null } | undefined
+      if (!step || (step.status === 'running' && step.leaseUntil! > now)) return undefined
+      this.endRunningAttempt(runId, step.id, now, 'expired', 'lease-expired')
+      if (now >= run.deadlineAt || step.attemptCount >= run.maxAttempts) {
+        const reason = now >= run.deadlineAt ? 'deadline' : 'attempt-budget'
+        this.failRun(runId, step.id, reason)
+        return undefined
+      }
+      const attempt = step.attemptCount + 1
+      const leaseUntil = Math.min(now + leaseMs, run.deadlineAt)
+      this.db.prepare(`UPDATE workflow_steps SET status = 'running', attempt_count = ?, lease_until = ?, reason = NULL
+        WHERE run_id = ? AND id = ?`).run(attempt, leaseUntil, runId, step.id)
+      this.db.prepare(`INSERT INTO workflow_attempts
+        (run_id, step_id, attempt, target_revision, executor, started_at, lease_until, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'running')`).run(runId, step.id, attempt, run.targetRevision, executor, now, leaseUntil)
+      this.setStatus(runId, 'running', null)
+      return {
+        ownerId, runId, stepId: step.id, targetRevision: run.targetRevision,
+        attempt, leaseGeneration: attempt, executor, startedAt: now, leaseUntil,
+      }
+    })
+  }
+
+  finish(claim: WorkflowClaim, now: number, outcome: WorkflowOutcome, authorize: () => boolean = () => true): boolean {
+    assertTimestamp(now)
+    return this.write(() => {
+      const run = this.find(claim.ownerId, claim.runId)
+      if (!run || (run.status !== 'running' && run.status !== 'paused') || claim.targetRevision !== run.targetRevision ||
+          claim.leaseGeneration !== claim.attempt || now < claim.startedAt || now >= run.deadlineAt) return false
+      const active = this.db.prepare(`SELECT 1 FROM workflow_attempts
+        WHERE run_id = ? AND step_id = ? AND attempt = ? AND status = 'running'
+          AND target_revision = ? AND executor = ? AND started_at = ? AND lease_until = ? AND lease_until > ?`)
+        .get(claim.runId, claim.stepId, claim.attempt, claim.targetRevision, claim.executor, claim.startedAt,
+          claim.leaseUntil, now)
+      if (!active || !authorize()) return false
+      const reason = outcome.status === 'succeeded' ? null : outcome.reason
+      const evidence = outcome.status === 'succeeded' && outcome.evidence ? JSON.stringify(outcome.evidence) : null
+      this.db.prepare(`UPDATE workflow_attempts SET status = ?, finished_at = ?, reason = ?, evidence = ?
+        WHERE run_id = ? AND step_id = ? AND attempt = ?`)
+        .run(outcome.status, now, reason, evidence, claim.runId, claim.stepId, claim.attempt)
+      this.db.prepare(`UPDATE workflow_steps SET status = ?, lease_until = NULL, reason = ?
+        WHERE run_id = ? AND id = ?`).run(outcome.status, reason, claim.runId, claim.stepId)
+      if (outcome.status === 'failed') {
+        this.failRun(claim.runId, claim.stepId, outcome.reason)
+      } else if (outcome.status === 'waiting') {
+        if (run.status !== 'paused') this.setStatus(claim.runId, 'waiting', reason)
+      } else {
+        const next = this.db.prepare(`UPDATE workflow_steps SET status = 'ready' WHERE run_id = ?
+          AND position = (SELECT MIN(position) FROM workflow_steps WHERE run_id = ? AND status = 'pending')`)
+          .run(claim.runId, claim.runId)
+        if (Number(next.changes) === 0) this.setStatus(claim.runId, 'succeeded', null)
+        else if (run.status !== 'paused') this.setStatus(claim.runId, 'queued', null)
+      }
+      return true
+    })
+  }
+
+  control(ownerId: string, runId: string, action: 'pause' | 'resume' | 'cancel', now: number): boolean {
+    assertTimestamp(now)
+    return this.write(() => {
+      const run = this.find(ownerId, runId)
+      if (!run || run.status === 'succeeded' || run.status === 'failed' || run.status === 'cancelled') return false
+      if (action === 'cancel') {
+        this.db.prepare(`UPDATE workflow_attempts SET status = 'cancelled', finished_at = ?, reason = 'cancelled'
+          WHERE run_id = ? AND status = 'running'`).run(now, runId)
+        this.db.prepare(`UPDATE workflow_steps SET status = 'cancelled', lease_until = NULL, reason = 'cancelled'
+          WHERE run_id = ? AND status <> 'succeeded'`).run(runId)
+        this.setStatus(runId, 'cancelled', 'cancelled')
+      } else if (action === 'pause') {
+        this.setStatus(runId, 'paused', null)
+      } else {
+        if (run.status !== 'paused' && run.status !== 'waiting') return false
+        this.db.prepare(`UPDATE workflow_steps SET status = 'ready', reason = NULL
+          WHERE run_id = ? AND status = 'waiting'`).run(runId)
+        this.setStatus(runId, this.db.prepare("SELECT 1 FROM workflow_steps WHERE run_id = ? AND status = 'running'")
+          .get(runId) ? 'running' : 'queued', null)
+      }
+      return true
+    })
+  }
+
+  attempts(ownerId: string, runId: string): WorkflowAttempt[] {
+    if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return []
+    const rows = this.db.prepare(`SELECT w.owner_id AS ownerId, a.run_id AS runId, a.step_id AS stepId,
+      a.target_revision AS targetRevision, a.attempt, a.attempt AS leaseGeneration, a.executor, a.status,
+      a.started_at AS startedAt, a.lease_until AS leaseUntil, a.finished_at AS finishedAt, a.reason, a.evidence
+      FROM workflow_attempts a JOIN workflow_runs w ON a.run_id = w.id
+      JOIN workflow_steps s ON s.run_id = a.run_id AND s.id = a.step_id
+      WHERE w.owner_id = ? AND w.id = ? ORDER BY s.position, a.attempt`).all(ownerId, runId) as unknown as
+      (Omit<WorkflowAttempt, 'evidence' | 'finishedAt' | 'reason'> & {
+        evidence: string | null; finishedAt: number | null; reason: string | null
+      })[]
+    return rows.map(({ evidence, finishedAt, reason, ...row }) => ({
+      ...row, evidence: evidence === null ? undefined : JSON.parse(evidence) as Evidence,
+      finishedAt: finishedAt ?? undefined, reason: reason ?? undefined,
+    }))
+  }
+
+  private find(ownerId: string, runId: string): RunRow | undefined {
+    return this.db.prepare(`${SELECT_RUN} WHERE owner_id = ? AND id = ?`).get(ownerId, runId) as RunRow | undefined
+  }
+
+  private readRun({ input, reason, ...row }: RunRow): WorkflowRun {
+    const steps = this.db.prepare(`SELECT s.id, s.status, s.attempt_count AS attemptCount, s.reason, a.evidence
+      FROM workflow_steps s LEFT JOIN workflow_attempts a
+        ON a.run_id = s.run_id AND a.step_id = s.id AND a.attempt = s.attempt_count
+      WHERE s.run_id = ? ORDER BY s.position`).all(row.id) as unknown as StepRow[]
+    return {
+      ...row, input: JSON.parse(input) as Record<string, unknown>, reason: reason ?? undefined,
+      steps: steps.map(({ evidence, reason: stepReason, ...step }) => ({
+        ...step, reason: stepReason ?? undefined, evidence: evidence === null ? undefined : JSON.parse(evidence) as Evidence,
+      })),
+    }
+  }
+
+  private setStatus(runId: string, status: WorkflowStatus, reason: string | null): void {
+    this.db.prepare('UPDATE workflow_runs SET status = ?, reason = ? WHERE id = ?').run(status, reason, runId)
+  }
+
+  private failRun(runId: string, stepId: string, reason: string): void {
+    this.db.prepare(`UPDATE workflow_steps SET status = 'failed', lease_until = NULL, reason = ?
+      WHERE run_id = ? AND id = ?`).run(reason, runId, stepId)
+    this.db.prepare(`UPDATE workflow_steps SET status = 'cancelled', reason = 'dependency-failed'
+      WHERE run_id = ? AND status = 'pending'`).run(runId)
+    this.setStatus(runId, 'failed', reason)
+  }
+
+  private endRunningAttempt(runId: string, stepId: string, now: number, status: 'expired', reason: string): void {
+    this.db.prepare(`UPDATE workflow_attempts SET status = ?, finished_at = ?, reason = ?
+      WHERE run_id = ? AND step_id = ? AND status = 'running'`).run(status, now, reason, runId, stepId)
+  }
+}
+
+function positiveInteger(value: number): boolean {
+  return Number.isSafeInteger(value) && value > 0
+}
+
+function assertTimestamp(value: number): void {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error('invalid workflow timestamp')
+}

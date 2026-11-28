@@ -96,7 +96,8 @@ CREATE TABLE IF NOT EXISTS events (
 `
 
 /** The schema version this build writes and understands. */
-export const LATEST_SCHEMA_VERSION = 13
+export const WORKFLOW_SCHEMA_VERSION = 14
+export const LATEST_SCHEMA_VERSION = WORKFLOW_SCHEMA_VERSION
 
 const SCHEMA_MIGRATIONS_DDL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -286,6 +287,56 @@ CREATE TABLE inbox_run_jobs (
         prune.run(createHash('sha256').update(row.payload).digest('hex'), row.id)
       }
     },
+  },
+  {
+    version: WORKFLOW_SCHEMA_VERSION,
+    up: db => db.exec(`
+CREATE TABLE workflow_runs (
+  id TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL,
+  ticket_id TEXT NOT NULL UNIQUE,
+  source TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  workflow_id TEXT NOT NULL,
+  workflow_version INTEGER NOT NULL,
+  target_revision TEXT NOT NULL,
+  input TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  deadline_at INTEGER NOT NULL,
+  max_attempts INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('queued','running','waiting','paused','succeeded','failed','cancelled')),
+  reason TEXT,
+  UNIQUE(owner_id, source, event_id)
+);
+CREATE TABLE workflow_steps (
+  run_id TEXT NOT NULL REFERENCES workflow_runs(id),
+  id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','ready','running','waiting','succeeded','failed','cancelled')),
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  lease_until INTEGER,
+  reason TEXT,
+  PRIMARY KEY(run_id, id),
+  UNIQUE(run_id, position)
+);
+CREATE TABLE workflow_attempts (
+  run_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  target_revision TEXT NOT NULL,
+  executor TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  lease_until INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('running','waiting','succeeded','failed','cancelled','expired')),
+  finished_at INTEGER,
+  reason TEXT,
+  evidence TEXT,
+  PRIMARY KEY(run_id, step_id, attempt),
+  FOREIGN KEY(run_id, step_id) REFERENCES workflow_steps(run_id, id)
+);
+CREATE UNIQUE INDEX workflow_step_running_attempt_idx
+  ON workflow_attempts(run_id, step_id) WHERE status = 'running';
+`),
   },
 ]
 

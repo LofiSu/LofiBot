@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SessionMemory } from '../src/memory/tools.ts'
 import { readMemoryTranscript, readPendingMemoryEvidence } from '../src/memory/transcript.ts'
-import { MIGRATIONS, migrate } from '../src/store/schema.ts'
+import { LATEST_SCHEMA_VERSION, MIGRATIONS, migrate } from '../src/store/schema.ts'
 import { Store } from '../src/store/sqlite.ts'
 import { tempHome } from './fixtures.ts'
 
@@ -101,7 +101,7 @@ describe('transcript evidence', () => {
     }
     const upgraded = new Store(home)
     try {
-      expect(upgraded.schemaVersion).toBe(13)
+      expect(upgraded.schemaVersion).toBe(LATEST_SCHEMA_VERSION)
       expect(readMemoryTranscript(upgraded, 'router', {}, redact).entries).toEqual([
         { id: 103, role: 'user', at: '2026-01-01T00:00:00Z', text: 'legacy evidence' },
       ])
