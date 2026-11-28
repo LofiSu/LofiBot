@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Daemon } from '../src/harness/daemon.ts'
 import { MachineRegistry } from '../src/harness/machines.ts'
 import { freshRuntime, shutdown } from './fixtures.ts'
@@ -48,6 +48,58 @@ describe('T40 machines + watchdog idle', () => {
     gated.start({ routines: false, proactive: false, connectors: false })
     expect(ticks).toBe(1)
     gated.stop()
+  })
+
+  it('keeps one-shot lanes disabled on every automatic pulse while preserving a manual tick', () => {
+    vi.useFakeTimers()
+    const watchdog = { tick: vi.fn(), intervalMs: 1_000 }
+    const routines = { tick: vi.fn() }
+    const proactive = { tick: vi.fn() }
+    const connectors = { tick: vi.fn() }
+    const memory = { tick: vi.fn() }
+    const daemon = new Daemon(watchdog, () => {}, undefined, undefined, routines, proactive, connectors, memory)
+    try {
+      daemon.start({ routines: false, proactive: false, connectors: false, memory: false })
+      vi.advanceTimersByTime(2_000)
+
+      expect(watchdog.tick).toHaveBeenCalledTimes(3)
+      expect(routines.tick).not.toHaveBeenCalled()
+      expect(proactive.tick).not.toHaveBeenCalled()
+      expect(connectors.tick).not.toHaveBeenCalled()
+      expect(memory.tick).not.toHaveBeenCalled()
+
+      daemon.tick(42)
+      expect(routines.tick).toHaveBeenCalledExactlyOnceWith(42)
+      expect(proactive.tick).toHaveBeenCalledExactlyOnceWith(42)
+      expect(connectors.tick).toHaveBeenCalledExactlyOnceWith(42)
+      expect(memory.tick).not.toHaveBeenCalled()
+    } finally {
+      daemon.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a single automatic timer when started twice and allows restarting after stop', () => {
+    vi.useFakeTimers()
+    const watchdog = { tick: vi.fn(), intervalMs: 1_000 }
+    const daemon = new Daemon(watchdog, () => {})
+    try {
+      daemon.start()
+      daemon.start()
+      vi.advanceTimersByTime(1_000)
+      expect(watchdog.tick).toHaveBeenCalledTimes(2)
+
+      daemon.stop()
+      vi.advanceTimersByTime(1_000)
+      expect(watchdog.tick).toHaveBeenCalledTimes(2)
+
+      daemon.start()
+      vi.advanceTimersByTime(1_000)
+      expect(watchdog.tick).toHaveBeenCalledTimes(4)
+    } finally {
+      daemon.stop()
+      vi.useRealTimers()
+    }
   })
 
   it('registers heartbeats and resumes hands without session in daemon', () => {
