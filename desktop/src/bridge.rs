@@ -10,6 +10,8 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", content = "text", rename_all = "lowercase")]
 pub enum Event {
+    Model(String),
+    ConnectionError(String),
     Delta(String),
     Reply(String),
     Status(String),
@@ -109,20 +111,51 @@ impl Bridge {
         if self.shutdown.0.requested.load(Ordering::SeqCst) {
             self.shutdown.close_input();
         }
-        let mut line = String::new();
         loop {
-            line.clear();
-            if self.output.read_line(&mut line)? == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "Agent bridge exited",
-                ));
-            }
-            let event: Event = serde_json::from_str(&line)?;
+            let event = self.read_event()?;
             let terminal = event.terminal();
             emit(event);
             if terminal {
                 return Ok(());
+            }
+        }
+    }
+    fn read_event(&mut self) -> io::Result<Event> {
+        let mut line = String::new();
+        if self.output.read_line(&mut line)? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Agent bridge exited",
+            ));
+        }
+        Ok(serde_json::from_str(&line)?)
+    }
+
+    fn open(shutdown: Shutdown, emit: &impl Fn(Event)) -> Option<Self> {
+        let result = (|| {
+            let mut bridge = Self::start(shutdown)?;
+            match bridge.read_event()? {
+                Event::Model(label) => {
+                    emit(Event::Model(label));
+                    Ok(Some(bridge))
+                }
+                Event::Error(message) => {
+                    emit(Event::ConnectionError(message));
+                    Ok(None)
+                }
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Missing model status",
+                )),
+            }
+        })();
+        match result {
+            Ok(bridge) => bridge,
+            Err(error) => {
+                emit(Event::ConnectionError(format!(
+                    "Agent connection failed: {error}. Build the CLI with pnpm build and check your Agent configuration."
+                )));
+                None
             }
         }
     }
@@ -151,20 +184,18 @@ pub fn connect(waker: Waker) -> (Sender<String>, Receiver<Event>, Shutdown) {
                 waker();
             }
         };
-        let mut bridge = None;
+        let mut bridge = Bridge::open(worker_shutdown.clone(), &emit);
         for text in pending {
-            let result = (|| {
-                if bridge.is_none() {
-                    bridge = Some(Bridge::start(worker_shutdown.clone())?);
-                }
-                bridge
-                    .as_mut()
-                    .expect("connected bridge")
-                    .send(&text, &emit)
-            })();
+            if bridge.is_none() {
+                bridge = Bridge::open(worker_shutdown.clone(), &emit);
+            }
+            let Some(active) = bridge.as_mut() else {
+                continue;
+            };
+            let result = active.send(&text, &emit);
             if let Err(error) = result {
                 bridge = None;
-                emit(Event::Error(format!(
+                emit(Event::ConnectionError(format!(
                     "Agent connection failed: {error}. Build the CLI with pnpm build and check your Agent configuration."
                 )));
             }

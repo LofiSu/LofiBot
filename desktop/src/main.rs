@@ -21,6 +21,9 @@ struct Chat {
     draft: TextEdit,
     turns: Vec<Turn>,
     status: String,
+    model: Option<String>,
+    connection_error: Option<String>,
+    checking_model: bool,
     busy: bool,
     audio: bool,
     fixture: bool,
@@ -34,7 +37,10 @@ impl Default for Chat {
         Self {
             draft: TextEdit::new(""),
             turns: Vec::new(),
-            status: "Ready".into(),
+            status: "Checking model…".into(),
+            model: None,
+            connection_error: None,
+            checking_model: true,
             busy: false,
             audio: false,
             fixture: false,
@@ -48,6 +54,9 @@ impl Default for Chat {
 impl Chat {
     fn fixture(&mut self) {
         self.fixture = true;
+        self.checking_model = false;
+        self.model = Some("Offline example".into());
+        self.status = "Ready".into();
         self.draft = TextEdit::new("Summarize the tasks");
         self.turns.push(Turn {
             prompt: "你好！请展示一个代码例子。".into(),
@@ -58,7 +67,7 @@ impl Chat {
 
     fn send(&mut self) {
         let prompt = self.draft.text.trim().to_owned();
-        if self.busy || prompt.is_empty() {
+        if self.checking_model || self.busy || prompt.is_empty() {
             return;
         }
         self.draft = TextEdit::new("");
@@ -83,10 +92,33 @@ impl Chat {
     }
 
     fn apply(&mut self, event: Event) {
+        let event = match event {
+            Event::Model(label) => {
+                self.checking_model = false;
+                self.model = Some(label);
+                self.connection_error = None;
+                if !self.busy {
+                    self.status = "Ready".into();
+                }
+                return;
+            }
+            Event::ConnectionError(message) => {
+                self.checking_model = false;
+                self.model = None;
+                self.connection_error = Some(message.clone());
+                if !self.busy {
+                    self.status = "Model unavailable".into();
+                    return;
+                }
+                Event::Error(message)
+            }
+            other => other,
+        };
         let Some(turn) = self.turns.last_mut() else {
             return;
         };
         match event {
+            Event::Model(_) | Event::ConnectionError(_) => unreachable!(),
             Event::Delta(body) => turn.reply.push_str(&body),
             Event::Status(status) => {
                 if self.audio && !self.fixture && status.starts_with("Needs approval") {
@@ -269,9 +301,21 @@ fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
                 .justify_between()
                 .center_y()
                 .child(
-                    text("LofiBot")
-                        .font(type_::TITLE)
-                        .color(theme.text),
+                    col()
+                        .gap(4.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(text("LofiBot").font(type_::TITLE).color(theme.text))
+                        .child(
+                            text(chat.model.as_deref().map_or_else(
+                                || "No active model".into(),
+                                |label| format!("Default model: {label}"),
+                            ))
+                                .key("active-model")
+                                .font(type_::LABEL)
+                                .color(theme.text_secondary)
+                                .w_full(),
+                        ),
                 )
                 .child(button(
                     "audio",
@@ -291,10 +335,11 @@ fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
                 .scroll(ScrollSpec::stick_bottom()),
         )
         .child(
-            text(chat.status.clone())
+            text(chat.connection_error.as_ref().unwrap_or(&chat.status).clone())
                 .key("status")
                 .font(type_::LABEL)
-                .color(theme.text_secondary),
+                .color(theme.text_secondary)
+                .w_full(),
         )
         .child(
             row()
@@ -304,9 +349,15 @@ fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
                 .child(composer)
                 .child(button(
                     "send",
-                    if chat.busy { "Working…" } else { "Send" },
+                    if chat.checking_model {
+                        "Checking…"
+                    } else if chat.busy {
+                        "Working…"
+                    } else {
+                        "Send"
+                    },
                     theme,
-                    !chat.busy,
+                    !chat.busy && !chat.checking_model,
                     Chat::send,
                 )),
         )
@@ -330,4 +381,28 @@ fn main() {
     .on_close(Chat::close)
     .on_quit(Chat::close)
     .run();
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_model_error_is_visible_without_a_chat_turn() {
+        let mut chat = Chat::default();
+        chat.draft = TextEdit::new("Wait for startup");
+        chat.send();
+        assert_eq!(chat.draft.text, "Wait for startup");
+        chat.apply(Event::ConnectionError("Configure a model".into()));
+        assert!(!chat.checking_model);
+        assert!(chat.turns.is_empty());
+        assert_eq!(chat.connection_error.as_deref(), Some("Configure a model"));
+        assert!(chat.model.is_none());
+
+        chat.apply(Event::Model("Example model".into()));
+        assert_eq!(chat.model.as_deref(), Some("Example model"));
+        assert!(chat.connection_error.is_none());
+        assert_eq!(chat.status, "Ready");
+    }
 }

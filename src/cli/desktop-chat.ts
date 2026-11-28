@@ -2,11 +2,11 @@ import { Console } from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
-import { createModelFromEnv } from '../harness/model.ts'
+import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { Runtime } from '../runtime.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
 
-type EventType = 'status' | 'delta' | 'reply' | 'error'
+type EventType = 'model' | 'status' | 'delta' | 'reply' | 'error'
 
 function emit(type: EventType, text: string): void {
   if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type, text }) + '\n')
@@ -109,6 +109,20 @@ export async function chatTurn(
   }
 }
 
+function resolveDesktopModel(): { model: Model; label: string } {
+  const live = resolveLiveModelApi()
+  if (!live && process.env.LOFIBOT_ALLOW_MOCK_FIXTURE === '1') {
+    return { model: new MockModel(), label: 'Offline fixture' }
+  }
+  const model = requireLiveModelFromEnv()
+  const id = live?.model ?? ''
+  // Render model IDs as plain labels and never emit values that contain the provider key.
+  const label = live && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(id) && !id.includes(live.apiKey)
+    ? id
+    : 'Configured model'
+  return { model, label }
+}
+
 /** Private NDJSON transport owned by the desktop child process. */
 export async function runDesktopChat(home: string): Promise<void> {
   const originalConsole = globalThis.console
@@ -141,9 +155,16 @@ export async function runDesktopChat(home: string): Promise<void> {
     }, 1_000).unref()
     : undefined
   try {
+    let selection: ReturnType<typeof resolveDesktopModel>
+    try {
+      selection = resolveDesktopModel()
+    } catch {
+      emit('error', 'No usable desktop model configuration. Run lofibot setup or configure a model provider, then reopen LofiBot.')
+      return
+    }
     runtime = Runtime.create({
       home,
-      model: createModelFromEnv(),
+      model: selection.model,
       jobDelayMs: 20,
       watchdogIntervalMs: 60_000,
     })
@@ -157,6 +178,7 @@ export async function runDesktopChat(home: string): Promise<void> {
     input.on('line', line => {
       if (line === '{"shutdown":true}') close()
     })
+    emit('model', selection.label)
     emit('status', 'Ready')
     for await (const line of input) {
       if (closing) break
