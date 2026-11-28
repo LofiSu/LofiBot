@@ -158,6 +158,61 @@ thread as their quote target. When a user asks to stop quoting/replying on that
 thread, that preference is saved there and later messages are sent directly to
 the chat without a `message_id`.
 
+### Feishu owner approval commands
+
+Create `feishu-approvals.json` in the LofiBot state directory to allow its local
+owner CLI to issue short-lived cards. The file accepts exactly these fields.
+
+```json
+{
+  "version": 1,
+  "enabled": true,
+  "epoch": "initial-random-owner-generated-id",
+  "appId": "cli_example",
+  "tenantKey": "tenant_example",
+  "senderIdType": "open_id",
+  "senderId": "ou_owner_example",
+  "chatId": "oc_direct_chat_example"
+}
+```
+
+Use the owner's Feishu open ID in that app and their direct chat ID. Configure
+matching `FEISHU_APP_ID` and `FEISHU_CHAT_ID`, set `FEISHU_APP_SECRET` in the
+environment, and use the official Feishu China API. Missing or disabled policy
+disables issuance. Use a fresh epoch after disabling, changing the authorized
+owner, or rolling back any Feishu credentials. Setting a fresh epoch immediately
+invalidates outstanding cards under the previous policy for subsequent reads.
+
+```sh
+pnpm lofibot approvals
+pnpm lofibot approvals mobile-card <ticket> <approval> <action-id>
+pnpm lofibot approvals revoke-mobile-card <ticket> <approval>
+```
+
+Issuance renders the existing approval card in the local terminal and emits a
+one-time token valid for 15 minutes. Treat the token as private. Reissuing a card
+replaces its prior token. Revocation works even with approval policy disabled.
+The local command has no model call or network request. To act on the card,
+send one of these commands from the configured owner's direct chat while
+`lofibot serve --feishu` is polling it.
+
+```text
+/lofibot approval approve <ticket> <approval> <action-id> <token>
+/lofibot approval deny <ticket> <approval> <action-id> <token>
+/lofibot approval dismiss <ticket> <approval> <action-id> <token>
+```
+
+Use a plain, unedited text message without a reply, thread, or mentions. Each
+command requires the current app credentials, a fresh provider check of direct
+chat mode, and matching app, chat, tenant and owner open IDs. The poller removes
+reserved approval commands before model ingress. A valid command consumes its
+token, records the decision, and durably queues resume on the original Ticket.
+Send the command manually. The CLI only prints the card locally. When the chat
+metadata request fails, the poller retries the same window. An unrecognized or
+non-direct chat mode cannot authorize a command. [Feishu message fields](https://open.feishu.cn/document/server-docs/im-v1/message/intro)
+and [chat modes](https://open.feishu.cn/document/server-docs/group/chat/intro)
+describe the provider fields used for this check.
+
 ### Inbound poll loop from `serve --feishu`
 
 `lofibot serve --feishu` runs an inbound Feishu poll loop alongside the daemon
