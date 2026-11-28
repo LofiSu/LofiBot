@@ -184,10 +184,8 @@ export class SessionMemory {
   hasPendingAutomaticDream(scope: string): boolean {
     const id = this.notes.pendingAutomaticDreamOwner(scope)
     if (!id) return false
-    const session = this.store.listSessions().find(row => row.id === id)
-    return session !== undefined && this.consolidationScope({
-      sessionId: session.id, role: session.role, ticketId: session.ticketId ?? undefined,
-    }) === scope
+    const session = this.store.getSessionIdentity(id)
+    return session !== undefined && this.consolidationScope({ sessionId: id, ...session }) === scope
   }
 
   applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], checkpoint?: DreamCheckpoint): void {

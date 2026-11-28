@@ -440,3 +440,25 @@ it('applies owner focus as selection guidance without permitting unsupported cit
   await new AutoDream(store, memory, () => model, redact, () => {}, false, 'prioritize release private-token').tick(now)
   expect(memory.index(session)).toBeUndefined()
 })
+
+it('does not hold up a disjoint scope while another automatic Dream awaits review', async () => {
+  const { memory, store } = fixture()
+  const other = { role: 'router' as const, sessionId: 'router:thread:other' }
+  const at = new Date(0).toISOString()
+  store.upsertSession({ id: other.sessionId, role: other.role, status: 'idle', createdAt: at, heartbeat: at })
+  append(store, 'Original evidence')
+  userRow(store, other.sessionId, 'Independent evidence')
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    return { text: JSON.stringify({ page: evidence.text, evidence_ids: [evidence.id] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {}, true)
+  await auto.tick(now)
+  expect(memory.listDrafts(session)).toHaveLength(1)
+  expect(memory.listDrafts(other)).toHaveLength(0)
+  await auto.tick(now + 60_000)
+  expect(memory.listDrafts(session)).toHaveLength(1)
+  expect(memory.listDrafts(other)).toHaveLength(1)
+  expect(memory.index(session)).toBeUndefined()
+  expect(memory.index(other)).toBeUndefined()
+})
