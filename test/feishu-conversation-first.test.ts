@@ -356,6 +356,21 @@ describe('Feishu conversation-first 1:1', () => {
     expect(directChatThread(envelope)).toBe('feishu:oc_p2p')
   })
 
+  it('gives the owning Router a long direct request without replaying its spill body', async () => {
+    const text = 'Please review the deployment criteria. '.repeat(6) + 'The required callback remains unverified.'
+    const turns: string[] = []
+    const runtime = makeRuntime(new ScriptedModel(request => {
+      if (request.role === 'router') turns.push(request.messages.map(message => message.content).join('\n'))
+      return { text: 'done' }
+    }))
+    runtime.ingest(feishuDirectTrigger('trg_long_direct', text))
+    await runtime.jobsSettled()
+    expect(turns.at(-1)).toContain(text)
+    runtime.ingest(feishuDirectTrigger('trg_short_direct', '你好'))
+    await runtime.jobsSettled()
+    expect(turns.at(-1)).not.toContain('The required callback remains unverified.')
+  })
+
   it('finish waits for a detached settle batch before closing the store', async () => {
     let releaseModel!: () => void
     let markStarted!: () => void

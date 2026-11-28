@@ -3,6 +3,8 @@ import { withSessionRole } from '../core/session-role.ts'
 import { redactRecord } from '../env/sanitize.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { formatRefs } from '../memory/graph.ts'
+import { readObjectFor, SPILL_PAGE } from '../memory/acl.ts'
+import { UserError } from '../shared/errors.ts'
 import type { VerificationRecord } from '../memory/verification.ts'
 import type { Assignment, Role, Ticket, Trigger } from '../shared/types.ts'
 import { HttpAnthropic, type Model, type ModelMessage } from './model.ts'
@@ -102,7 +104,7 @@ export function normalizeQueueLimit(value: number | undefined): number {
 }
 
 /** Async ReAct loop plus the in-process daemon that launches workers. */
-export function routerPromptFor(ticket: Ticket, extraLines: readonly string[] = []): string {
+export function routerPromptFor(ticket: Ticket, extraLines: readonly string[] = [], humanMessage?: string): string {
   const mode = ticket.speculative ? 'speculative' : 'normal'
   const directChat = directChatThread(ticket)
   const proactive = isProactiveTicket(ticket)
@@ -115,7 +117,7 @@ export function routerPromptFor(ticket: Ticket, extraLines: readonly string[] = 
     // The title is capped at 80 characters; a direct chat needs the whole
     // message because the Router answers it without a Worker reading the brief.
     // A proactive or connector wake carries the concrete fact the same way.
-    ...(directChat || proactive || connector ? [`message=${ticket.brief}`] : []),
+    ...(humanMessage !== undefined || directChat || proactive || connector ? [`message=${humanMessage ?? ticket.brief}`] : []),
     `mode=${mode}`,
     'decision=accepted-by-gate',
     ...(proactive ? [
@@ -269,7 +271,14 @@ export class Harness {
       return Promise.resolve()
     }
     const shard = directChatRouterShard(envelope) ?? 'default'
-    const prompt = conversationPromptFor(envelope, trigger)
+    const preview = conversationPromptFor(envelope, trigger)
+    const spillId = typeof trigger.meta.spillId === 'string' ? trigger.meta.spillId : undefined
+    const message = spillId ? this.taskBrief(envelope, trigger.text, `trigger:${trigger.id}`) : trigger.text
+    const prompt = conversationPromptFor(envelope, { ...trigger, text: message }, [
+      ...(spillId && message === trigger.text
+        ? ['The message is a preview. Defer substantive judgments until the complete request is available.']
+        : []),
+    ])
     this.opts.log(`[harness] conversation turn ticketId=${envelope.id} triggerId=${trigger.id} shard=${shard}`)
     return this.track(this.routerExclusive(shard, () => this.run(
       routerSessionId(shard),
@@ -277,6 +286,7 @@ export class Harness {
       undefined,
       `${this.withRouterHistory(shard, prompt)}\nshard=${shard}`,
       humanEvidence(trigger),
+      `${this.withRouterHistory(shard, preview)}\nshard=${shard}`,
     )))
   }
 
@@ -305,9 +315,15 @@ export class Harness {
     }
     if (!ticket.assignments.at(-1)) throw new Error(`ticket ${ticket.id} has no assignment`)
     const refsLine = formatRefs(ticket.refs)
+    const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
+    const directHuman = trigger?.addressed === 'direct' && humanEvidence(trigger) !== undefined
+    const humanMessage = directHuman && shards.length === 1 ? this.taskBrief(ticket) : undefined
     const routerPrompt = routerPromptFor(ticket, [
       ...(refsLine ? [refsLine] : []),
-    ])
+      ...(directHuman && ticket.spillId && (humanMessage === undefined || humanMessage === ticket.brief)
+        ? ['The message is a preview. Defer substantive judgments to a Worker that can read the granted original.']
+        : []),
+    ], humanMessage)
     // Sequence point (T06/T08): Router turn(s) complete first. A Router veto
     // (assess_trigger stop/ignore) ends the ticket, and the Worker never starts.
     // Capacity is picked after the Routers so a veto never consumes a slot.
@@ -349,6 +365,10 @@ export class Harness {
           'router',
           undefined,
           `${this.withRouterHistory(shard, routerPrompt)}\nshard=${shard}`,
+          undefined,
+          humanMessage !== undefined && ticket.spillId
+            ? `${this.withRouterHistory(shard, routerPromptFor(ticket, refsLine ? [refsLine] : [], ticket.brief))}\nshard=${shard}`
+            : undefined,
         )))
       }
     }
@@ -586,7 +606,8 @@ export class Harness {
       async () => {
         if (!this.opts.store.isOpen) return
         const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
-        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node), humanEvidence(trigger))
+        const evidence = humanEvidence(trigger)
+        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node, evidence !== undefined), evidence)
       },
     ).finally(() => {
       this.activeWorkers.delete(ticket.id)
@@ -594,17 +615,40 @@ export class Harness {
     })
   }
 
-  private workerTask(ticket: Ticket, node?: string): string {
+  private taskBrief(ticket: Ticket, fallback = ticket.brief, handle = ticket.spillId): string {
+    if (!handle) return fallback
+    try {
+      const reader = { ticketId: ticket.id }
+      let page = readObjectFor(this.opts.store, handle, reader)
+      // Keep ordinary human requests complete without inlining large external objects.
+      if (page.total > SPILL_PAGE * 5) return fallback
+      let text = page.text
+      while (page.nextOffset !== undefined) {
+        page = readObjectFor(this.opts.store, handle, reader, { offset: page.nextOffset })
+        text += page.text
+      }
+      return text
+    } catch (error) {
+      if (!(error instanceof UserError)) throw error
+      return fallback
+    }
+  }
+
+  private workerTask(ticket: Ticket, node?: string, humanInput = false): string {
     const mode = ticket.speculative ? 'speculative' : 'normal'
+    const brief = humanInput ? this.taskBrief(ticket) : ticket.brief
     const task = [
       'TASK',
       `ticketId=${ticket.id}`,
       `title=${ticket.title}`,
       `mode=${mode}`,
       `thread=${ticket.threadKeys[0] ?? ''}`,
-      `brief=${ticket.brief}`,
+      `brief=${brief}`,
     ]
-    if (ticket.spillId) task.push(`spillId=${ticket.spillId}`)
+    if (ticket.spillId) {
+      task.push(`spillId=${ticket.spillId}`)
+      if (brief === ticket.brief) task.push('The brief is a preview. Read the granted spill completely before relying on the request. If unavailable, report the missing evidence.')
+    }
     if (node) task.push(`node=${node}`)
     const refs = formatRefs(ticket.refs)
     if (refs) task.push(refs)
@@ -999,7 +1043,7 @@ export class Harness {
   }
 
   private async run(
-    sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
+    sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string, journalPrompt?: string,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     // A resident Router owns one stable creation time; a ticket turn must not
@@ -1025,6 +1069,7 @@ export class Harness {
         session: { id: sessionId, role, ticketId },
         prompt,
         evidenceText: evidenceText ?? null,
+        journalPrompt,
         prompts: this.opts.prompts,
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
@@ -1055,6 +1100,7 @@ export async function runTurn(input: {
   session: { id: string; role: Role; ticketId?: string }
   prompt: string
   evidenceText?: string | null
+  journalPrompt?: string
   prompts?: PromptFiles
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
@@ -1075,6 +1121,7 @@ async function runTurnBody(input: {
   session: { id: string; role: Role; ticketId?: string }
   prompt: string
   evidenceText?: string | null
+  journalPrompt?: string
   prompts?: PromptFiles
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
@@ -1111,7 +1158,7 @@ async function runTurnBody(input: {
   })
   messages.push({ role: 'user', content: prompt })
   input.journal.append(input.session.id, {
-    role: 'user', kind: 'message', content: prompt,
+    role: 'user', kind: 'message', content: input.journalPrompt === undefined ? prompt : redact(input.journalPrompt),
     ...(input.evidenceText === undefined ? {}
       : { evidenceText: input.evidenceText === null ? null : redact(input.evidenceText) }),
   })
