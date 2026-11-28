@@ -829,6 +829,13 @@ export class Runtime {
             store.putDoc('routine', id, { id, lastRunAt: at, updatedAt: new Date(at).toISOString() })
           }
         },
+        pendingSlot: {
+          load: id => store.getDoc<{ due: number }>('routine_pending_slot', id)?.due,
+          save: (id, due) => {
+            if (due === undefined) store.deleteDoc('routine_pending_slot', id)
+            else store.putDoc('routine_pending_slot', id, { due })
+          },
+        },
         fire: trigger => fireRoutine(trigger),
         atomic: work => runtime.usesDurableInbox ? store.atomic(work) : work(),
         log: line => log.info(line),

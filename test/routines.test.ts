@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -387,6 +387,41 @@ describe('routine trigger', () => {
 })
 
 describe('runtime routine wiring', () => {
+  it.each([
+    ['day rollover', '2026-11-06T08:00:00.000Z'],
+    ['clock rollback', '2026-11-02T08:00:00.000Z'],
+  ])('retains an incomplete due slot across restart and %s', async (_scenario, retryAt) => {
+    const home = tempHome()
+    writeRoutines(home, [{ id: 'morning', at: '08:00', prompt: 'Brief me.' }])
+    const open = () => Runtime.create({ home, model: new ScriptedModel(() => ({ text: 'green' })) })
+    const first = open()
+    const due = Date.parse('2026-11-05T08:00:00.000Z')
+    const id = 'trg_routine_morning_' + due
+    try {
+      first.start({ inbox: true, assessPending: false })
+      first.routines?.tick(due - 60_000)
+      const accept = vi.spyOn(first, 'acceptInboxTrigger').mockReturnValueOnce('conflict')
+      first.routines?.tick(due)
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id }), 'scheduler', true)
+      expect(first.store.routineLastRun('morning')).toBe(due - 86_400_000)
+    } finally {
+      await first.finish()
+    }
+
+    const reopened = open()
+    try {
+      reopened.start({ inbox: true, assessPending: false })
+      const accept = vi.spyOn(reopened, 'acceptInboxTrigger')
+      reopened.routines?.tick(Date.parse(retryAt))
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id }), 'scheduler', true)
+      expect(reopened.store.routineLastRun('morning')).toBe(due)
+      expect(reopened.store.inboxEventState('owner', { source: 'scheduler', sourceEventId: id }))
+        .toBeDefined()
+    } finally {
+      await reopened.finish()
+    }
+  })
+
   it('injects a due routine into ingress and persists its last run', async () => {
     const home = tempHome()
     writeRoutines(home, [{
