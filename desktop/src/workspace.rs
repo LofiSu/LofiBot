@@ -46,6 +46,7 @@ pub(crate) enum InspectorTab {
     #[default]
     Details,
     Activity,
+    Files,
     Settings,
 }
 
@@ -144,9 +145,7 @@ fn projects_section(chat: &Chat, theme: Theme) -> El {
                 .child(text("◇").font(type_::LABEL).color(theme.text_secondary))
                 .child(text(worktree.label.clone()).font(type_::BODY).color(theme.text).shrink().min_w(0.0))
                 .on_press(move |chat: &mut Chat| {
-                    chat.selected_worktree = Some(index);
-                    chat.inspector = true;
-                    chat.inspector_tab = InspectorTab::Details;
+                    chat.open_worktree(index);
                 }));
         }
     }
@@ -339,11 +338,50 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
 
 }
 
+fn file_explorer(chat: &Chat, theme: Theme) -> El {
+    let mut list = col().key("workspace-files").w_full().gap(4.0);
+    if let Some(error) = &chat.folder_error {
+        list = list.child(text(error.clone()).font(type_::LABEL).color(theme.text_secondary));
+    }
+    let Some(root) = chat.selected_worktree.and_then(|index| chat.worktrees.get(index)) else {
+        return list.child(text("Select a workspace").font(type_::LABEL).color(theme.text_secondary));
+    };
+    let root_path = root.path.canonicalize().unwrap_or_else(|_| root.path.clone());
+    let folder = chat.selected_folder.as_deref().unwrap_or(&root.path);
+    let relative = folder.strip_prefix(&root_path).unwrap_or(folder);
+    list = list.child(text(root.label.clone()).font(type_::BODY).color(theme.text));
+    if !relative.as_os_str().is_empty() && folder.starts_with(&root_path)
+        && let Some(parent) = folder.parent().map(std::path::Path::to_path_buf)
+    {
+        list = list.child(control("folder-parent", "Up", theme, false, move |chat| {
+            chat.open_folder(parent.clone());
+        }));
+    }
+    for (index, entry) in chat.folder_entries.iter().enumerate() {
+        let path = entry.path.clone();
+        let row = row().key(format!("folder-entry-{index}")).w_full().h(30.0)
+            .center_y().gap(7.0).px(6.0).radius(5.0)
+            .child(text(if entry.directory { "▸" } else { "·" }).font(type_::LABEL).color(theme.text_secondary))
+            .child(text(entry.name.clone()).font(type_::LABEL).color(theme.text).shrink().min_w(0.0));
+        list = list.child(if entry.directory {
+            row.role("button").label(entry.name.clone()).focusable(true)
+                .hover(tone("#e9e9e9")).on_press(move |chat: &mut Chat| chat.open_folder(path.clone()))
+        } else {
+            row
+        });
+    }
+    if chat.folder_entries.is_empty() && chat.folder_error.is_none() {
+        list = list.child(text("This folder is empty").font(type_::LABEL).color(theme.text_secondary));
+    }
+    list
+}
+
 fn inspector(chat: &Chat, theme: Theme) -> El {
     let mut tabs = row().w_full().center().gap(4.0);
     for (tab, key, label) in [
         (InspectorTab::Details, "details-tab", "Details"),
         (InspectorTab::Activity, "activity-tab", "Activity"),
+        (InspectorTab::Files, "files-tab", "Files"),
         (InspectorTab::Settings, "settings-tab", "Settings"),
     ] {
         tabs = tabs.child(control(key, label, theme, chat.inspector_tab == tab, move |chat| {
@@ -368,6 +406,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             }
             body
         }
+        InspectorTab::Files => file_explorer(chat, theme),
         InspectorTab::Settings => col().w_full().gap(9.0)
             .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
                 |state| state.audio = !state.audio)),

@@ -1,8 +1,36 @@
-use std::{path::PathBuf, process::Command};
+use std::{fs, io, path::{Path, PathBuf}, process::Command};
 
 pub(crate) struct ProjectWorktree {
     pub(crate) path: PathBuf,
     pub(crate) label: String,
+}
+
+pub(crate) struct FolderEntry {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) directory: bool,
+}
+
+pub(crate) fn read_folder(root: &Path, folder: &Path) -> io::Result<Vec<FolderEntry>> {
+    let root = root.canonicalize()?;
+    let folder = folder.canonicalize()?;
+    if !folder.starts_with(root) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Folder is outside the worktree"));
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        entries.push(FolderEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            path: entry.path(),
+            directory: entry.file_type()?.is_dir(),
+        });
+    }
+    entries.sort_by(|a, b| b.directory.cmp(&a.directory).then_with(|| a.name.cmp(&b.name)));
+    Ok(entries)
 }
 
 pub(crate) fn load_worktrees() -> Vec<ProjectWorktree> {

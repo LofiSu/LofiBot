@@ -38,6 +38,9 @@ struct Chat {
     projects_open: bool,
     worktrees: Vec<projects::ProjectWorktree>,
     selected_worktree: Option<usize>,
+    selected_folder: Option<std::path::PathBuf>,
+    folder_entries: Vec<projects::FolderEntry>,
+    folder_error: Option<String>,
     inspector: bool,
     inspector_tab: workspace::InspectorTab,
     state: workspace::BotState,
@@ -69,6 +72,9 @@ impl Default for Chat {
             projects_open: true,
             worktrees: Vec::new(),
             selected_worktree: None,
+            selected_folder: None,
+            folder_entries: Vec::new(),
+            folder_error: None,
             inspector: true,
             inspector_tab: workspace::InspectorTab::Details,
             state: workspace::BotState::Idle,
@@ -82,6 +88,33 @@ impl Default for Chat {
 }
 
 impl Chat {
+    fn open_folder(&mut self, folder: std::path::PathBuf) {
+        let Some(root) = self.selected_worktree.and_then(|index| self.worktrees.get(index)) else {
+            return;
+        };
+        match projects::read_folder(&root.path, &folder) {
+            Ok(entries) => {
+                self.selected_folder = Some(folder);
+                self.folder_entries = entries;
+                self.folder_error = None;
+            }
+            Err(error) => self.folder_error = Some(error.to_string()),
+        }
+    }
+
+    fn open_worktree(&mut self, index: usize) {
+        let Some(worktree) = self.worktrees.get(index) else {
+            return;
+        };
+        let root = worktree.path.clone();
+        self.selected_worktree = Some(index);
+        self.selected_folder = None;
+        self.folder_entries.clear();
+        self.open_folder(root);
+        self.inspector = true;
+        self.inspector_tab = workspace::InspectorTab::Files;
+    }
+
     fn fixture(&mut self) {
         self.fixture = true;
         self.checking_model = false;
