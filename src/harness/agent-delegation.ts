@@ -8,7 +8,7 @@ import {
   type AgentExecutionProfile,
 } from '../channels/agent-collaboration.ts'
 import { assertCurrentArtifactPeer, fetchAgentArtifactBody } from '../channels/agent-artifact-transport.ts'
-import { exactAgentObject, isAgentPeerUrl, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
+import { assertUniqueAgentPeerSecrets, exactAgentObject, isAgentPeerUrl, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
 import type { A2ARouter } from '../channels/a2a.ts'
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
@@ -32,7 +32,8 @@ interface AgentDelegationConfig {
   secrets: string[]
 }
 
-export function loadAgentDelegations(home: string, env: NodeJS.ProcessEnv): AgentDelegationConfig | undefined {
+export function loadAgentDelegations(home: string, env: NodeJS.ProcessEnv, options?: { verifyAllPeerSecrets: boolean },
+): AgentDelegationConfig | undefined {
   const file = path.join(home, FILE)
   if (!fs.existsSync(file)) return undefined
   const invalid = 'invalid public Agent delegation configuration'
@@ -64,7 +65,9 @@ export function loadAgentDelegations(home: string, env: NodeJS.ProcessEnv): Agen
       throw new UserError('public Agent delegation expected endpoint must match the configured peer')
     }
   }
-  const peers = resolveAgentPeers(selected, env)
+  const allPeers = options?.verifyAllPeerSecrets ? resolveAgentPeers(references, env) : undefined
+  if (allPeers) assertUniqueAgentPeerSecrets(allPeers)
+  const peers = allPeers?.filter(peer => peerIds.has(peer.id)) ?? resolveAgentPeers(selected, env)
   const secrets = peers.flatMap(peer => [peer.outboundSecret, peer.inboundSecret])
     .filter((secret): secret is string => typeof secret === 'string')
   return { grants, peers, secrets }
@@ -108,6 +111,15 @@ function contextCredentialBinding(
   ])).digest('hex')
 }
 
+export function pinnedAgentDispatch(
+  store: Store, ownerId: string, ticketId: string, peerId: string, attemptId: string, generation: number,
+): DispatchClaim | undefined {
+  const claim = store.getDoc<DispatchClaim>('main_agent_delegation', JSON.stringify([ownerId, ticketId, peerId]))
+  if (generation !== CLAIM_GENERATION || !claim?.contextCredentialBinding || claim.attemptId !== attemptId
+    || (claim.generation !== undefined && claim.generation !== generation)) return undefined
+  return claim
+}
+
 /**
  * Require delivery evidence under the current owner policy. Merely attaching
  * an attempt to a Ticket does not identify the credential generation that
@@ -122,18 +134,24 @@ export function confirmedAgentContextPeer(
   generation: number,
   config: ReturnType<typeof loadAgentDelegations>,
 ): { endpoint: string; credentialBinding: string } | undefined {
+  const proof = verifiedAgentDispatchPeer(store, ownerId, ticketId, peerId, attemptId, generation, config)
+  if (proof?.delivered) return { endpoint: proof.endpoint, credentialBinding: proof.credentialBinding }
+}
+
+export function verifiedAgentDispatchPeer(
+  store: Store, ownerId: string, ticketId: string, peerId: string, attemptId: string, generation: number,
+  config: ReturnType<typeof loadAgentDelegations>,
+) {
   const grant = config?.grants.find(item => item.ticketId === ticketId && item.peerId === peerId)
   const peer = config?.peers.find(item => item.id === peerId)
   if (generation !== CLAIM_GENERATION || !grant || !peer?.url || !peer.outboundSecret || !peer.inboundSecret) return undefined
-  const claim = store.getDoc<DispatchClaim>('main_agent_delegation', JSON.stringify([ownerId, ticketId, peerId]))
-  if (claim?.status !== 'delivered' || claim.attemptId !== attemptId
-    || (claim.generation !== undefined && claim.generation !== generation)
-    || claim.binding !== grantBinding(grant, peer)) {
+  const claim = pinnedAgentDispatch(store, ownerId, ticketId, peerId, attemptId, generation)
+  if (!claim || claim.binding !== grantBinding(grant, peer)) {
     return undefined
   }
   const credentialBinding = contextCredentialBinding(ownerId, ticketId, attemptId, generation, peer, claim.binding)
   if (!credentialBinding || claim.contextCredentialBinding !== credentialBinding) return undefined
-  return { endpoint: new URL(peer.url).href, credentialBinding }
+  return { endpoint: new URL(peer.url).href, credentialBinding, delivered: claim.status === 'delivered' }
 }
 
 export class MainAgentDelegation {
@@ -146,6 +164,9 @@ export class MainAgentDelegation {
     router: A2ARouter,
     private readonly redact: (text: string) => string,
     private readonly readConfig: () => AgentDelegationConfig | undefined,
+    private readonly reconcileDeliveredQuestion?: (scope: {
+      instanceId: string; ticketId: string; peerId: string; attemptId: string; generation: number
+    }) => void,
   ) {
     this.service = new AgentCollaboration(store, instanceId, router, config.peers, redact)
   }
@@ -233,7 +254,16 @@ export class MainAgentDelegation {
     if (!dispatch) return { ...receipt, status: claim.status }
     const delivery = await dispatch()
     if (delivery.status !== 'delivered') return { ...receipt, status: claim.status }
-    this.store.putDoc('main_agent_delegation', key, { ...claim, status: 'delivered' } satisfies DispatchClaim)
-    return { ...receipt, status: 'delivered' }
+    return this.store.atomic(() => {
+      this.store.nextId('agent_collaboration_transaction')
+      const current = this.store.getDoc<DispatchClaim>('main_agent_delegation', key)
+      if (!current || current.attemptId !== claim.attemptId || current.binding !== claim.binding
+        || current.generation !== claim.generation || current.contextCredentialBinding !== claim.contextCredentialBinding) {
+        return { ...receipt, status: 'delivery_unconfirmed' }
+      }
+      this.store.putDoc('main_agent_delegation', key, { ...current, status: 'delivered' } satisfies DispatchClaim)
+      this.reconcileDeliveredQuestion?.({ instanceId: this.instanceId, ...receipt })
+      return { ...receipt, status: 'delivered' }
+    })
   }
 }

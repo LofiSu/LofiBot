@@ -227,6 +227,7 @@ export interface InboxRun {
     id: number
     source: string
     sourceEventId: string
+    route: string
     attempts: number
     payload: string
   }>
@@ -463,7 +464,7 @@ export class Store {
           WHERE route = (SELECT route FROM pending ORDER BY ready_at, id LIMIT 1)
           ORDER BY ready_at, id LIMIT ?
         )
-        RETURNING id, source, source_event_id AS sourceEventId, attempts, payload, spool_spill_id AS spoolId, ready_at AS readyAt
+        RETURNING id, source, source_event_id AS sourceEventId, route, attempts, payload, spool_spill_id AS spoolId, ready_at AS readyAt
       `).all(...filter, run.id, limit) as Array<InboxRun['events'][number] & { readyAt: number; spoolId: string | null }>
       for (const event of events) {
         if (event.spoolId) event.payload = this.getSpill(event.spoolId) ?? ''
