@@ -14,6 +14,24 @@ import { threadKey, type Thread, type Ticket } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
 
 describe('desktop chat bridge', () => {
+  it('reports missing model configuration without accepting chat input or creating state', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-no-model-'))
+    try {
+      const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+        encoding: 'utf8',
+        input: '{"text":"Please investigate a local note"}\n',
+        env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', LOFIBOT_HOME: home },
+        timeout: 10_000,
+      })
+      expect(result.error).toBeUndefined()
+      const events = result.stdout.trim().split('\n').map(line => JSON.parse(line))
+      expect(events).toEqual([{ type: 'error', text: expect.stringContaining('lofibot setup') }])
+      expect(fs.readdirSync(home)).toEqual([])
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('only delivers replies written after a turn starts on an existing ticket', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
     const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
@@ -76,8 +94,8 @@ describe('desktop chat bridge', () => {
   it('recalls notes and long source evidence after a bridge restart with conversation isolation', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
     const learned = 'The desktop inbox project uses pnpm.'
-    const source = 'Please investigate and remember the desktop inbox. '
-      + 'This detailed configuration was approved by the operator for every release. '.repeat(3)
+    const source = 'Please investigate and remember the desktop inbox.\n'
+      + 'This detailed configuration was approved by the operator for every release.\n'.repeat(3)
       + 'The original evidence code is INBOX-SOURCE-811.'
     const evidence = new Map<string, string>()
     const indexes = new Map<string, string>()
@@ -123,12 +141,12 @@ describe('desktop chat bridge', () => {
       await once(model, 'listening')
       const address = model.address()
       if (!address || typeof address === 'string') throw new Error('Model fixture has no port')
-      const run = async (conversation: string, text: string): Promise<void> => {
+      const run = async (conversation: string, text: string): Promise<unknown> => {
         const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
           env: {
             PATH: process.env.PATH, NODE_NO_WARNINGS: '1', LOFIBOT_HOME: home,
             LOFIBOT_API_BASE: 'http://127.0.0.1:' + address.port + '/v1',
-            LOFIBOT_API_KEY: 'desktop-fixture', LOFIBOT_API_MODEL: 'desktop-fixture',
+            LOFIBOT_API_KEY: 'fixture-secret-token', LOFIBOT_API_MODEL: 'desktop-fixture-model',
             LOFIBOT_AUTO_DREAM: '0', LOFIBOT_DESKTOP_CONVERSATION: conversation,
           },
           timeout: 10_000,
@@ -140,11 +158,20 @@ describe('desktop chat bridge', () => {
         child.stdin.end(JSON.stringify({ text }) + '\n')
         const [code, signal] = await once(child, 'close')
         expect([code, signal], stderr).toEqual([0, null])
+        const events = stdout.trim().split('\n').map(line => JSON.parse(line))
+        expect(events[0]).toEqual({ type: 'model', text: 'desktop-fixture-model' })
         expect(stdout, stderr).toContain('"type":"reply"')
+        expect(events[1]?.type).toBe('history')
+        return events[1]?.text
       }
-      await run('local', source)
-      await run('local', 'Please investigate the desktop inbox again and search for the original inbox evidence.')
-      await run('new-chat', 'Please investigate this isolated desktop inbox and search for the original inbox evidence.')
+      expect(await run('local', source)).toEqual([])
+      expect(await run('local', 'Please investigate the desktop inbox again and search for the original inbox evidence.'))
+        .toEqual(expect.arrayContaining([
+          expect.objectContaining({ role: 'user', text: source }),
+          expect.objectContaining({ role: 'assistant', text: 'Recorded.' }),
+        ]))
+      expect(await run('new-chat', 'Please investigate this isolated desktop inbox and search for the original inbox evidence.'))
+        .toEqual([])
       const observed = (phrase: string): string | undefined =>
         [...indexes].find(([prompt]) => prompt.includes(phrase))?.[1]
       expect(observed('desktop inbox again')).toContain(learned)
@@ -209,7 +236,11 @@ describe('desktop chat bridge', () => {
       })
       expect(result.status, result.stderr).toBe(0)
       const events: { type: string; text: string }[] = result.stdout.trim().split('\n').map(line => JSON.parse(line))
-      expect(events[0]).toEqual({ type: 'status', text: 'Ready' })
+      expect(events.slice(0, 3)).toEqual([
+        { type: 'model', text: 'Offline fixture' },
+        { type: 'history', text: [] },
+        { type: 'status', text: 'Ready' },
+      ])
       expect(events.filter(event => event.type === 'error')).toHaveLength(1)
       const statuses = events.filter(event => event.type === 'status').map(event => event.text)
       expect(statuses.filter(status => status === 'Working…')).toHaveLength(2)
