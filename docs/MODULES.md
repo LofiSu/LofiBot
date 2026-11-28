@@ -362,6 +362,16 @@ the same generation preserve the stored answer. Fresh answers to stale or
 terminal attempts are rejected. Answers use a separate record budget bounded
 by the input requests and leave the terminal event slot available.
 
+A task may offer one to eight unique `allowedProfiles` with lowercase
+`harness` and `model` aliases. These fields carry aliases only. A profiled
+attempt needs an `accepted` event with one offered `profile` before the
+peer reports progress, requests input, or completes. A peer can still fail
+or cancel before accepting. Later generations may change the offered list
+and must negotiate again. A profiled attempt cannot drop its offers in a
+later generation. Unprofiled tasks retain their normal lifecycle.
+The stored selection is marked `peer_declared`. It records the peer’s
+choice and provides no attestation of the tools or model it used.
+
 This API stores correspondence. It does not start work, create a Ticket,
 or attach workspace data, credentials, or personal context. The runtime
 redactor runs before transmission and storage. Submit only material

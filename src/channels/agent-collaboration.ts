@@ -13,6 +13,8 @@ const MAX_GENERATION = 4
 const MAX_EVENTS_PER_GENERATION = 16
 const MAX_EVENTS_PER_ATTEMPT = MAX_GENERATION * MAX_EVENTS_PER_GENERATION
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
+const PROFILE_ALIAS = /^[a-z][a-z0-9_-]{0,39}$/
+const MAX_PROFILE_OPTIONS = 8
 const EVENT_KINDS = ['accepted', 'progress', 'needs_input', 'completed', 'failed', 'cancelled'] as const
 
 type Direction = 'incoming' | 'outgoing'
@@ -24,13 +26,20 @@ interface AgentMessageIdentity {
   messageId: string
 }
 
+export interface AgentExecutionProfile {
+  harness: string
+  model: string
+}
+
 export interface AgentTaskMessage extends AgentMessageIdentity {
   objective: string
+  allowedProfiles?: AgentExecutionProfile[]
 }
 
 export interface AgentEventMessage extends AgentMessageIdentity {
   kind: AgentEventKind
   message: string
+  profile?: AgentExecutionProfile
 }
 
 export interface AgentAnswerMessage extends AgentMessageIdentity {
@@ -59,6 +68,7 @@ export interface AgentCollaborationAttempt extends AgentTaskMessage {
   eventCount: number
   lastEvent?: AgentEventMessage
   lastAnswer?: AgentAnswerMessage
+  selectedProfile?: AgentExecutionProfile & { assurance: 'peer_declared' }
 }
 
 interface ConfiguredPeer {
@@ -209,7 +219,7 @@ export class AgentCollaboration {
   }
 
   private recordTask(direction: Direction, peerId: string, task: AgentTaskMessage): void {
-    const { attemptId, generation, messageId, objective } = task
+    const { attemptId, generation, messageId, objective, allowedProfiles } = task
     const key = JSON.stringify([this.instanceId, direction, peerId, attemptId])
     this.store.atomic(() => {
       // Write before looking at the current generation to avoid SQLite's
@@ -218,9 +228,10 @@ export class AgentCollaboration {
       const current = this.store.getDoc<AgentCollaborationAttempt>(ATTEMPT_KIND, key)
       if (current && generation <= current.generation) {
         if (generation === current.generation && messageId === current.messageId
-          && objective === current.objective) return
+          && objective === current.objective && sameProfileList(allowedProfiles, current.allowedProfiles)) return
         throw new Error('Agent collaboration task is stale or conflicts with a recorded task')
       }
+      if (current?.allowedProfiles && !allowedProfiles) throw new Error('Agent task cannot drop its allowed profiles')
       if (!current && this.store.countDocsByPrefix(
         ATTEMPT_KIND, tuplePrefix([this.instanceId, direction, peerId]), MAX_ATTEMPTS_PER_DIRECTION,
       ) >= MAX_ATTEMPTS_PER_DIRECTION) {
@@ -228,6 +239,7 @@ export class AgentCollaboration {
       }
       this.store.putDoc(ATTEMPT_KIND, key, {
         instanceId: this.instanceId, direction, peerId, attemptId, generation, messageId, objective, eventCount: 0,
+        ...(allowedProfiles ? { allowedProfiles } : {}),
       } satisfies AgentCollaborationAttempt)
     })
   }
@@ -262,7 +274,7 @@ export class AgentCollaboration {
   }
 
   private recordEvent(direction: Direction, peerId: string, event: AgentEventMessage): void {
-    const { attemptId, generation, messageId, kind, message } = event
+    const { attemptId, generation, messageId, kind, message, profile } = event
     const key = JSON.stringify([this.instanceId, direction, peerId, attemptId])
     const eventKey = JSON.stringify([this.instanceId, direction, peerId, attemptId, generation, messageId])
     this.store.atomic(() => {
@@ -273,19 +285,34 @@ export class AgentCollaboration {
       }
       const previous = this.store.getDoc<AgentEventMessage>(EVENT_KIND, eventKey)
       if (previous) {
-        if (previous.kind === kind && previous.message === message) return
+        if (previous.kind === kind && previous.message === message && sameProfile(previous.profile, profile)) return
         throw new Error('Agent collaboration event id conflicts with a recorded event')
       }
       if (isTerminal(attempt.lastEvent?.kind)) throw new Error('Agent collaboration attempt no longer accepts events')
+      if (kind === 'accepted' && (attempt.allowedProfiles || profile)) {
+        if (attempt.selectedProfile) throw new Error('Agent execution profile has already been selected')
+        if (!profile || !attempt.allowedProfiles?.some(option => sameProfile(option, profile))) {
+          throw new Error('Agent accepted event needs a profile offered by this task')
+        }
+      }
+      if (attempt.allowedProfiles && !attempt.selectedProfile
+        && (kind === 'progress' || kind === 'needs_input' || kind === 'completed')) {
+        throw new Error('Agent execution requires an accepted profile before reporting work')
+      }
       const generationLimit = isTerminal(kind) ? MAX_EVENTS_PER_GENERATION : MAX_EVENTS_PER_GENERATION - 1
       if (attempt.eventCount >= generationLimit || this.store.countDocsByPrefix(
         EVENT_KIND, tuplePrefix([this.instanceId, direction, peerId, attemptId]), MAX_EVENTS_PER_ATTEMPT,
       ) >= MAX_EVENTS_PER_ATTEMPT) {
         throw new Error('Agent collaboration event capacity reached for this attempt')
       }
-      const cleanEvent = { attemptId, generation, messageId, kind, message }
+      const cleanEvent = { attemptId, generation, messageId, kind, message, ...(profile ? { profile } : {}) }
       this.store.putDoc(EVENT_KIND, eventKey, cleanEvent)
-      this.store.putDoc(ATTEMPT_KIND, key, { ...attempt, eventCount: attempt.eventCount + 1, lastEvent: cleanEvent })
+      this.store.putDoc(ATTEMPT_KIND, key, {
+        ...attempt,
+        eventCount: attempt.eventCount + 1,
+        lastEvent: cleanEvent,
+        ...(profile ? { selectedProfile: { ...profile, assurance: 'peer_declared' } } : {}),
+      })
     })
   }
 }
@@ -301,6 +328,8 @@ function matchesReceipt(sent: AgentWire, value: unknown): boolean {
       && response.kind === sent.kind && response.attemptId === sent.attemptId
       && response.generation === sent.generation && response.messageId === sent.messageId
       && (sent.kind !== 'answer' || (response.kind === 'answer' && response.inReplyTo === sent.inReplyTo))
+      && (sent.kind !== 'task' || (response.kind === 'task' && sameProfileList(response.allowedProfiles, sent.allowedProfiles)))
+      && (sent.kind !== 'accepted' || (response.kind === 'accepted' && sameProfile(response.profile, sent.profile)))
   } catch {
     return false
   }
@@ -317,6 +346,8 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
   const textKey = kind === 'task' ? 'objective' : 'message'
   const keys = ['protocol', 'version', 'kind', 'attemptId', 'generation', 'messageId', textKey]
   if (kind === 'answer') keys.push('inReplyTo')
+  if (kind === 'task') keys.push('allowedProfiles')
+  if (kind === 'accepted') keys.push('profile')
   if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1 || generation > MAX_GENERATION) {
     throw new Error('invalid Agent collaboration generation')
   }
@@ -332,7 +363,13 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
   const text = redact(source).trim()
   if (!text || Buffer.byteLength(text) > MAX_TEXT_BYTES) throw new Error('invalid Agent collaboration message text')
   const base = { protocol: PROTOCOL, version: 1, attemptId, generation, messageId } as const
-  if (kind === 'task') return { ...base, kind, objective: text }
+  if (kind === 'task') {
+    const { allowedProfiles } = record
+    return {
+      ...base, kind, objective: text,
+      ...(allowedProfiles !== undefined ? { allowedProfiles: parseProfiles(allowedProfiles) } : {}),
+    }
+  }
   if (kind === 'answer') {
     const { inReplyTo } = record
     if (typeof inReplyTo !== 'string' || !IDENTIFIER.test(inReplyTo)) {
@@ -340,8 +377,42 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
     }
     return { ...base, kind, inReplyTo, message: text }
   }
-  if (isEventKind(kind)) return { ...base, kind, message: text }
+  if (isEventKind(kind)) return {
+    ...base, kind, message: text,
+    ...(kind === 'accepted' && record.profile !== undefined ? { profile: parseProfile(record.profile) } : {}),
+  }
   throw new Error('invalid Agent collaboration event kind')
+}
+
+function parseProfile(value: unknown): AgentExecutionProfile {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid Agent execution profile')
+  const profile = value as Record<string, unknown>
+  const { harness, model } = profile
+  if (Object.keys(profile).length !== 2 || !Object.hasOwn(profile, 'harness') || !Object.hasOwn(profile, 'model')
+    || typeof harness !== 'string' || !PROFILE_ALIAS.test(harness)
+    || typeof model !== 'string' || !PROFILE_ALIAS.test(model)) {
+    throw new Error('invalid Agent execution profile aliases')
+  }
+  return { harness, model }
+}
+
+function parseProfiles(value: unknown): AgentExecutionProfile[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_PROFILE_OPTIONS) {
+    throw new Error('invalid Agent allowed profile options')
+  }
+  const profiles = Array.from(value, parseProfile)
+  if (new Set(profiles.map(profile => JSON.stringify(profile))).size !== profiles.length) {
+    throw new Error('duplicate Agent allowed profile option')
+  }
+  return profiles
+}
+
+function sameProfile(left?: AgentExecutionProfile, right?: AgentExecutionProfile): boolean {
+  return left?.harness === right?.harness && left?.model === right?.model
+}
+
+function sameProfileList(left?: AgentExecutionProfile[], right?: AgentExecutionProfile[]): boolean {
+  return left?.length === right?.length && (left?.every((option, index) => sameProfile(option, right?.[index])) ?? true)
 }
 
 function isEventKind(value: unknown): value is AgentEventKind {

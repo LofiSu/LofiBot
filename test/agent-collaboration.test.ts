@@ -290,3 +290,69 @@ it('correlates typed acknowledgments and normalizes the echoed body to the local
     envelope: { from: HOST, to: WORKER, body: { protocol: 'lofibot.agent', version: 1, kind: 'task', ...task } },
   })
 })
+
+it('negotiates an allowed task-local profile before reporting execution', async () => {
+  const [hostEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint()])
+  const hostRuntime = freshRuntime({ instanceId: HOST })
+  const workerRuntime = freshRuntime({ instanceId: WORKER })
+  runtimes.push(hostRuntime, workerRuntime)
+  const host = hostRuntime.agentCollaboration([
+    { id: WORKER, url: workerEndpoint.url, outboundSecret: TO_WORKER, inboundSecret: TO_HOST },
+  ])
+  const worker = workerRuntime.agentCollaboration([
+    { id: HOST, url: hostEndpoint.url, inboundSecret: TO_WORKER, outboundSecret: TO_HOST, acceptTaskMessages: true },
+  ])
+  hostEndpoint.holder.handler = host.handler
+  workerEndpoint.holder.handler = worker.handler
+
+  const profile = { harness: 'codex', model: 'analysis' }
+  const alternate = { harness: 'other', model: 'quick' }
+  const task = { attemptId: 'negotiated', generation: 1, messageId: 'task', objective: 'Review public reports' }
+  await expect(host.submit(WORKER, { ...task, allowedProfiles: [] })).rejects.toThrow(/profile/i)
+  await expect(host.submit(WORKER, { ...task, allowedProfiles: [{ ...profile, model: 'https://invalid.example' }] }))
+    .rejects.toThrow(/profile/i)
+  const malformed = { ...profile, apiKey: 'literal' }
+  await expect(host.submit(WORKER, { ...task, allowedProfiles: [malformed] }))
+    .rejects.toThrow(/profile/i)
+  expect((await host.submit(WORKER, { ...task, allowedProfiles: [profile] })).status).toBe('delivered')
+  expect(worker.listAttempts()).toMatchObject([{ allowedProfiles: [profile] }])
+  await expect(host.submit(WORKER, { ...task, generation: 2, messageId: 'downgrade' })).rejects.toThrow(/profiles/i)
+  await expect(host.submit(WORKER, { ...task, allowedProfiles: [alternate] })).rejects.toThrow(/conflict/)
+
+  const event = { attemptId: task.attemptId, generation: 1, messageId: 'event', message: 'Execution update' }
+  const raw = new A2AHttpTransport({ url: hostEndpoint.url, peerId: WORKER, secret: TO_HOST })
+  for (const kind of ['progress', 'needs_input', 'completed'] as const) {
+    await expect(worker.sendEvent(HOST, { ...event, kind })).rejects.toThrow(/profile/i)
+  }
+  await expect(worker.sendEvent(HOST, { ...event, kind: 'accepted' })).rejects.toThrow(/profile/i)
+  expect((await raw.send({ from: WORKER, to: HOST, body: {
+    protocol: 'lofibot.agent', version: 1, ...event, kind: 'completed',
+  } })).status).toBe('failed')
+  expect((await raw.send({ from: WORKER, to: HOST, body: {
+    protocol: 'lofibot.agent', version: 1, ...event, kind: 'accepted', profile: alternate,
+  } })).status).toBe('failed')
+
+  const accepted = { ...event, kind: 'accepted' as const, profile }
+  expect((await worker.sendEvent(HOST, accepted)).status).toBe('delivered')
+  expect((await worker.sendEvent(HOST, accepted)).status).toBe('delivered')
+  await expect(worker.sendEvent(HOST, { ...accepted, messageId: 'choose-again' })).rejects.toThrow(/already/)
+  const independent = { ...task, attemptId: 'another-task', allowedProfiles: [alternate] }
+  expect((await host.submit(WORKER, independent)).status).toBe('delivered')
+  await expect(worker.sendEvent(HOST, { ...accepted, attemptId: independent.attemptId })).rejects.toThrow(/offered/)
+  expect((await worker.sendEvent(HOST, {
+    ...event, attemptId: independent.attemptId, kind: 'cancelled',
+  })).status).toBe('delivered')
+  expect((await worker.sendEvent(HOST, { ...event, kind: 'completed', messageId: 'done' })).status).toBe('delivered')
+  expect(host.listAttempts().find(attempt => attempt.attemptId === task.attemptId))
+    .toMatchObject({ selectedProfile: { ...profile, assurance: 'peer_declared' }, eventCount: 2 })
+
+  expect((await host.submit(WORKER, {
+    ...task, generation: 2, messageId: 'task-2', allowedProfiles: [alternate],
+  })).status).toBe('delivered')
+  await expect(worker.sendEvent(HOST, accepted)).rejects.toThrow(/generation/)
+  await expect(worker.sendEvent(HOST, { ...accepted, generation: 2 })).rejects.toThrow(/profile/i)
+  expect((await worker.sendEvent(HOST, { ...event, generation: 2, kind: 'failed' })).status).toBe('delivered')
+  expect(host.listAttempts().find(attempt => attempt.attemptId === task.attemptId)).not.toHaveProperty('selectedProfile')
+  expect(hostRuntime.store.listDocs('ticket')).toEqual([])
+  expect(workerRuntime.store.listDocs('ticket')).toEqual([])
+})

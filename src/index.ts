@@ -90,6 +90,7 @@ export type {
   AgentCollaborationAttempt,
   AgentCollaborationPeer,
   AgentEventMessage,
+  AgentExecutionProfile,
   AgentTaskMessage,
 } from './channels/agent-collaboration.ts'
 export { LifecycleBus, type LifecycleEvent } from './core/lifecycle.ts'
