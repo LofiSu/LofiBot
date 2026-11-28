@@ -38,3 +38,18 @@ View progress with `lofibot receipt <ticketId>`. A repair without an
 implementation adapter waits after baseline verification. An interrupted
 implementation with an unknown result waits for reconciliation, since another
 implementation attempt could duplicate its effect.
+
+## Benny Slack intake
+
+Set `LOFIBOT_BENNY_SLACK_PORT`, `LOFIBOT_BENNY_SLACK_SIGNING_SECRET`,
+`LOFIBOT_BENNY_SLACK_APP_ID`, `LOFIBOT_BENNY_SLACK_WORKSPACE`,
+`LOFIBOT_BENNY_SLACK_CHANNELS` (comma-separated IDs), and
+`LOFIBOT_BENNY_PROJECT`. Then run `lofibot serve`.
+
+The listener binds only to loopback at `/benny/slack/events`. Forward the
+configured Slack app's events to that endpoint from your trusted proxy,
+preserving the raw request body and Slack signature headers. Signed
+messages from the configured workspace, app, and channels are recorded
+in local SQLite. Repeated deliveries and follow-ups share the report ID
+of the original Slack thread. The listener logs that ID without the
+message text.
