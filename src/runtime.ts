@@ -1815,6 +1815,7 @@ export class Runtime {
     const workflowDispatch = opts.nativeBugFix && new WorkflowDispatch({
       store, config: opts.nativeBugFix, now: () => Date.parse(now()),
       log: line => log.info(line),
+      recoverWake: ticketId => late.runtime?.wakeNativeWorkflow(ticketId) ?? Promise.resolve(false),
       complete: ticketId => {
         engine.report(ticketId, {
           kind: 'ready', deliver: true, text: 'Native bug-fix verification passed on the candidate commit.',
@@ -1825,7 +1826,14 @@ export class Runtime {
       repo: store,
       now,
       metrics,
-      ...(workflowDispatch && { attachWorkflow: ticket => workflowDispatch.attach(ticket) }),
+      attachWorkflow: ticket => {
+        const required = store.getDoc<string>('native_workflow_required', ticket.originTriggerId)
+        if (required && required !== workflowDispatch?.admissionFingerprint) {
+          throw new UserError('native workflow admission no longer matches the configured profile')
+        }
+        const run = workflowDispatch?.attach(ticket)
+        if (required && !run) throw new UserError('owner-configured native workflow is unavailable')
+      },
       log: line => log.info(line),
       scope: {
         // Admission is computed here every time. `trigger.meta` is untrusted and
@@ -2639,7 +2647,7 @@ export class Runtime {
     try {
       this.armResidentRouters()
       this.recoverInterrupted()
-    this.workflowDispatch?.recover()
+      this.store.withInboxRun(runId, () => this.workflowDispatch?.recover())
       this.cleanupDirectConversationThreads()
       this.assessPending(undefined, undefined, true)
     } catch (error) {
@@ -2653,6 +2661,7 @@ export class Runtime {
     try {
       await this.assessmentsSettled()
       await this.harness.jobsSettled()
+      await this.workflowDispatch?.drain()
     } catch (error) {
       this.log.info(`[recovery] startup work did not settle: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
@@ -3139,7 +3148,7 @@ export class Runtime {
   }
 
   /** Persist a trigger before acknowledging its delivery. This database is one owner boundary. */
-  acceptInboxTrigger(trigger: Trigger, namespace = trigger.source, rulesOnly = false): 'accepted' | 'duplicate' | 'conflict' {
+  acceptInboxTrigger(trigger: Trigger, namespace = trigger.source, rulesOnly = false, nativeWorkflowAdmission?: string): 'accepted' | 'duplicate' | 'conflict' {
     const threads = trigger.threads
     if (!trigger.id || !namespace || threads.length === 0) throw new UserError('invalid inbox trigger identity or route')
     const safe = { ...trigger, text: this.redact(trigger.text), meta: {}, refs: undefined }
@@ -3148,7 +3157,7 @@ export class Runtime {
       source: namespace,
       sourceEventId: trigger.id,
       route: JSON.stringify(threads.map(threadKey)),
-      payload: JSON.stringify({ version: 1, trigger: safe, rulesOnly }),
+      payload: JSON.stringify({ version: 1, trigger: safe, rulesOnly, nativeWorkflowAdmission }),
       spool: safe.text.length > INLINE_LIMIT,
       readyAt: Date.now(),
     })
@@ -3175,9 +3184,12 @@ export class Runtime {
   }
 
   /** Persist foreground input and claim only its event when the owner inbox is idle. */
-  async submitInboxTrigger(trigger: Trigger, waitForClaimMs = 0): Promise<'stored' | 'filtered' | 'queued' | 'failed'> {
+  async submitInboxTrigger(trigger: Trigger, waitForClaimMs = 0, options: { requireNativeWorkflow?: boolean } = {}): Promise<'stored' | 'filtered' | 'queued' | 'failed'> {
     const key = { source: trigger.source, sourceEventId: trigger.id }
-    if (this.acceptInboxTrigger(trigger, key.source, true) === 'conflict') return 'failed'
+    const admission = options.requireNativeWorkflow ? this.workflowDispatch?.admissionFingerprint : undefined
+    if (options.requireNativeWorkflow && (!admission || trigger.source !== 'cli' || trigger.actor.source !== 'cli'
+      || trigger.actor.id !== 'you' || !trigger.human)) return 'failed'
+    if (this.acceptInboxTrigger(trigger, key.source, true, admission) === 'conflict') return 'failed'
     const deadline = Date.now() + waitForClaimMs
     do {
       await this.processInbox(key)
@@ -3307,9 +3319,15 @@ export class Runtime {
             if (await this.deliverFollowUp(timer, event.id) === 'held') deferred.push(event.id)
             continue
           }
-          const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean }
+          const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean; nativeWorkflowAdmission?: string }
           if (payload.version !== 1) throw new Error('unsupported inbox payload version')
           const trigger = { ...payload.trigger, id: this.inboxTriggerId(event.source, payload.trigger) }
+          if (payload.nativeWorkflowAdmission !== undefined) {
+            if (payload.nativeWorkflowAdmission !== this.workflowDispatch?.admissionFingerprint) {
+              throw new UserError('native workflow admission no longer matches the configured profile')
+            }
+            this.store.putDoc('native_workflow_required', trigger.id, payload.nativeWorkflowAdmission)
+          }
           const result = payload.rulesOnly
             ? this.ingest(trigger, event.id)
             : await this.ingestAsync(trigger, event.id)
@@ -3329,6 +3347,7 @@ export class Runtime {
       for (const [thread, ids] of threads) this.flushEvals(thread, ids)
       await this.assessmentsSettled()
       await this.harness.jobsSettled()
+      await this.workflowDispatch?.drain()
       const now = Date.now()
       if (retries.length || deferred.length) this.store.retryInboxRun(run.id, now, now + 1000, retries, deferred)
       else this.store.finishInboxRun(run.id, now)
@@ -3768,6 +3787,18 @@ export class Runtime {
       await this.harness.launch(ticket)
     }
     return ticket
+  }
+
+  private async wakeNativeWorkflow(ticketId: string): Promise<boolean> {
+    if (!this.store.isOpen) return true
+    const runId = this.store.claimInboxRecovery(OWNER_INBOX_ID, Date.now())
+    if (runId === undefined) return false
+    try {
+      await this.store.withInboxRun(runId, () => this.workflowDispatch?.kick(ticketId))
+      return true
+    } finally {
+      if (this.store.isOpen) this.store.finishInboxRun(runId, Date.now())
+    }
   }
 
   async withOwnerInboxClaim<T>(work: () => Promise<T>): Promise<T> {

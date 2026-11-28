@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -35,7 +36,8 @@ import type { A2AEnvelope } from '../channels/a2a.ts'
 import { dreamMemory } from '../memory/dream.ts'
 import { SessionMemory, supportsSessionMemory } from '../memory/tools.ts'
 import type { LongTermMemoryEntry } from '../memory/long-term.ts'
-import { Runtime } from '../runtime.ts'
+import { Runtime, type RuntimeOptions } from '../runtime.ts'
+import { createLocalBugFixProfile } from '../env/native-workflow-config.ts'
 import { visibleTickets } from '../speculate/index.ts'
 import { threadKey, type JobRow, type Role, type SessionRow, type Ticket, type Trigger } from '../shared/types.ts'
 import { readPublishAdmissionsReadOnly, Store, type ReceiptTicket } from '../store/sqlite.ts'
@@ -195,6 +197,7 @@ function help(): void {
   pnpm lofibot init
   pnpm lofibot tasks
   pnpm lofibot panel            # Panel · Execution (tickets, mandate, executor, outbox)
+  pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
   pnpm lofibot receipt <ticketId> [--json] # read-only execution evidence from local state
   pnpm lofibot retry <ticketId> # new Assignment on the same Ticket
   pnpm lofibot status
@@ -369,9 +372,11 @@ async function withRuntime(
   work: (runtime: Runtime) => Promise<void> | void,
   model?: Model,
   foregroundThread?: string,
+  nativeBugFix?: RuntimeOptions['nativeBugFix'],
 ): Promise<void> {
   const runtime = Runtime.create({
     home: defaultHome(),
+    nativeBugFix,
     model: model ?? createModelFromEnv(),
     jobDelayMs: 20,
     watchdogIntervalMs: 60_000,
@@ -450,6 +455,7 @@ async function serve(home: string): Promise<void> {
 
   const runtime = Runtime.create({
     home,
+    nativeBugFix: createLocalBugFixProfile(home),
     jobDelayMs: 20,
     watchdogIntervalMs: 60_000,
   })
@@ -1123,6 +1129,39 @@ async function main(): Promise<void> {
   }
   if (cmd === 'desktop-bridge') {
     await runWithEmbeddedGateway(home, () => runDesktopChat(home))
+    return
+  }
+  if (cmd === 'workflow') {
+    const project = process.argv[4]
+    const task = process.argv.slice(5).join(' ').trim()
+    if (sub !== 'bug-fix' || !project || !task) {
+      throw new Error('usage: lofibot workflow bug-fix <project> <task>')
+    }
+    const profile = createLocalBugFixProfile(home)
+    if (!profile || profile.projectId !== project) throw new Error('no native bug-fix workflow configured for that project')
+    const origin = cliTrigger({ id: `trg_workflow_${randomUUID()}`, text: `workflow bug-fix ${project} ${task}` })
+    origin.threads = [{ source: 'cli', id: origin.id }]
+    origin.channel = { source: 'cli', thread: origin.id }
+    let admission: Awaited<ReturnType<Runtime['submitInboxTrigger']>> | undefined
+    await runWithEmbeddedGateway(home, () => withRuntime(async runtime => {
+      admission = await runtime.submitInboxTrigger(origin, 0, { requireNativeWorkflow: true })
+    }, undefined, threadKey(origin.threads[0]!), profile))
+    if (admission === 'queued') {
+      console.log('Workflow request queued in the owner inbox.')
+      return
+    }
+    if (admission !== 'stored') throw new Error('the native workflow request could not be processed')
+    const store = Store.openReadOnly(home)
+    try {
+      const ticket = store.listDocs<Ticket>('ticket').find(item => item.originTriggerId === origin.id)
+      const receiptTicket = ticket && store.getReceiptTicket(ticket.id)
+      if (!receiptTicket || !store.workflows.ticketProgress(receiptTicket.id)) {
+        throw new Error('the workflow request did not create a Ticket with a native run')
+      }
+      console.log(formatExecutionReceipt(executionReceipt(store, receiptTicket)))
+    } finally {
+      store.close()
+    }
     return
   }
   if (cmd === 'chat') {

@@ -27,6 +27,7 @@ interface DispatchOptions {
   store: Store
   config: NativeBugFixOptions
   now: () => number
+  recoverWake: (ticketId: string) => Promise<boolean>
   complete: (ticketId: string) => void
   log: (line: string) => void
 }
@@ -168,7 +169,10 @@ export class WorkflowDispatch {
     const delay = Math.min(2_147_483_647, Math.max(1, leaseUntil - this.opts.now()))
     const timer = setTimeout(() => {
       this.timers.delete(ticketId)
-      void this.kick(ticketId)
+      const retry = () => this.schedule(ticketId, this.opts.now() + 1_000)
+      void this.opts.recoverWake(ticketId).then(claimed => {
+        if (!claimed) retry()
+      }, retry)
     }, delay)
     timer.unref()
     this.timers.set(ticketId, timer)
@@ -202,6 +206,8 @@ export class WorkflowDispatch {
     const selected = this.selection(ticket)
     if (!selected || selected.selection.ownerId !== run.ownerId || selected.selection.baseline !== run.targetRevision) return false
     const { origin, selection } = selected
+    if (config.requireInboxBinding
+      && store.getDoc('native_workflow_required', origin.id) !== config.admissionFingerprint) return false
     const existing = store.workflows.findByTicket(run.ownerId, run.ticketId)
     if (existing && (
       existing.input.repository !== selection.repository ||
