@@ -982,7 +982,7 @@ export class Store {
       SELECT id, role, created_at AS createdAt,
         CASE WHEN length(CAST(body AS BLOB)) <= 65536 THEN body END AS body
       FROM messages
-      WHERE session_id = ? AND id < ? AND role IN ('user', 'assistant')
+      WHERE session_id = ? AND id < ? AND role IN ('user', 'assistant', 'verification')
       ORDER BY id DESC LIMIT ?
     `).all(sessionId, before, limit) as { id: number; role: string; body: string | null; createdAt: string }[]
   }
@@ -991,7 +991,7 @@ export class Store {
     return this.db.prepare(`
       SELECT id, role, created_at AS createdAt,
         CASE WHEN length(CAST(body AS BLOB)) <= 65536 THEN body END AS body
-      FROM messages WHERE session_id = ? AND id = ? AND role IN ('user', 'assistant')
+      FROM messages WHERE session_id = ? AND id = ? AND role IN ('user', 'assistant', 'verification')
     `).get(sessionId, id) as { id: number; role: string; body: string | null; createdAt: string } | undefined
   }
 
@@ -1026,7 +1026,7 @@ export class Store {
         CASE WHEN length(CAST(message.body AS BLOB)) <= 65536 THEN message.body END AS body
       FROM messages AS message
       JOIN eligible AS author ON author.id = message.session_id
-      WHERE message.role = 'user' AND EXISTS (SELECT 1 FROM eligible WHERE id = ?) ${filter} ${source}
+      WHERE message.role IN ('user', 'verification') AND EXISTS (SELECT 1 FROM eligible WHERE id = ?) ${filter} ${source}
       ORDER BY message.id DESC LIMIT ?
     `).all(keys, keys, keys, keys, caller, ...bounds, limit) as {
       sessionId: string; id: number; role: string; body: string | null; createdAt: string;
@@ -1044,12 +1044,14 @@ export class Store {
       JOIN sessions AS session ON session.id = message.session_id
       JOIN documents AS ticket ON ticket.kind = 'ticket' AND ticket.id = session.ticket_id
       LEFT JOIN documents AS progress ON progress.kind = 'memory_dream_progress' AND progress.id = session.id
-      WHERE message.id > ? AND message.id <= ? AND message.session_id != ? AND message.role = 'user'
+      WHERE message.id > ? AND message.id <= ? AND message.session_id != ? AND message.role IN ('user', 'verification')
         AND session.role = 'worker' AND session.status = 'idle' AND session.heartbeat <= ?
         AND session.id = 'worker_' || session.ticket_id
         AND COALESCE(json_extract(ticket.payload, '$.speculative'), 0) = 0
         AND COALESCE(json_extract(ticket.payload, '$.ended.silent'), 0) = 0
         AND message.id > COALESCE(json_extract(progress.payload, '$.through'), 0)
+        AND json_type(ticket.payload, '$.threadKeys') = 'array'
+        AND json_type(ticket.payload, '$.memoryThreadKeys') = 'array'
         AND (SELECT COUNT(DISTINCT value) FROM json_each(ticket.payload, '$.threadKeys')) = json_array_length(?)
         AND (SELECT COUNT(DISTINCT value) FROM json_each(ticket.payload, '$.memoryThreadKeys')) = json_array_length(?)
         AND NOT EXISTS (SELECT value FROM json_each(ticket.payload, '$.threadKeys') EXCEPT SELECT value FROM json_each(?))
@@ -1062,13 +1064,13 @@ export class Store {
   /** Forward cursor for bounded background consolidation. */
   listTranscriptAfter(
     sessionId: string, after: number, limit: number,
-  ): { id: number; body: string | null }[] {
+  ): { id: number; role: string; body: string | null }[] {
     return this.db.prepare(`
-      SELECT id, CASE WHEN length(CAST(body AS BLOB)) <= 65536 THEN body END AS body
+      SELECT id, role, CASE WHEN length(CAST(body AS BLOB)) <= 65536 THEN body END AS body
       FROM messages
-      WHERE session_id = ? AND id > ? AND role = 'user'
+      WHERE session_id = ? AND id > ? AND role IN ('user', 'verification')
       ORDER BY id LIMIT ?
-    `).all(sessionId, after, limit) as { id: number; body: string | null }[]
+    `).all(sessionId, after, limit) as { id: number; role: string; body: string | null }[]
   }
 
   addArtifact(ticketId: string, filePath: string): string {

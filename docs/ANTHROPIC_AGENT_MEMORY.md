@@ -167,3 +167,7 @@ node --import tsx scripts/memory-live-acceptance.ts 1 4
 `lofibot memory dream --session <id> --draft` 生成待审阅草稿并返回 `draftId`。模型异常退出或达到执行上限时，已提出的修改不会发布。省略 `--draft` 时，模型成功结束后原子提交并保留恢复点。
 
 `lofibot memory draft --session <id> --id <draftId>` 显示改动前后的笔记。通过 `--action accept` 发布、`--action discard` 丢弃，或用 `--action restore` 恢复已发布草稿的输入版本。接受和恢复会重新检查作用域及完整版本，检测到并发内容发生变化时会拒绝操作。`lofibot memory drafts --session <id>` 可列出该会话的手动草稿和自动整理恢复点。每个作用域保留最近 20 个草稿，后台整理后的恢复不会重新重放已处理的证据。
+
+## 可回查的验证结果
+
+Worker 在非隔离工作区执行内置 shell 工具中的 `pnpm typecheck`、`pnpm lint` 或 `pnpm test` 时，Harness 在原始工具日志之外记录一条结构化证据，只保存标准命令和执行环境返回的状态码。工具输出、参数和非标准命令不会进入记忆检索。跨会话读取仍由双方当前及历史线程授权约束。Dreaming 可引用这些记录，出处只证明该次运行的状态码。

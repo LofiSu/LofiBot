@@ -1,3 +1,4 @@
+import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
 import { APPROVAL_ANSWERS } from '../core/approval-card.ts'
 import { approvalActionId } from '../core/collab.ts'
 import {
@@ -36,6 +37,7 @@ export interface ToolSession {
   sessionId: string
   role: Role
   ticketId?: string
+  captureVerification?: (record: VerificationRecord) => void
 }
 
 /** Role-discriminated tool context. Workers receive WorkerPorts, never the Engine. */
@@ -44,6 +46,7 @@ export type ToolContext = {
     sessionId: string
     role: R
     ticketId?: string
+    captureVerification?: ToolSession['captureVerification']
     ports: RolePortFor<R>
   }
 }[Role]
@@ -558,7 +561,10 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
       roles: ['worker'],
       run: guard('worker', 'bash', async (args, ctx) => {
         const mode = mutableMode(store, env, ctx)
-        const result = await env.bash(ctx.sessionId, String(args.command ?? ''), mode)
+        const command = String(args.command ?? '')
+        const result = await env.bash(ctx.sessionId, command, mode)
+        const verification = mode.isolated ? undefined : memoryVerification(command, result.code)
+        if (verification) ctx.captureVerification?.(verification)
         log(`[env] bash session=${ctx.sessionId} isolated=${mode.isolated} code=${result.code}`)
         return { code: result.code, stdout: result.stdout.trim(), stderr: result.stderr.trim() }
       }),
