@@ -108,6 +108,7 @@ export interface ConnectorWakeState {
   lastWakeAt?: number
   backfillPending?: boolean
   backfillCutoffs?: Partial<Record<GoogleService, string>>
+  calendarBackfillThrough?: number
   cursors?: Partial<Record<GoogleService, string>>
   pageTokens?: Partial<Record<GoogleService, string>>
   pageQueries?: Partial<Record<GoogleService, { since: string; until: string }>>
@@ -263,6 +264,7 @@ export class ConnectorWakeScheduler {
     const lookbackMs = config.wake.lookbackMinutes * 60_000
     const cursors: Partial<Record<GoogleService, string>> = { ...(state.cursors ?? {}) }
     const backfillCutoffs = { ...state.backfillCutoffs }
+    let calendarBackfillThrough = state.calendarBackfillThrough
     const pageTokens: Partial<Record<GoogleService, string>> = { ...(state.pageTokens ?? {}) }
     const pageQueries: Partial<Record<GoogleService, { since: string; until: string }>> = { ...(state.pageQueries ?? {}) }
     const invalidPageTokens: Partial<Record<GoogleService, string>> = { ...(state.invalidPageTokens ?? {}) }
@@ -315,6 +317,9 @@ export class ConnectorWakeScheduler {
           cursors[service] = query.until
           if (this.opts.credentialBinding !== undefined && initialBackfillServices.has(service)) {
             backfillCutoffs[service] = query.until
+            if (service === 'calendar') {
+              calendarBackfillThrough = Math.max(at, this.opts.now()) + query.lookaheadMinutes * 60_000
+            }
           }
         }
       } catch (error) {
@@ -377,6 +382,7 @@ export class ConnectorWakeScheduler {
       ...base,
       cursors,
       backfillCutoffs: Object.keys(backfillCutoffs).length ? backfillCutoffs : undefined,
+      calendarBackfillThrough,
       pageTokens: Object.keys(pageTokens).length ? pageTokens : undefined,
       pageQueries: Object.keys(pageQueries).length ? pageQueries : undefined,
       invalidPageTokens: Object.keys(invalidPageTokens).length ? invalidPageTokens : undefined,
@@ -464,7 +470,12 @@ export class ConnectorWakeScheduler {
         if (this.opts.credentialBinding === undefined) return true
         if (initialBackfillServices.has(record.service)) return false
         const cutoff = backfillCutoffs[record.service]
-        return cutoff === undefined || Date.parse(record.updatedAt) > Date.parse(cutoff)
+        if (cutoff === undefined || Date.parse(record.updatedAt) > Date.parse(cutoff)) return true
+        // Calendar wake eligibility changes as a start approaches, even if
+        // the provider never sends a new revision for that event.
+        return record.service === 'calendar' && Date.parse(record.occurredAt) > (
+          calendarBackfillThrough ?? Date.parse(cutoff) + wakeConfig.calendarLookaheadMinutes * 60_000
+        )
       })
       .filter(record => this.calendarRecordEligible(record, decisionAt))
       .sort((left, right) =>
@@ -1147,6 +1158,8 @@ export function loadConnectorWakeState(store: Store, credentialBinding?: string)
     ...(raw.backfillPending === true ? { backfillPending: true } : {}),
     ...(Object.keys(cursors).length ? { cursors } : {}),
     ...(Object.keys(backfillCutoffs).length ? { backfillCutoffs } : {}),
+    ...(typeof raw.calendarBackfillThrough === 'number' && Number.isFinite(raw.calendarBackfillThrough)
+      ? { calendarBackfillThrough: raw.calendarBackfillThrough } : {}),
     ...(Object.keys(pageTokens).length ? { pageTokens } : {}),
     ...(Object.keys(pageQueries).length ? { pageQueries } : {}),
     ...(Object.keys(invalidPageTokens).length ? { invalidPageTokens } : {}),

@@ -23,7 +23,7 @@ import {
 import { normalizeConnectorConfig } from '../src/connectors/config.ts'
 import { ConnectorIndex } from '../src/connectors/index-store.ts'
 import { GoogleInvalidPageTokenError, type GoogleWorkspaceApi } from '../src/connectors/google.ts'
-import type { ConnectorDraft } from '../src/connectors/types.ts'
+import { connectorRecordId, type ConnectorDraft } from '../src/connectors/types.ts'
 import type { Disposition, Ticket, Trigger } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
 
@@ -319,6 +319,36 @@ describe('connector wake scheduler', () => {
     records[0] = { ...old, wake: true }
     expect(await runner.poll(T0 + 16 * MIN)).toMatchObject({ action: 'silent' })
     expect(fired).toEqual([])
+  })
+
+  it('wakes an unchanged Calendar revision when its start enters the post-backfill window', async () => {
+    const { store, index } = setup()
+    seedOwnerThread(store)
+    const revision = new Date(T0 - MIN).toISOString()
+    const alreadyImminent = draft({
+      service: 'calendar', kind: 'event', externalId: 'initial',
+      updatedAt: revision, occurredAt: new Date(T0 + 24 * MIN).toISOString(), wake: true,
+    })
+    const upcoming = draft({
+      service: 'calendar', kind: 'event', externalId: 'upcoming',
+      updatedAt: revision, occurredAt: new Date(T0 + 58 * MIN).toISOString(), wake: false,
+    })
+    const records = [alreadyImminent, upcoming]
+    const { runner, fired } = scheduler({
+      store, index, credentialBinding: 'generation', api: fakeApi(records),
+      config: { wake: { calendarLookaheadMinutes: 30 } },
+    })
+    expect((await runner.poll(T0)).action).toBe('backfill')
+    expect(fired).toHaveLength(0)
+
+    // The old imminent event is still in the wake window but stays silent.
+    expect((await runner.poll(T0 + 16 * MIN)).action).toBe('silent')
+    records[1] = { ...upcoming, wake: true }
+    expect((await runner.poll(T0 + 32 * MIN)).action).toBe('wake')
+    expect(fired).toHaveLength(1)
+    expect(fired[0]?.text).toContain('recordId=' + connectorRecordId('calendar', 'upcoming'))
+    expect((await runner.poll(T0 + 48 * MIN)).action).toBe('silent')
+    expect(fired).toHaveLength(1)
   })
 
   it('backfills the index first, then wakes once for a useful record', async () => {
