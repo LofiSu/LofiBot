@@ -435,6 +435,17 @@ locally recorded attempts from peer events, and mark a newer generation as
 superseded. Attachment does not send a message, disclose an objective or
 response body, change the Ticket's state, or start an Agent.
 
+To let the Main Agent send a preauthorized public task, create
+`agent-delegations.json` in `LOFIBOT_HOME` with a `grants` array. Each
+grant fixes an exact `ticketId`, `peerId` from `agent-peers.json`, already
+public `objective`, and `allowedProfiles` list. Restart to load new grants.
+Dispatch checks the active grant, endpoint, and signing configuration again. A Router turn scoped to the matching live
+Ticket may call `delegate_public_task` with only the peer ID. The tool
+persists a local Ticket link before sending. It records the dispatch under
+one opaque attempt ID and never sends it again automatically. An unconfirmed
+delivery requires owner reconciliation. The peer receives no Ticket ID,
+prompt, workspace, or personal context. This tool does not start a receiver or remote execution.
+
 ## M9 — env
 
 `local-env.ts` confines work to `<stateDir>/workspaces`, caps output, and kills

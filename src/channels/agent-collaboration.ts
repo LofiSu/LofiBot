@@ -1,3 +1,4 @@
+import type { Ticket } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { isA2ASecret, type A2ASecret } from './a2a-auth.ts'
 import { A2A_HTTP_PATH, A2AHttpTransport, createA2AHttpHandler, type A2AHttpHandler } from './a2a-http.ts'
@@ -217,11 +218,21 @@ export class AgentCollaboration {
     return listAgentCollaborationAttempts(this.store, this.instanceId, peer => this.peers.has(peer))
   }
 
-  async submit(peerId: string, task: AgentTaskMessage): Promise<A2ADelivery> {
+  async submit(peerId: string, task: AgentTaskMessage, ticketId?: string): Promise<A2ADelivery> {
     const transport = this.transportFor(peerId)
     const body = parseWire({ ...task, version: 1, protocol: PROTOCOL, kind: 'task' }, this.redact)
     if (body.kind !== 'task') throw new Error('invalid Agent task message')
-    this.recordTask('outgoing', peerId, body)
+    this.store.atomic(() => {
+      this.recordTask('outgoing', peerId, body)
+      if (ticketId !== undefined) {
+        const ticket = this.store.getDoc<Ticket>('ticket', ticketId)
+        if (!ticket || ticket.ended || ticket.speculative || ticket.collab?.paused
+          || ticket.collab?.approvals?.some(approval => approval.status === 'pending')) {
+          throw new Error('Agent delegation requires a live Ticket without a pause or pending approval')
+        }
+        linkAgentCollaborationToTicket(this.store, this.instanceId, peerId, body.attemptId, body.generation, ticketId)
+      }
+    })
     return this.sendWire(transport, peerId, body)
   }
 
@@ -459,7 +470,7 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
     const { allowedProfiles } = record
     return {
       ...base, kind, objective: text,
-      ...(allowedProfiles !== undefined ? { allowedProfiles: parseProfiles(allowedProfiles) } : {}),
+      ...(allowedProfiles !== undefined ? { allowedProfiles: parseAgentExecutionProfiles(allowedProfiles) } : {}),
     }
   }
   if (kind === 'answer') {
@@ -521,7 +532,7 @@ function parseProfile(value: unknown): AgentExecutionProfile {
   return { harness, model }
 }
 
-function parseProfiles(value: unknown): AgentExecutionProfile[] {
+export function parseAgentExecutionProfiles(value: unknown): AgentExecutionProfile[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_PROFILE_OPTIONS) {
     throw new Error('invalid Agent allowed profile options')
   }

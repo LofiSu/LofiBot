@@ -52,6 +52,7 @@ import {
 } from './env/browser-errands.ts'
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
+import { loadAgentDelegations, MainAgentDelegation } from './harness/agent-delegation.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
 import { loadRoutines, normalizeRoutines, RoutineScheduler, type RoutineSpec } from './harness/routines.ts'
 import {
@@ -684,6 +685,7 @@ export class Runtime {
         fillTargetReason = 'invalid-config'
       }
     }
+    const agentDelegations = loadAgentDelegations(opts.home, baseEnv)
     const browserConfig = opts.browserErrands === false
       ? undefined
       : opts.browserErrands ?? loadBrowserErrands(opts.home, baseEnv)
@@ -702,7 +704,7 @@ export class Runtime {
     ])].sort((a, b) => b.length - a.length)
     const redact = runtimeRedactor({
       discovered: secrets,
-      explicit: [...browserSecrets, ...connectorSecrets, ...vaultSecrets],
+      explicit: [...browserSecrets, ...connectorSecrets, ...vaultSecrets, ...(agentDelegations?.secrets ?? [])],
     })
     const log = new RedactingLogger(redact)
     if (mcpConfig.error) log.info(`[mcp] LOFIBOT_MCP_SERVERS ignored: ${mcpConfig.error}`)
@@ -1874,6 +1876,11 @@ export class Runtime {
       && (memoryModelFor('router') || memoryModelFor('worker'))
       ? new AutoDream(store, memory, memoryModelFor, redact, line => log.info(line))
       : undefined
+    const agentDelegation = agentDelegations
+      ? new MainAgentDelegation(
+        agentDelegations, store, instanceId, a2aRouter, redact, () => loadAgentDelegations(opts.home, baseEnv),
+      )
+      : undefined
     const tools = new ToolRegistry({
       store,
       memory,
@@ -1912,6 +1919,7 @@ export class Runtime {
       ...(skills.size ? { skills } : {}),
       publishFeaturePr,
       ...(browserErrands ? { browserErrands } : {}),
+      ...(agentDelegation ? { agentDelegation } : {}),
     })
     const harness = new Harness({
       model,

@@ -273,6 +273,7 @@ export class Harness {
       undefined,
       `${this.withRouterHistory(shard, prompt)}\nshard=${shard}`,
       humanEvidence(trigger),
+      trigger.human ? envelope.id : undefined,
     )))
   }
 
@@ -345,6 +346,8 @@ export class Harness {
           'router',
           undefined,
           `${this.withRouterHistory(shard, routerPrompt)}\nshard=${shard}`,
+          undefined,
+          ticket.id,
         )))
       }
     }
@@ -740,7 +743,10 @@ export class Harness {
           if (input.human === true && input.text && !scheduledTrigger(input.triggerId)) evidence.push(input.text)
         }
       }
-      return this.run(session, role, role === 'worker' ? ticket.id : undefined, build(guidance), evidence.join('\n') || undefined)
+      return this.run(
+        session, role, role === 'worker' ? ticket.id : undefined,
+        build(guidance), evidence.join('\n') || undefined, role === 'router' ? ticket.id : undefined,
+      )
     }
 
     let chain: Promise<void> = Promise.resolve()
@@ -984,6 +990,7 @@ export class Harness {
 
   private async run(
     sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
+    delegationTicketId?: string,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     // A resident Router owns one stable creation time; a ticket turn must not
@@ -1007,6 +1014,7 @@ export class Harness {
         metrics: this.opts.metrics,
         redact: this.opts.redact,
         session: { id: sessionId, role, ticketId },
+        delegationTicketId,
         prompt,
         evidenceText: evidenceText ?? null,
         prompts: this.opts.prompts,
@@ -1039,6 +1047,7 @@ export async function runTurn(input: {
   session: { id: string; role: Role; ticketId?: string }
   prompt: string
   evidenceText?: string | null
+  delegationTicketId?: string
   prompts?: PromptFiles
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
@@ -1059,6 +1068,7 @@ async function runTurnBody(input: {
   session: { id: string; role: Role; ticketId?: string }
   prompt: string
   evidenceText?: string | null
+  delegationTicketId?: string
   prompts?: PromptFiles
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
@@ -1171,6 +1181,7 @@ async function runTurnBody(input: {
           sessionId: input.session.id,
           role: input.session.role,
           ticketId: input.session.ticketId,
+          delegationTicketId: input.delegationTicketId,
         })
         content = redact(JSON.stringify(result))
       } catch (error) {
