@@ -1,5 +1,7 @@
 import fs from 'node:fs'
 import { createServer } from 'node:http'
+import type { A2AHttpHandler } from '../channels/a2a-http.ts'
+import { AGENT_ARTIFACT_PATH, createAgentArtifactHandler, fetchAgentArtifactBody } from '../channels/agent-artifact-transport.ts'
 import path from 'node:path'
 import { importAgentArtifactBody, readAgentArtifactBody } from '../channels/agent-artifact-bodies.ts'
 import { exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
@@ -16,7 +18,7 @@ import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { Store } from '../store/sqlite.ts'
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
-const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | attach <peer> <attempt> <generation> <ticket-id> | artifact-import <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-read <peer> <attempt> <generation> <ticket-id> <artifact-id> | listen <port>'
+const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | attach <peer> <attempt> <generation> <ticket-id> | artifact-import <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-read <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-register <peer> <attempt> <generation> <artifact-id> | artifact-fetch <peer> <attempt> <generation> <ticket-id> <artifact-id> | listen <port> [--serve-artifacts]'
 
 const MESSAGE_FIELDS = {
   submit: ['objective', 'allowedProfiles'],
@@ -37,11 +39,14 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   if (action === '--help' && args.length === 1) { console.log(USAGE); return }
   const inspect = action === 'peers' && args.length === 1
   const list = action === 'list' && args.length <= 2
-  const listen = action === 'listen' && args.length === 2
+  const serveArtifacts = action === 'listen' && args.length === 3 && file === '--serve-artifacts'
+  const listen = action === 'listen' && (args.length === 2 || serveArtifacts)
+  const registerArtifact = action === 'artifact-register' && args.length === 5
+  const fetchArtifact = action === 'artifact-fetch' && args.length === 6
   const attach = action === 'attach' && args.length === 5
   const artifactBody = args.length === 6 && (action === 'artifact-import' || action === 'artifact-read')
   const send = args.length === 3 && (action === 'submit' || action === 'answer' || action === 'event') ? action : undefined
-  if (!inspect && !list && !listen && !send && !attach && !artifactBody) throw new Error(USAGE)
+  if (!inspect && !list && !listen && !send && !attach && !artifactBody && !registerArtifact && !fetchArtifact) throw new Error(USAGE)
   const references = readAgentPeers(home)
   if (inspect) {
     console.log(JSON.stringify(references.map(peer => ({
@@ -117,7 +122,26 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   try {
     const service = new AgentCollaboration(store, instanceId, new A2ARouter(), peers, text => redactSecrets(text, knownSecrets))
     if (port !== undefined) {
-      await listenOnLoopback(service, port)
+      const artifacts = serveArtifacts
+        ? createAgentArtifactHandler(store, instanceId, () => resolveAgentPeers(readAgentPeers(home), env))
+        : undefined
+      await listenOnLoopback(service, port, artifacts)
+      return
+    }
+    if (registerArtifact || fetchArtifact) {
+      const peer = peers.find(item => item.id === target)
+      if (!peer?.inboundSecret || !peer.outboundSecret) throw new Error('Agent artifact peer needs explicit inbound and outbound configuration')
+      const scope = {
+        instanceId, peerId: peer.id, attemptId: file!, generation: boundedNumber(args[3]!, 1, 4),
+        artifactId: (registerArtifact ? args[4] : args[5])!,
+      }
+      if (registerArtifact) {
+        if (!peer.serveArtifacts) throw new Error('Agent artifact producer requires an explicitly enabled artifact recipient')
+        if (process.stdin.isTTY) throw new Error('redirect the artifact file to stdin')
+        console.log(JSON.stringify(await importAgentArtifactBody(store, scope, process.stdin)))
+      } else {
+        console.log(JSON.stringify(await fetchAgentArtifactBody(store, { ...scope, ticketId: args[4]! }, peer)))
+      }
       return
     }
     if (!send) throw new Error(USAGE)
@@ -142,8 +166,11 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   }
 }
 
-async function listenOnLoopback(service: AgentCollaboration, port: number): Promise<void> {
-  const server = createServer((request, response) => { void service.handler(request, response) })
+async function listenOnLoopback(service: AgentCollaboration, port: number, artifact?: A2AHttpHandler): Promise<void> {
+  const server = createServer((request, response) => {
+    const handle = artifact && request.url === AGENT_ARTIFACT_PATH ? artifact : service.handler
+    void handle(request, response)
+  })
   const stop = (): void => {
     server.close()
     server.closeAllConnections()

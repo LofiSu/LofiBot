@@ -1,10 +1,13 @@
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import type { AddressInfo } from 'node:net'
 import { promisify } from 'node:util'
 import { afterEach, expect, it } from 'vitest'
+import { signA2ARequest } from '../src/channels/a2a-auth.ts'
 import { Store } from '../src/store/sqlite.ts'
 
 const exec = promisify(execFile)
@@ -52,8 +55,8 @@ function listenerUrl(child: ChildProcess): Promise<string> {
   })
 }
 
-function startListener(dir: string, instanceId: string): Promise<string> {
-  const child = spawn(process.execPath, args('listen', '0'), { env: env(dir, instanceId) })
+function startListener(dir: string, instanceId: string, serveArtifacts = false): Promise<string> {
+  const child = spawn(process.execPath, args('listen', '0', ...(serveArtifacts ? ['--serve-artifacts'] : [])), { env: env(dir, instanceId) })
   cleanups.push(() => new Promise<void>(resolve => {
     if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) { resolve(); return }
     child.once('exit', () => resolve())
@@ -85,11 +88,12 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
   const peerConfig = { id: 'peer', inboundSecretEnv: 'COLLAB_INBOUND' }
   writeJson(dir, 'agent-peers.json', { peers: [peerConfig] })
   const ownerUrl = await startListener(dir, 'owner')
-  writeJson(peerDir, 'agent-peers.json', { peers: [{
+  const artifactRecipient = {
     id: 'owner', url: ownerUrl, inboundSecretEnv: 'COLLAB_OUTBOUND',
-    outboundSecretEnv: 'COLLAB_INBOUND', acceptTaskMessages: true,
-  }] })
-  const peerUrl = await startListener(peerDir, 'peer')
+    outboundSecretEnv: 'COLLAB_INBOUND', acceptTaskMessages: true, serveArtifacts: true,
+  }
+  writeJson(peerDir, 'agent-peers.json', { peers: [artifactRecipient] })
+  const peerUrl = await startListener(peerDir, 'peer', true)
   writeJson(dir, 'agent-peers.json', { peers: [{
     ...peerConfig, url: peerUrl, outboundSecretEnv: 'COLLAB_OUTBOUND',
   }] })
@@ -171,16 +175,82 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
   expect(String(unlinked.stderr)).toContain('Ticket link')
   await exec(process.execPath, args('attach', 'peer', task.attemptId, '1', ticketId), { env: env(dir) })
   expect(body('artifact-read').stdout).toHaveLength(0)
+  const fetchArtifact = (url = peerUrl) => {
+    writeJson(dir, 'agent-peers.json', { peers: [{ ...peerConfig, url, outboundSecretEnv: 'COLLAB_OUTBOUND' }] })
+    return exec(process.execPath, args('artifact-fetch', ...identifiers), { env: env(dir) })
+  }
+  const register = (owner: string, input: Buffer, directory = peerDir, instance = 'peer') => spawnSync(
+    process.execPath, args('artifact-register', owner, task.attemptId, '1', artifact.id),
+    { env: env(directory, instance), input, timeout: 10_000 },
+  )
+  await expect(fetchArtifact()).rejects.toThrow()
+  expect(register('peer', report, dir, 'owner').status).toBe(1)
+  expect(register('owner', Buffer.alloc(report.length)).status).toBe(1)
+  const registered = register('owner', report)
+  expect(registered.status, String(registered.stderr)).toBe(0)
+  expect(JSON.parse(String(registered.stdout))).toMatchObject({ status: 'stored', sizeBytes: report.length })
+  const artifactUrl = peerUrl + '/artifact'
+  const payload = JSON.stringify({
+    to: 'peer', attemptId: task.attemptId, generation: 1, artifactId: artifact.id, messageId: artifactEvent.messageId,
+    sizeBytes: report.length, sha256: artifact.sha256,
+  })
+  const signature = (signed: string, secret = TO_PEER, route = '/a2a/artifact') => signA2ARequest({
+    peerId: 'owner', secret, body: `lofibot-artifact-v1\nPOST\n${route}\n${signed}`,
+  }).headers
+  const artifactRequest = (data: string, headers: Record<string, string>, url = artifactUrl) =>
+    fetch(url, { method: 'POST', body: data, headers: { ...headers, 'content-type': 'application/json' } })
+  const wrongRecipient = payload.replace('"to":"peer"', '"to":"different"')
+  expect((await artifactRequest(wrongRecipient, signature(wrongRecipient))).status).toBe(404)
+  expect((await artifactRequest(payload, signature(payload, FROM_PEER))).status).toBe(404)
+  expect((await artifactRequest(wrongRecipient, signature(payload))).status).toBe(404)
+  expect((await artifactRequest(payload, signature(payload, TO_PEER, '/a2a'))).status).toBe(404)
+  const oversized = ' '.repeat(1025)
+  expect((await artifactRequest(oversized, signature(oversized))).status).toBe(404)
+  const fixedHeaders = signature(payload)
+  const streamed = await artifactRequest(payload, fixedHeaders)
+  expect(streamed.status).toBe(200)
+  expect(streamed.headers.get('cache-control')).toBe('no-store')
+  expect(Buffer.from(await streamed.arrayBuffer()).equals(report)).toBe(true)
+  const replay = await artifactRequest(payload, fixedHeaders)
+  expect(replay.status).toBe(404)
+  expect(await replay.text()).toBe('')
+  writeJson(peerDir, 'agent-peers.json', { peers: [{ ...artifactRecipient, serveArtifacts: false }] })
+  expect((await artifactRequest(payload, signature(payload))).status).toBe(404)
+  writeJson(peerDir, 'agent-peers.json', { peers: [{ ...artifactRecipient, inboundSecretEnv: 'COLLAB_INBOUND' }] })
+  expect((await artifactRequest(payload, signature(payload))).status).toBe(404)
+  writeJson(peerDir, 'agent-peers.json', { peers: [artifactRecipient] })
+  await expect(fetchArtifact(ownerUrl)).rejects.toThrow()
+  const requests: string[] = []
+  let fakeMode: 'redirect' | 'corrupt' = 'redirect'
+  const fakePeer = createServer((req, res) => {
+    requests.push(req.url ?? '')
+    req.resume()
+    if (fakeMode === 'redirect') res.writeHead(307, { location: '/redirected' }).end()
+    else res.writeHead(200, {
+      'content-type': 'application/octet-stream', 'content-length': report.length,
+    }).end(Buffer.alloc(report.length))
+  })
+  await new Promise<void>(resolve => fakePeer.listen(0, '127.0.0.1', resolve))
+  cleanups.push(() => new Promise<void>(resolve => fakePeer.close(() => resolve())))
+  const fakeUrl = `http://127.0.0.1:${(fakePeer.address() as AddressInfo).port}/a2a`
+  await expect(fetchArtifact(fakeUrl)).rejects.toThrow()
+  expect(requests).toEqual(['/a2a/artifact'])
+  fakeMode = 'corrupt'
+  await expect(fetchArtifact(fakeUrl)).rejects.toThrow()
+  expect(requests).toEqual(['/a2a/artifact', '/a2a/artifact'])
+  expect(body('artifact-read').stdout).toHaveLength(0)
+  expect((await fetchArtifact()).stdout).toContain('"status":"stored"')
+  expect(body('artifact-read').stdout.equals(report)).toBe(true)
   expect(body('artifact-import', [...identifiers.slice(0, -1), '../outside'], report).status).toBe(1)
   expect(body('artifact-import', identifiers, report, 'other-instance').status).toBe(1)
   expect(body('artifact-import', ['another-peer', ...identifiers.slice(1)], report).status).toBe(1)
   expect(body('artifact-import', identifiers, report.subarray(0, report.length - 1)).status).toBe(1)
   expect(body('artifact-import', identifiers, Buffer.concat([report, Buffer.from([0])])).status).toBe(1)
   expect(body('artifact-import', identifiers, Buffer.alloc(report.length)).status).toBe(1)
-  expect(body('artifact-read').stdout).toHaveLength(0)
+  expect(body('artifact-read').stdout.equals(report)).toBe(true)
   const imported = body('artifact-import', identifiers, report)
   expect(imported.status, String(imported.stderr)).toBe(0)
-  expect(JSON.parse(String(imported.stdout))).toMatchObject({ status: 'stored', sizeBytes: report.length, sha256: artifact.sha256 })
+  expect(JSON.parse(String(imported.stdout))).toMatchObject({ status: 'duplicate', sizeBytes: report.length, sha256: artifact.sha256 })
   expect(String(imported.stdout) + String(imported.stderr)).not.toContain('delivered artifact content')
   expect(JSON.parse(String(body('artifact-import', identifiers, report).stdout))).toMatchObject({ status: 'duplicate' })
   const retrieved = body('artifact-read')
@@ -201,11 +271,14 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
   expect((await send(dir, 'owner', 'submit', 'peer', {
     ...task, generation: 2, messageId: 'task-2', allowedProfiles: [profile],
   })).stdout).toContain('"status":"delivered"')
+  await expect(fetchArtifact(fakeUrl)).rejects.toThrow()
+  expect(requests).toEqual(['/a2a/artifact', '/a2a/artifact'])
+  expect((await artifactRequest(payload, signature(payload))).status).toBe(404)
   const stale = body('artifact-read')
   expect(stale.status).toBe(1)
   expect(stale.stdout).toHaveLength(0)
   expect(String(stale.stderr)).toContain('attempt generation')
-}, 45_000)
+}, 70_000)
 
 it('preserves local agents and fails closed for unsafe peer config', async () => {
   const dir = home()

@@ -380,7 +380,7 @@ are immutable within a generation. Each new declaration spends one
 nonterminal event slot and leaves the current question and terminal slot
 available. Historical declarations remain visible after a restart or a new
 generation. The digest describes bytes according to the reporting party.
-The protocol handles metadata only and includes no URLs or file contents.
+The declaration carries metadata in a signed event with no URLs or file contents.
 
 For a declared artifact received from a configured Agent peer, the owner can
 import independently obtained bytes and read them again through the CLI.
@@ -394,9 +394,30 @@ Both commands require an exact Ticket link and the current outbound attempt
 generation. Import accepts up to 8 MiB and commits only after the bytes match
 the signed size and SHA-256. Importing the same verified bytes again returns
 the existing receipt. Read verifies the stored chunks before emitting bytes.
-Artifact bodies stay in the owner's local Store. The CLI accepts bytes only
-through explicit redirection and leaves downloaded files and external actions
-under operator control.
+Imported bodies stay in the owner's local Store.
+
+A producing Agent operator may register bytes after sending the corresponding
+artifact event. The receiving owner may then fetch them over a separately
+enabled route.
+
+```bash
+lofibot agents artifact-register <owner-peer> <attempt> <generation> <artifact-id> < report.bin
+lofibot agents listen <port> --serve-artifacts
+lofibot agents artifact-fetch <producer-peer> <attempt> <generation> <ticket-id> <artifact-id>
+```
+
+The listener binds to loopback and enables the body route only with
+`--serve-artifacts`. Registration and serving require a configured inbound
+task peer with `serveArtifacts: true` in `agent-peers.json` and its current
+incoming attempt. The body route reads that peer policy again before serving
+each request, so an operator can revoke access without restarting the listener. Fetching requires the
+owner's exact Ticket link and current outbound attempt. Each signed request
+binds the peer, recipient, HTTP method and route to the declaration ID, size,
+digest, attempt and generation. Both sides verify the full body before
+responding or storing it, respectively. Fetch uses the configured HTTPS
+endpoint or numeric HTTP loopback. It declines redirects, content encodings,
+and responses with unexpected sizes. The CLI keeps execution and external
+actions under operator control.
 
 
 This API stores correspondence. It does not start work, create a Ticket,

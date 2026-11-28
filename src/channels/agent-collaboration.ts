@@ -85,6 +85,8 @@ export interface AgentCollaborationPeer {
   outboundSecret?: A2ASecret
   /** Permit this peer to leave task messages for the local operator. */
   acceptTaskMessages?: boolean
+  /** Permit explicit registration and serving of artifact bytes to this task peer. */
+  serveArtifacts?: boolean
   /** Opt into existing generic A2A ingress for this peer. */
   allowGenericA2A?: boolean
 }

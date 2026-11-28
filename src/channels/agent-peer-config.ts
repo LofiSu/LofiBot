@@ -14,6 +14,7 @@ interface PeerReference {
   outboundSecretEnv?: string
   url?: string
   acceptTaskMessages: boolean
+  serveArtifacts: boolean
 }
 
 export function readAgentJson(file: string, label: string): unknown {
@@ -60,8 +61,8 @@ export function readAgentPeers(home: string): PeerReference[] {
   if (!Array.isArray(config.peers) || config.peers.length > MAX_PEERS) throw new Error(invalid)
   const ids = new Set<string>()
   return config.peers.map(value => {
-    const raw = exactAgentObject(value, ['id', 'url', 'inboundSecretEnv', 'outboundSecretEnv', 'acceptTaskMessages'], invalid)
-    const { id, url, inboundSecretEnv, outboundSecretEnv, acceptTaskMessages } = raw
+    const raw = exactAgentObject(value, ['id', 'url', 'inboundSecretEnv', 'outboundSecretEnv', 'acceptTaskMessages', 'serveArtifacts'], invalid)
+    const { id, url, inboundSecretEnv, outboundSecretEnv, acceptTaskMessages, serveArtifacts } = raw
     if (typeof id !== 'string' || !ID.test(id) || ids.has(id)
       || (inboundSecretEnv !== undefined && (typeof inboundSecretEnv !== 'string' || !ENV_NAME.test(inboundSecretEnv)))
       || (outboundSecretEnv !== undefined && (typeof outboundSecretEnv !== 'string' || !ENV_NAME.test(outboundSecretEnv)))
@@ -69,12 +70,14 @@ export function readAgentPeers(home: string): PeerReference[] {
       || (url === undefined) !== (outboundSecretEnv === undefined)
       || (!inboundSecretEnv && !outboundSecretEnv)
       || (acceptTaskMessages !== undefined && typeof acceptTaskMessages !== 'boolean')
-      || (acceptTaskMessages === true && !inboundSecretEnv)) {
+      || (acceptTaskMessages === true && !inboundSecretEnv)
+      || (serveArtifacts !== undefined && typeof serveArtifacts !== 'boolean')
+      || (serveArtifacts === true && (!acceptTaskMessages || !outboundSecretEnv))) {
       throw new Error(invalid)
     }
     ids.add(id)
     return {
-      id, acceptTaskMessages: acceptTaskMessages === true,
+      id, acceptTaskMessages: acceptTaskMessages === true, serveArtifacts: serveArtifacts === true,
       ...(inboundSecretEnv ? { inboundSecretEnv } : {}),
       ...(outboundSecretEnv ? { outboundSecretEnv, url: url as string } : {}),
     }
@@ -92,6 +95,7 @@ export function resolveAgentPeers(peers: readonly PeerReference[], env: NodeJS.P
   return peers.map(peer => ({
     id: peer.id,
     acceptTaskMessages: peer.acceptTaskMessages,
+    serveArtifacts: peer.serveArtifacts,
     ...(peer.inboundSecretEnv ? { inboundSecret: resolve(peer.inboundSecretEnv) } : {}),
     ...(peer.outboundSecretEnv ? { url: peer.url, outboundSecret: resolve(peer.outboundSecretEnv) } : {}),
   }))
