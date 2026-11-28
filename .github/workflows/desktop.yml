@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - desktop/**
+      - src/**
+      - package.json
+      - pnpm-lock.yaml
       - .github/workflows/desktop.yml
 
 permissions:
@@ -25,8 +28,25 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Rust
         run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Build the Node backend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
       - name: Run desktop tests
         run: cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml
+      - name: Verify the native bridge against the built Node backend
+        run: |
+          export LOFIBOT_HOME="$(mktemp -d)"
+          trap 'rm -rf "$LOFIBOT_HOME"' EXIT
+          export LOFIBOT_ALLOW_MOCK_FIXTURE=1
+          cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml -- exchanges_catalog_and_reply_with_the_built_node_backend --ignored
       - name: Verify the native workspace
         run: |
           cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --snap /tmp/lofibot.png --tree /tmp/lofibot.json

@@ -305,4 +305,39 @@ mod tests {
         std::fs::remove_file(marker).unwrap();
     }
 
+    #[test]
+    #[ignore = "requires pnpm build and an isolated LOFIBOT_HOME with the offline fixture enabled"]
+    fn exchanges_catalog_and_reply_with_the_built_node_backend() {
+        assert_eq!(
+            std::env::var("LOFIBOT_ALLOW_MOCK_FIXTURE").as_deref(),
+            Ok("1")
+        );
+        assert!(std::env::var_os("LOFIBOT_HOME").is_some());
+        let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into());
+        let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        assert!(matches!(next(), Event::History(entries) if entries.is_empty()));
+        assert!(matches!(next(), Event::Catalog(entries) if entries.iter().any(|entry| entry.id == "smoke")));
+        assert!(matches!(next(), Event::Model(label) if label == "Offline fixture"));
+
+        let prompt = "Please investigate and write a note";
+        requests.send(prompt.into()).unwrap();
+        let mut title_refreshed = false;
+        loop {
+            match next() {
+                Event::Catalog(entries) => {
+                    title_refreshed |= entries.iter().any(|entry| entry.id == "smoke" && entry.title == prompt);
+                }
+                Event::Reply(text) => {
+                    assert!(text.contains("investigation recorded"), "{text}");
+                    break;
+                }
+                Event::Error(error) | Event::ConnectionError(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        assert!(title_refreshed);
+        drop(requests);
+        shutdown.request();
+    }
+
 }
