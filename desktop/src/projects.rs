@@ -1,0 +1,237 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct Project {
+    pub(crate) id: u64,
+    pub(crate) root: PathBuf,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StoredCatalog {
+    version: u32,
+    projects: Vec<Project>,
+    conversations: BTreeMap<String, u64>,
+}
+
+impl Default for StoredCatalog {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            projects: Vec::new(),
+            conversations: BTreeMap::new(),
+        }
+    }
+}
+
+pub(crate) struct ProjectCatalog {
+    path: PathBuf,
+    catalog: StoredCatalog,
+}
+
+impl ProjectCatalog {
+    pub(crate) fn open_default() -> io::Result<Self> {
+        let dirs = rune::dirs::AppDirs::new("com.lofisu.lofibot.desktop")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No LofiBot config directory"))?;
+        Self::open(dirs.config().join("projects.json"))
+    }
+
+    pub(crate) fn open(path: PathBuf) -> io::Result<Self> {
+        let catalog = read_catalog(&path)?;
+        Ok(Self { path, catalog })
+    }
+
+    pub(crate) fn projects(&self) -> &[Project] {
+        &self.catalog.projects
+    }
+
+    pub(crate) fn project_for(&self, conversation: &str) -> Option<&Project> {
+        let id = *self.catalog.conversations.get(conversation)?;
+        self.projects().iter().find(|project| project.id == id)
+    }
+
+    pub(crate) fn add_project(&mut self, root: &Path) -> io::Result<Project> {
+        let root = fs::canonicalize(root)?;
+        if !fs::metadata(&root)?.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, "Select a project directory"));
+        }
+        self.update(|catalog| {
+            if let Some(project) = catalog.projects.iter().find(|project| project.root == root) {
+                return Ok(project.clone());
+            }
+            let id = catalog.projects.iter().map(|project| project.id).max().unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("Project IDs are exhausted"))?;
+            let project = Project { id, root };
+            catalog.projects.push(project.clone());
+            Ok(project)
+        })
+    }
+
+    pub(crate) fn assign_conversation(&mut self, conversation: &str, project_id: u64) -> io::Result<()> {
+        if !valid_conversation(conversation) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid conversation ID"));
+        }
+        self.update(|catalog| {
+            if !catalog.projects.iter().any(|project| project.id == project_id) {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "Unknown project"));
+            }
+            if catalog.conversations.get(conversation).is_some_and(|id| *id != project_id) {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Conversation belongs to a different project"));
+            }
+            catalog.conversations.insert(conversation.to_owned(), project_id);
+            Ok(())
+        })
+    }
+
+    fn update<T>(&mut self, action: impl FnOnce(&mut StoredCatalog) -> io::Result<T>) -> io::Result<T> {
+        if let Some(dir) = self.path.parent().filter(|path| !path.as_os_str().is_empty()) {
+            fs::create_dir_all(dir)?;
+        }
+        let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true)
+            .open(sidecar_path(&self.path, ".lock"))?;
+        // The operating system releases the lock when the handle is dropped or the app exits.
+        lock.lock()?;
+        let mut catalog = read_catalog(&self.path)?;
+        let result = action(&mut catalog)?;
+        save_catalog(&self.path, &catalog)?;
+        self.catalog = catalog;
+        Ok(result)
+    }
+}
+
+fn valid_conversation(id: &str) -> bool {
+    matches!(id.as_bytes().first(), Some(first) if first.is_ascii_alphanumeric())
+        && id.len() <= 64
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn read_catalog(path: &Path) -> io::Result<StoredCatalog> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(StoredCatalog::default()),
+        Err(error) => return Err(error),
+    };
+    let catalog: StoredCatalog = serde_json::from_slice(&bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut ids = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    if catalog.version != VERSION
+        || catalog.projects.iter().any(|project| {
+            project.id == 0 || !project.root.is_absolute() || !ids.insert(project.id) || !roots.insert(&project.root)
+        })
+        || catalog.conversations.iter().any(|(conversation, id)| !valid_conversation(conversation) || !ids.contains(id))
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid LofiBot project catalog"));
+    }
+    Ok(catalog)
+}
+
+fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn save_catalog(path: &Path, catalog: &StoredCatalog) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(catalog)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    // This path is written only under the lock. A prior process may have left a staged file.
+    let staging = sidecar_path(path, ".tmp");
+    match fs::remove_file(&staging) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = File::create_new(&staging)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(staging, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "lofibot-project-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn catalog_path(&self) -> PathBuf {
+            self.0.join("projects.json")
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn restores_canonical_projects_and_conversation_scope() {
+        let temp = TestDir::new();
+        let root = temp.0.join("project");
+        fs::create_dir(&root).unwrap();
+        let mut catalog = ProjectCatalog::open(temp.catalog_path()).unwrap();
+        let project = catalog.add_project(&root).unwrap();
+        assert_eq!(project, catalog.add_project(&root.join(".")).unwrap());
+        catalog.assign_conversation("chat-1", project.id).unwrap();
+        let reopened = ProjectCatalog::open(temp.catalog_path()).unwrap();
+        assert_eq!(reopened.projects(), [project.clone()]);
+        assert_eq!(reopened.project_for("chat-1"), Some(&project));
+        assert_eq!(reopened.project_for("legacy"), None);
+    }
+
+    #[test]
+    fn stale_instances_do_not_lose_updates_or_move_an_assigned_conversation() {
+        let temp = TestDir::new();
+        let root = temp.0.join("second");
+        fs::create_dir(&root).unwrap();
+        let mut first = ProjectCatalog::open(temp.catalog_path()).unwrap();
+        let mut second = ProjectCatalog::open(temp.catalog_path()).unwrap();
+        let first_project = first.add_project(&temp.0).unwrap();
+        let second_project = second.add_project(&root).unwrap();
+        first.assign_conversation("chat-1", first_project.id).unwrap();
+        second.assign_conversation("chat-2", second_project.id).unwrap();
+        assert_eq!(
+            second.assign_conversation("chat-1", second_project.id).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists,
+        );
+        let reopened = ProjectCatalog::open(temp.catalog_path()).unwrap();
+        assert_eq!(reopened.projects().len(), 2);
+        assert_eq!(reopened.project_for("chat-1"), Some(&first_project));
+        assert_eq!(reopened.project_for("chat-2"), Some(&second_project));
+    }
+
+    #[test]
+    fn malformed_data_is_preserved_and_invalid_roots_are_rejected() {
+        let temp = TestDir::new();
+        let path = temp.catalog_path();
+        let mut catalog = ProjectCatalog::open(path.clone()).unwrap();
+        let root = temp.0.join("file");
+        fs::write(&root, b"file").unwrap();
+        assert_eq!(catalog.add_project(&root).unwrap_err().kind(), io::ErrorKind::NotADirectory);
+        fs::write(&path, b"{broken").unwrap();
+        assert!(matches!(ProjectCatalog::open(path.clone()), Err(error) if error.kind() == io::ErrorKind::InvalidData));
+        assert_eq!(catalog.add_project(&temp.0).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(path).unwrap(), b"{broken");
+    }
+}
