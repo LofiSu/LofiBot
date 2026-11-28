@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
 
@@ -23,6 +23,7 @@ export interface Note {
 
 interface NotesDocument {
   files: Note[]
+  revision?: string
 }
 
 export class SavedMemoryIndexOverflow extends UserError {}
@@ -35,6 +36,21 @@ export function memoryNoteResult(outcome: { result: string; overflow?: boolean }
   }
   return outcome.result
 }
+
+interface DreamDraft {
+  scope: string
+  sessionId: string
+  source: 'manual' | 'automatic'
+  before: Note[]
+  beforeRevision?: string
+  after: Note[]
+  publishedRevision?: string
+  status: 'pending' | 'published' | 'discarded' | 'restored'
+}
+
+const DRAFT_KIND = 'memory_dream_draft'
+const DRAFT_HISTORY_KIND = 'memory_dream_history'
+const MAX_DRAFT_HISTORY = 20
 
 /** Host-owned scopes expose virtual text paths only. No command touches host filesystem paths. */
 export class MemoryNotes {
@@ -49,6 +65,10 @@ export class MemoryNotes {
     return [pointer, index && indexPrefix(this.redact(index.text))].filter(Boolean).join('\n')
   }
 
+  revision(scope: string): string | undefined {
+    return this.loadDocument(scopeId(scope)).revision
+  }
+
   readConsolidated(scope: string): string | undefined {
     return this.load(scopeId(scope)).find(file => file.path === CONSOLIDATED_MEMORY_PATH)?.text
   }
@@ -61,9 +81,10 @@ export class MemoryNotes {
   }
 
   /** Caller owns a transaction including scope, cursor and snapshot checks. */
-  applyConsolidation(scope: string, page: string | undefined, edits: Note[]): void {
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[]): void {
     const id = scopeId(scope)
-    const files = this.load(id)
+    const original = this.loadDocument(id)
+    const files = original.files.map(file => ({ ...file }))
     if (page !== undefined) {
       const note = files.find(file => file.path === CONSOLIDATED_MEMORY_PATH)
       const safePage = this.redact(inputText(page, 'consolidated memory'))
@@ -75,7 +96,7 @@ export class MemoryNotes {
     }
     for (const { path, text } of edits) getFile(files, path).text = this.redact(inputText(text, 'consolidated note'))
     validateLimits(files)
-    this.store.putDoc(DOCUMENT_KIND, id, { files })
+    this.recordDraft(id, sessionId, original, files, true, 'automatic')
   }
 
   execute(scope: string, args: Record<string, unknown>): string {
@@ -94,8 +115,7 @@ export class MemoryNotes {
       const oldIndex = files.find(file => file.path === INDEX_PATH)?.text
       const result = this.mutate(files, args)
       validateLimits(files)
-      if (files.length === 0) this.store.deleteDoc(DOCUMENT_KIND, id)
-      else this.store.putDoc(DOCUMENT_KIND, id, { files })
+      this.writeSnapshot(id, files)
       const index = files.find(file => file.path === INDEX_PATH)?.text
       return { result, index: index === oldIndex ? undefined : index }
     })
@@ -104,8 +124,110 @@ export class MemoryNotes {
     return { result: result + indexWriteReminder(index) }
   }
 
+  beginDraft(scope: string, sessionId: string) {
+    const id = scopeId(scope)
+    const original = this.loadDocument(id)
+    const before = original.files
+    let files = before
+    return {
+      execute: (args: Record<string, unknown>): string => {
+        if (args.command === 'view') return view(files, this.path(args.path), args.view_range, this.redact)
+        const oldIndex = files.find(file => file.path === INDEX_PATH)?.text
+        const next = files.map(file => ({ ...file }))
+        const result = this.mutate(next, args)
+        validateLimits(next)
+        files = next
+        const index = next.find(file => file.path === INDEX_PATH)?.text
+        if (index === undefined || index === oldIndex) return result
+        if (indexPrefix(index) !== index) return memoryNoteResult({ result, overflow: true })
+        return result + indexWriteReminder(index)
+      },
+      save: (publish: boolean): string => this.recordDraft(id, sessionId, original, files, publish, 'manual'),
+    }
+  }
+
+  private recordDraft(
+    id: string, sessionId: string, original: NotesDocument, after: Note[], publish: boolean,
+    source: DreamDraft['source'],
+  ): string {
+    const draftId = randomUUID()
+    const draft: DreamDraft = {
+      scope: id, sessionId, source, before: original.files, beforeRevision: original.revision,
+      after, status: 'pending',
+    }
+    if (publish) {
+      draft.publishedRevision = this.replaceSnapshot(id, original.revision, after)
+      draft.status = 'published'
+    }
+    const history = this.store.getDoc<string[]>(DRAFT_HISTORY_KIND, id) ?? []
+    history.push(draftId)
+    for (const oldId of history.splice(0, Math.max(0, history.length - MAX_DRAFT_HISTORY))) {
+      this.store.deleteDoc(DRAFT_KIND, oldId)
+    }
+    this.store.putDoc(DRAFT_KIND, draftId, draft)
+    this.store.putDoc(DRAFT_HISTORY_KIND, id, history)
+    return draftId
+  }
+
+  listDrafts(scope: string, sessionId: string) {
+    const id = scopeId(scope)
+    const history = this.store.getDoc<string[]>(DRAFT_HISTORY_KIND, id) ?? []
+    return history.reverse().flatMap(draftId => {
+      const draft = this.store.getDoc<DreamDraft>(DRAFT_KIND, draftId)
+      return draft?.scope === id && draft.sessionId === sessionId
+        ? [{ id: draftId, status: draft.status, source: draft.source }] : []
+    })
+  }
+
+  reviewDraft(scope: string, sessionId: string, draftId: string, action: 'show' | 'accept' | 'discard' | 'restore') {
+    const id = scopeId(scope)
+    const draft = this.store.getDoc<DreamDraft>(DRAFT_KIND, draftId)
+    if (!draft || draft.scope !== id || draft.sessionId !== sessionId) throw new UserError('Dream draft was not found')
+    if (action === 'show') {
+      const paths = new Set([...draft.before, ...draft.after].map(note => note.path))
+      const changes = [...paths].sort().flatMap(path => {
+        const before = draft.before.find(note => note.path === path)?.text
+        const after = draft.after.find(note => note.path === path)?.text
+        return before === after ? [] : [{
+          path: this.redact(path),
+          before: before === undefined ? null : this.redact(before),
+          after: after === undefined ? null : this.redact(after),
+        }]
+      })
+      return { id: draftId, status: draft.status, changes }
+    }
+    if (action === 'restore') {
+      if (draft.status !== 'published') throw new UserError('Only published Dream drafts can be restored')
+      this.replaceSnapshot(id, draft.publishedRevision, draft.before)
+      draft.status = 'restored'
+    } else {
+      if (draft.status !== 'pending') throw new UserError('Only pending Dream drafts can be accepted or discarded')
+      if (action === 'accept') draft.publishedRevision = this.replaceSnapshot(id, draft.beforeRevision, draft.after)
+      draft.status = action === 'accept' ? 'published' : 'discarded'
+    }
+    this.store.putDoc(DRAFT_KIND, draftId, draft)
+    return { id: draftId, status: draft.status }
+  }
+
+  private replaceSnapshot(id: string, revision: string | undefined, files: Note[]): string {
+    if (this.loadDocument(id).revision !== revision) {
+      throw new UserError('Memory changed while Dreaming; rerun consolidation')
+    }
+    return this.writeSnapshot(id, files)
+  }
+
+  private writeSnapshot(id: string, files: Note[]): string {
+    const revision = randomUUID()
+    this.store.putDoc(DOCUMENT_KIND, id, { files, revision })
+    return revision
+  }
+
+  private loadDocument(id: string): NotesDocument {
+    return this.store.getDoc<NotesDocument>(DOCUMENT_KIND, id) ?? { files: [] }
+  }
+
   private load(id: string): Note[] {
-    return this.store.getDoc<NotesDocument>(DOCUMENT_KIND, id)?.files ?? []
+    return this.loadDocument(id).files
   }
 
   private path(value: unknown): string {
