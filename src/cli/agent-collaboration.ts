@@ -2,12 +2,13 @@ import fs from 'node:fs'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { isA2ASecret } from '../channels/a2a-auth.ts'
-import { A2ARouter } from '../channels/a2a.ts'
+import { A2ARouter, type A2ADelivery } from '../channels/a2a.ts'
 import {
   AgentCollaboration,
   listAgentCollaborationAttempts,
   type AgentAnswerMessage,
   type AgentCollaborationPeer,
+  type AgentEventMessage,
   type AgentTaskMessage,
 } from '../channels/agent-collaboration.ts'
 import { redactSecrets, secretValues } from '../env/sanitize.ts'
@@ -18,7 +19,13 @@ const MAX_FILE_BYTES = 64 * 1024
 const MAX_PEERS = 32
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
-const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | listen <port>'
+const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | listen <port>'
+
+const MESSAGE_FIELDS = {
+  submit: ['objective', 'allowedProfiles'],
+  answer: ['inReplyTo', 'message'],
+  event: ['kind', 'message', 'profile'],
+} as const
 
 interface PeerReference {
   id: string
@@ -123,8 +130,8 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   const inspect = action === 'peers' && args.length === 1
   const list = action === 'list' && args.length <= 2
   const listen = action === 'listen' && args.length === 2
-  const task = (action === 'submit' || action === 'answer') && args.length === 3
-  if (!inspect && !list && !listen && !task) throw new Error(USAGE)
+  const send = args.length === 3 && (action === 'submit' || action === 'answer' || action === 'event') ? action : undefined
+  if (!inspect && !list && !listen && !send) throw new Error(USAGE)
   const references = readPeers(home)
   if (inspect) {
     console.log(JSON.stringify(references.map(peer => ({
@@ -157,7 +164,7 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   ]
   const port = listen ? boundedNumber(target!, 0, 65535) : undefined
   if (listen && !peers.some(peer => peer.inboundSecret)) throw new Error('no Agent peer can authenticate inbound messages')
-  if (task && !peers.some(peer => peer.id === target && peer.outboundSecret)) {
+  if (send && !peers.some(peer => peer.id === target && peer.outboundSecret)) {
     throw new Error('destination is not an explicitly configured outbound Agent peer')
   }
   const store = new Store(home)
@@ -167,12 +174,21 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
       await listenOnLoopback(service, port)
       return
     }
-    const submit = action === 'submit'
-    const fields = ['attemptId', 'generation', 'messageId', ...(submit ? ['objective', 'allowedProfiles'] : ['inReplyTo', 'message'])]
+    if (!send) throw new Error(USAGE)
+    const fields = ['attemptId', 'generation', 'messageId', ...MESSAGE_FIELDS[send]]
     const message = exactObject(readJson(file!, 'Agent message'), fields, 'invalid Agent message')
-    const result = submit
-      ? await service.submit(target!, message as unknown as AgentTaskMessage)
-      : await service.sendAnswer(target!, message as unknown as AgentAnswerMessage)
+    let result: A2ADelivery
+    switch (send) {
+      case 'submit':
+        result = await service.submit(target!, message as unknown as AgentTaskMessage)
+        break
+      case 'answer':
+        result = await service.sendAnswer(target!, message as unknown as AgentAnswerMessage)
+        break
+      case 'event':
+        result = await service.sendEvent(target!, message as unknown as AgentEventMessage)
+        break
+    }
     console.log(JSON.stringify({ status: result.status, delivered: result.delivered, persisted: result.persisted }))
     if (result.status !== 'delivered') process.exitCode = 1
   } finally {

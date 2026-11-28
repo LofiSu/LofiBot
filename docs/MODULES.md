@@ -405,6 +405,11 @@ prints IDs and direction flags. `lofibot agents list [limit]` reads local
 correspondence for the configured peers and instance without signing
 credentials. Use `lofibot agents submit <peer> <task.json>` and
 `lofibot agents answer <peer> <answer.json>` with the message fields above.
+Use `lofibot agents event <peer> <event.json>` to send a typed event manually.
+Use the same attempt and generation, plus a message ID, event `kind` and
+`message`. Supported kinds are `accepted`, `progress`, `needs_input`,
+`completed`, `failed`, and `cancelled`. For a negotiated task, its
+`accepted` event must include the selected `profile`.
 Save the message in a local JSON file and reuse its ID for a retry.
 `lofibot agents listen <port>` starts an explicit loopback-only receiver
 at `127.0.0.1`. Port `0` chooses an available port and prints its URL.
