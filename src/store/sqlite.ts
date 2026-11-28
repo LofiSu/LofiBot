@@ -10,6 +10,18 @@ import { isLocalProcessAlive } from '../shared/process-alive.ts'
 import type { JobRow, ObjectRef, OutboxRow, PublishApprovalBinding, ReplyRow, SessionRow } from '../shared/types.ts'
 import { LATEST_SCHEMA_VERSION, migrate } from './schema.ts'
 
+function documentPrefixRange(prefix: string): { clause: string; bindings: string[] } {
+  const lower = Buffer.from(prefix).toString('utf8')
+  const characters = Array.from(lower)
+  for (let index = characters.length - 1; index >= 0; index--) {
+    const point = characters[index]!.codePointAt(0)!
+    if (point === 0x10FFFF) continue
+    const upper = characters.slice(0, index).join('') + String.fromCodePoint(point === 0xD7FF ? 0xE000 : point + 1)
+    return { clause: 'id >= ? AND id < ? AND instr(id, ?) = 1', bindings: [lower, upper, lower] }
+  }
+  return { clause: 'id >= ? AND instr(id, ?) = 1', bindings: [lower, lower] }
+}
+
 export type PublishObservationState =
   | 'admitted'
   | 'attempt_started'
@@ -169,6 +181,13 @@ export interface ReceiptTicket {
     endedAt?: string
     report?: { kind: string; at?: string }
   }>
+}
+
+export interface ReceiptAgentCollaboration {
+  peerId: string
+  attemptId: string
+  generation: number
+  state: 'recorded' | 'accepted' | 'progress' | 'needs_input' | 'completed' | 'failed' | 'cancelled' | 'superseded' | 'unknown'
 }
 
 export interface ReceiptExternalOperation {
@@ -690,6 +709,52 @@ export class Store {
     return JSON.parse(projected.payload) as ReceiptTicket
   }
 
+  /** Project only correlation and lifecycle metadata from linked Agent tasks. */
+  listReceiptAgentCollaborations(ticketId: string, instanceId: string): ReceiptAgentCollaboration[] {
+    const rows = this.db.prepare(`
+      WITH links AS (
+        SELECT CASE WHEN json_valid(payload) THEN payload END AS body
+        FROM documents WHERE kind = 'agent_collaboration_ticket'
+      )
+      SELECT
+        json_extract(link.body, '$.peerId') AS peer_id,
+        json_extract(link.body, '$.attemptId') AS attempt_id,
+        json_extract(link.body, '$.generation') AS generation,
+        CASE WHEN json_valid(attempt.payload) THEN json_extract(attempt.payload, '$.generation') END AS current_generation,
+        CASE WHEN json_valid(attempt.payload) THEN json_extract(attempt.payload, '$.lastEvent.kind') END AS event_kind
+      FROM links AS link
+      LEFT JOIN documents AS attempt ON attempt.kind = 'agent_collaboration_attempt'
+        AND attempt.id = json_extract(link.body, '$.attemptKey')
+        AND CASE WHEN json_valid(attempt.payload) THEN
+          json_extract(attempt.payload, '$.instanceId') = json_extract(link.body, '$.instanceId')
+          AND json_extract(attempt.payload, '$.peerId') = json_extract(link.body, '$.peerId')
+          AND json_extract(attempt.payload, '$.attemptId') = json_extract(link.body, '$.attemptId')
+          AND json_extract(attempt.payload, '$.direction') = 'outgoing'
+        END
+      WHERE json_extract(link.body, '$.ticketId') = ?
+        AND json_extract(link.body, '$.instanceId') = ?
+      ORDER BY peer_id, attempt_id, generation
+    `).all(ticketId, instanceId) as {
+      peer_id: unknown; attempt_id: unknown; generation: unknown; current_generation: unknown; event_kind: unknown
+    }[]
+    const identity = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
+    return rows.flatMap(row => {
+      const { peer_id: peerId, attempt_id: attemptId, generation, current_generation: current } = row
+      if (typeof peerId !== 'string' || !identity.test(peerId) || typeof attemptId !== 'string'
+        || !identity.test(attemptId) || typeof generation !== 'number'
+        || !Number.isSafeInteger(generation) || generation < 1) return []
+      let state: ReceiptAgentCollaboration['state'] = 'unknown'
+      if (typeof current === 'number' && current > generation) state = 'superseded'
+      if (current === generation) {
+        const kind = row.event_kind
+        if (kind === 'accepted' || kind === 'progress' || kind === 'needs_input'
+          || kind === 'completed' || kind === 'failed' || kind === 'cancelled') state = kind
+        else if (kind === null) state = 'recorded'
+      }
+      return [{ peerId, attemptId, generation, state }]
+    })
+  }
+
   /** Read external-operation receipt metadata without loading private details. */
   listReceiptExternalOperations(ticketId: string): ReceiptExternalOperation[] {
     const rows = this.db.prepare(`
@@ -722,6 +787,28 @@ export class Store {
        ORDER BY id LIMIT 2`,
     ).all(kind, prefix) as { id: string }[]
     return rows.map(row => row.id)
+  }
+
+  /** Count matching document keys up to the requested ceiling without loading payloads. */
+  countDocsByPrefix(kind: string, prefix: string, ceiling: number): number {
+    const { clause, bindings } = documentPrefixRange(prefix)
+    const row = this.db.prepare(
+      `SELECT count(*) AS count FROM (
+         SELECT 1 FROM documents
+         WHERE kind = ? AND ${clause}
+         LIMIT ?
+       )`,
+    ).get(kind, ...bindings, ceiling) as { count: number }
+    return row.count
+  }
+
+  /** Load a bounded prefix match in reverse insertion order. */
+  listDocsByPrefix<T>(kind: string, prefix: string, limit: number): T[] {
+    const { clause, bindings } = documentPrefixRange(prefix)
+    const rows = this.db.prepare(
+      `SELECT payload FROM documents WHERE kind = ? AND ${clause} ORDER BY rowid DESC LIMIT ?`,
+    ).all(kind, ...bindings, limit) as { payload: string }[]
+    return rows.map(row => JSON.parse(row.payload) as T)
   }
 
   listDocs<T>(kind: string): T[] {

@@ -31,6 +31,7 @@ function runReceipt(home: string, ticketId: string, json = true) {
       env: {
         ...process.env,
         LOFIBOT_HOME: home,
+        LOFIBOT_INSTANCE_ID: 'local',
         LOFIBOT_API_KEY: 'receipt-must-not-show-this-api-key',
         NODE_NO_WARNINGS: '1',
       },
@@ -103,6 +104,49 @@ function addOutbound(store: Store, ticketId: string, status: 'pending' | 'sendin
 }
 
 describe('lofibot receipt', () => {
+  it('links an owner-selected Agent attempt to one Ticket and exposes only receipt metadata', () => {
+    const home = tempHome()
+    fs.writeFileSync(path.join(home, 'agent-peers.json'), JSON.stringify({
+      peers: [{ id: 'helper-a', url: 'https://fixture.invalid/a2a', outboundSecretEnv: 'FIXTURE_SECRET' }],
+    }))
+    const store = new Store(home)
+    const key = JSON.stringify(['local', 'outgoing', 'helper-a', 'research-1'])
+    const attempt = {
+      instanceId: 'local', direction: 'outgoing', peerId: 'helper-a', attemptId: 'research-1',
+      generation: 1, messageId: 'submit-1', objective: 'private-remote-objective', eventCount: 1,
+      lastEvent: { kind: 'needs_input', message: 'private-remote-question' },
+    }
+    store.putDoc('ticket', 'ticket_1', makeTicket({ id: 'ticket_1' }))
+    store.putDoc('ticket', 'ticket_2', makeTicket({ id: 'ticket_2' }))
+    store.putDoc('agent_collaboration_attempt', key, attempt)
+    store.close()
+
+    const attach = (ticket: string, generation = '1') => spawnSync(process.execPath, [
+      '--import', 'tsx', 'src/cli/main.ts', 'agents', 'attach', 'helper-a', 'research-1', generation, ticket,
+    ], {
+      cwd: process.cwd(), encoding: 'utf8',
+      env: { ...process.env, LOFIBOT_HOME: home, LOFIBOT_INSTANCE_ID: 'local', NODE_NO_WARNINGS: '1' },
+    })
+    const linked = attach('ticket_1')
+    expect(linked.status, linked.stderr).toBe(0)
+    expect(attach('ticket_1').status).toBe(0)
+    expect(attach('ticket_2').status).not.toBe(0)
+    expect(attach('ticket_1', '2').status).not.toBe(0)
+
+    const result = runReceipt(home, 'ticket_1')
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout).agentCollaborations).toEqual([
+      { peerId: 'helper-a', attemptId: 'research-1', generation: 1, state: 'needs_input' },
+    ])
+    expect(result.stdout).not.toContain('private-remote-')
+    expect(JSON.parse(runReceipt(home, 'ticket_2').stdout).agentCollaborations).toBeUndefined()
+
+    const updated = new Store(home)
+    updated.putDoc('agent_collaboration_attempt', key, { ...attempt, generation: 2, lastEvent: undefined })
+    updated.close()
+    expect(JSON.parse(runReceipt(home, 'ticket_1').stdout).agentCollaborations[0].state).toBe('superseded')
+  })
+
   it('queries persisted evidence after restart without exposing bodies or another ticket', () => {
     const home = tempHome()
     const store = new Store(home)

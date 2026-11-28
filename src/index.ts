@@ -84,6 +84,18 @@ export {
 } from './env/browser-errands.ts'
 export { A2ARouter, type A2ADelivery, type A2AEnvelope } from './channels/a2a.ts'
 export { LocalA2ATransport, type A2ATransport } from './channels/a2a-transport.ts'
+export type {
+  AgentAnswerMessage,
+  AgentArtifactMessage,
+  AgentArtifactMetadata,
+  AgentCollaboration,
+  AgentCollaborationArtifact,
+  AgentCollaborationAttempt,
+  AgentCollaborationPeer,
+  AgentEventMessage,
+  AgentExecutionProfile,
+  AgentTaskMessage,
+} from './channels/agent-collaboration.ts'
 export { LifecycleBus, type LifecycleEvent } from './core/lifecycle.ts'
 export { WorkerMeshRegistry, type WorkerMeshNode } from './harness/mesh.ts'
 export { RouterShardRegistry, type RouterShard } from './ingress/shards.ts'

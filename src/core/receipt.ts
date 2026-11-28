@@ -1,5 +1,5 @@
 import type { ReplyRow } from '../shared/types.ts'
-import type { ReceiptTicket, Store } from '../store/sqlite.ts'
+import type { ReceiptAgentCollaboration, ReceiptTicket, Store } from '../store/sqlite.ts'
 
 export type ReceiptStatus = 'success' | 'failed' | 'unknown'
 export type ReceiptDeliveryStatus = ReceiptStatus | 'none'
@@ -30,6 +30,7 @@ export interface ExecutionReceipt {
       at?: string
     }>
   }
+  agentCollaborations?: ReceiptAgentCollaboration[]
   trackedExternalEffects: Array<{
     id: string
     kind: 'delegate_agent' | 'other'
@@ -60,8 +61,9 @@ const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
  * destinations, raw errors, operation details, and external ids are deliberately
  * omitted: this view is for evidence, not replay or model context.
  */
-export function executionReceipt(store: Store, ticket: ReceiptTicket): ExecutionReceipt {
+export function executionReceipt(store: Store, ticket: ReceiptTicket, instanceId = 'local'): ExecutionReceipt {
   const ticketId = safeId(ticket.id)
+  const agentCollaborations = store.listReceiptAgentCollaborations(ticket.id, instanceId)
   const replies = store.listReceiptReplies(ticket.id)
   const outbox = store.listReceiptOutbox(ticket.id)
   const operations = store.listReceiptExternalOperations(ticket.id)
@@ -121,12 +123,14 @@ export function executionReceipt(store: Store, ticket: ReceiptTicket): Execution
       status: aggregateDelivery(deliveryItems),
       items: deliveryItems,
     },
+    ...(agentCollaborations.length ? { agentCollaborations } : {}),
     trackedExternalEffects,
     scope: {
       evidence: [
         'persisted ticket inputs and assignments',
         'local CLI replies and durable outbound queue rows',
         'tracked external-operation records (excluding outbound rows shown above)',
+        ...(agentCollaborations.length ? ['linked local Agent relationship and signed lifecycle metadata'] : []),
       ],
       limitation: 'Input and reply bodies, destinations, raw errors, and credentials are omitted. This receipt cannot prove arbitrary model/tool reads or uninstrumented effects; absence means no matching record was persisted, not that nothing happened.',
     },
@@ -158,6 +162,12 @@ export function formatExecutionReceipt(receipt: ExecutionReceipt): string {
   if (receipt.delivery.items.length === 0) lines.push('  no delivery record')
   for (const item of receipt.delivery.items) {
     lines.push(`  ${item.id} channel=${item.channel} status=${item.status}${item.at ? ` at=${item.at}` : ''}`)
+  }
+  if (receipt.agentCollaborations?.length) {
+    lines.push('linked Agent collaborations:')
+    for (const attempt of receipt.agentCollaborations) {
+      lines.push(`  ${attempt.attemptId} peer=${attempt.peerId} generation=${attempt.generation} state=${attempt.state}`)
+    }
   }
   lines.push('tracked external effects:')
   if (receipt.trackedExternalEffects.length === 0) lines.push('  none recorded')

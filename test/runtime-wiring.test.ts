@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cliTrigger } from '../src/channels/cli.ts'
 import { githubTrigger } from '../src/channels/github.ts'
 import { imTrigger } from '../src/channels/im.ts'
@@ -16,6 +16,35 @@ afterEach(async () => {
 })
 
 describe('Runtime services', () => {
+  it('redacts embedding-only peer credentials before persisting or sending Agent tasks', async () => {
+    const credential = 'embedding-peer-credential-fixture'
+    const overlapping = `outer-${credential}-tail`
+    runtime = freshRuntime({ env: { ...process.env, LOFIBOT_TEST_TOKEN: overlapping } })
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 503 }))
+    try {
+      const service = runtime.agentCollaboration([{
+        id: 'peer', url: 'http://127.0.0.1:1/a2a', outboundSecret: credential,
+      }])
+      for (const ids of [{ attemptId: credential, messageId: 'task' }, { attemptId: 'attempt', messageId: credential }]) {
+        await expect(service.submit('peer', { ...ids, generation: 1, objective: 'Review' }))
+          .rejects.toThrow('invalid Agent collaboration message')
+      }
+      await expect(service.submit('peer', {
+        attemptId: 'attempt', generation: 1, messageId: 'task', objective: 'Review',
+        allowedProfiles: [{ harness: 'codex', model: credential }],
+      })).rejects.toThrow('invalid Agent execution profile aliases')
+      expect(service.listAttempts()).toEqual([])
+      expect(fetch).not.toHaveBeenCalled()
+      await service.submit('peer', {
+        attemptId: 'attempt', generation: 1, messageId: 'task', objective: `Review ${credential} and ${overlapping}`,
+      })
+      expect(service.listAttempts()[0]?.objective).toBe('Review [redacted] and [redacted]')
+      expect(String(fetch.mock.calls[0]?.[1]?.body)).toContain('Review [redacted] and [redacted]')
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
   it('builds routing, mesh, memory, lifecycle, and A2A services on the default path', () => {
     runtime = freshRuntime()
     expect(runtime.log.text()).toContain('[runtime] instance=local')

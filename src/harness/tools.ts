@@ -28,6 +28,7 @@ import { UserError } from '../shared/errors.ts'
 import type { EnvPort, EnvRunOptions, RolePortFor, RolePorts } from '../shared/ports.ts'
 import type { ApprovalRequest, Disposition, PublishApprovalBinding, Role, Ticket } from '../shared/types.ts'
 import { settleSpeculation, visibleTickets } from '../speculate/index.ts'
+import type { MainAgentDelegation } from './agent-delegation.ts'
 import type { ToolCall, ToolSpec } from './model.ts'
 import type { McpToolSourceLike } from './mcp.ts'
 import { routerOwnerShard, routerSessionId, workerSessionId } from './session.ts'
@@ -39,6 +40,7 @@ export interface ToolSession {
   sessionId: string
   role: Role
   ticketId?: string
+  delegationTicketId?: string
   captureVerification?: (record: VerificationRecord) => void
   deferredApprovalId?: string
 }
@@ -49,6 +51,7 @@ export type ToolContext = {
     sessionId: string
     role: R
     ticketId?: string
+    delegationTicketId?: string
     captureVerification?: ToolSession['captureVerification']
     callId?: string
     deferredApprovalId?: string
@@ -57,6 +60,7 @@ export type ToolContext = {
 }[Role]
 
 export interface ToolDeps {
+  agentDelegation?: MainAgentDelegation
   memory?: SessionMemory
   restrictedToolPermissions?: boolean
   assertCurrentToolPermissions?: () => void
@@ -124,6 +128,7 @@ export class ToolRegistry {
     this.tools = [
       listTasks(store),
       ...mainAgentTools(deps.ports.router, deps, store, log),
+      ...(deps.agentDelegation ? [delegatePublicTask(deps.agentDelegation, store)] : []),
       ...executorTools(deps.ports.worker, {
         store,
         env: deps.env,
@@ -317,6 +322,28 @@ function assertShardOwner(
       `router shard session ${sessionId} does not own ticket ${call.ticketId ?? '-'} (owner=${owner}); `
       + 'only the first matching shard may reply or decide',
     )
+  }
+}
+
+function delegatePublicTask(delegation: MainAgentDelegation, store: Store): ToolDef {
+  return {
+    name: 'delegate_public_task',
+    description: 'Send the owner-approved public objective for this exact Ticket to the configured peer. Supply only the peer ID.',
+    parameters: { type: 'object', properties: { peerId: { type: 'string' } }, required: ['peerId'], additionalProperties: false },
+    roles: ['router'],
+    run: guard('router', 'delegate_public_task', async (args, ctx) => {
+      if (typeof args.peerId !== 'string' || Object.keys(args).some(key => key !== 'peerId')) {
+        throw new UserError('delegate_public_task accepts only the configured peer ID')
+      }
+      const ticketId = ctx.delegationTicketId
+      const ticket = ticketId ? store.getDoc<Ticket>('ticket', ticketId) : undefined
+      if (!ticketId || !ticket || ticket.speculative || ticket.ended || ticket.collab?.paused
+        || ticket.collab?.approvals?.some(approval => approval.status === 'pending')) {
+        throw new UserError('delegate_public_task requires an active authorized Ticket turn')
+      }
+      assertShardOwner(store, ctx.sessionId, { ticketId })
+      return delegation.submit(ticketId, args.peerId)
+    }),
   }
 }
 

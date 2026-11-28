@@ -324,15 +324,143 @@ a delivered one clears `speculative` and emits `speculate.delivered`.
   Attributing a human identity through this contract is not supported, and an
   adapter must not do it by bypassing ingress through `runtime.ingest` either.
   Peer authentication is external and fail-closed.
-- `runtime.sendA2A(to, body)` is the outbound API. Cross-process delivery uses
-  the same envelope over an external `A2ATransport` implementation; network I/O
-  and peer authentication (mTLS, signed envelopes, bearer tokens, etc.) are
-  external. This repo ships no network transport and no peer authentication, so
-  an adapter must add both and hand inbound bytes back through `A2ARouter.send`
-  (which normalizes identity/timestamps and drops unknown fields). Do not expose
-  the local endpoint over an unauthenticated wire. `test/a2a-transport.test.ts`
-  covers the contract, delivery outcomes, validation/cap, persistence, and the
-  non-human boundary.
+- `runtime.sendA2A(to, body)` is the local outbound API. For cross-process
+  delivery, `a2a-http.ts` provides a signed HTTP transport and handler.
+  The process owner supplies per-peer secrets and mounts the handler.
+  Generic inbound envelopes go through `A2ARouter.send` for normalization
+  and routing. Do not expose the local endpoint over an unauthenticated wire.
+
+The process owner can opt into typed Agent correspondence through
+`runtime.agentCollaboration(peers)`. The embedding process mounts the
+returned `handler` on its own server at `/a2a` and supplies an inbound
+secret for each peer. Configure the outbound URL and signing secret on each
+side that sends. Secrets cannot be shared across peer identities. Follow the
+signed A2A transport requirements for unique verifier-node secrets. Each
+peer must opt into generic A2A separately on this handler.
+
+Call `submit(peerId, { attemptId, generation, messageId, objective })` to send
+an explicit task objective. At the receiving end, it appears in
+`listAttempts()` only when the peer has `acceptTaskMessages`. An operator
+can use `sendEvent` to report progress, request input, or record a terminal
+outcome. Replies must match the local instance, signed peer, attempt, and
+current generation. Instances sharing a state directory see their own attempts.
+Stable message IDs make matching retries idempotent across restarts. A
+conflicting body or late event for a closed generation is rejected. A higher
+generation replaces the current view while completed events remain in storage.
+Each local instance can retain 32 incoming and 32 outgoing attempts per peer.
+Each attempt supports generations 1 through 4 and up to 64 events over its
+lifetime. Every generation has up to 15 nonterminal events and a reserved
+terminal event. Capacity errors reject new records and preserve history
+without automatic eviction. Matching retries still succeed at capacity.
+
+The task submitter can call
+`sendAnswer(peerId, { attemptId, generation, messageId, inReplyTo, message })`
+with the exact message ID of the pending `needs_input` event in `inReplyTo`.
+The peer can inspect the latest durable answer in `listAttempts()`.
+The service accepts one answer per input request. Identical retries within
+the same generation preserve the stored answer. Fresh answers to stale or
+terminal attempts are rejected. Answers use a separate record budget bounded
+by the input requests and leave the terminal event slot available.
+
+A task may offer one to eight unique `allowedProfiles` with lowercase
+`harness` and `model` aliases. These fields carry aliases only. A profiled
+attempt needs an `accepted` event with one offered `profile` before the
+peer reports progress, requests input, declares an artifact, or completes. A peer can still fail
+or cancel before accepting. Later generations may change the offered list
+and must negotiate again. A profiled attempt cannot drop its offers in a
+later generation. Unprofiled tasks retain their normal lifecycle.
+The stored selection is marked `peer_declared`. It records the peer’s
+choice and provides no attestation of the tools or model it used.
+
+A signed `artifact` event declares metadata with an opaque ID, a redacted
+display label, a lowercase media type, a size in bytes, and a SHA-256 digest.
+`listAttempts()` exposes these declarations with their generation, message
+ID, reporting party, and selected profile when applicable. Artifact IDs
+are immutable within a generation. Each new declaration spends one
+nonterminal event slot and leaves the current question and terminal slot
+available. Historical declarations remain visible after a restart or a new
+generation. The digest describes bytes according to the reporting party.
+The protocol handles metadata only and includes no URLs or file contents.
+
+This API stores correspondence. It does not start work, create a Ticket,
+or attach workspace data, credentials, or personal context. The runtime
+redactor runs before transmission and storage. Submit only material
+authorized for the destination. Outbound calls store local state before making
+the request. Local state alone cannot prove delivery. A delivered result reports
+the receiving handler’s acknowledgment of the exact protocol, kind, attempt,
+generation, and message identifier. Unmatched acknowledgments return failed
+delivery with the local, redacted message. The transport returns no echoed
+remote body. An operator still controls execution and any shared task context.
+
+The owner CLI reads `agent-peers.json` from `LOFIBOT_HOME`. Configure each
+peer with its instance ID and the environment-variable names for signing or
+verification. Configure a URL only for peers this instance sends to.
+
+```json
+{
+  "peers": [
+    {
+      "id": "research-peer",
+      "url": "https://research.example/a2a",
+      "outboundSecretEnv": "RESEARCH_OUTBOUND",
+      "inboundSecretEnv": "RESEARCH_INBOUND",
+      "acceptTaskMessages": false
+    }
+  ]
+}
+```
+
+Set the referenced secret values in the environment. `lofibot agents peers`
+prints IDs and direction flags. `lofibot agents list [limit]` reads local
+correspondence for the configured peers and instance without signing
+credentials. Use `lofibot agents submit <peer> <task.json>` and
+`lofibot agents answer <peer> <answer.json>` with the message fields above.
+Use `lofibot agents event <peer> <event.json>` to send a typed event manually.
+Use the same attempt and generation, plus a message ID and event `kind`.
+Events `accepted`, `progress`, `needs_input`, `completed`, `failed`,
+and `cancelled` carry a `message`. For a negotiated task, its `accepted`
+event must include the selected `profile`.
+
+An `artifact` event carries `artifact: { id, label, mediaType, sizeBytes,
+sha256 }`. If the task offers execution profiles, the peer must select one
+before declaring artifacts. The caller computes the byte
+count and SHA-256 digest over the original file. The event records a
+declaration and leaves pending questions open. URLs, file paths, and
+inline bytes are outside the message schema. The receiving instance lists
+the declaration as `peer_declared`; the reporting instance lists it as
+`local_declared`.
+
+Upgrade both peers for typed delivery acknowledgments. Older receivers may
+record a request and return an ordinary echo, which updated senders report
+as unconfirmed. Reconcile the receiver's records before retrying.
+
+Save the message in a local JSON file and reuse its ID for a retry.
+`lofibot agents listen <port>` starts an explicit loopback-only receiver
+at `127.0.0.1`. Port `0` chooses an available port and prints its URL.
+There is no CLI receiver unless the owner starts this command. The CLI
+receiver accepts signed typed messages and does not run a model or Worker.
+
+For an already recorded outbound collaboration, the local owner can run
+`lofibot agents attach <peer> <attempt> <generation> <ticket-id>` to show
+its lifecycle in `lofibot receipt <ticket-id>`. The command uses an exact
+Ticket ID and an explicitly configured peer. The association is immutable
+per attempt generation. Receipts only display scoped metadata, distinguish
+locally recorded attempts from peer events, and mark the linked generation
+as superseded when a newer generation exists. The link stays on its original
+generation. Attachment does not send a message, disclose an objective or
+response body, change the Ticket's state, or start an Agent.
+
+To let the Main Agent send a preauthorized public task, create
+`agent-delegations.json` in `LOFIBOT_HOME` with a `grants` array. Each
+grant fixes an exact `ticketId`, `peerId` from `agent-peers.json`,
+`expectedEndpoint` matching that peer, already public `objective`, and
+`allowedProfiles` list. Restart to load new grants.
+Dispatch checks the active grant, endpoint, and signing configuration again. A Router turn scoped to the matching live
+Ticket may call `delegate_public_task` with only the peer ID. The tool
+persists the dispatch, outbound task, and local Ticket link in one
+transaction before sending. It records the dispatch under one opaque attempt ID and never sends it again automatically. An unconfirmed
+delivery requires owner reconciliation. The peer receives no Ticket ID,
+prompt, workspace, or personal context. This tool does not start a receiver or remote execution.
 
 ## M9 — env
 

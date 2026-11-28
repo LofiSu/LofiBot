@@ -56,6 +56,7 @@ import { runSetupCommand } from './setup.ts'
 import { readPackageVersion } from './version.ts'
 import { runEvolutionCommand } from './evolution.ts'
 import { parseApprovalActionId } from './approval-args.ts'
+import { runAgentCollaborationCommand } from './agent-collaboration.ts'
 
 function option(name: string): string | undefined {
   const index = process.argv.indexOf(`--${name}`)
@@ -240,6 +241,7 @@ function help(): void {
   pnpm lofibot prompt [--role router|worker|watchdog] [--layers] [--json]
                             # the layered system prompt and where each layer comes from
   pnpm lofibot agents [--json]  # local specialist agents configured for delegation
+  pnpm lofibot agents peers|list|submit|answer|event|listen  # owner-operated signed Agent correspondence
   pnpm lofibot skills [--json]  # owner-authored playbooks the agent can load
   pnpm lofibot routines [--json]  # owner-defined recurring work and its channel
   pnpm lofibot evolution run|approve|rollback|status  # offline deliver-gate strategy evolution (fixture dataset)
@@ -642,7 +644,7 @@ async function main(): Promise<void> {
       if (!exact && matches.length > 1) throw new Error('ambiguous ticket id prefix')
       const ticket = exact ?? (matches[0] ? getReceiptTicket(store, matches[0]) : undefined)
       if (!ticket) throw new Error('unknown ticket id')
-      const receipt = executionReceipt(store, ticket)
+      const receipt = executionReceipt(store, ticket, process.env.LOFIBOT_INSTANCE_ID?.trim() || 'local')
       if (process.argv.includes('--json')) {
         console.log(JSON.stringify(receipt, null, 2))
       } else {
@@ -1319,6 +1321,10 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'agents') {
+    if (sub !== undefined && sub !== '--json') {
+      await runAgentCollaborationCommand(home, process.argv.slice(3))
+      return
+    }
     const agents = loadLocalAgents(home, process.env)
     if (process.argv.includes('--json')) {
       console.log(JSON.stringify(agents, null, 2))

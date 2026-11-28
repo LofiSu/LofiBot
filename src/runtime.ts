@@ -54,6 +54,7 @@ import {
 } from './env/browser-errands.ts'
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
+import { loadAgentDelegations, MainAgentDelegation } from './harness/agent-delegation.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
 import { loadRoutines, nextRoutineDue, normalizeRoutines, RoutineScheduler, type RoutineSchedulerOptions, type RoutineSpec } from './harness/routines.ts'
 import {
@@ -101,6 +102,7 @@ import { SessionMemory } from './memory/tools.ts'
 import { SpillBackedLongTermMemory } from './memory/long-term.ts'
 import { Metrics } from './metrics/metrics.ts'
 import { A2ARouter, type A2ADelivery, type A2AEnvelope } from './channels/a2a.ts'
+import { AgentCollaboration, isAgentCollaborationBody, type AgentCollaborationPeer } from './channels/agent-collaboration.ts'
 import { LifecycleBus } from './core/lifecycle.ts'
 import { WorkerMeshRegistry } from './harness/mesh.ts'
 import { WorkerPlacement, requiredMeshCapabilities } from './harness/mesh-runtime.ts'
@@ -472,12 +474,14 @@ class RedactingLogger extends Logger {
 export function runtimeRedactor(secrets: {
   discovered: readonly string[]
   explicit: readonly string[]
-}): (text: string) => string {
+}): (text: string, additionalSecrets?: readonly string[]) => string {
   // redactKnownSecrets keeps discovered secrets only at the default floor and
   // matches explicit secrets at any non-zero length.
   const explicit = [...new Set(secrets.explicit.filter(secret => secret.length > 0))]
   const discovered = [...new Set(secrets.discovered)]
-  return (text: string) => redactKnownSecrets(text, explicit, discovered)
+  return (text, additionalSecrets) => redactKnownSecrets(
+    text, additionalSecrets?.length ? [...explicit, ...additionalSecrets] : explicit, discovered,
+  )
 }
 
 /** Load a file-backed vault only when strict worker reads can hide its source. */
@@ -539,7 +543,7 @@ export class Runtime {
   /** Classifier used by `ingestAsync`; absent in rules mode. */
   readonly slowPathPolicy?: PolicyClassifier
 
-  private readonly redact: (text: string) => string
+  private readonly redact: ReturnType<typeof runtimeRedactor>
   private readonly batchWindowMs: number
   private readonly admission: AdmissionRules
   /** Kept so finish() can close external MCP server processes. */
@@ -612,7 +616,7 @@ export class Runtime {
     a2aRouter: A2ARouter
     slowPathMode: SlowPathMode
     slowPathPolicy?: PolicyClassifier
-    redact: (text: string) => string
+    redact: ReturnType<typeof runtimeRedactor>
     batchWindowMs: number
     admission: AdmissionRules
     tools: ToolRegistry
@@ -713,6 +717,7 @@ export class Runtime {
         fillTargetReason = 'invalid-config'
       }
     }
+    const agentDelegations = loadAgentDelegations(opts.home, baseEnv)
     const browserConfig = opts.browserErrands === false
       ? undefined
       : opts.browserErrands ?? loadBrowserErrands(opts.home, baseEnv)
@@ -731,7 +736,7 @@ export class Runtime {
     ])].sort((a, b) => b.length - a.length)
     const redact = runtimeRedactor({
       discovered: secrets,
-      explicit: [...browserSecrets, ...connectorSecrets, ...vaultSecrets],
+      explicit: [...browserSecrets, ...connectorSecrets, ...vaultSecrets, ...(agentDelegations?.secrets ?? [])],
     })
     const log = new RedactingLogger(redact)
     if (mcpConfig.error) log.info(`[mcp] LOFIBOT_MCP_SERVERS ignored: ${mcpConfig.error}`)
@@ -1946,6 +1951,17 @@ export class Runtime {
         baseEnv.LOFIBOT_AUTO_DREAM_REVIEW === '1', baseEnv.LOFIBOT_AUTO_DREAM_FOCUS,
       )
       : undefined
+    let agentDelegation: MainAgentDelegation | undefined
+    if (agentDelegations) {
+      try {
+        agentDelegation = new MainAgentDelegation(
+          agentDelegations, store, instanceId, a2aRouter, redact, () => loadAgentDelegations(opts.home, baseEnv),
+        )
+      } catch (error) {
+        store.close()
+        throw error
+      }
+    }
     const tools = new ToolRegistry({
       restrictedToolPermissions: restrictedTools,
       assertCurrentToolPermissions,
@@ -1987,6 +2003,7 @@ export class Runtime {
       ...(skills.size ? { skills } : {}),
       publishFeaturePr,
       ...(browserErrands ? { browserErrands } : {}),
+      ...(agentDelegation ? { agentDelegation } : {}),
     })
     const harness = new Harness({
       model,
@@ -2351,6 +2368,7 @@ export class Runtime {
     // Local A2A endpoint: an envelope addressed to this instance becomes a normal,
     // untrusted Trigger and goes through the same ingress filter.
     a2aRouter.register(instanceId, envelope => {
+      if (isAgentCollaborationBody(envelope.body)) return
       const trigger = a2aTrigger(envelope, store, now())
       if (!trigger) {
         log.info(`[a2a] ignored envelope=${envelope.id ?? '-'} reason=no-text`)
@@ -3625,6 +3643,14 @@ export class Runtime {
     this.metrics.increment('a2a.delivery')
     this.log.info(`[a2a] sent id=${delivery.envelope.id ?? '-'} to=${to} status=${delivery.status}`)
     return delivery
+  }
+
+  /** Create the opt-in signed Agent correspondence handler for an embedding host. */
+  agentCollaboration(peers: readonly AgentCollaborationPeer[]): AgentCollaboration {
+    const credentials = peers.flatMap(peer => [peer.inboundSecret, peer.outboundSecret])
+      .filter(secret => secret !== undefined)
+      .map(secret => Buffer.from(secret).toString('utf8'))
+    return new AgentCollaboration(this.store, this.instanceId, this.a2aRouter, peers, text => this.redact(text, credentials))
   }
 
   /** T49 read-model event. A panel subscribes to the bus; it never holds a Session. */
