@@ -365,12 +365,22 @@ by the input requests and leave the terminal event slot available.
 A task may offer one to eight unique `allowedProfiles` with lowercase
 `harness` and `model` aliases. These fields carry aliases only. A profiled
 attempt needs an `accepted` event with one offered `profile` before the
-peer reports progress, requests input, or completes. A peer can still fail
+peer reports progress, requests input, declares an artifact, or completes. A peer can still fail
 or cancel before accepting. Later generations may change the offered list
 and must negotiate again. A profiled attempt cannot drop its offers in a
 later generation. Unprofiled tasks retain their normal lifecycle.
 The stored selection is marked `peer_declared`. It records the peer’s
 choice and provides no attestation of the tools or model it used.
+
+A signed `artifact` event declares metadata with an opaque ID, a redacted
+display label, a lowercase media type, a size in bytes, and a SHA-256 digest.
+`listAttempts()` exposes these declarations with their generation, message
+ID, reporting party, and selected profile when applicable. Artifact IDs
+are immutable within a generation. Each new declaration spends one
+nonterminal event slot and leaves the current question and terminal slot
+available. Historical declarations remain visible after a restart or a new
+generation. The digest describes bytes according to the reporting party.
+The protocol handles metadata only and includes no URLs or file contents.
 
 This API stores correspondence. It does not start work, create a Ticket,
 or attach workspace data, credentials, or personal context. The runtime

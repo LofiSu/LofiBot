@@ -86,7 +86,10 @@ export { A2ARouter, type A2ADelivery, type A2AEnvelope } from './channels/a2a.ts
 export { LocalA2ATransport, type A2ATransport } from './channels/a2a-transport.ts'
 export type {
   AgentAnswerMessage,
+  AgentArtifactMessage,
+  AgentArtifactMetadata,
   AgentCollaboration,
+  AgentCollaborationArtifact,
   AgentCollaborationAttempt,
   AgentCollaborationPeer,
   AgentEventMessage,
