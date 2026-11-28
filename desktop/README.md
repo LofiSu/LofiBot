@@ -27,4 +27,14 @@ cargo run --locked --manifest-path desktop/Cargo.toml -- --scene example --scrip
 
 The script presses Send in the example scene. The element tree should contain the fixture reply `2 tasks completed, 1 pending`.
 
+## Verify memory with a configured model
+
+Run the explicit acceptance test from the repository root with provider environment variables or a running gateway configured in the environment.
+
+```sh
+pnpm run test:desktop-memory:live
+```
+
+This verifies Worker memory with desktop conversation scopes in an isolated temporary store and synthetic data. It checks paraphrased recall, continuity after reopening the store, selection between similar records, replacement of an old value, and isolation from a new conversation. The test calls the configured model directly without starting the desktop window or an embedded gateway. The offline test command skips this live acceptance.
+
 See [third-party notices](THIRD_PARTY_NOTICES.md) for the upstream sound code.
