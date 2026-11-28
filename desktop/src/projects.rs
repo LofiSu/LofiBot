@@ -59,6 +59,23 @@ impl ProjectCatalog {
         self.projects().iter().find(|project| project.id == id)
     }
 
+    pub(crate) fn add_checkout(&mut self, root: &Path) -> io::Result<Project> {
+        let root = fs::canonicalize(root)?;
+        let info = std::process::Command::new("git")
+            .args(["--no-optional-locks", "-C"])
+            .arg(&root)
+            .args(["rev-parse", "--show-toplevel"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()?;
+        if !info.status.success() || info.stdout.strip_suffix(b"\n") != Some(root.as_os_str().as_encoded_bytes()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select the root folder of a Git checkout."));
+        }
+        self.add_project(&root)
+    }
+
     pub(crate) fn add_project(&mut self, root: &Path) -> io::Result<Project> {
         let root = fs::canonicalize(root)?;
         if !fs::metadata(&root)?.is_dir() {
@@ -185,6 +202,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn native_project_picker_rejects_non_git_and_nested_folders() {
+        let temp = TestDir::new();
+        let checkout = temp.0.join("checkout");
+        let nested = checkout.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let mut catalog = ProjectCatalog::open(temp.catalog_path()).unwrap();
+        assert!(catalog.add_checkout(&checkout).is_err());
+        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&checkout).status().unwrap().success());
+        assert!(catalog.add_checkout(&nested).is_err());
+        assert!(catalog.add_checkout(&checkout).is_ok());
+        assert_eq!(catalog.projects().len(), 1);
     }
 
     #[test]

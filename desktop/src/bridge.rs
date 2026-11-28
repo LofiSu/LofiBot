@@ -269,6 +269,7 @@ impl Bridge {
         }
         let mut child = command
             .arg("desktop-bridge")
+            .env("LOFIBOT_HOME", agent_home()?)
             .env("LOFIBOT_DESKTOP_CONVERSATION", conversation)
             .env("LOFIBOT_DESKTOP_PROTOCOL", DESKTOP_PROTOCOL_VERSION.to_string())
             .env(

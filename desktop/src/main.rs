@@ -36,6 +36,7 @@ struct Approvals {
 enum ProjectOperation {
     Load,
     Add(std::path::PathBuf),
+    OpenConversation(String),
     NewConversation { id: String, project: u64 },
 }
 
@@ -404,6 +405,12 @@ impl Chat {
     }
 
     fn open_conversation(&mut self, id: String) {
+        if !self.busy && self.approvals.pending.is_none() && self.conversation != id {
+            self.update_projects(ProjectOperation::OpenConversation(id));
+        }
+    }
+
+    fn activate_conversation(&mut self, id: String) {
         if self.busy || self.approvals.pending.is_some() || self.conversation == id {
             return;
         }
@@ -470,7 +477,8 @@ impl Chat {
             let result = projects::ProjectCatalog::open_default().and_then(|mut catalog| {
                 let (selection, conversation) = match operation {
                     ProjectOperation::Load => (None, None),
-                    ProjectOperation::Add(root) => (Some(catalog.add_project(&root)?.id), None),
+                    ProjectOperation::Add(root) => (Some(catalog.add_checkout(&root)?.id), None),
+                    ProjectOperation::OpenConversation(id) => (None, Some(id)),
                     ProjectOperation::NewConversation { id, project } => {
                         catalog.assign_conversation(&id, project)?;
                         (Some(project), Some(id))
@@ -537,7 +545,7 @@ impl Chat {
                         self.connect_active_conversation(waker);
                     }
                     if let Some(id) = update.conversation {
-                        self.open_conversation(id);
+                        self.activate_conversation(id);
                     }
                 }
                 Err(error) => {
