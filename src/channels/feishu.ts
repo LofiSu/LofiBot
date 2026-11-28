@@ -372,7 +372,7 @@ export class FeishuClient {
     try {
       mode = await this.getChatMode(chatId, signal)
     } catch {
-      return undefined
+      throw new Error('Feishu approval chat verification failed.')
     }
     if (mode !== 'p2p' || signal?.aborted) return undefined
     const witness: FeishuApprovalWitness = Object.freeze({

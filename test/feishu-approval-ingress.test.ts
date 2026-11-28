@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { FeishuClient, FeishuSource, parseFeishuWebhook, type FeishuMessage } from '../src/channels/feishu.ts'
 import { parseFeishuApprovalCommand } from '../src/channels/feishu-approval-command.ts'
 import { loadFeishuApprovalPolicy, mintFeishuApprovalChallenge } from '../src/core/feishu-approval-challenge.ts'
+import { runFeishuLoop } from '../src/cli/feishu.ts'
 import type { Runtime } from '../src/runtime.ts'
 import type { Ticket } from '../src/shared/types.ts'
 import { freshRuntime, shutdown, tempHome } from './fixtures.ts'
@@ -19,6 +20,8 @@ let providerItems: FeishuMessage[]
 let mode: string
 let calls: string[]
 let source: FeishuSource
+let client: FeishuClient
+let failChatLookup: number
 
 function writePolicy(epoch = 'first'): void {
   fs.writeFileSync(path.join(home, 'feishu-approvals.json'), JSON.stringify({ version: 1, enabled: true, epoch, ...owner }))
@@ -34,7 +37,7 @@ function message(text = command, patch: Partial<FeishuMessage> = {}): FeishuMess
 }
 
 function startSource(): FeishuSource {
-  const client = new FeishuClient(config, async (url, request) => {
+  client = new FeishuClient(config, async (url, request) => {
     expect(new URL(url).origin).toBe(config.baseUrl)
     expect(request?.redirect).toBe('error')
     const pathname = new URL(url).pathname
@@ -42,7 +45,12 @@ function startSource(): FeishuSource {
     if (pathname.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'tenant-fixture', expire: 3600 })
     expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer tenant-fixture')
     if (pathname.endsWith('/messages')) return Response.json({ code: 0, data: { items: providerItems } })
-    if (pathname.endsWith('/chats/oc_owner')) return Response.json({ code: 0, data: { chat_mode: mode } })
+    if (pathname.endsWith('/chats/oc_owner')) {
+      if (calls.filter(call => call === pathname).length === failChatLookup) {
+        return Response.json({ code: 999, msg: 'temporary failure' }, { status: 503 })
+      }
+      return Response.json({ code: 0, data: { chat_mode: mode } })
+    }
     throw new Error('Unexpected provider request')
   })
   return new FeishuSource(client, owner.chatId, { config, onApproval: (input, witness) => runtime.decideFeishuApproval(input, witness) })
@@ -77,6 +85,7 @@ beforeEach(() => {
   const { token } = mintFeishuApprovalChallenge(runtime.store, policy, { ticketId, approvalId, actionId: approval.actionId })
   command = `/lofibot approval approve ${ticketId} ${approvalId} ${approval.actionId} ${token}`
   mode = 'p2p'
+  failChatLookup = 0
   calls = []
   providerItems = []
   source = startSource()
@@ -142,4 +151,24 @@ it('rejects a synthetic witness and keeps webhook commands out of generic Trigge
   const event = { header: { event_type: 'im.message.receive_v1' }, event: { message: message() } }
   expect(parseFeishuWebhook(event, config)).toEqual({ ignored: 'reserved-approval-command' })
   expect(approvalStatus()).toBe('pending')
+})
+
+it('retries the original command after a transient fresh chat verification error', async () => {
+  const resume = vi.spyOn(runtime.harness, 'resume').mockResolvedValue(undefined)
+  failChatLookup = 2
+  providerItems = [message()]
+  const initialCursor = source.cursorMs
+  const poll = () => runFeishuLoop({
+    runtime, client, chatId: owner.chatId, createSource: () => source, once: true,
+    outboxAdapters: [],
+  })
+  await poll()
+  expect(source.cursorMs).toBe(initialCursor)
+  expect(runtime.store.getDoc('feishu_cursor', 'cursor')).toBeUndefined()
+  expect(approvalStatus()).toBe('pending')
+  expect(resume).not.toHaveBeenCalled()
+  await poll()
+  expect(approvalStatus()).toBe('approved')
+  expect(source.cursorMs).toBeGreaterThan(initialCursor)
+  expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: ticketId }))
 })

@@ -207,9 +207,9 @@ command requires the current app credentials, a fresh provider check of direct
 chat mode, and matching app, chat, tenant and owner open IDs. The poller removes
 reserved approval commands before model ingress. A valid command consumes its
 token, records the decision, and durably queues resume on the original Ticket.
-Send the command manually. The CLI only prints the card locally. If Feishu
-cannot verify chat mode, the poller discards the command. Retry with a fresh
-message after verification is available. [Feishu message fields](https://open.feishu.cn/document/server-docs/im-v1/message/intro)
+Send the command manually. The CLI only prints the card locally. When the chat
+metadata request fails, the poller retries the same window. An unrecognized or
+non-direct chat mode cannot authorize a command. [Feishu message fields](https://open.feishu.cn/document/server-docs/im-v1/message/intro)
 and [chat modes](https://open.feishu.cn/document/server-docs/group/chat/intro)
 describe the provider fields used for this check.
 
