@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use rune::Waker;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", content = "text", rename_all = "lowercase")]
@@ -19,6 +19,131 @@ pub enum Event {
     Reply(String),
     Status(String),
     Error(String),
+    #[serde(skip)]
+    Approval(ApprovalResponse),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Decision {
+    Approved,
+    Denied,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approval {
+    pub task_id: String,
+    pub approval_id: String,
+    pub action_id: String,
+    pub question: String,
+    pub task_title: String,
+    pub requested_at: String,
+    pub action: String,
+    pub paused: bool,
+    pub requires_note: bool,
+}
+
+impl Approval {
+    pub fn note_key(&self) -> (String, String) {
+        (self.approval_id.clone(), self.action_id.clone())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalContinuation {
+    pub task_id: String,
+    pub approval_id: String,
+    pub decision: ContinuationDecision,
+    pub state: ContinuationState,
+    pub replies: Vec<ContinuationReply>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContinuationDecision {
+    Approved,
+    Denied,
+    Dismissed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ContinuationState {
+    Queued,
+    Retrying,
+    Running,
+    Completed,
+    Failed,
+}
+
+impl ContinuationState {
+    pub fn needs_refresh(self) -> bool {
+        matches!(self, Self::Queued | Self::Retrying | Self::Running)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinuationReply {
+    pub id: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum ApprovalResponse {
+    #[serde(rename = "approvals.snapshot")]
+    Snapshot {
+        request_id: String,
+        approvals: Vec<Approval>,
+        #[serde(default)]
+        continuations: Vec<ApprovalContinuation>,
+    },
+    #[serde(rename = "approval.decided")]
+    Decided {
+        request_id: String,
+        approvals: Vec<Approval>,
+        resume_failed: bool,
+        #[serde(default)]
+        continuations: Vec<ApprovalContinuation>,
+    },
+    #[serde(rename = "request.error")]
+    Error { request_id: String, message: String },
+}
+
+impl ApprovalResponse {
+    pub fn request_id(&self) -> &str {
+        match self {
+            Self::Snapshot { request_id, .. }
+            | Self::Decided { request_id, .. }
+            | Self::Error { request_id, .. } => request_id,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum ApprovalRequest {
+    #[serde(rename = "approvals.list")]
+    List { request_id: String },
+    #[serde(rename = "approval.decide")]
+    Decide {
+        request_id: String,
+        task_id: String,
+        approval_id: String,
+        action_id: String,
+        decision: Decision,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+}
+
+pub enum Request {
+    Chat(String),
+    Approval(ApprovalRequest),
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -119,18 +244,43 @@ impl Bridge {
         })
     }
 
-    fn send(&mut self, text: &str, emit: &impl Fn(Event)) -> io::Result<()> {
+    fn write_request(&self, payload: &impl Serialize) -> io::Result<()> {
         {
             let mut slot = self.shutdown.0.input.lock().expect("bridge stdin lock");
             let input = slot.as_mut().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::BrokenPipe, "Agent bridge is closing")
             })?;
-            serde_json::to_writer(&mut *input, &serde_json::json!({ "text": text }))?;
+            serde_json::to_writer(&mut *input, payload)?;
             input.write_all(b"\n")?;
             input.flush()?;
         }
         if self.shutdown.0.requested.load(Ordering::SeqCst) {
             self.shutdown.close_input();
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, request: &Request, emit: &impl Fn(Event)) -> io::Result<()> {
+        match request {
+            Request::Approval(request) => {
+                self.write_request(request)?;
+                let response: ApprovalResponse = self.read_event()?;
+                let (id, decision) = match request {
+                    ApprovalRequest::List { request_id } => (request_id, false),
+                    ApprovalRequest::Decide { request_id, .. } => (request_id, true),
+                };
+                let matches_operation = match response {
+                    ApprovalResponse::Snapshot { .. } => !decision,
+                    ApprovalResponse::Decided { .. } => decision,
+                    ApprovalResponse::Error { .. } => true,
+                };
+                if response.request_id() != id || !matches_operation {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected approval response"));
+                }
+                emit(Event::Approval(response));
+                return Ok(());
+            }
+            Request::Chat(text) => self.write_request(&serde_json::json!({ "text": text }))?,
         }
         loop {
             let event: Event = self.read_event()?;
@@ -221,7 +371,7 @@ impl Drop for Bridge {
     }
 }
 
-pub fn connect(waker: Waker) -> (Sender<String>, Receiver<Event>, Shutdown) {
+pub fn connect(waker: Waker) -> (Sender<Request>, Receiver<Event>, Shutdown) {
     let conversation = std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION")
         .unwrap_or_else(|| "local".into());
     connect_with_value(waker, conversation)
@@ -230,15 +380,15 @@ pub fn connect(waker: Waker) -> (Sender<String>, Receiver<Event>, Shutdown) {
 pub fn connect_conversation(
     waker: Waker,
     conversation: String,
-) -> (Sender<String>, Receiver<Event>, Shutdown) {
+) -> (Sender<Request>, Receiver<Event>, Shutdown) {
     connect_with_value(waker, conversation.into())
 }
 
 fn connect_with_value(
     waker: Waker,
     conversation: OsString,
-) -> (Sender<String>, Receiver<Event>, Shutdown) {
-    let (requests, pending) = channel::<String>();
+) -> (Sender<Request>, Receiver<Event>, Shutdown) {
+    let (requests, pending) = channel::<Request>();
     let (events, replies) = channel();
     let shutdown = Shutdown::default();
     let worker_shutdown = shutdown.clone();
@@ -249,14 +399,14 @@ fn connect_with_value(
             }
         };
         let mut bridge = Bridge::open(worker_shutdown.clone(), &conversation, &emit);
-        for text in pending {
+        for request in pending {
             if bridge.is_none() {
                 bridge = Bridge::open(worker_shutdown.clone(), &conversation, &emit);
             }
             let Some(active) = bridge.as_mut() else {
                 continue;
             };
-            let result = active.send(&text, &emit);
+            let result = active.send(&request, &emit);
             if let Err(error) = result {
                 bridge = None;
                 emit(Event::ConnectionError(format!(
@@ -271,6 +421,64 @@ fn connect_with_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_wire_parses_continuation_status_and_persisted_reply() {
+        let value = serde_json::json!({
+            "type": "approvals.snapshot",
+            "requestId": "continued",
+            "approvals": [],
+            "continuations": [{
+                "taskId": "task",
+                "approvalId": "approval",
+                "decision": "dismissed",
+                "state": "retrying",
+                "replies": [{"id": "reply", "text": "Saved result", "createdAt": "2026-11-29T10:00:00Z"}]
+            }]
+        });
+        let response: ApprovalResponse = serde_json::from_value(value).unwrap();
+        assert!(matches!(response, ApprovalResponse::Snapshot { continuations, .. }
+            if continuations[0].state == ContinuationState::Retrying
+                && matches!(continuations[0].decision, ContinuationDecision::Dismissed)
+                && continuations[0].replies[0].id == "reply"));
+    }
+
+    #[test]
+    fn approval_wire_preserves_structured_request_and_reply() {
+        let request = ApprovalRequest::Decide {
+            request_id: "3".into(),
+            task_id: "task".into(),
+            approval_id: "approval".into(),
+            action_id: "action".into(),
+            decision: Decision::Denied,
+            note: None,
+        };
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "type": "approval.decide",
+                "requestId": "3",
+                "taskId": "task",
+                "approvalId": "approval",
+                "actionId": "action",
+                "decision": "denied"
+            }),
+        );
+        let response: ApprovalResponse = serde_json::from_value(serde_json::json!({
+            "type": "approval.decided",
+            "requestId": "3",
+            "taskId": "task",
+            "approvalId": "approval",
+            "decision": "denied",
+            "approvals": [],
+            "resumeFailed": true
+        })).unwrap();
+        assert!(matches!(
+            response,
+            ApprovalResponse::Decided { request_id, approvals, resume_failed: true, .. }
+                if request_id == "3" && approvals.is_empty()
+        ));
+    }
 
     #[test]
     fn a_shutdown_requested_during_an_input_write_prevents_a_spawn() {
@@ -319,8 +527,12 @@ mod tests {
         assert!(matches!(next(), Event::Catalog(entries) if entries.iter().any(|entry| entry.id == "smoke")));
         assert!(matches!(next(), Event::Model(label) if label == "Offline fixture"));
 
+        requests.send(Request::Approval(ApprovalRequest::List { request_id: "smoke-list".into() })).unwrap();
+        assert!(matches!(next(), Event::Approval(ApprovalResponse::Snapshot { request_id, approvals, .. })
+            if request_id == "smoke-list" && approvals.is_empty()));
+
         let prompt = "Please investigate and write a note";
-        requests.send(prompt.into()).unwrap();
+        requests.send(Request::Chat(prompt.into())).unwrap();
         let mut title_refreshed = false;
         loop {
             match next() {

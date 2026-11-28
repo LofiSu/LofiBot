@@ -1,8 +1,10 @@
+use std::collections::{HashMap, HashSet};
+
 use opencode_kit::model::{Assistant, Message, Part, TextPhase, Transcript};
 use rune_knobs::Knobs;
 use session_view::TimelineHost;
 
-use crate::bridge::{HistoryEntry, HistoryRole};
+use crate::bridge::{ApprovalContinuation, HistoryEntry, HistoryRole};
 use crate::{Chat, Turn};
 
 pub(crate) struct Timeline {
@@ -10,6 +12,8 @@ pub(crate) struct Timeline {
     pub(crate) clock: f64,
     knobs: Knobs,
     revision: u64,
+    continuation_session: String,
+    continuation_slots: HashMap<String, usize>,
 }
 
 impl Default for Timeline {
@@ -23,13 +27,33 @@ impl Default for Timeline {
             clock: 0.0,
             knobs: Knobs::default(),
             revision: 0,
+            continuation_session: String::new(),
+            continuation_slots: HashMap::new(),
         }
     }
 }
 
 impl Timeline {
-    pub(crate) fn rebuild(&mut self, history: &[HistoryEntry], turns: &[Turn], busy: bool) {
+    pub(crate) fn observe_continuations(&mut self, turns: usize, busy: bool, continuations: &[ApprovalContinuation]) {
+        if self.continuation_session != self.transcript.session {
+            self.continuation_session.clone_from(&self.transcript.session);
+            self.continuation_slots.clear();
+        }
+        let slot = turns.saturating_sub(usize::from(busy));
+        for reply in continuations.iter().flat_map(|item| &item.replies) {
+            self.continuation_slots.entry(reply.id.clone()).or_insert(slot);
+        }
+    }
+
+    pub(crate) fn rebuild(
+        &mut self,
+        history: &[HistoryEntry],
+        turns: &[Turn],
+        busy: bool,
+        continuations: &[ApprovalContinuation],
+    ) {
         self.revision = self.revision.wrapping_add(1);
+        self.observe_continuations(turns.len(), busy, continuations);
         let messages = &mut self.transcript.messages;
         messages.clear();
         messages.extend(history.iter().map(|entry| {
@@ -42,7 +66,25 @@ impl Timeline {
                 HistoryRole::Assistant => assistant(id, &[], &entry.text, false, false),
             }
         }));
+        let mut known_ids: HashSet<&str> = history.iter().map(|entry| entry.id.as_str()).collect();
+        let mut replies: Vec<_> = continuations
+            .iter()
+            .flat_map(|item| &item.replies)
+            .filter(|reply| known_ids.insert(&reply.id))
+            .map(|reply| {
+                let slot = self.continuation_slots[&reply.id];
+                (slot, reply)
+            })
+            .collect();
+        replies.sort_by(|(left_slot, left), (right_slot, right)| {
+            (left_slot, &left.created_at, &left.id).cmp(&(right_slot, &right.created_at, &right.id))
+        });
+        let mut replies = replies.into_iter().peekable();
         for (index, turn) in turns.iter().enumerate() {
+            while replies.peek().is_some_and(|(slot, _)| *slot == index) {
+                let (_, reply) = replies.next().expect("checked continuation reply");
+                messages.push(assistant(format!("saved-{}", reply.id), &[], &reply.text, false, false));
+            }
             messages.push(Message::User {
                 id: format!("prompt-{index}"),
                 text: turn.prompt.clone(),
@@ -55,6 +97,9 @@ impl Timeline {
                 busy && index + 1 == turns.len(),
             ));
         }
+        messages.extend(replies.map(|(_, reply)| {
+            assistant(format!("saved-{}", reply.id), &[], &reply.text, false, false)
+        }));
     }
 }
 
@@ -125,6 +170,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn approval_reply_keeps_the_slot_observed_before_chat_completion() {
+        let mut timeline = Timeline::default();
+        let continuations = [ApprovalContinuation {
+            task_id: "task-1".into(),
+            approval_id: "approval-1".into(),
+            decision: crate::bridge::ContinuationDecision::Approved,
+            state: crate::bridge::ContinuationState::Completed,
+            replies: vec![crate::bridge::ContinuationReply {
+                id: "continued".into(), text: "Approval result".into(), created_at: "2026-11-29".into(),
+            }],
+        }];
+        timeline.observe_continuations(1, true, &continuations);
+        let turns = [Turn { prompt: "Concurrent chat".into(), ..Turn::default() }];
+        timeline.rebuild(&[], &turns, false, &continuations);
+        let [Message::Assistant(approval), Message::User { .. }, Message::Assistant(_)] =
+            timeline.transcript.messages.as_slice() else { panic!("unexpected message order") };
+        assert_eq!(approval.id, "saved-continued");
+    }
+
+    #[test]
     fn restores_history_before_live_prompt_and_keeps_progress_separate() {
         let mut timeline = Timeline::default();
         let history = [
@@ -146,7 +211,7 @@ mod tests {
             failed: false,
         }];
 
-        timeline.rebuild(&history, &turns, true);
+        timeline.rebuild(&history, &turns, true, &[]);
         let [Message::User { text, .. }, Message::Assistant(saved), Message::User { .. }, Message::Assistant(live)] =
             timeline.transcript.messages.as_slice()
         else {
@@ -161,6 +226,41 @@ mod tests {
     }
 
     #[test]
+    fn continuation_replies_keep_their_place_and_deduplicate_persisted_ids() {
+        let history = [HistoryEntry {
+            id: "known".into(),
+            role: HistoryRole::Assistant,
+            text: "Saved reply".into(),
+        }];
+        let reply = |id: &str| crate::bridge::ContinuationReply {
+            id: id.into(),
+            text: "Continuation reply".into(),
+            created_at: "2026-11-29T10:00:00Z".into(),
+        };
+        let continuations = [ApprovalContinuation {
+            task_id: "task".into(),
+            approval_id: "approval".into(),
+            decision: crate::bridge::ContinuationDecision::Approved,
+            state: crate::bridge::ContinuationState::Completed,
+            replies: vec![reply("known"), reply("new"), reply("new")],
+        }];
+        let mut timeline = Timeline::default();
+        timeline.rebuild(&history, &[], false, &continuations);
+
+        let turns = [Turn { prompt: "Another request".into(), ..Turn::default() }];
+        for busy in [true, false] {
+            timeline.rebuild(&history, &turns, busy, &continuations);
+            let [Message::Assistant(saved), Message::Assistant(new), Message::User { .. }, Message::Assistant(_)] =
+                timeline.transcript.messages.as_slice()
+            else {
+                panic!("expected exactly one saved and one continued reply before the next turn");
+            };
+            assert_eq!(saved.id, "saved-known");
+            assert_eq!(new.id, "saved-new");
+        }
+    }
+
+    #[test]
     fn exposes_failed_turn_in_the_timeline_error_slot() {
         let mut timeline = Timeline::default();
         timeline.rebuild(&[], &[Turn {
@@ -168,7 +268,7 @@ mod tests {
             reply: "offline".into(),
             failed: true,
             ..Turn::default()
-        }], false);
+        }], false, &[]);
         let Some(Message::Assistant(failed)) = timeline.transcript.messages.last() else {
             panic!("expected assistant error");
         };
