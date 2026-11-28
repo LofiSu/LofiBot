@@ -14,7 +14,10 @@ import { threadKey, type Ticket } from '../shared/types.ts'
 
 const DESKTOP_PROTOCOL_VERSION = '1'
 
-type EventType = 'model' | 'status' | 'task' | 'stopped' | 'delta' | 'reply' | 'error'
+import { desktopPreviewScope, receiveDesktopPreviewFrames } from '../harness/desktop-reply-preview.ts'
+import { receiveResidentPreview } from '../harness/resident-desktop-preview.ts'
+
+type EventType = 'model' | 'status' | 'task' | 'stopped' | 'preview' | 'delta' | 'reply' | 'error'
 
 function emit(type: EventType | 'history' | 'catalog', text: unknown): void {
   emitFrame({ type, text })
@@ -36,8 +39,9 @@ export async function chatTurn(
   runtime: Runtime,
   session: string,
   text: string,
-  emit: (type: EventType, text: string) => void,
+  emit: (type: EventType, text: string, previewId?: string) => void,
   workspaceRoot?: string,
+  previewSignal?: AbortSignal,
 ): Promise<void> {
   const trigger = cliTrigger({ id: 'trg_desktop_' + randomUUID(), text })
   const thread = { source: 'cli', id: session }
@@ -47,7 +51,7 @@ export async function chatTurn(
 
   const ids = new Set<string>()
   // Ingress can append to an existing ticket. Its prior replies belong to earlier turns.
-  const turnReplies = () => runtime.store.listReplies({ excludeApprovalContinuations: true })
+  const turnReplies = () => runtime.store.listReplies({ excludeApprovalContinuations: true, desktopThread: session })
   const seen = new Set(turnReplies().filter(reply => reply.channel === 'cli').map(reply => reply.id))
   const replies: string[] = []
   const outcomes: { ticketId: string; outcome: string }[] = []
@@ -86,7 +90,7 @@ export async function chatTurn(
       if (reply.purpose === 'acknowledgement') {
         emit('status', reply.text)
       } else {
-        emit('delta', (replies.length ? '\n\n' : '') + reply.text)
+        emit('delta', (replies.length ? '\n\n' : '') + reply.text, reply.previewId)
         replies.push(reply.text)
       }
     }
@@ -107,17 +111,34 @@ export async function chatTurn(
 
   // Read replies only between runtime transactions, after they are committed.
   let collectError: unknown
-  const timer = setInterval(() => {
+  const collectCommitted = (): void => {
+    if (collectError) return
     try {
       collect()
     } catch (error) {
       collectError = error
       clearInterval(timer)
     }
-  }, 100)
+  }
+  const timer = setInterval(collectCommitted, 100)
+  const stopReplies = runtime.store.subscribeDesktopReplies(session, collectCommitted)
+  const previewLifetime = new AbortController()
   try {
     emit('status', 'Working…')
-    const result = await runtime.submitInboxTrigger(trigger, 30_000)
+    const signal = previewSignal ? AbortSignal.any([previewSignal, previewLifetime.signal]) : undefined
+    const receiver = signal ? await receiveResidentPreview({
+      session, triggerId: trigger.id, workspaceRoot,
+    }, signal, receiveDesktopPreviewFrames((chunk, id) => emit('preview', chunk, id))) : undefined
+    const submit = () => runtime.submitInboxTrigger(trigger, 30_000, {
+      desktopPreview: receiver?.lease,
+      desktopPreviewWaitUntil: receiver?.authenticatedUntil,
+    })
+    const result = await (signal ? desktopPreviewScope.run({
+      session,
+      signal,
+      write: (chunk, id) => emit('preview', chunk, id),
+      ownsTicket: id => scopedTicket(id) !== undefined,
+    }, submit) : submit())
     if (result === 'queued') {
       emit('reply', 'Message queued. The Agent will work on it when the inbox is available.')
       return
@@ -142,9 +163,11 @@ export async function chatTurn(
     if (!replies.length) throw new Error('The Agent finished without a reply.')
     emit('reply', replies.join('\n\n'))
   } finally {
+    previewLifetime.abort()
     clearInterval(timer)
     stopCreated()
     stopEnded()
+    stopReplies()
   }
 }
 
@@ -192,9 +215,11 @@ export async function runDesktopChat(home: string): Promise<void> {
   let finishing: Promise<void> | undefined
   const finish = (): Promise<void> => finishing ??= runtime?.finish() ?? Promise.resolve()
   let closing = false
+  const bridgeLifetime = new AbortController()
   const close = (): void => {
     if (closing) return
     closing = true
+    bridgeLifetime.abort()
     input?.close()
     void finish().catch(failure => originalConsole.error(failure))
   }
@@ -297,11 +322,15 @@ export async function runDesktopChat(home: string): Promise<void> {
           continue
         }
         const store = runtime.store
-        await chatTurn(runtime, session, requestText(request), (type, text) => {
+        await chatTurn(runtime, session, requestText(request), (type, text, previewId) => {
           if (type === 'reply' || type === 'stopped') emit('catalog', listDesktopConversations(store, conversation))
           if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')
-          else if (type !== 'task' || protocol !== undefined) emit(type, text)
-        }, workspaceSourceRepo)
+          else if (previewId && protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW_IDS === '1'
+            && (type === 'preview' || type === 'delta')) {
+            emitFrame({ type: type === 'preview' ? 'previewframe' : 'replycommit', text: { previewId, text } })
+          } else if (type !== 'task' || protocol !== undefined) emit(type, text)
+        }, workspaceSourceRepo, protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW === '1'
+          ? bridgeLifetime.signal : undefined)
       } catch (error) {
         emit('error', error instanceof Error ? error.message : 'Chat failed.')
       }

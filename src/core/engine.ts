@@ -200,7 +200,7 @@ export class Engine {
    * DeliverGate clears `speculative` only when a report may surface.
    * Until that commit, maySurface keeps the reply off the outbox.
    */
-  reply(ticketId: string, text: string, purpose: string, threadKey?: string): void {
+  reply(ticketId: string, text: string, purpose: string, threadKey?: string, previewId?: string): void {
     assertSessionMay('reply')
     this.host.repo.atomic(() => {
       const ticket = this.host.repo.getDoc<Ticket>('ticket', ticketId)
@@ -232,7 +232,7 @@ export class Engine {
         this.host.log(`[speculate] reply held ticketId=${ticket.id} purpose=${purpose}`)
         return
       }
-      this.replies.send(ticket, text, purpose, threadKey)
+      this.replies.send(ticket, text, purpose, threadKey, previewId)
     })
   }
 

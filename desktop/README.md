@@ -20,6 +20,8 @@ On macOS, run `desktop/scripts/bundle-macos.sh` and double-click the resulting a
 
 Open **Workspace details → Tasks** to view desktop tasks from the current Agent profile. Select a row to return to its conversation, or refresh the list to see newly saved task state.
 
+Supported providers stream the final wording for foreground turns and single-claim resident tasks in the desktop timeline. The transcript stores the accepted completed reply. Combined Inbox batches can display committed reply updates.
+
 ## Headless preview
 
 The example scene runs offline and renders the same view as the desktop window.

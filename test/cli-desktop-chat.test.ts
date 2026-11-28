@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { describe, expect, it, vi } from 'vitest'
 import { cliTrigger } from '../src/channels/cli.ts'
 import { chatTurn } from '../src/cli/desktop-chat.ts'
-import { MockModel } from '../src/harness/model.ts'
+import { MockModel, type VisibleStreamRequest } from '../src/harness/model.ts'
 import { Runtime } from '../src/runtime.ts'
 import { threadKey, type Thread, type Ticket } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
@@ -32,6 +32,41 @@ describe('desktop chat bridge', () => {
     }
   })
 
+  it.each([false, true])('streams authorized desktop text and keeps the fallback on preview disconnect (%s)', async disconnect => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-stream-'))
+    const frames: { type: string; text: string; previewId?: string }[] = []
+    const controller = new AbortController()
+    const final = 'The investigation is complete and the final result is ready to review in LofiBot.'
+    const model = Object.assign(new MockModel(), {
+      async streamVisible(request: VisibleStreamRequest) {
+        request.onText(final.slice(0, 57))
+        expect(frames.some(frame => frame.type === 'preview' && frame.text.includes('investigation is complete'))).toBe(true)
+        expect(frames.some(frame => frame.type === 'reply')).toBe(false)
+        if (disconnect) controller.abort()
+        request.signal?.throwIfAborted()
+        request.onText(final.slice(57))
+      },
+    })
+    const runtime = Runtime.create({ home, model, env: {} })
+    try {
+      const session = 'desktop-preview'
+      runtime.startForegroundChat(threadKey({ source: 'cli', id: session }))
+      await chatTurn(runtime, session, 'Please investigate and write a note', (type, text, previewId) => {
+        frames.push({ type, text, ...(previewId ? { previewId } : {}) })
+      }, undefined, controller.signal)
+      const committed = disconnect ? 'ready: investigation recorded' : final
+      expect(frames.filter(frame => frame.type === 'reply')).toEqual([{ type: 'reply', text: committed }])
+      const previewId = frames.find(frame => frame.type === 'preview')?.previewId
+      expect(previewId).toMatch(/^[0-9a-f-]{36}$/)
+      expect(frames.find(frame => frame.type === 'delta' && frame.text === committed)).toMatchObject({ previewId })
+      expect(runtime.store.listReplies({ desktopThread: session }).filter(reply => reply.text === committed))
+        .toEqual([expect.objectContaining({ previewId })])
+    } finally {
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('only delivers replies written after a turn starts on an existing ticket', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
     const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
@@ -49,16 +84,24 @@ describe('desktop chat bridge', () => {
       }
       runtime.store.putDoc('ticket', ticketId, ticket)
       persistReply('prior_reply', 'Prior reply')
+      const events: { type: string; text: string }[] = []
       vi.spyOn(runtime, 'submitInboxTrigger').mockImplementation(async trigger => {
         runtime.store.putDoc('ticket', ticketId, { ...ticket, inputs: [{ kind: 'trigger', triggerId: trigger.id }] })
         runtime.store.withApprovalContinuation(ticketId, 'ap_fixture', () => {
           persistReply('continuation_reply', 'Approval continuation reply')
         })
-        persistReply('current_reply', 'Current reply')
+        runtime.store.atomic(() => {
+          persistReply('foreign_reply', 'Different conversation')
+          runtime.store.markDesktopReplySent('foreign_reply', 'desktop-other')
+          persistReply('current_reply', 'Current reply')
+          runtime.store.markDesktopReplySent('current_reply', 'desktop-test', 'preview-current')
+          expect(events.some(event => event.type === 'delta')).toBe(false)
+        })
+        await Promise.resolve()
+        expect(events).toContainEqual({ type: 'delta', text: 'Current reply' })
         return 'stored'
       })
 
-      const events: { type: string; text: string }[] = []
       await chatTurn(runtime, 'desktop-test', 'Continue', (type, text) => { events.push({ type, text }) })
 
       expect(events.filter(event => event.type !== 'status')).toEqual([
@@ -66,6 +109,10 @@ describe('desktop chat bridge', () => {
         { type: 'delta', text: 'Current reply' },
         { type: 'reply', text: 'Current reply' },
       ])
+      expect(runtime.store.listReplies({ desktopThread: 'desktop-test' }).find(reply => reply.id === 'current_reply'))
+        .toMatchObject({ previewId: 'preview-current' })
+      expect(runtime.store.listReplies({ desktopThread: 'desktop-other' }).find(reply => reply.id === 'current_reply'))
+        .toBeUndefined()
       expect(runtime.store.listApprovalContinuationReplies(ticketId, 'ap_fixture')).toEqual([
         { id: 'continuation_reply', text: 'Approval continuation reply', createdAt: at },
       ])

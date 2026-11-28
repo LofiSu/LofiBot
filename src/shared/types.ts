@@ -354,6 +354,7 @@ export interface Decision {
 
 export interface ReplyRow {
   id: string
+  previewId?: string
   ticketId: string
   channel: string
   purpose: string

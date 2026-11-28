@@ -19,6 +19,9 @@ pub enum Event {
     ConnectionError(String),
     Task(String),
     Delta(String),
+    Preview(String),
+    PreviewFrame(ReplyPreviewFrame),
+    ReplyCommit(ReplyPreviewFrame),
     Reply(String),
     Stopped(String),
     Status(String),
@@ -29,6 +32,13 @@ pub enum Event {
     Tasks(TaskResponse),
     #[serde(skip)]
     Cancel(TaskCancelResponse),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyPreviewFrame {
+    pub preview_id: String,
+    pub text: String,
 }
 
 const DESKTOP_PROTOCOL_VERSION: u32 = 1;
@@ -456,6 +466,8 @@ impl Bridge {
             .env("LOFIBOT_HOME", agent_home()?)
             .env("LOFIBOT_DESKTOP_CONVERSATION", conversation)
             .env("LOFIBOT_DESKTOP_PROTOCOL", DESKTOP_PROTOCOL_VERSION.to_string())
+            .env("LOFIBOT_DESKTOP_PREVIEW", "1")
+            .env("LOFIBOT_DESKTOP_PREVIEW_IDS", "1")
             .env(
                 "LOFIBOT_DESKTOP_PARENT_PID",
                 std::process::id().to_string(),
@@ -740,6 +752,20 @@ pub fn connect_conversation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_keyed_preview_and_commit_frames_on_the_desktop_wire() {
+        let preview = serde_json::from_str::<Event>(
+            r#"{"type":"previewframe","text":{"previewId":"reply-a","text":"Draft"}}"#,
+        ).unwrap();
+        assert!(matches!(preview, Event::PreviewFrame(frame) if frame.preview_id == "reply-a" && frame.text == "Draft"));
+        let commit = serde_json::from_str::<Event>(
+            r#"{"type":"replycommit","text":{"previewId":"reply-a","text":"Done"}}"#,
+        ).unwrap();
+        assert!(matches!(commit, Event::ReplyCommit(frame) if frame.preview_id == "reply-a" && frame.text == "Done"));
+        let legacy = serde_json::from_str::<Event>(r#"{"type":"delta","text":"Done"}"#).unwrap();
+        assert!(matches!(legacy, Event::Delta(body) if body == "Done"));
+    }
 
     #[cfg(unix)]
     fn cancellation_fixture(script: &str, args: &[&str]) -> Bridge {

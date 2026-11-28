@@ -89,10 +89,15 @@ impl Timeline {
                 id: format!("prompt-{index}"),
                 text: turn.prompt.clone(),
             });
+            let response = match (turn.reply.is_empty(), turn.preview.is_empty()) {
+                (_, true) => std::borrow::Cow::Borrowed(turn.reply.as_str()),
+                (true, false) => std::borrow::Cow::Borrowed(turn.preview.as_str()),
+                (false, false) => std::borrow::Cow::Owned(format!("{}\n\n{}", turn.reply, turn.preview)),
+            };
             messages.push(assistant(
                 format!("response-{index}"),
                 &turn.progress,
-                &turn.reply,
+                &response,
                 turn.failed,
                 busy && index + 1 == turns.len(),
             ));
@@ -208,7 +213,7 @@ mod tests {
             prompt: "second request".into(),
             progress: vec!["Queued".into()],
             reply: "live output".into(),
-            failed: false,
+            ..Turn::default()
         }];
 
         timeline.rebuild(&history, &turns, true, &[]);
