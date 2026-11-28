@@ -2299,7 +2299,7 @@ export class Runtime {
     fireRoutine = trigger => runtime.usesDurableInbox
       ? runtime.enqueueRulesTrigger(trigger, 'scheduler')
       : runtime.ingest(trigger)
-    host.onAssessmentNeeded = thread => runtime.assessPending(thread)
+    host.onAssessmentNeeded = (thread, ids) => runtime.assessPending(thread, ids)
     // Local A2A endpoint: an envelope addressed to this instance becomes a normal,
     // untrusted Trigger and goes through the same ingress filter.
     a2aRouter.register(instanceId, envelope => {
@@ -2485,13 +2485,14 @@ export class Runtime {
   private assessmentsEnabled = true
   private foregroundThreadKey: string | undefined
 
-  private assessPending(threadKey = this.foregroundThreadKey): void {
+  private assessPending(threadKey = this.foregroundThreadKey, claimedIds?: ReadonlySet<string>): void {
     if (!this.assessmentsEnabled || !this.store.isOpen) return
     const threads = threadKey === undefined
       ? this.store.listDocs<Thread>('thread')
       : [this.store.getDoc<Thread>('thread', threadKey)]
     for (const thread of threads) {
       if (!thread?.deferred || !thread.pending.length || this.assessingThreads.has(thread.key)) continue
+      if (claimedIds && !thread.pending.some(id => claimedIds.has(id))) continue
       this.assessingThreads.add(thread.key)
       // A deferred assessment belongs to the shard that routed its triggers.
       // Running it on `default` would read the wrong resident history and
@@ -2500,7 +2501,7 @@ export class Runtime {
       const work = this.harness.routerExclusive(shard, async () => {
         // The snapshot is taken when the queued Router turn starts, coalescing same-tick ingress.
         const current = this.store.getDoc<Thread>('thread', thread.key)
-        const pending = [...(current?.pending ?? [])]
+        const pending = (current?.pending ?? []).filter(id => !claimedIds || claimedIds.has(id))
         if (!pending.length) return
         // Assessment is a second entrypoint to accept; ingress-denied triggers must
         // not survive in the queue. Clear them and persist even if others remain.
@@ -2540,7 +2541,7 @@ export class Runtime {
       }).finally(() => {
         this.assessingThreads.delete(thread.key)
         this.assessments.delete(work)
-        if (this.store.isOpen) this.assessPending(thread.key)
+        if (this.store.isOpen) this.assessPending(thread.key, claimedIds)
       })
       this.assessments.add(work)
     }
@@ -3229,7 +3230,7 @@ export class Runtime {
   private async processInboxRun(run: InboxRun): Promise<void> {
     try {
       this.armResidentRouters()
-      const threads = new Set<string>()
+      const threads = new Map<string, Set<string>>()
       for (const job of this.store.recoverableInboxJobs(run.id)) this.harness.scheduleJob(job)
       const retries: number[] = []
       const deferred: number[] = []
@@ -3265,7 +3266,10 @@ export class Runtime {
             ? this.ingest(trigger, event.id)
             : await this.ingestAsync(trigger, event.id)
           if (result === 'incomplete') throw new Error('incomplete ingress')
-          threads.add(threadKey(trigger.threads[0]!))
+          const thread = threadKey(trigger.threads[0]!)
+          const claimed = threads.get(thread) ?? new Set<string>()
+          claimed.add(trigger.id)
+          threads.set(thread, claimed)
           await this.deliverInboxHandoff(trigger.id, event.id)
         } catch (error) {
           retries.push(event.id)
@@ -3274,7 +3278,7 @@ export class Runtime {
       }
       // The claimed batch owns the evaluation boundary, even when normal
       // direct ingress is configured to wait on a process-local batch timer.
-      for (const thread of threads) this.flushEvals(thread)
+      for (const [thread, ids] of threads) this.flushEvals(thread, ids)
       await this.assessmentsSettled()
       await this.harness.jobsSettled()
       const now = Date.now()
@@ -3558,13 +3562,13 @@ export class Runtime {
   }
 
   /** Evaluate now, or after the batch window. Public so a caller can force the window closed. */
-  flushEvals(thread = this.foregroundThreadKey): void {
+  flushEvals(thread = this.foregroundThreadKey, claimedIds?: ReadonlySet<string>): void {
     if (this.evalTimer) {
       clearTimeout(this.evalTimer)
       this.evalTimer = undefined
     }
     if (!this.store.isOpen) return
-    for (const decision of this.engine.evaluateDue(thread)) {
+    for (const decision of this.engine.evaluateDue(thread, claimedIds)) {
       // Gate runs before any worker. ignore, stop, and unavailable do not launch.
       if (decision.kind === 'accept' && decision.ticketId) {
         const ticket = this.store.getDoc<Ticket>('ticket', decision.ticketId)

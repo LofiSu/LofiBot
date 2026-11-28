@@ -378,3 +378,26 @@ it('keeps a direct owner action exclusive until its Worker operation finishes', 
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('leaves an unclaimed route pending even when it shares the batch primary thread', async () => {
+  const home = tempHome()
+  const runtime = Runtime.create({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  try {
+    const foreign = cliTrigger({ id: 'same-thread-other-route', text: 'Review a separate task' })
+    foreign.threads.push({ source: 'cli', id: 'related' })
+    runtime.store.putDoc('trigger', foreign.id, foreign)
+    runtime.store.putDoc('thread', 'cli:local', {
+      key: 'cli:local', ref: foreign.threads[0], createdAt: foreign.at,
+      subscriptions: [], correlated: [], pending: [foreign.id], meta: {},
+    })
+    runtime.start({ inbox: true })
+    const own = cliTrigger({ id: 'same-thread-claimed', text: 'Check the release' })
+    runtime.acceptInboxTrigger(own)
+    await runtime.drainInbox()
+    expect(runtime.store.getDoc('disposition', own.id)).toBeDefined()
+    expect(runtime.store.getDoc('thread', 'cli:local')).toMatchObject({ pending: [foreign.id] })
+  } finally {
+    await runtime.finish()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
