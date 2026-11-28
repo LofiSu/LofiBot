@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { sanitizeApprovalText } from '../core/collab.ts'
 import type { ToolCall } from './model.ts'
 import type { Store } from '../store/sqlite.ts'
 import type { DeferredClarificationCall, Ticket } from '../shared/types.ts'
@@ -180,7 +181,7 @@ export class SessionJournal {
         const binding = approval?.deferredClarification
         if (!approval || approval.publish || approval.deferredPublish || binding?.toolName !== call.name
           || binding.sessionId !== sessionId || binding.requestCallId !== call.id
-          || approval.action !== call.args.action.replace(/\s+/g, ' ').trim()) continue
+          || approval.action !== sanitizeApprovalText(call.args.action)) continue
         const receipt = this.store.getDoc<DeferredToolResolution & DeferredClarificationCall>(
           'deferred_tool_result', JSON.stringify([ticket.id, approval.id]),
         )

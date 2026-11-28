@@ -1089,7 +1089,7 @@ it('replays a clarification whose approval committed before its tool result on b
   first.store.putDoc('ticket', ticketId, fabricate())
   const question = {
     id: 'question-1', name: 'request_approval',
-    args: { action: 'Which project should I summarize?', clarification: true },
+    args: { action: 'Which\u200eproject should I summarize?', clarification: true },
   }
   const calls = [
     { id: 'first', name: 'read_object', args: {} },
@@ -1103,6 +1103,7 @@ it('replays a clarification whose approval committed before its tool result on b
   journal.append(sessionId, { role: 'assistant', content: '', toolCalls: calls })
   journal.append(sessionId, { role: 'tool', name: 'read_object', toolCallId: 'first', content: 'prior result' })
   const result = await first['tools'].invoke(question, { role: 'worker', sessionId, ticketId }) as { approvalId: string }
+  expect(first.collaboration(ticketId).collaboration.approvals?.[0]?.action).toBe('Which project should I summarize?')
   // The worker stopped after committing the approval and before recording its result.
   await first.finish()
 
