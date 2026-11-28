@@ -1,12 +1,13 @@
 /**
- * OpenAI-compatible provider presets.
+ * OpenAI-compatible presets and explicit opt-in native Anthropic Messages.
  *
  * `resolveLiveApi` never calls the network. HttpOpenAI appends `/chat/completions`
  * and sends `Authorization: Bearer`. Scan order is the priority when several keys
  * are set and `LOFIBOT_PROVIDER` is unset.
  *
- * `LOFIBOT_API_BASE` + `LOFIBOT_API_KEY` together win over every preset. With
- * that endpoint, set an explicit model ID.
+ * Native transport requires `LOFIBOT_PROVIDER=anthropic-native`. For other
+ * providers, a direct base URL and key take precedence over built-in presets
+ * and require an explicit model ID.
  * Provider-specific overrides (`OPENAI_BASE_URL`, `DEEPSEEK_API_BASE`,
  * `OPENROUTER_MODEL`, ...) are honored for both selected and auto-detected
  * presets, below the generic `LOFIBOT_*` variables.
@@ -28,6 +29,7 @@ export interface ProviderPreset {
 }
 
 export interface LiveApi {
+  protocol?: 'anthropic-messages'
   /** Preset id, or `custom` when base and key are both set explicitly. */
   provider: string
   base: string
@@ -166,17 +168,30 @@ function findPreset(name: string): ProviderPreset | undefined {
 }
 
 function knownProviders(): string {
-  return PROVIDER_PRESETS.map(preset => preset.id).join(', ')
+  return [...PROVIDER_PRESETS.map(preset => preset.id), 'anthropic-native'].join(', ')
 }
 
 /**
- * Resolve a live OpenAI-compatible endpoint from env, or `null` when nothing is configured.
+ * Resolve a live endpoint from env, or `null` when nothing is configured.
  * Throws on a partial explicit config so callers cannot fall through to MockModel.
  */
 export function resolveLiveApi(env: NodeJS.ProcessEnv = process.env): LiveApi | null {
   const base = readEnv(env, 'LOFIBOT_API_BASE')
   const key = readEnv(env, 'LOFIBOT_API_KEY')
   const providerName = readEnv(env, 'LOFIBOT_PROVIDER')?.toLowerCase()
+
+  if (providerName === 'anthropic-native') {
+    const apiKey = key || readEnv(env, 'ANTHROPIC_API_KEY')
+    if (!apiKey) throw new Error('LOFIBOT_PROVIDER=anthropic-native requires ANTHROPIC_API_KEY or LOFIBOT_API_KEY.')
+    return {
+      provider: providerName,
+      protocol: 'anthropic-messages',
+      base: base || readEnv(env, 'ANTHROPIC_BASE_URL') || readEnv(env, 'ANTHROPIC_API_BASE')
+        || 'https://api.anthropic.com/v1',
+      apiKey,
+      model: modelName(env, 'claude-opus-5-5', ['ANTHROPIC_MODEL']),
+    }
+  }
 
   if (base && key) {
     const model = readEnv(env, 'LOFIBOT_API_MODEL') ?? readEnv(env, 'LOFIBOT_MODEL')

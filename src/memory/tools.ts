@@ -7,6 +7,7 @@ import { memoryNoteResult, MemoryNotes, type Note } from './notes.ts'
 import { readMemoryTranscript, readScopedMemoryTranscript } from './transcript.ts'
 
 export const memorySpec: ToolSpec = {
+  anthropicType: 'memory_20250818',
   name: 'memory',
   description: 'Read and maintain persistent text notes under /memories for this session. '
     + 'View the directory when past work is relevant. Save durable facts, corrections and reusable lessons. '
@@ -87,6 +88,44 @@ export class SessionMemory {
     return memoryNoteResult(outcome)
   }
 
+  beginDraft(session: MemorySession) {
+    const scope = this.consolidationScope(session)
+    if (!scope) throw new UserError('This session cannot consolidate persistent memory')
+    const draft = this.notes.beginDraft(scope, session.sessionId)
+    const assertCurrentScope = (): void => {
+      if (this.consolidationScope(session) !== scope) {
+        throw new UserError('Memory scope changed while Dreaming; rerun consolidation')
+      }
+    }
+    return {
+      assertCurrentScope,
+      execute: (args: Record<string, unknown>) => this.store.atomic(() => {
+        assertCurrentScope()
+        return draft.execute(args)
+      }),
+      save: (publish: boolean) => this.store.atomic(() => {
+        assertCurrentScope()
+        return draft.save(publish)
+      }),
+    }
+  }
+
+  listDrafts(session: MemorySession) {
+    return this.store.readSnapshot(() => {
+      const scope = this.consolidationScope(session)
+      return scope ? this.notes.listDrafts(scope, session.sessionId) : []
+    })
+  }
+
+  reviewDraft(session: MemorySession, draftId: string, action: 'show' | 'accept' | 'discard' | 'restore') {
+    const review = () => {
+      const scope = this.consolidationScope(session)
+      if (!scope) throw new UserError('Dream draft was not found')
+      return this.notes.reviewDraft(scope, session.sessionId, draftId, action)
+    }
+    return action === 'show' ? this.store.readSnapshot(review) : this.store.atomic(review)
+  }
+
   private workerTicket(session: MemorySession): Ticket | undefined {
     if (session.role !== 'worker' || !session.ticketId || session.sessionId !== workerSessionId(session.ticketId)) {
       return undefined
@@ -129,6 +168,10 @@ export class SessionMemory {
     return this.readConsolidated(workerThreadScope([threadKey]))?.slice(0, 2_000)
   }
 
+  revision(scope: string): string | undefined {
+    return this.notes.revision(scope)
+  }
+
   readConsolidated(scope: string): string | undefined {
     const text = this.notes.readConsolidated(scope)
     return text === undefined ? undefined : this.redact(text)
@@ -138,8 +181,8 @@ export class SessionMemory {
     return this.notes.readEditableNotes(scope)
   }
 
-  applyConsolidation(scope: string, page: string | undefined, edits: Note[]): void {
-    this.notes.applyConsolidation(scope, page, edits)
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[]): void {
+    this.notes.applyConsolidation(scope, sessionId, page, edits)
   }
 
   transcript(sessionId: string, args: Record<string, unknown>) {

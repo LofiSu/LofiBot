@@ -40,7 +40,7 @@ export function demoModel(): Model {
     )
   }
   const model = requireLiveModelFromEnv()
-  // requireLiveModelFromEnv is typed to HttpOpenAI; this guard keeps the contract explicit.
+  // These real-channel scenarios verify the OpenAI-compatible transport.
   if ((model as { name?: string }).name !== 'HttpOpenAI') {
     throw new Error(`demoModel must be HttpOpenAI, got ${String((model as { name?: string }).name)}`)
   }
