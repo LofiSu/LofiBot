@@ -4,7 +4,7 @@ import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 const PRIVATE_HOME = '.lofibot-inbox-runtime'
-const owners = new WeakSet<InboxOwnership>()
+const owners = new WeakMap<InboxOwnership, 'available' | 'bound' | 'finished'>()
 
 export interface InboxOwnership {
   readonly home: string
@@ -24,6 +24,16 @@ export function assertInboxRuntimeOwnership(home: string, owner?: InboxOwnership
   if (!reserved && !owner) return
   if (!owner || !owners.has(owner) || owner.home !== physical) {
     throw new Error('private Inbox Runtime requires active Inbox ownership')
+  }
+}
+
+/** Consume the handle once and return its private cleanup acknowledgement. */
+export function bindInboxRuntime(home: string, owner: InboxOwnership): () => void {
+  assertInboxRuntimeOwnership(home, owner)
+  if (owners.get(owner) !== 'available') throw new Error('Inbox ownership is already bound to a Runtime')
+  owners.set(owner, 'bound')
+  return () => {
+    if (owners.get(owner) === 'bound') owners.set(owner, 'finished')
   }
 }
 
@@ -68,10 +78,13 @@ export function acquireInboxOwnership(
     home: privateHome,
     instanceId,
     close: () => {
-      if (!owners.delete(ownership)) return
+      const state = owners.get(ownership)
+      if (!state) return
+      if (state === 'bound') throw new Error('cannot release Inbox ownership with an active Runtime')
       db.close()
+      owners.delete(ownership)
     },
   })
-  owners.add(ownership)
+  owners.set(ownership, 'available')
   return ownership
 }

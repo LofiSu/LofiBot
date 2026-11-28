@@ -65,12 +65,19 @@ async function serveInbox(home: string): Promise<void> {
       })
     }
   } finally {
+    let drained = false
     try {
       await runtime?.finish()
+      drained = true
+    } catch {
+      // Keep the lock until process exit if the Runtime cannot prove that its
+      // asynchronous work drained. A successor can recover after OS release.
+      console.error('[inbox] shutdown failed while draining private Runtime')
+      process.exit(1)
     } finally {
-      try { store?.close() } finally { owner.close() }
       process.off('SIGINT', shutdown)
       process.off('SIGTERM', shutdown)
+      try { store?.close() } finally { if (drained) owner.close() }
     }
   }
 }

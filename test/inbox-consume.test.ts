@@ -55,6 +55,50 @@ it('fences a competing process and releases SQLite ownership after SIGKILL', asy
   expect(() => acquireInboxOwnership(home, 'different-instance')).toThrow(/bound to a different instance/)
 })
 
+it('allows one Runtime per ownership and holds the lock until shutdown drains', async () => {
+  const home = tempHome()
+  const owner = acquireInboxOwnership(home)
+  const options = { home: owner.home, model: new MockModel(), inboxOwnership: owner }
+  const runtime = Runtime.create(options)
+  let releaseDrain: (() => void) | undefined
+  try {
+    expect(() => Runtime.create(options)).toThrow(/already bound/)
+    runtime.startInboxConsumer()
+    expect(() => runtime.startInboxConsumer()).toThrow(/already started/)
+    expect(() => owner.close()).toThrow(/active Runtime/)
+    const drain = new Promise<void>(resolve => { releaseDrain = resolve })
+    vi.spyOn(runtime.harness, 'jobsSettled').mockImplementationOnce(() => drain)
+    const finishing = runtime.finish()
+    expect(runtime.finish()).toBe(finishing)
+    expect(() => runtime.assertInboxIngressOpen(owner)).toThrow(/not accepting ingress/)
+    expect(() => owner.close()).toThrow(/active Runtime/)
+    expect(() => acquireInboxOwnership(home)).toThrow(/already owned/)
+    releaseDrain?.()
+    await finishing
+    expect(() => Runtime.create(options)).toThrow(/already bound/)
+  } finally {
+    releaseDrain?.()
+    await runtime.finish()
+    owner.close()
+  }
+  acquireInboxOwnership(home).close()
+})
+
+it('makes a failed construction closable while consuming its single-use ownership', () => {
+  const home = tempHome()
+  const owner = acquireInboxOwnership(home)
+  const options = { home: owner.home, model: new MockModel(), inboxOwnership: owner }
+  try {
+    expect(() => Runtime.create({
+      ...options, env: { LOFIBOT_LOCAL_AGENTS: 'bad-config' },
+    })).toThrow(/LOCAL_AGENTS/)
+    expect(() => Runtime.create(options)).toThrow(/already bound/)
+  } finally {
+    owner.close()
+  }
+  acquireInboxOwnership(home).close()
+})
+
 it('recovers a lost claim and exposes durable handoff while the linked Ticket remains live', async () => {
   const home = tempHome()
   const store = new Store(home)

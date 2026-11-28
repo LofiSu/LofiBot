@@ -52,7 +52,7 @@ import {
 } from './env/browser-errands.ts'
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
-import { assertInboxRuntimeOwnership, type InboxOwnership } from './harness/inbox-ownership.ts'
+import { assertInboxRuntimeOwnership, bindInboxRuntime, type InboxOwnership } from './harness/inbox-ownership.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
 import { loadRoutines, normalizeRoutines, RoutineScheduler, type RoutineSpec } from './harness/routines.ts'
 import {
@@ -600,10 +600,14 @@ export class Runtime {
   private readonly reservationsRestoredForNodes = new Set<string>()
 
   private readonly inboxOwnership: InboxOwnership | undefined
+  private readonly acknowledgeInboxCleanup: (() => void) | undefined
+  private inboxStarted = false
+  private inboxFinishing: Promise<void> | undefined
 
   private constructor(parts: {
     home: string
     inboxOwnership?: InboxOwnership
+    acknowledgeInboxCleanup?: () => void
     log: Logger
     store: Store
     engine: Engine
@@ -643,6 +647,7 @@ export class Runtime {
   }) {
     this.home = parts.home
     this.inboxOwnership = parts.inboxOwnership
+    this.acknowledgeInboxCleanup = parts.acknowledgeInboxCleanup
     this.log = parts.log
     this.store = parts.store
     this.engine = parts.engine
@@ -682,7 +687,34 @@ export class Runtime {
   }
 
   static create(opts: RuntimeOptions): Runtime {
-    assertInboxRuntimeOwnership(opts.home, opts.inboxOwnership)
+    if (!opts.inboxOwnership) {
+      assertInboxRuntimeOwnership(opts.home)
+      return Runtime.construct(opts)
+    }
+    const acknowledgeInboxCleanup = bindInboxRuntime(opts.home, opts.inboxOwnership)
+    let openedStore: Store | undefined
+    try {
+      return Runtime.construct(opts, {
+        acknowledgeInboxCleanup,
+        onStoreOpened: store => { openedStore = store },
+      })
+    } catch (error) {
+      // Construction does not start turns or timers. Close its Store before
+      // permitting lock release, and keep the ownership bound if close fails.
+      try {
+        openedStore?.close()
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], 'private Inbox Runtime construction cleanup failed')
+      }
+      acknowledgeInboxCleanup()
+      throw error
+    }
+  }
+
+  private static construct(opts: RuntimeOptions, inbox?: {
+    acknowledgeInboxCleanup: () => void
+    onStoreOpened: (store: Store) => void
+  }): Runtime {
     const baseEnv = opts.env ?? process.env
     const instanceId = opts.instanceId?.trim() || baseEnv.LOFIBOT_INSTANCE_ID?.trim() || 'local'
     if (opts.inboxOwnership && opts.inboxOwnership.instanceId !== instanceId) {
@@ -757,6 +789,7 @@ export class Runtime {
       )
     }
     const store = new Store(opts.home)
+    inbox?.onStoreOpened(store)
     const metrics = new Metrics(opts.home)
     const configuredSource = baseEnv.LOFIBOT_WORKSPACE_SOURCE_REPO?.trim()
     // An explicitly configured source is kept verbatim so a bad value remains
@@ -2245,6 +2278,7 @@ export class Runtime {
     const runtime = new Runtime({
       home: opts.home,
       ...(opts.inboxOwnership ? { inboxOwnership: opts.inboxOwnership } : {}),
+      ...(inbox ? { acknowledgeInboxCleanup: inbox.acknowledgeInboxCleanup } : {}),
       log,
       store,
       engine,
@@ -2583,6 +2617,8 @@ export class Runtime {
   startInboxConsumer(): void {
     if (!this.inboxOwnership) throw new Error('Inbox consumer startup requires exclusive ownership')
     assertInboxRuntimeOwnership(this.home, this.inboxOwnership)
+    if (this.inboxStarted || this.inboxFinishing) throw new Error('Inbox Runtime already started or closing')
+    this.inboxStarted = true
     this.assessmentsEnabled = this.model.name !== 'MockModel'
     this.armResidentRouters()
     this.recoverInterrupted()
@@ -3065,13 +3101,20 @@ export class Runtime {
     throw new Error('main-agent assessments did not settle')
   }
 
+  assertInboxIngressOpen(owner?: InboxOwnership): void {
+    if (owner && owner !== this.inboxOwnership) throw new Error('Inbox Runtime owner does not match')
+    if (!this.inboxOwnership) return
+    assertInboxRuntimeOwnership(this.home, this.inboxOwnership)
+    if (!this.inboxStarted || this.inboxFinishing) throw new Error('Inbox Runtime is not accepting ingress')
+  }
+
   /**
    * Synchronous ingress. Always rules-only: existing callers (A2A inbound,
    * demos, tests, gate-adjacent paths) keep their behavior. Use
    * `ingestAsync` where the opt-in model Slow Path is desired.
    */
   ingest(trigger: Trigger): ReceiveResult {
-    if (this.inboxOwnership) assertInboxRuntimeOwnership(this.home, this.inboxOwnership)
+    this.assertInboxIngressOpen()
     const duplicate = this.duplicate(trigger)
     if (duplicate) return duplicate
     const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
@@ -3084,7 +3127,7 @@ export class Runtime {
    * falls back to `ruleClassify` on timeout, throw, or invalid output).
    */
   async ingestAsync(trigger: Trigger): Promise<ReceiveResult> {
-    if (this.inboxOwnership) assertInboxRuntimeOwnership(this.home, this.inboxOwnership)
+    this.assertInboxIngressOpen()
     const duplicate = this.duplicate(trigger)
     if (duplicate) return duplicate
     const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
@@ -3095,7 +3138,7 @@ export class Runtime {
     // committed while this one was waiting on the policy. Without this, the
     // loser would still spill a body, emit metrics/log lines, and only then
     // learn from Engine.receive that it was a duplicate.
-    if (this.inboxOwnership) assertInboxRuntimeOwnership(this.home, this.inboxOwnership)
+    this.assertInboxIngressOpen()
     const raced = this.duplicate(trigger)
     if (raced) return raced
     return this.commitIngress(safe, verdict)
@@ -3396,7 +3439,14 @@ export class Runtime {
   }
 
   /** Wait for assessments and jobs, stop the daemon, and close SQLite. */
-  async finish(): Promise<void> {
+  finish(): Promise<void> {
+    const acknowledge = this.acknowledgeInboxCleanup
+    if (!acknowledge) return this.finishRuntime()
+    this.inboxFinishing ??= Promise.resolve().then(() => this.finishRuntime()).then(acknowledge)
+    return this.inboxFinishing
+  }
+
+  private async finishRuntime(): Promise<void> {
     let failure: unknown
     let failed = false
     const remember = (error: unknown): void => {

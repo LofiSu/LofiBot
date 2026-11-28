@@ -6,7 +6,7 @@ import type { Runtime } from '../runtime.ts'
 import type { Disposition, Thread, Trigger } from '../shared/types.ts'
 import type { InboxEvent, InboxRun } from '../store/inbox.ts'
 import type { Store } from '../store/sqlite.ts'
-import { assertInboxRuntimeOwnership, inboxExecutionHome, type InboxOwnership } from './inbox-ownership.ts'
+import { inboxExecutionHome, type InboxOwnership } from './inbox-ownership.ts'
 
 export const LOCAL_INBOX_NAMESPACE = 'owner-cli'
 export const LOCAL_INBOX_ROUTE = 'cli:local'
@@ -95,7 +95,7 @@ function localEvent(run: InboxRun, store: Store, inboxId: string): InboxEvent {
 export async function consumeLocalInboxOnce(
   store: Store, runtime: Runtime, owner: InboxOwnership, inboxId: string, now: number,
 ): Promise<boolean> {
-  assertInboxRuntimeOwnership(runtime.home, owner)
+  runtime.assertInboxIngressOpen(owner)
   if (inboxExecutionHome(realpathSync(dirname(store.path))) !== owner.home) {
     throw new Error('Inbox Store does not belong to the active owner')
   }
@@ -134,14 +134,14 @@ async function consume(
   } catch {
     // Intake can fail after its transaction committed or when a local hook
     // throws. Always reconcile durable evidence before considering replay.
-    assertInboxRuntimeOwnership(runtime.home, owner)
+    runtime.assertInboxIngressOpen(owner)
     if (reconcile(store, runtime.store, run, event, now)) return true
     if (!store.inbox.reschedule(run, now, now + 1000, 'ingress-error')) {
       throw new Error('could not reschedule failed Inbox intake')
     }
     return true
   }
-  assertInboxRuntimeOwnership(runtime.home, owner)
+  runtime.assertInboxIngressOpen(owner)
   if (!reconcile(store, runtime.store, run, event, now)
     && !store.inbox.reschedule(run, now, now + 1000, 'incomplete-ingress')) {
     throw new Error('could not reschedule incomplete Inbox intake')
