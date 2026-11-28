@@ -240,7 +240,7 @@ export class Store {
   private closed = false
   private schemaVersionValue = 0
   private readonly activeInboxRun = new AsyncLocalStorage<number>()
-  private readonly activeApprovalContinuation = new AsyncLocalStorage<{ ticketId: string; approvalId: string }>()
+  private readonly activeApprovalContinuation = new AsyncLocalStorage<{ ticketId: string; approvalId: string } | undefined>()
   private readonly ownedRecoveryRuns = new Set<number>()
 
   static openReadOnly(home: string): Store {
@@ -918,6 +918,11 @@ export class Store {
     return this.activeApprovalContinuation.run({ ticketId, approvalId }, work)
   }
 
+  withJobApprovalContinuation<T>(job: Pick<JobRow, 'id' | 'ticketId'>, work: () => T): T {
+    const context = this.getDoc<{ ticketId: string; approvalId: string }>('approval_continuation_job', job.id)
+    return this.activeApprovalContinuation.run(context?.ticketId === job.ticketId ? context : undefined, work)
+  }
+
   addReply(row: ReplyRow): void {
     this.assertWritable()
     const continuation = this.activeApprovalContinuation.getStore()
@@ -954,10 +959,16 @@ export class Store {
     this.db.prepare(`UPDATE replies SET status = 'sent' WHERE id = ?`).run(id)
   }
 
-  listReplies(): ReplyRow[] {
-    const rows = this.db.prepare(
-      'SELECT id, ticket_id, channel, purpose, text, status, created_at FROM replies ORDER BY rowid',
-    ).all() as Record<string, string>[]
+  listReplies(options?: { excludeApprovalContinuations?: boolean }): ReplyRow[] {
+    const rows = this.db.prepare(`
+      SELECT r.id, r.ticket_id, r.channel, r.purpose, r.text, r.status, r.created_at FROM replies r
+      ${options?.excludeApprovalContinuations ? `
+      WHERE r.purpose = 'acknowledgement' OR r.purpose GLOB 'acknowledgement *'
+        OR NOT EXISTS (
+          SELECT 1 FROM documents d WHERE d.kind = 'approval_continuation_reply' AND d.id = r.id
+        )` : ''}
+      ORDER BY r.rowid
+    `).all() as Record<string, string>[]
     return rows.map(row => ({
       id: row.id,
       ticketId: row.ticket_id,
@@ -1309,6 +1320,10 @@ export class Store {
           INSERT INTO inbox_run_jobs (run_id, job_id)
           SELECT id, ? FROM inbox_runs WHERE id = ? AND finished_at IS NULL
         `).run(row.id, runId)
+      }
+      const continuation = this.activeApprovalContinuation.getStore()
+      if (continuation?.ticketId === row.ticketId) {
+        this.putDoc('approval_continuation_job', row.id, continuation)
       }
       return row
     })

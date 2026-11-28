@@ -4,8 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { expect, it } from 'vitest'
 import { approvalActionId } from '../src/core/collab.ts'
+import { Runtime } from '../src/runtime.ts'
 import type { Disposition, Ticket } from '../src/shared/types.ts'
-import { Store } from '../src/store/sqlite.ts'
+import { approvalInboxEventKey, OWNER_INBOX_ID, Store } from '../src/store/sqlite.ts'
+import { lastPrompt, ScriptedModel } from './scripted-model.ts'
 
 it('scopes desktop decisions, requires the displayed action and deduplicates after a bridge restart', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-approvals-'))
@@ -166,3 +168,74 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
     fs.rmSync(home, { recursive: true, force: true })
   }
 }, 60_000)
+
+it('recovers approval reply provenance for a pending Inbox job after reopen', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-approval-job-'))
+  const at = '2026-01-01T00:00:00.000Z'
+  const ticketId = 'ticket_recovered'
+  const approvalId = 'ap_recovered'
+  const action = 'Check the local release fixture'
+  const actionId = approvalActionId(action)
+  let runtime: Runtime | undefined
+  try {
+    const original = new Store(home)
+    try {
+      const ticket = {
+        id: ticketId, title: action, brief: action,
+        mandate: {
+          strength: 'explicit', policyVersion: 'policy-v1', scope: action,
+          actor: { source: 'cli', id: 'you' }, basis: 'addressed',
+        },
+        threadKeys: ['cli:desktop-local'],
+        channels: [{ source: 'cli', thread: 'desktop-local', address: { desktop: '1' } }],
+        inputs: [],
+        assignments: [{ id: 'asg_recovered', state: 'ended', speculative: false }],
+        speculative: false, originTriggerId: 'trg_recovered', createdAt: at,
+        collab: {
+          guidance: [], resumes: [],
+          approvals: [{ id: approvalId, at, action, actionId, requestedBy: 'worker', status: 'approved' }],
+        },
+      } satisfies Ticket
+      original.putDoc('ticket', ticketId, ticket)
+      original.appendInboxEvent({
+        ...approvalInboxEventKey(ticketId, approvalId), inboxId: OWNER_INBOX_ID,
+        route: JSON.stringify(['ticket', ticketId]), readyAt: Date.now(),
+        payload: JSON.stringify({ version: 1, ticketId, approvalId, actionId, decision: 'approved' }),
+      })
+      const abandoned = original.claimInboxRun(OWNER_INBOX_ID, Date.now(), 1)!
+      const input = { sessionId: 'worker_' + ticketId, ticketId, name: 'Fixture' }
+      original.withInboxRun(abandoned.id, () => {
+        const ordinary = original.createJob(input)
+        const approved = original.withApprovalContinuation(ticketId, approvalId, () => original.createJob(input))
+        for (const [job, marker] of [[ordinary, 'ordinary'], [approved, 'approval']] as const) {
+          original.completeJob(job.id)
+          original.putDoc('job_completion', job.id, { prompt: `JOB_DONE\nmarker=${marker}` })
+        }
+      })
+      expect(original.recoverInboxRuns(() => false, Date.now())).toBe(1)
+    } finally {
+      original.close()
+    }
+
+    const model = new ScriptedModel(request => {
+      const marker = /^JOB_DONE\nmarker=(ordinary|approval)$/.exec(lastPrompt(request))?.[1]
+      if (marker && runtime) {
+        runtime.store.addReply({
+          id: 'reply_' + marker, ticketId, channel: 'cli', purpose: 'result',
+          text: marker, status: 'sent', createdAt: at,
+        })
+      }
+      return { text: 'Done.' }
+    })
+    runtime = Runtime.create({ home, model, env: {}, jobDelayMs: 0 })
+    runtime.start({ inbox: true })
+    await runtime.drainInbox()
+    expect(runtime.store.listReplies().map(reply => reply.id).sort()).toEqual(['reply_approval', 'reply_ordinary'])
+    expect(runtime.store.listApprovalContinuationReplies(ticketId, approvalId)).toEqual([
+      { id: 'reply_approval', text: 'approval', createdAt: at },
+    ])
+  } finally {
+    await runtime?.finish()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})

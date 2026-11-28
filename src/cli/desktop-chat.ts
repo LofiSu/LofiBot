@@ -40,12 +40,13 @@ export async function chatTurn(
 
   const ids = new Set<string>()
   // Ingress can append to an existing ticket. Its prior replies belong to earlier turns.
-  const seen = new Set(runtime.store.listReplies().filter(reply => reply.channel === 'cli').map(reply => reply.id))
+  const turnReplies = () => runtime.store.listReplies({ excludeApprovalContinuations: true })
+  const seen = new Set(turnReplies().filter(reply => reply.channel === 'cli').map(reply => reply.id))
   const replies: string[] = []
   const outcomes: string[] = []
   const collect = (): void => {
     if (!ids.size) return
-    for (const reply of runtime.store.listReplies()) {
+    for (const reply of turnReplies()) {
       if (!ids.has(reply.ticketId) || reply.channel !== 'cli' || reply.status !== 'sent' || seen.has(reply.id)) continue
       seen.add(reply.id)
       if (reply.purpose === 'acknowledgement') {

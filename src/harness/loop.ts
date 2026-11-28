@@ -875,10 +875,10 @@ export class Harness {
             return message
           })
           this.opts.log(`[job] completion trigger session=${job.sessionId} jobId=${job.id}`)
-          const turn = this.enqueue(job.sessionId, async () => {
+          const turn = this.enqueue(job.sessionId, () => store.withJobApprovalContinuation(job, async () => {
             await this.run(job.sessionId, 'worker', job.ticketId, prompt)
             if (store.isOpen) store.deleteDoc('job_completion', job.id)
-          })
+          }))
           this.track(turn)
           turn.then(() => resolve(), reject)
         } catch (error) {

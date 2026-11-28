@@ -50,6 +50,9 @@ describe('desktop chat bridge', () => {
       persistReply('prior_reply', 'Prior reply')
       vi.spyOn(runtime, 'submitInboxTrigger').mockImplementation(async trigger => {
         runtime.store.putDoc('ticket', ticketId, { ...ticket, inputs: [{ triggerId: trigger.id }] })
+        runtime.store.withApprovalContinuation(ticketId, 'ap_fixture', () => {
+          persistReply('continuation_reply', 'Approval continuation reply')
+        })
         persistReply('current_reply', 'Current reply')
         return 'stored'
       })
@@ -60,6 +63,9 @@ describe('desktop chat bridge', () => {
       expect(events.filter(event => event.type !== 'status')).toEqual([
         { type: 'delta', text: 'Current reply' },
         { type: 'reply', text: 'Current reply' },
+      ])
+      expect(runtime.store.listApprovalContinuationReplies(ticketId, 'ap_fixture')).toEqual([
+        { id: 'continuation_reply', text: 'Approval continuation reply', createdAt: at },
       ])
     } finally {
       await runtime.finish()
