@@ -46,7 +46,9 @@ Claude API 为原生工具追加提示，要求开始时检查记忆目录并在
 
 将 `LOFIBOT_PROVIDER` 设为 `anthropic-native`，并提供 `ANTHROPIC_API_KEY`。可用 `ANTHROPIC_MODEL` 选择 Claude 模型，用 `ANTHROPIC_BASE_URL` 覆盖 Messages 地址。常用的 `LOFIBOT_API_KEY`、`LOFIBOT_API_MODEL` 和 `LOFIBOT_API_BASE` 优先于对应的 Anthropic 设置。已配置的本地 Gateway 仍有优先权。现有 `anthropic` 和 `claude` provider 名称继续使用 OpenAI 兼容传输。
 
-原生传输向 Claude 注册 `memory_20250818`，并由同一套本地作用域规则执行 Claude 发来的文本记忆操作。手动 Dreaming 需要额外的证据编号，因此仍注册自定义工具。〔协议〕[Claude Memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)
+原生传输向 Claude 注册 `memory_20250818`，并由同一套本地作用域规则执行记忆操作。手动 Dreaming 需要额外的证据编号，因此仍注册自定义工具。〔协议〕[Claude Memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)
+
+可通过 `lofibot memory import-image --session <id> --file <local-file> --path /memories/example.png` 将本机 PNG 或 JPEG 加入指定作用域。图片限 128 KiB，最长边限 4096 像素。宿主校验容器结构及尺寸，图片解码由模型服务处理。Claude 原生传输只在首次回传且重新核验作用域后发送原始图片，每次请求的图片总量限 512 KiB。后续会话上下文、日志和文本传输使用图片描述。应只导入获准提供给所配置模型的素材。
 
 ## 4. lofibot 的映射
 
