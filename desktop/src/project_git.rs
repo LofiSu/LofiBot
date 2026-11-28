@@ -14,6 +14,12 @@ pub(crate) struct ProjectGit {
     root: PathBuf,
     git_binary: PathBuf,
     cancelled: Arc<AtomicBool>,
+    metadata: Option<WorktreeMetadata>,
+}
+
+struct WorktreeMetadata {
+    common: PathBuf,
+    private: PathBuf,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -33,12 +39,13 @@ pub(crate) enum DiffSide {
 impl ProjectGit {
     #[cfg(test)]
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
-        Self::open_cancellable(root, Arc::default())
+        Self::open_cancellable(root, &[], Arc::default())
     }
 
-    pub(crate) fn open_cancellable(root: &Path, cancelled: Arc<AtomicBool>) -> io::Result<Self> {
+    pub(crate) fn open_cancellable(root: &Path, approved: &[PathBuf], cancelled: Arc<AtomicBool>) -> io::Result<Self> {
         let git_binary = resolve_git(&cancelled)?;
-        let project = Self { root: root.to_owned(), git_binary, cancelled };
+        let metadata = worktree_metadata(root, approved)?;
+        let project = Self { root: root.to_owned(), git_binary, cancelled, metadata };
         project.check_root()?;
         Ok(project)
     }
@@ -134,6 +141,7 @@ impl ProjectGit {
             (allow file-read-data
                 (literal "/")
                 (subpath (param "PROJECT_ROOT"))
+                (subpath (param "GIT_METADATA"))
                 (literal (param "GIT_BINARY"))
                 (subpath "/System/Library")
                 (subpath "/System/Cryptexes/OS")
@@ -147,10 +155,13 @@ impl ProjectGit {
         binary_param.push(&self.git_binary);
         let mut root_param = OsString::from("PROJECT_ROOT=");
         root_param.push(&self.root);
+        let mut metadata_param = OsString::from("GIT_METADATA=");
+        metadata_param.push(self.metadata.as_ref().map_or(self.root.as_path(), |entry| &entry.common));
         let mut command = Command::new("/usr/bin/sandbox-exec");
         command.env_clear()
             .arg("-D").arg(binary_param)
             .arg("-D").arg(root_param)
+            .arg("-D").arg(metadata_param)
             .args(["-p", PROFILE])
             .arg(&self.git_binary);
         command.current_dir(&self.root)
@@ -162,12 +173,51 @@ impl ProjectGit {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
             .args(["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false"]);
+        if let Some(metadata) = &self.metadata {
+            command.env("GIT_DIR", &metadata.private)
+                .env("GIT_COMMON_DIR", &metadata.common)
+                .env("GIT_WORK_TREE", &self.root);
+        }
         for item in overrides {
             command.args(["-c", item]);
         }
         command.args(args).args(paths);
         bounded_output(command, allow_no_match, &self.cancelled)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn worktree_metadata(root: &Path, approved: &[PathBuf]) -> io::Result<Option<WorktreeMetadata>> {
+    use crate::project_files::ProjectFiles;
+
+    let marker = root.join(".git");
+    if fs::symlink_metadata(&marker).is_ok_and(|info| info.is_dir()) {
+        return Ok(None);
+    }
+    let link = ProjectFiles::open(root)?.read_git_link(&[OsStr::new(".git")])?;
+    let target = link.strip_prefix(b"gitdir: ").ok_or_else(|| invalid("Invalid Git metadata link"))?;
+    let target = target.strip_suffix(b"\n").unwrap_or(target);
+    let target = fs::canonicalize(root.join(os_string(target)?))?;
+    let name = target.file_name().ok_or_else(|| invalid("Invalid worktree metadata directory"))?;
+    for owner in approved {
+        let common = owner.join(".git");
+        if target != common.join("worktrees").join(name) {
+            continue;
+        }
+        let files = ProjectFiles::open(owner)?;
+        let read = |leaf| files.read_git_link(&[OsStr::new(".git"), OsStr::new("worktrees"), name, OsStr::new(leaf)]);
+        let backlink = read("gitdir")?;
+        let backlink = backlink.strip_suffix(b"\n").unwrap_or(&backlink);
+        if PathBuf::from(os_string(backlink)?) == marker && matches!(read("commondir")?.as_slice(), b"../.." | b"../../" | b"../..\n") {
+            return Ok(Some(WorktreeMetadata { common, private: target }));
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "Open the primary Git checkout in LofiBot before inspecting this linked worktree"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn worktree_metadata(_: &Path, _: &[PathBuf]) -> io::Result<Option<WorktreeMetadata>> {
+    Ok(None)
 }
 
 fn resolve_git(cancelled: &AtomicBool) -> io::Result<PathBuf> {
@@ -312,6 +362,34 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn linked_worktree_uses_only_the_registered_primary_checkout_metadata() {
+        let primary = Fixture::new();
+        let sibling = Fixture::new();
+        let linked = sibling.0.join("linked");
+        fs::write(primary.0.join("shared.txt"), "base\n").unwrap();
+        primary.git(&["add", "shared.txt"]);
+        primary.git(&["commit", "-qm", "base"]);
+        primary.git(&["worktree", "add", "-qb", "linked", linked.to_str().unwrap()]);
+        fs::write(linked.join("shared.txt"), "linked change\n").unwrap();
+        fs::write(primary.0.join("primary-only.txt"), "[preview]\nmarker = primary\n").unwrap();
+
+        assert_eq!(ProjectGit::open(&linked).err().unwrap().kind(), io::ErrorKind::PermissionDenied);
+        let git = ProjectGit::open_cancellable(&linked, &[primary.0.clone()], Arc::default()).unwrap();
+        let changes = git.status().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, Path::new("shared.txt"));
+        let diff = git.diff(Path::new("shared.txt"), DiffSide::Unstaged).unwrap();
+        assert!(String::from_utf8(diff).unwrap().contains("+linked change"));
+        let outside = primary.0.join("primary-only.txt");
+        let read_config = |git: &ProjectGit| {
+            git.run(&["config", "--list", "--file"], &[outside.as_os_str()], &[], false)
+        };
+        assert_eq!(read_config(&ProjectGit::open(&primary.0).unwrap()).unwrap(), b"preview.marker=primary\n");
+        assert!(read_config(&git).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn git_can_read_fixture_config_only_inside_the_selected_checkout() {
         let selected = Fixture::new();
         let other = Fixture::new();
@@ -332,6 +410,7 @@ mod tests {
         assert!(read(&other.0).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn cancels_a_child_waiting_to_produce_output() {
         let cancelled = AtomicBool::new(false);

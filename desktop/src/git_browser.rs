@@ -41,6 +41,7 @@ enum Reply {
 
 pub(crate) struct GitBrowser {
     root: PathBuf,
+    approved: Vec<PathBuf>,
     waker: Waker,
     pending: Option<(Receiver<Reply>, Arc<AtomicBool>)>,
     pub(crate) changes: Vec<GitChange>,
@@ -50,9 +51,10 @@ pub(crate) struct GitBrowser {
 }
 
 impl GitBrowser {
-    pub(crate) fn start(root: PathBuf, waker: Waker) -> Self {
+    pub(crate) fn start(root: PathBuf, approved: Vec<PathBuf>, waker: Waker) -> Self {
         let mut browser = Self {
             root,
+            approved,
             waker,
             pending: None,
             changes: Vec::new(),
@@ -69,7 +71,7 @@ impl GitBrowser {
     }
 
     pub(crate) fn refresh(&mut self) {
-        if self.load(|root, cancelled| Reply::Status(ProjectGit::open_cancellable(&root, cancelled).and_then(|git| git.status()))) {
+        if self.load(|root, approved, cancelled| Reply::Status(ProjectGit::open_cancellable(&root, &approved, cancelled).and_then(|git| git.status()))) {
             self.preview = None;
         }
     }
@@ -79,10 +81,10 @@ impl GitBrowser {
     }
 
     pub(crate) fn show(&mut self, path: PathBuf, side: ChangeView) {
-        if self.load(move |root, cancelled| {
+        if self.load(move |root, approved, cancelled| {
             let contents = match side {
                 ChangeView::Untracked => ProjectFiles::open(&root).and_then(|files| files.preview(&path)),
-                ChangeView::Staged | ChangeView::Unstaged => ProjectGit::open_cancellable(&root, cancelled).and_then(|git| {
+                ChangeView::Staged | ChangeView::Unstaged => ProjectGit::open_cancellable(&root, &approved, cancelled).and_then(|git| {
                     let side = if side == ChangeView::Staged { DiffSide::Staged } else { DiffSide::Unstaged };
                     git.diff(&path, side).map(|bytes| match String::from_utf8(bytes) {
                         Ok(text) => Preview::Text(text),
@@ -96,18 +98,19 @@ impl GitBrowser {
         }
     }
 
-    fn load(&mut self, command: impl FnOnce(PathBuf, Arc<AtomicBool>) -> Reply + Send + 'static) -> bool {
+    fn load(&mut self, command: impl FnOnce(PathBuf, Vec<PathBuf>, Arc<AtomicBool>) -> Reply + Send + 'static) -> bool {
         if self.loading() {
             return false;
         }
         self.error = None;
         let (send, receive) = mpsc::channel();
         let root = self.root.clone();
+        let approved = self.approved.clone();
         let waker = self.waker.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
         match rune::task::spawn("lofibot-project-git", move || {
-            if send.send(command(root, worker_cancelled)).is_ok() {
+            if send.send(command(root, approved, worker_cancelled)).is_ok() {
                 waker();
             }
         }) {

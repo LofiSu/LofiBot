@@ -537,7 +537,10 @@ impl Chat {
 
     fn open_project_changes(&mut self) {
         if self.git.is_none() && let Some((root, waker)) = self.selected_project_folder() {
-            self.git = Some(git_browser::GitBrowser::start(root, waker));
+            let approved = self.projects.as_ref().map_or_else(Vec::new, |catalog| {
+                catalog.projects().iter().map(|project| project.root.clone()).collect()
+            });
+            self.git = Some(git_browser::GitBrowser::start(root, approved, waker));
         }
     }
 

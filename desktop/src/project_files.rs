@@ -84,6 +84,39 @@ mod unix {
 
         pub(crate) fn preview(&self, relative: &Path) -> io::Result<Preview> {
             let parts = relative_parts(relative)?;
+            let (file, size) = self.open_regular_file(&parts)?;
+            if size > PREVIEW_LIMIT {
+                return Ok(Preview::TooLarge);
+            }
+            let mut bytes = Vec::new();
+            file.take(PREVIEW_LIMIT + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > PREVIEW_LIMIT {
+                return Ok(Preview::TooLarge);
+            }
+            if bytes.contains(&0) {
+                return Ok(Preview::Binary);
+            }
+            Ok(match String::from_utf8(bytes) {
+                Ok(text) => Preview::Text(text),
+                Err(_) => Preview::Binary,
+            })
+        }
+
+        #[cfg(target_os = "macos")]
+        pub(crate) fn read_git_link(&self, parts: &[&OsStr]) -> io::Result<Vec<u8>> {
+            const LINK_LIMIT: u64 = 16 * 1024;
+            let (file, size) = self.open_regular_file(parts)?;
+            let mut bytes = Vec::new();
+            if size <= LINK_LIMIT {
+                file.take(LINK_LIMIT + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 <= LINK_LIMIT {
+                    return Ok(bytes);
+                }
+            }
+            Err(io::Error::new(io::ErrorKind::InvalidData, "Git metadata link is too large"))
+        }
+
+        fn open_regular_file(&self, parts: &[&OsStr]) -> io::Result<(File, u64)> {
             let (name, parents) = parts.split_last().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "Expected a relative file path")
             })?;
@@ -105,21 +138,7 @@ mod unix {
             {
                 return Err(io::Error::other("Project file changed while opening"));
             }
-            if opened.st_size > PREVIEW_LIMIT as _ {
-                return Ok(Preview::TooLarge);
-            }
-            let mut bytes = Vec::new();
-            File::from(fd).take(PREVIEW_LIMIT + 1).read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > PREVIEW_LIMIT {
-                return Ok(Preview::TooLarge);
-            }
-            if bytes.contains(&0) {
-                return Ok(Preview::Binary);
-            }
-            Ok(match String::from_utf8(bytes) {
-                Ok(text) => Preview::Text(text),
-                Err(_) => Preview::Binary,
-            })
+            Ok((File::from(fd), opened.st_size as u64))
         }
 
         fn open_directory(&self, parents: &[&OsStr]) -> io::Result<OwnedFd> {
