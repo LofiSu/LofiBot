@@ -5,6 +5,7 @@ import { isA2ASecret } from '../channels/a2a-auth.ts'
 import { A2ARouter } from '../channels/a2a.ts'
 import {
   AgentCollaboration,
+  linkAgentCollaborationToTicket,
   listAgentCollaborationAttempts,
   type AgentAnswerMessage,
   type AgentCollaborationPeer,
@@ -18,7 +19,7 @@ const MAX_FILE_BYTES = 64 * 1024
 const MAX_PEERS = 32
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
-const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | listen <port>'
+const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | attach <peer> <attempt> <generation> <ticket-id> | listen <port>'
 
 interface PeerReference {
   id: string
@@ -123,8 +124,9 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   const inspect = action === 'peers' && args.length === 1
   const list = action === 'list' && args.length <= 2
   const listen = action === 'listen' && args.length === 2
+  const attach = action === 'attach' && args.length === 5
   const task = (action === 'submit' || action === 'answer') && args.length === 3
-  if (!inspect && !list && !listen && !task) throw new Error(USAGE)
+  if (!inspect && !list && !listen && !task && !attach) throw new Error(USAGE)
   const references = readPeers(home)
   if (inspect) {
     console.log(JSON.stringify(references.map(peer => ({
@@ -143,6 +145,21 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
     const ids = new Set(references.map(peer => peer.id))
     try {
       console.log(JSON.stringify(listAgentCollaborationAttempts(store, instanceId, peer => ids.has(peer)).slice(-limit)))
+    } finally {
+      store.close()
+    }
+    return
+  }
+
+  if (attach) {
+    if (!references.some(peer => peer.id === target && peer.outboundSecretEnv)) {
+      throw new Error('destination is not an explicitly configured outbound Agent peer')
+    }
+    const generation = boundedNumber(args[3]!, 1, 4)
+    const store = new Store(home)
+    try {
+      linkAgentCollaborationToTicket(store, instanceId, target!, file!, generation, args[4]!)
+      console.log(JSON.stringify({ peerId: target, attemptId: file, generation, ticketId: args[4] }))
     } finally {
       store.close()
     }

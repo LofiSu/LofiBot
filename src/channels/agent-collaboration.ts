@@ -87,6 +87,38 @@ export function listAgentCollaborationAttempts(
     .filter(attempt => attempt.instanceId === instanceId && allowsPeer(attempt.peerId))
 }
 
+/** Bind one recorded outbound generation to the owner's existing Ticket. */
+export function linkAgentCollaborationToTicket(
+  store: Store,
+  instanceId: string,
+  peerId: string,
+  attemptId: string,
+  generation: number,
+  ticketId: string,
+): void {
+  if (![instanceId, peerId, attemptId, ticketId].every(id => IDENTIFIER.test(id))
+    || !Number.isSafeInteger(generation) || generation < 1 || generation > MAX_GENERATION) {
+    throw new Error('invalid Agent collaboration association')
+  }
+  const attemptKey = JSON.stringify([instanceId, 'outgoing', peerId, attemptId])
+  const key = JSON.stringify([instanceId, peerId, attemptId, generation])
+  store.atomic(() => {
+    store.nextId('agent_collaboration_transaction')
+    const link = store.getDoc<{ ticketId: string }>('agent_collaboration_ticket', key)
+    if (link) {
+      if (link.ticketId !== ticketId) throw new Error('Agent collaboration is already attached to another Ticket')
+      return
+    }
+    const attempt = store.getDoc<AgentCollaborationAttempt>(ATTEMPT_KIND, attemptKey)
+    if (attempt?.instanceId !== instanceId || attempt.direction !== 'outgoing'
+      || attempt.peerId !== peerId || attempt.attemptId !== attemptId || attempt.generation !== generation) {
+      throw new Error('matching outbound Agent collaboration is unavailable')
+    }
+    if (!store.getReceiptTicket(ticketId)) throw new Error('exact Ticket ID is unavailable')
+    store.putDoc('agent_collaboration_ticket', key, { instanceId, peerId, attemptId, generation, ticketId, attemptKey })
+  })
+}
+
 export function isAgentCollaborationBody(body: unknown): boolean {
   return !!body && typeof body === 'object' && (body as Record<string, unknown>).protocol === PROTOCOL
 }

@@ -168,6 +168,13 @@ export interface ReceiptTicket {
   }>
 }
 
+export interface ReceiptAgentCollaboration {
+  peerId: string
+  attemptId: string
+  generation: number
+  state: 'recorded' | 'accepted' | 'progress' | 'needs_input' | 'completed' | 'failed' | 'cancelled' | 'superseded' | 'unknown'
+}
+
 export interface ReceiptExternalOperation {
   id: string
   kind: string
@@ -362,6 +369,52 @@ export class Store {
       FROM documents WHERE kind = ? AND id = ?
     `).get('ticket', id) as { payload: string }
     return JSON.parse(projected.payload) as ReceiptTicket
+  }
+
+  /** Project only correlation and lifecycle metadata from linked Agent tasks. */
+  listReceiptAgentCollaborations(ticketId: string, instanceId: string): ReceiptAgentCollaboration[] {
+    const rows = this.db.prepare(`
+      WITH links AS (
+        SELECT CASE WHEN json_valid(payload) THEN payload END AS body
+        FROM documents WHERE kind = 'agent_collaboration_ticket'
+      )
+      SELECT
+        json_extract(link.body, '$.peerId') AS peer_id,
+        json_extract(link.body, '$.attemptId') AS attempt_id,
+        json_extract(link.body, '$.generation') AS generation,
+        CASE WHEN json_valid(attempt.payload) THEN json_extract(attempt.payload, '$.generation') END AS current_generation,
+        CASE WHEN json_valid(attempt.payload) THEN json_extract(attempt.payload, '$.lastEvent.kind') END AS event_kind
+      FROM links AS link
+      LEFT JOIN documents AS attempt ON attempt.kind = 'agent_collaboration_attempt'
+        AND attempt.id = json_extract(link.body, '$.attemptKey')
+        AND CASE WHEN json_valid(attempt.payload) THEN
+          json_extract(attempt.payload, '$.instanceId') = json_extract(link.body, '$.instanceId')
+          AND json_extract(attempt.payload, '$.peerId') = json_extract(link.body, '$.peerId')
+          AND json_extract(attempt.payload, '$.attemptId') = json_extract(link.body, '$.attemptId')
+          AND json_extract(attempt.payload, '$.direction') = 'outgoing'
+        END
+      WHERE json_extract(link.body, '$.ticketId') = ?
+        AND json_extract(link.body, '$.instanceId') = ?
+      ORDER BY peer_id, attempt_id, generation
+    `).all(ticketId, instanceId) as {
+      peer_id: unknown; attempt_id: unknown; generation: unknown; current_generation: unknown; event_kind: unknown
+    }[]
+    const identity = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
+    return rows.flatMap(row => {
+      const { peer_id: peerId, attempt_id: attemptId, generation, current_generation: current } = row
+      if (typeof peerId !== 'string' || !identity.test(peerId) || typeof attemptId !== 'string'
+        || !identity.test(attemptId) || typeof generation !== 'number'
+        || !Number.isSafeInteger(generation) || generation < 1) return []
+      let state: ReceiptAgentCollaboration['state'] = 'unknown'
+      if (typeof current === 'number' && current > generation) state = 'superseded'
+      if (current === generation) {
+        const kind = row.event_kind
+        if (kind === 'accepted' || kind === 'progress' || kind === 'needs_input'
+          || kind === 'completed' || kind === 'failed' || kind === 'cancelled') state = kind
+        else if (kind === null) state = 'recorded'
+      }
+      return [{ peerId, attemptId, generation, state }]
+    })
   }
 
   /** Read external-operation receipt metadata without loading private details. */

@@ -411,6 +411,15 @@ at `127.0.0.1`. Port `0` chooses an available port and prints its URL.
 There is no CLI receiver unless the owner starts this command. The CLI
 receiver accepts signed typed messages and does not run a model or Worker.
 
+For an already recorded outbound collaboration, the local owner can run
+`lofibot agents attach <peer> <attempt> <generation> <ticket-id>` to show
+its lifecycle in `lofibot receipt <ticket-id>`. The command uses an exact
+Ticket ID and an explicitly configured peer. The association is immutable
+per attempt generation. Receipts only display scoped metadata, distinguish
+locally recorded attempts from peer events, and mark a newer generation as
+superseded. Attachment does not send a message, disclose an objective or
+response body, change the Ticket's state, or start an Agent.
+
 ## M9 — env
 
 `local-env.ts` confines work to `<stateDir>/workspaces`, caps output, and kills

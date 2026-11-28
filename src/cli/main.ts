@@ -576,7 +576,7 @@ async function main(): Promise<void> {
       if (!exact && matches.length > 1) throw new Error('ambiguous ticket id prefix')
       const ticket = exact ?? (matches[0] ? getReceiptTicket(store, matches[0]) : undefined)
       if (!ticket) throw new Error('unknown ticket id')
-      const receipt = executionReceipt(store, ticket)
+      const receipt = executionReceipt(store, ticket, process.env.LOFIBOT_INSTANCE_ID?.trim() || 'local')
       if (process.argv.includes('--json')) {
         console.log(JSON.stringify(receipt, null, 2))
       } else {
