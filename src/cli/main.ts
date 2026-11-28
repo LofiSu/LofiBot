@@ -1,3 +1,4 @@
+import { captureWorkflowRuntimeProfile } from '../env/workflow-runtime-profile.ts'
 import { inspectCpuProfiles } from '../env/workflow-trace-forensics.ts'
 import { randomUUID } from 'node:crypto'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
@@ -201,6 +202,7 @@ function help(): void {
   pnpm lofibot init
   pnpm lofibot tasks
   pnpm lofibot panel            # Panel · Execution (tickets, mandate, executor, outbox)
+  pnpm lofibot workflow runtime-forensics <script> <profile> [--timeout-ms <ms>]
   pnpm lofibot workflow trace-forensics <file.cpuprofile> [--compare <file>]
   pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
   pnpm lofibot receipt <ticketId> [--json] # read-only execution evidence from local state
@@ -1175,6 +1177,15 @@ async function main(): Promise<void> {
   }
   if (cmd === 'desktop-bridge') {
     await runWithEmbeddedGateway(home, () => runDesktopChat(home))
+    return
+  }
+  if (cmd === 'workflow' && sub === 'runtime-forensics') {
+    const [script, output, flag, duration, ...rest] = process.argv.slice(4)
+    if (!script || !output || rest.length || (flag !== undefined && (flag !== '--timeout-ms' || !duration))) {
+      throw new Error('usage: lofibot workflow runtime-forensics <absolute-script> <absolute-profile> [--timeout-ms <ms>]')
+    }
+    const timeoutMs = duration === undefined ? undefined : Number(duration)
+    console.log(JSON.stringify(await captureWorkflowRuntimeProfile({ script, output, timeoutMs })))
     return
   }
   if (cmd === 'workflow' && sub === 'trace-forensics') {

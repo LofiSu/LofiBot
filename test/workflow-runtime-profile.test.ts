@@ -1,0 +1,97 @@
+import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, expect, it } from 'vitest'
+import { captureWorkflowRuntimeProfile } from '../src/env/workflow-runtime-profile.ts'
+
+const roots: string[] = []
+afterEach(() => {
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+})
+const wrapper = process.platform === 'darwin' ? '/usr/bin/sandbox-exec' : '/usr/bin/bwrap'
+const probe = process.platform === 'darwin'
+  ? ['-p', '(version 1) (allow default)', '/usr/bin/true']
+  : ['--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--', '/usr/bin/true']
+const supported = (process.platform === 'darwin' || process.platform === 'linux')
+  && spawnSync(wrapper, probe, { stdio: 'ignore', timeout: 3000 }).status === 0
+
+function fixture(body: string) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-runtime-profile-'))
+  roots.push(root)
+  const script = path.join(root, 'work.cjs')
+  const output = path.join(root, 'work.cpuprofile')
+  fs.writeFileSync(script, body)
+  return { root, script, output }
+}
+
+it('rejects paths and limits that do not explicitly specify a capture', async () => {
+  await expect(captureWorkflowRuntimeProfile({ script: 'relative.cjs', output: '/tmp/a.cpuprofile' }))
+    .rejects.toThrow('absolute')
+  const input = fixture('')
+  await expect(captureWorkflowRuntimeProfile({ ...input, timeoutMs: 0 })).rejects.toThrow('timeout')
+})
+
+it.skipIf(!supported)('captures CPU samples and binds both profile and script to digests', async () => {
+  const input = fixture(`
+    const until = Date.now() + 75;
+    function exercise() { return Math.sqrt(364); }
+    while (Date.now() < until) exercise();
+  `)
+  const result = await captureWorkflowRuntimeProfile(input)
+  const profile = fs.readFileSync(input.output)
+  expect(JSON.parse(profile.toString('utf8')).samples.length).toBeGreaterThan(0)
+  expect(result).toMatchObject({
+    output: input.output, bytes: profile.length,
+    sha256: createHash('sha256').update(profile).digest('hex'),
+    scriptSha256: createHash('sha256').update(fs.readFileSync(input.script)).digest('hex'),
+  })
+  expect(fs.readdirSync(input.root).sort()).toEqual(['work.cjs', 'work.cpuprofile'])
+})
+
+it.skipIf(!supported)('rejects timeout, excessive profile size and failed script without an output file', async () => {
+  for (const item of [
+    { body: 'setInterval(() => {}, 1000)', timeoutMs: 500, error: /timed out/ },
+    { body: 'console.log("done")', maxProfileBytes: 1, error: /size/ },
+    { body: 'process.exit(7)', error: /exit 7/ },
+  ]) {
+    const input = fixture(item.body)
+    await expect(captureWorkflowRuntimeProfile({ ...input, ...item })).rejects.toThrow(item.error)
+    expect(fs.existsSync(input.output)).toBe(false)
+  }
+})
+
+it.skipIf(!supported)('never replaces an existing artifact', async () => {
+  const input = fixture('process.exit(0)')
+  fs.writeFileSync(input.output, 'existing')
+  await expect(captureWorkflowRuntimeProfile(input)).rejects.toThrow(/EEXIST/)
+  expect(fs.readFileSync(input.output, 'utf8')).toBe('existing')
+})
+
+it.skipIf(!supported)('runs via the CLI and reports only the intended artifact metadata', () => {
+  const input = fixture('placeholder')
+  fs.writeFileSync(input.script, `
+    const fs = require('node:fs');
+    if (process.env.LOFIBOT_RUNTIME_TEST_SECRET) process.exit(10);
+    fs.writeFileSync('private-scratch.txt', 'temporary');
+    try {
+      fs.writeFileSync(${JSON.stringify(path.join(input.root, 'outside-scratch.txt'))}, 'unexpected');
+      process.exit(11);
+    } catch {}
+  `)
+  const child = spawnSync(process.execPath, [
+    '--import', 'tsx', 'src/cli/main.ts', 'workflow', 'runtime-forensics',
+    input.script, input.output, '--timeout-ms', '3000',
+  ], {
+    env: {
+      PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HOME: input.root,
+      LOFIBOT_RUNTIME_TEST_SECRET: 'fixture-sentinel', NODE_NO_WARNINGS: '1',
+    },
+    cwd: process.cwd(), encoding: 'utf8', timeout: 6000,
+  })
+  expect(child.status, child.stderr).toBe(0)
+  expect(child.stderr).toBe('')
+  expect(JSON.parse(child.stdout)).toMatchObject({ output: input.output, format: 'v8-cpu-profile' })
+  expect(fs.readdirSync(input.root).sort()).toEqual(['work.cjs', 'work.cpuprofile'])
+}, 8000)
