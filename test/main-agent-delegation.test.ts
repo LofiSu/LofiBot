@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, type ServerResponse } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -93,6 +93,7 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   const artifactHandler = createAgentArtifactHandler(peerStore, 'peer', () => [recipient])
   let runtime: Runtime
   let artifactRequests = 0
+  let holdTaskResponse: ((res: ServerResponse) => void) | undefined
   let beforeArtifactResponse: (() => void) | undefined
   const linksBeforeRequests: unknown[][] = []
   const endpoint = await listen(createServer((req, res) => {
@@ -103,6 +104,7 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
       return
     }
     linksBeforeRequests.push(runtime.store.listDocs('agent_collaboration_ticket'))
+    holdTaskResponse?.(res)
     void peer.handler(req, res)
   }))
   const taskId = 'ticket_public'
@@ -153,7 +155,39 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   expect(runtime.store.listDocs('agent_collaboration_attempt')).toEqual([])
   expect(linksBeforeRequests).toEqual([])
   runtime.store.putDoc = putDoc
-  await runtime.harness.conversationTurn(ticket, trigger)
+  let releaseAcknowledgment!: () => void
+  const acknowledge = new Promise<void>(resolve => { releaseAcknowledgment = resolve })
+  let taskReceived!: () => void
+  const atAcknowledgment = new Promise<void>(resolve => { taskReceived = resolve })
+  holdTaskResponse = res => {
+    const end = res.end
+    res.end = ((...args: unknown[]) => {
+      taskReceived()
+      void acknowledge.then(() => Reflect.apply(end, res, args))
+      return res
+    }) as typeof res.end
+  }
+  const delegation = runtime.harness.conversationTurn(ticket, trigger)
+  let earlyQuestionKey: { source: string; sourceEventId: string }
+  try {
+    await atAcknowledgment
+    const [attempt] = peer.listAttempts()
+    if (!attempt) throw new Error('missing early question attempt')
+    const identity = { attemptId: attempt.attemptId, generation: 1 }
+    expect((await peer.sendEvent('owner', { ...identity, kind: 'accepted', messageId: 'early-accept', message: 'Ready', profile })).status).toBe('delivered')
+    expect((await peer.sendEvent('owner', { ...identity, kind: 'needs_input', messageId: 'early-question', message: 'Which report should I read?' })).status).toBe('delivered')
+    earlyQuestionKey = { source: 'agent-peer-question', sourceEventId: JSON.stringify(['owner', 'peer', attempt.attemptId, 1, 'early-question']) }
+    expect(runtime.store.inboxEventState('owner', earlyQuestionKey)).toBeUndefined()
+  } finally {
+    holdTaskResponse = undefined
+    releaseAcknowledgment()
+    await delegation
+  }
+  expect(runtime.store.inboxEventState('owner', earlyQuestionKey!)).toBe('queued')
+  const early = runtime.store.claimInboxRun('owner', Date.now(), 8, process.pid, earlyQuestionKey!)
+  expect(early?.events).toHaveLength(1)
+  if (!early) throw new Error('missing reconciled question')
+  expect(runtime.store.finishInboxRun(early.id, Date.now())).toBe(true)
   expect(model.sawFetch).toBe(true)
   expect(model.results.join('\n')).toMatch(/only the configured peer ID/)
   expect(model.results.join('\n')).toMatch(/no owner-approved public Agent grant/)
@@ -176,7 +210,6 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   await runtime.harness.conversationTurn(ticket, trigger)
   expect(model.results.join('\n')).toMatch(/signed Agent artifact declaration is unavailable/)
   expect(artifactRequests).toBe(0)
-  expect((await peer.sendEvent('owner', { ...identity, messageId: 'accept', kind: 'accepted', message: 'Ready', profile })).status).toBe('delivered')
   expect((await peer.sendEvent('owner', { ...identity, messageId: 'artifact', kind: 'artifact', artifact })).status).toBe('delivered')
   await importAgentArtifactBody(peerStore, { ...identity, instanceId: 'peer', peerId: 'owner', artifactId: artifact.id }, Readable.from([body]))
   await runtime.harness.routerTurn('Fetch from an unbound prompt')
@@ -203,7 +236,7 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   const question = { ...identity, messageId: 'question-1', kind: 'needs_input' as const, message: 'Question content must not enter Inbox or owner output' }
   writePeer(endpoint, true, 'COLLAB_TEST_AUTH', true)
   expect((await peer.sendEvent('owner', { ...question, messageId: 'duplicate-owner-key' })).status).toBe('failed')
-  expect(runtime.store.listDocs('agent_peer_question')).toEqual([])
+  expect(runtime.store.listDocs('agent_peer_question')).toHaveLength(1)
   writePeer(endpoint)
   const saveQuestion = runtime.store.putDoc.bind(runtime.store)
   runtime.store.putDoc = (kind, id, value) => {
@@ -211,7 +244,7 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
     saveQuestion(kind, id, value)
   }
   expect((await peer.sendEvent('owner', question)).status).toBe('failed')
-  expect(runtime.store.listDocs('agent_peer_question')).toEqual([])
+  expect(runtime.store.listDocs('agent_peer_question')).toHaveLength(1)
   expect(runtime.store.getDoc('agent_collaboration_event',
     JSON.stringify(['owner', 'outgoing', 'peer', link.attemptId, 1, question.messageId]))).toBeUndefined()
   runtime.store.putDoc = saveQuestion

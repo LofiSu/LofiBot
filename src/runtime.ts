@@ -59,7 +59,7 @@ import {
 } from './env/browser-errands.ts'
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
-import { deliverAgentPeerQuestion, observeAgentPeerQuestions, PEER_QUESTION_SOURCE } from './harness/agent-peer-questions.ts'
+import { deliverAgentPeerQuestion, observeAgentPeerQuestions, PEER_QUESTION_SOURCE, reconcileAgentPeerQuestion } from './harness/agent-peer-questions.ts'
 import { loadAgentDelegations, MainAgentDelegation } from './harness/agent-delegation.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
 import { loadRoutines, nextRoutineDue, normalizeRoutines, RoutineScheduler, type RoutineSchedulerOptions, type RoutineSpec } from './harness/routines.ts'
@@ -1935,11 +1935,13 @@ export class Runtime {
         baseEnv.LOFIBOT_AUTO_DREAM_REVIEW === '1', baseEnv.LOFIBOT_AUTO_DREAM_FOCUS,
       )
       : undefined
+    const readAgentPolicy = () => loadAgentDelegations(opts.home, baseEnv, { verifyAllPeerSecrets: true })
     let agentDelegation: MainAgentDelegation | undefined
     if (agentDelegations) {
       try {
         agentDelegation = new MainAgentDelegation(
           agentDelegations, store, instanceId, a2aRouter, redact, () => loadAgentDelegations(opts.home, baseEnv),
+          scope => reconcileAgentPeerQuestion(store, scope, readAgentPolicy),
         )
       } catch (error) {
         store.close()
@@ -2316,7 +2318,7 @@ export class Runtime {
       a2aRouter,
       slowPathMode: slowPath.mode,
       ...(slowPath.classifier ? { slowPathPolicy: slowPath.classifier } : {}),
-      readAgentPolicy: () => loadAgentDelegations(opts.home, baseEnv, { verifyAllPeerSecrets: true }),
+      readAgentPolicy,
       redact,
       batchWindowMs: opts.batchWindowMs ?? 0,
       admission,

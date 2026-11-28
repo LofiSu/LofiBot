@@ -164,6 +164,9 @@ export class MainAgentDelegation {
     router: A2ARouter,
     private readonly redact: (text: string) => string,
     private readonly readConfig: () => AgentDelegationConfig | undefined,
+    private readonly reconcileDeliveredQuestion?: (scope: {
+      instanceId: string; ticketId: string; peerId: string; attemptId: string; generation: number
+    }) => void,
   ) {
     this.service = new AgentCollaboration(store, instanceId, router, config.peers, redact)
   }
@@ -251,7 +254,16 @@ export class MainAgentDelegation {
     if (!dispatch) return { ...receipt, status: claim.status }
     const delivery = await dispatch()
     if (delivery.status !== 'delivered') return { ...receipt, status: claim.status }
-    this.store.putDoc('main_agent_delegation', key, { ...claim, status: 'delivered' } satisfies DispatchClaim)
-    return { ...receipt, status: 'delivered' }
+    return this.store.atomic(() => {
+      this.store.nextId('agent_collaboration_transaction')
+      const current = this.store.getDoc<DispatchClaim>('main_agent_delegation', key)
+      if (!current || current.attemptId !== claim.attemptId || current.binding !== claim.binding
+        || current.generation !== claim.generation || current.contextCredentialBinding !== claim.contextCredentialBinding) {
+        return { ...receipt, status: 'delivery_unconfirmed' }
+      }
+      this.store.putDoc('main_agent_delegation', key, { ...current, status: 'delivered' } satisfies DispatchClaim)
+      this.reconcileDeliveredQuestion?.({ instanceId: this.instanceId, ...receipt })
+      return { ...receipt, status: 'delivered' }
+    })
   }
 }

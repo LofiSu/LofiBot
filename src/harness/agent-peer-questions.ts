@@ -6,6 +6,7 @@ import { OWNER_INBOX_ID, type Store } from '../store/sqlite.ts'
 export const PEER_QUESTION_SOURCE = 'agent-peer-question'
 type ReadPolicy = () => ReturnType<typeof loadAgentDelegations>
 type Input = Omit<AgentPeerEvent, 'authenticatedSecret' | 'kind'>
+type DispatchScope = Omit<Input, 'messageId'> & { ticketId: string }
 interface Question extends Input {
   version: 1
   ticketId: string
@@ -15,7 +16,7 @@ interface Question extends Input {
 interface QuestionStatus {
   ticketId: string
   credentialBinding: string
-  status: 'queued' | 'pending' | 'stale'
+  status: 'observed' | 'queued' | 'pending' | 'stale'
 }
 
 const STATUS_KIND = 'agent_peer_question'
@@ -81,19 +82,46 @@ export function observeAgentPeerQuestions(store: Store, readPolicy: ReadPolicy, 
     if (!pinnedAgentDispatch(store, instanceId, ticketId, peerId, attemptId, generation)) return
     const proof = currentProof(store, scope, ticketId, readPolicy, authenticatedSecret)
     if (!proof) throw new Error('Agent question peer authorization changed')
-    if (kind !== 'needs_input' || !proof.delivered || !isPendingQuestion(store, scope, ticketId)) return
+    if (kind !== 'needs_input' || !isPendingQuestion(store, scope, ticketId)) return
     const { credentialBinding } = proof
-    const payload: Question = { version: 1, ...scope, ticketId, credentialBinding }
-    const state = store.appendInboxEvent({
-      inboxId: OWNER_INBOX_ID, ...questionKey(scope), route: JSON.stringify(['ticket', ticketId]),
-      payload: JSON.stringify(payload), readyAt: Date.now(),
-    })
-    if (state === 'conflict') throw new Error('Agent question Inbox identity conflict')
-    if (state === 'accepted') {
-      store.putDoc(STATUS_KIND, questionKey(scope).sourceEventId, { ticketId, credentialBinding, status: 'queued' } satisfies QuestionStatus)
-      if (wake) store.afterCommit(wake)
+    if (proof.delivered) enqueueQuestion(store, scope, ticketId, credentialBinding, wake)
+    else {
+      // Evidence that the mounted signed handler authenticated this question
+      // against the pinned credentials before the task receipt arrived.
+      const id = questionKey(scope).sourceEventId
+      if (!store.getDoc(STATUS_KIND, id)) {
+        store.putDoc(STATUS_KIND, id, { ticketId, credentialBinding, status: 'observed' } satisfies QuestionStatus)
+      }
     }
   }
+}
+
+function enqueueQuestion(store: Store, scope: Input, ticketId: string, credentialBinding: string, wake?: () => void): void {
+  const payload: Question = { version: 1, ...scope, ticketId, credentialBinding }
+  const key = questionKey(scope)
+  const state = store.appendInboxEvent({
+    inboxId: OWNER_INBOX_ID, ...key, route: JSON.stringify(['ticket', ticketId]),
+    payload: JSON.stringify(payload), readyAt: Date.now(),
+  })
+  if (state === 'conflict') throw new Error('Agent question Inbox identity conflict')
+  if (state === 'accepted') {
+    store.putDoc(STATUS_KIND, key.sourceEventId, { ticketId, credentialBinding, status: 'queued' } satisfies QuestionStatus)
+    if (wake) store.afterCommit(wake)
+  }
+}
+
+/** Called inside the transaction that commits the signed task's delivery receipt. */
+export function reconcileAgentPeerQuestion(store: Store, dispatch: DispatchScope, readPolicy: ReadPolicy): void {
+  const { ticketId, instanceId, peerId, attemptId, generation } = dispatch
+  const attempt = store.getDoc<AgentCollaborationAttempt>('agent_collaboration_attempt',
+    JSON.stringify([instanceId, 'outgoing', peerId, attemptId]))
+  if (attempt?.generation !== generation || attempt.lastEvent?.kind !== 'needs_input') return
+  const scope = { instanceId, peerId, attemptId, generation, messageId: attempt.lastEvent.messageId }
+  if (findTicket(store, scope) !== ticketId) return
+  const observed = store.getDoc<QuestionStatus>(STATUS_KIND, questionKey(scope).sourceEventId)
+  if (observed?.status !== 'observed' || observed.ticketId !== ticketId
+    || pendingProof(store, scope, ticketId, readPolicy) !== observed.credentialBinding) return
+  enqueueQuestion(store, scope, ticketId, observed.credentialBinding)
 }
 
 export function deliverAgentPeerQuestion(
@@ -125,7 +153,7 @@ export function inspectAgentPeerQuestion(store: Store, scope: Input, ticketId: s
     const event = store.inboxEventState(OWNER_INBOX_ID, key)
     if (!event) return { status: 'unavailable' }
     const projection = store.getDoc<QuestionStatus>(STATUS_KIND, key.sourceEventId)
-    if (!projection || projection.ticketId !== ticketId) return { status: 'unavailable' }
+    if (!projection || projection.ticketId !== ticketId || projection.status === 'observed') return { status: 'unavailable' }
     if (projection.status === 'stale' || pendingProof(store, scope, ticketId, readPolicy) !== projection.credentialBinding) {
       return { status: 'stale' }
     }

@@ -386,7 +386,9 @@ The task submitter can call
 with the exact message ID of the pending `needs_input` event in `inReplyTo`.
 
 For a signed question on a confirmed Main Agent dispatch, Always On records
-the question's identity under the original owner Ticket. Inspect it locally
+the question's identity under the original owner Ticket. A question received
+before the task acknowledgment becomes visible when the matching acknowledgment
+is confirmed, as long as the question and grant are still current. Inspect it locally
 with `lofibot agents question <ticket> <peer> <attempt> <generation> <message>`.
 A direct reply, later peer event, superseded generation, or changed grant can
 make the question stale. The command reports status and identity only.
