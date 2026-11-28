@@ -56,7 +56,7 @@ import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
 import { loadAgentDelegations, MainAgentDelegation } from './harness/agent-delegation.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
-import { loadRoutines, nextRoutineDue, normalizeRoutines, RoutineScheduler, type RoutineSpec } from './harness/routines.ts'
+import { loadRoutines, nextRoutineDue, normalizeRoutines, RoutineScheduler, type RoutineSchedulerOptions, type RoutineSpec } from './harness/routines.ts'
 import {
   loadProactiveConfig,
   normalizeProactiveConfig,
@@ -805,6 +805,7 @@ export class Runtime {
     // into Runtime.ingest once construction finishes, so routines take the
     // normal filter, spill, dedupe, and Engine path.
     let fireRoutine: (trigger: Trigger) => ReceiveResult = () => 'filtered'
+    let fireScheduledRoutine: RoutineSchedulerOptions['fire'] = trigger => fireRoutine(trigger)
     // Programmatic specs follow the same bounds as file/env specs; skipping
     // normalization lets everyMinutes=0 create a fire-on-every-tick loop.
     const routineSpecs = opts.routines === undefined
@@ -832,7 +833,14 @@ export class Runtime {
             store.putDoc('routine', id, { id, lastRunAt: at, updatedAt: new Date(at).toISOString() })
           }
         },
-        fire: trigger => fireRoutine(trigger),
+        pendingSlot: {
+          load: id => store.getDoc<{ due: number }>('routine_pending_slot', id)?.due,
+          save: (id, due) => {
+            if (due === undefined) store.deleteDoc('routine_pending_slot', id)
+            else store.putDoc('routine_pending_slot', id, { due })
+          },
+        },
+        fire: trigger => fireScheduledRoutine(trigger),
         atomic: work => runtime.usesDurableInbox ? store.atomic(work) : work(),
         log: line => log.info(line),
       })
@@ -2314,6 +2322,11 @@ export class Runtime {
     fireRoutine = trigger => runtime.usesDurableInbox
       ? runtime.enqueueRulesTrigger(trigger, 'scheduler')
       : runtime.ingest(trigger)
+    fireScheduledRoutine = trigger => {
+      if (!runtime.usesDurableInbox) return runtime.ingest(trigger)
+      const outcome = runtime.acceptInboxTrigger(trigger, 'scheduler', true)
+      return outcome === 'accepted' ? 'stored' : outcome
+    }
     host.onAssessmentNeeded = (thread, ids) => runtime.assessPending(thread, ids)
     // Local A2A endpoint: an envelope addressed to this instance becomes a normal,
     // untrusted Trigger and goes through the same ingress filter.
