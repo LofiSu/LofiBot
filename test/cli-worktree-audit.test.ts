@@ -26,8 +26,8 @@ function fixture() {
   return { root, repo, git }
 }
 
-function command(repo: string, base: string, overrides: NodeJS.ProcessEnv = {}) {
-  return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts',
+function command(repo: string, base: string, overrides: NodeJS.ProcessEnv = {}, preload?: string) {
+  return spawnSync(process.execPath, ['--import', 'tsx', ...(preload ? ['--import', preload] : []), 'src/cli/main.ts',
     'workflow', 'worktree-audit', repo, '--base', base], {
     cwd: process.cwd(), encoding: 'utf8', timeout: 20_000,
     env: { ...process.env, NODE_NO_WARNINGS: '1', ...overrides },
@@ -86,6 +86,40 @@ describe('read-only worktree audit', () => {
     expect(digest(index)).toBe(before)
     expect(fs.readFileSync(path.join(linked, 'tracked.txt'), 'utf8')).toBe('local edit\n')
     expect(fs.existsSync(marker)).toBe(false)
+  }, 30_000)
+
+  it('reports unknown status when the registered index changes during inspection', () => {
+    const { root, repo, git } = fixture()
+    const head = git(repo, 'rev-parse', 'HEAD')
+    const index = git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'index')
+    const before = digest(index)
+    const replacement = path.join(root, 'staged-index')
+    fs.copyFileSync(index, replacement)
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'edit enters the live index during status\n')
+    execFileSync('/usr/bin/git', ['add', '--', 'tracked.txt'], {
+      cwd: repo, env: { PATH: '/usr/bin:/bin', HOME: root, GIT_INDEX_FILE: replacement },
+    })
+    const shim = path.join(root, 'mutate-index.mjs')
+    fs.writeFileSync(shim, `
+      import childProcess from 'node:child_process'
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const spawn = childProcess.spawn
+      childProcess.spawn = (command, args, ...options) => {
+        if (args.includes('status') && args.includes('--porcelain=v1')) {
+          fs.copyFileSync(process.env.AUDIT_REPLACEMENT_INDEX, process.env.AUDIT_LIVE_INDEX)
+        }
+        return spawn(command, args, ...options)
+      }
+      syncBuiltinESMExports()
+    `)
+    const result = command(repo, head, { AUDIT_LIVE_INDEX: index, AUDIT_REPLACEMENT_INDEX: replacement }, shim)
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout).worktrees).toMatchObject([
+      { head, ancestry: 'merged', status: null, eligibility: 'unknown' },
+    ])
+    expect(digest(index)).not.toBe(before)
+    expect(digest(index)).toBe(digest(replacement))
   }, 30_000)
 
   it('rejects abbreviated, missing and unrelated Git objects', () => {

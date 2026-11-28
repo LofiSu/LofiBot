@@ -101,17 +101,24 @@ export async function auditLocalWorktrees(repository: string, baseInput: string)
       return common.code === 0 ? 'unmerged' : 'unrelated'
     }
 
+    async function worktreeBinding(registeredPath: string) {
+      const checkout = await fs.realpath(registeredPath)
+      return {
+        checkout,
+        common: await fs.realpath(await gitPath(checkout, '--git-common-dir')),
+        top: await fs.realpath(await gitPath(checkout, '--show-toplevel')),
+        head: (await read(checkout, ['rev-parse', '--verify', 'HEAD'])).trim(),
+        index: await gitPath(checkout, '--git-path', 'index'),
+      }
+    }
+
     async function inspect(registration: WorktreeRegistration, ordinal: number): Promise<WorktreeStatus | null> {
       if (registration.bare || registration.prunable || !registration.head) return null
       try {
-        const checkout = await fs.realpath(registration.path)
-        const actualCommon = await fs.realpath(await gitPath(checkout, '--git-common-dir'))
-        const actualTop = await fs.realpath(await gitPath(checkout, '--show-toplevel'))
-        if (actualCommon !== commonDir || actualTop !== checkout) return null
-        const head = (await read(checkout, ['rev-parse', '--verify', 'HEAD'])).trim()
-        if (head !== registration.head) return null
-        const originalIndex = await gitPath(checkout, '--git-path', 'index')
-        const bytes = await readBounded(originalIndex, MAX_INDEX_BYTES)
+        const before = await worktreeBinding(registration.path)
+        const { checkout, head } = before
+        if (before.common !== commonDir || before.top !== checkout || head !== registration.head) return null
+        const bytes = await readBounded(before.index, MAX_INDEX_BYTES)
         const index = path.join(scratch, `index-${ordinal}`)
         if (bytes) await fs.writeFile(index, bytes, { mode: 0o600 })
         await fs.writeFile(path.join(metadata, 'HEAD'), head + '\n', { mode: 0o600 })
@@ -125,6 +132,11 @@ export async function auditLocalWorktrees(repository: string, baseInput: string)
           ...worktree, 'status', '--porcelain=v1', '-z', '--untracked-files=all',
           '--ignored=matching', '--ignore-submodules=all', '--no-renames',
         ], opts)
+        const after = await worktreeBinding(registration.path)
+        if (after.checkout !== checkout || after.common !== before.common || after.top !== before.top
+          || after.head !== head || after.index !== before.index) return null
+        const currentIndex = await readBounded(after.index, MAX_INDEX_BYTES)
+        if (bytes ? !currentIndex?.equals(bytes) : currentIndex !== undefined) return null
         const codes = porcelain.split('\0').filter(Boolean).map(entry => entry.slice(0, 2))
         return {
           tracked: codes.some(code => code !== '??' && code !== '!!'),

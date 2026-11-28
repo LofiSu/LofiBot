@@ -55,7 +55,8 @@ branch, detached state, lock, and Git pruning flag. It checks whether each
 HEAD is an ancestor of the pinned base and reports tracked changes,
 untracked files, and ignored files. Status uses private Git metadata and
 normalizes machine-specific configuration. Status is unknown when Git omits
-changes for special index entries or the checkout cannot be inspected.
+changes for special index entries, the checkout cannot be inspected, or the
+HEAD, worktree mapping, or index changes during inspection.
 
 This is a read-only inventory. Chat usage, pull request state, and cleanup
 eligibility are unknown. Review those signals before making a cleanup
