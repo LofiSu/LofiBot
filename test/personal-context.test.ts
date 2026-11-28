@@ -204,6 +204,21 @@ it('checks owner, attempt, audience, project, exact revisions and revocation bef
   }
 })
 
+it('refuses HTTPS context pulls before sending when ambient certificate verification is disabled', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+  vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0')
+  try {
+    await expect(pullAgentCachedContext({
+      configuredUrl: 'https://peer.example/a2a', secret: 'offline-fixture-credential-000001', fetch,
+      request: { ticketId: 'ticket', peerId: 'peer', attemptId: 'attempt', generation: 1,
+        grantId: 'context_grant_1', ref: { itemId: 'a'.repeat(64), revision: 1 } },
+    })).rejects.toThrow('cached context HTTPS requires certificate verification')
+    expect(fetch).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 it('issues bounded metadata only for the exact confirmed live outbound Agent attempt', async () => {
   const home = tempHome()
   const ownerId = 'owner'
