@@ -32,6 +32,7 @@ import type { ToolCall, ToolSpec } from './model.ts'
 import type { McpToolSourceLike } from './mcp.ts'
 import { routerOwnerShard, routerSessionId, workerSessionId } from './session.ts'
 import type { Store } from '../store/sqlite.ts'
+import { assertRestrictedToolCall, restrictedToolVisible } from './tool-permissions.ts'
 import { MAX_TEAM_MEMBERS, type TeamRegistry } from './team.ts'
 
 export interface ToolSession {
@@ -57,6 +58,7 @@ export type ToolContext = {
 
 export interface ToolDeps {
   memory?: SessionMemory
+  restrictedToolPermissions?: boolean
   store: Store
   ports: RolePorts
   env: EnvPort
@@ -144,19 +146,43 @@ export class ToolRegistry {
   }
 
   async specsFor(role: Role, sessionId?: string): Promise<ToolSpec[]> {
-    const specs = this.tools.filter(tool => tool.roles.includes(role)).map(({ name, description, parameters }) => ({
-      name,
-      description,
-      parameters,
-    }))
-    if (this.memoryFor(role, sessionId)) specs.push(memorySpec, transcriptSpec)
+    const visible = (name: string) => !this.deps.restrictedToolPermissions || restrictedToolVisible(name)
+    const specs = this.tools
+      .filter(tool => tool.roles.includes(role) && visible(tool.name))
+      .map(({ name, description, parameters }) => ({
+        name,
+        description: this.deps.restrictedToolPermissions && name === 'request_approval'
+          ? 'Ask an owner question with clarification: true, or request an exact deferred publish with publish and resume_publish: true.'
+          : description,
+        parameters,
+      }))
+    if (this.memoryFor(role, sessionId)) {
+      const memory = this.deps.restrictedToolPermissions
+        ? {
+          name: memorySpec.name,
+          description: 'Read persistent notes available to this session.',
+          parameters: {
+            type: 'object' as const,
+            required: ['command'],
+            additionalProperties: false,
+            properties: {
+              command: { type: 'string', enum: ['view'] },
+              path: { type: 'string' },
+              view_range: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 2 },
+            },
+          },
+        }
+        : memorySpec
+      specs.push(memory, transcriptSpec)
+    }
     // MCP tools are external capabilities for Workers. The Router decides and
     // the Watchdog fails stuck work; neither may reach a third-party server.
-    if (role === 'worker' && this.deps.mcp) specs.push(...await this.deps.mcp.specs())
+    if (!this.deps.restrictedToolPermissions && role === 'worker' && this.deps.mcp) specs.push(...await this.deps.mcp.specs())
     return specs
   }
 
   async invoke(call: ToolCall, session: ToolSession, captureImage?: (read: () => MemoryImage | undefined) => void): Promise<unknown> {
+    if (this.deps.restrictedToolPermissions) assertRestrictedToolCall(call, session.deferredApprovalId)
     if (call.name === memorySpec.name || call.name === transcriptSpec.name) {
       const memory = this.memoryFor(session.role, session.sessionId)
       if (!memory) throw new UserError(`tool ${call.name} is not available to ${session.role} in this session`)
@@ -932,6 +958,9 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         const approval = ticket?.collab?.approvals?.find(item => item.id === approvalId)
         if (!approval || approval.status !== 'approved' || approval.decidedBy !== 'human' || !approval.publish) {
           throw new UserError('publish_feature_pr needs a matching owner-approved publish request')
+        }
+        if (ctx.deferredApprovalId && !approval.deferredPublish) {
+          throw new UserError('deferred publish needs a bound continuation')
         }
         if (approval.deferredPublish && (
           ctx.deferredApprovalId !== approval.id || ctx.callId !== approval.deferredPublish.requestCallId

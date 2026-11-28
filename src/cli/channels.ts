@@ -23,6 +23,7 @@ import {
   type ImessageApi,
 } from '../channels/imessage.ts'
 import type { OutboundAdapter } from '../channels/outbox-adapter.ts'
+import { restrictedToolPermissions } from '../harness/tool-permissions.ts'
 import type { Runtime } from '../runtime.ts'
 import { runImessageLoop, type ImessageLoopOptions } from './channel-loop.ts'
 import { resolveFeishuCliConfig, runFeishuLoop, type FeishuCliConfig, type FeishuLoopOptions } from './feishu.ts'
@@ -58,6 +59,7 @@ export function resolveServeChannelConfigs(
   const wantsImessage = argv.includes('--imessage')
   const wantsFeishu = argv.includes('--feishu')
   if (!wantsImessage && !wantsFeishu) return {}
+  if (restrictedToolPermissions(env)) throw new Error('restricted tool permissions do not support resident channel delivery')
 
   if (wantsImessage && wantsFeishu) {
     const errors: string[] = []
@@ -129,6 +131,9 @@ export interface StartedServeChannels {
  */
 export function startServeChannels(options: StartServeChannelsOptions): StartedServeChannels {
   const { runtime, imessage, feishu } = options
+  if (runtime.restrictedToolPermissions && (imessage || feishu)) {
+    throw new Error('restricted tool permissions do not support resident channel delivery')
+  }
   if (imessage && !imessage.admission.allowed) throw new Error(imessage.admission.error)
   const log = (line: string): void => runtime.log.info(line)
   const imessageAbort = imessage ? new AbortController() : undefined

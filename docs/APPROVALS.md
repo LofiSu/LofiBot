@@ -123,3 +123,26 @@ lofibot collab <ticketId>             # pending and decided requests on one tick
   or readable by group/world.
 - A routine, local specialist agent, or team does not get its own approval
   channel; if the Work needs one, it goes through the same Worker path.
+
+## Restricted tool mode
+
+Set `LOFIBOT_TOOL_PERMISSIONS=restricted` in the environment of the serving
+process to limit model tool calls to an allowlist. Use the same setting in
+foreground approvals and clients that open the same state. Leaving the
+variable unset preserves the existing tool policy.
+
+Restricted mode allows scoped workspace file reads, memory and
+transcript reads, local ticket controls, follow-ups, owner clarification, and
+the host's exact deferred publisher after owner approval. Role checks, workspace
+boundaries, ACLs, and the one-use publisher admission still apply. The model
+cannot run Bash or local specialists, write files, modify long-term notes through the memory
+tool, execute MCP commands, use browser or vault tools, or invoke the publisher
+directly. Unsupported tool calls fail before tool execution. Automatic
+Dreaming is disabled in this mode because it can change durable memory.
+
+This setting covers model tools in a LofiBot process. It does not restrict
+commands that the owner runs directly or other processes that access the same
+state. Restricted mode refuses remote mesh, Google connectors, MCP servers,
+and resident iMessage, Feishu, or GitHub Webhook delivery. Run it with a dedicated state directory and
+keep external delivery adapters off. Provider network traffic needed for
+inference and the bound publisher's approved operation remains possible.

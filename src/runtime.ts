@@ -71,6 +71,7 @@ import { directChatRouterShard, SessionJournal, workerSessionId, type DeferredTo
 import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
 import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
 import { SkillRegistry } from './env/skills.ts'
+import { restrictedToolPermissions } from './harness/tool-permissions.ts'
 import { ToolRegistry } from './harness/tools.ts'
 import {
   loadConnectorConfig,
@@ -528,6 +529,7 @@ export class Runtime {
   readonly workerMesh: WorkerMeshRegistry
   /** Local + optional remote mesh placement (T47 runtime path). */
   readonly placement: WorkerPlacement
+  readonly restrictedToolPermissions: boolean
   readonly longTermMemory: SpillBackedLongTermMemory
   /** Read-model lifecycle events for panels and CLI views. */
   readonly lifecycle: LifecycleBus
@@ -604,6 +606,7 @@ export class Runtime {
     routerShards: RouterShardRegistry
     workerMesh: WorkerMeshRegistry
     placement: WorkerPlacement
+    restrictedToolPermissions: boolean
     longTermMemory: SpillBackedLongTermMemory
     lifecycle: LifecycleBus
     a2aRouter: A2ARouter
@@ -642,6 +645,7 @@ export class Runtime {
     this.routerShards = parts.routerShards
     this.workerMesh = parts.workerMesh
     this.placement = parts.placement
+    this.restrictedToolPermissions = parts.restrictedToolPermissions
     this.longTermMemory = parts.longTermMemory
     this.lifecycle = parts.lifecycle
     this.a2aRouter = parts.a2aRouter
@@ -660,16 +664,29 @@ export class Runtime {
   static create(opts: RuntimeOptions): Runtime {
     const baseEnv = opts.env ?? process.env
     rejectLegacyConfig(baseEnv)
+    const restrictedTools = restrictedToolPermissions(baseEnv)
+    if (restrictedTools && (baseEnv.LOFIBOT_REMOTE_MESH?.trim() || requiredMeshCapabilities(baseEnv).length > 0)) {
+      throw new UserError('restricted tool permissions do not support remote mesh execution')
+    }
+    if (restrictedTools && baseEnv.LOFIBOT_GITHUB_WEBHOOK_PORT?.trim()) {
+      throw new UserError('restricted tool permissions do not support resident channel delivery')
+    }
     // Owner-gated and off when `connectors.json` is absent. A malformed file
     // fails here, before SQLite or a network client is opened. Credentials are
     // read only after an explicit enable.
     const connectorConfig = opts.connectors === undefined
       ? loadConnectorConfig(opts.home, baseEnv)
       : normalizeConnectorConfig(opts.connectors)
+    if (restrictedTools && connectorConfig.enabled) {
+      throw new UserError('restricted tool permissions do not support connectors')
+    }
+    const mcpConfig = mcpServersFromConfig(opts.mcpServers, baseEnv)
+    if (restrictedTools && (mcpConfig.configs.length > 0 || mcpConfig.error)) {
+      throw new UserError('restricted tool permissions do not support MCP servers')
+    }
     const googleCredentials = opts.connectorApi === undefined
       ? resolveGoogleCredentials(connectorConfig, opts.home, baseEnv)
       : undefined
-    const mcpConfig = mcpServersFromConfig(opts.mcpServers, baseEnv)
     // Fill-vault values never enter the environment or the Store. Redaction is
     // defense in depth only: when a vault loads, worker shell filesystem reads
     // are strictly confined so the source file is not readable by the worker.
@@ -865,7 +882,9 @@ export class Runtime {
     }
     for (const shard of opts.routerShards ?? []) routerShards.register(shard)
     const workerMesh = new WorkerMeshRegistry([{ id: instanceId, capacity: meshCapacity }])
-    const placement = WorkerPlacement.fromEnv(baseEnv, instanceId, workerMesh, line => log.info(line))
+    const placement = restrictedTools
+      ? new WorkerPlacement(instanceId, workerMesh, undefined, false)
+      : WorkerPlacement.fromEnv(baseEnv, instanceId, workerMesh, line => log.info(line))
     // Retention keeps the durable index bounded: 1000 entries / 90 days by
     // default, with 0 disabling either dimension.
     const memory = new SessionMemory(store, redact)
@@ -1901,7 +1920,7 @@ export class Runtime {
       const effective = models[role] ?? model
       return effective instanceof HttpOpenAI || effective instanceof HttpAnthropic ? effective : undefined
     }
-    const autoDream = baseEnv.LOFIBOT_AUTO_DREAM !== '0'
+    const autoDream = !restrictedTools && baseEnv.LOFIBOT_AUTO_DREAM !== '0'
       && (memoryModelFor('router') || memoryModelFor('worker'))
       ? new AutoDream(
         store, memory, memoryModelFor, redact, line => log.info(line),
@@ -1909,6 +1928,7 @@ export class Runtime {
       )
       : undefined
     const tools = new ToolRegistry({
+      restrictedToolPermissions: restrictedTools,
       store,
       memory,
       scheduleFollowUp: (ticketId, dueAt, instruction) => runtime.scheduleFollowUp(ticketId, dueAt, instruction),
@@ -1999,6 +2019,7 @@ export class Runtime {
       },
       isRemoteNode: nodeId => placement.isRemote(nodeId),
       dispatchRemote: async (ticket, node) => {
+        if (restrictedTools) throw new UserError('restricted tool permissions do not support remote mesh execution')
         // Cancel targets this dispatch has already attempted, keyed by owning
         // Ticket + Assignment. The drain below may start a *new* orphan that
         // appeared while the body was held, but a target this dispatch already
@@ -2272,6 +2293,7 @@ export class Runtime {
       routerShards,
       workerMesh,
       placement,
+      restrictedToolPermissions: restrictedTools,
       longTermMemory,
       lifecycle,
       a2aRouter,
