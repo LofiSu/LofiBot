@@ -69,7 +69,17 @@ export async function runDesktopApprovalRequest(
   try {
     if (requestId === null) throw new ApprovalRequestError('invalid_request', 'Invalid request ID.')
     if (request.type === 'approvals.list') {
-      emit({ type: 'approvals.snapshot', requestId, ...snapshot(runtime.store, session) })
+      const current = snapshot(runtime.store, session)
+      const now = Date.now()
+      const ready = current.continuations.find(({ taskId, approvalId, state }) =>
+        (state === 'queued' || state === 'retrying')
+        && runtime.store.inboxEventReady(OWNER_INBOX_ID, approvalInboxEventKey(taskId, approvalId), now))
+      // A running record may belong to a process that exited before sealing its Inbox run.
+      const continuation = ready ?? current.continuations.find(({ state }) => state === 'running')
+      if (continuation) {
+        await runtime.continueApproval(continuation.taskId, continuation.approvalId)
+      }
+      emit({ type: 'approvals.snapshot', requestId, ...(continuation ? snapshot(runtime.store, session) : current) })
       return
     }
 

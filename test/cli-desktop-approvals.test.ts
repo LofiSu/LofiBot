@@ -137,15 +137,34 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
         taskId: 'ticket_queued', approvalId: 'ap_fixture', decision: 'approved', state: 'queued', replies: [],
       }],
     })
-    const unpause = new Store(home)
+    const competing = new Store(home)
     try {
-      unpause.setInboxClaimsPaused(false)
+      competing.setInboxClaimsPaused(false)
+      const held = competing.claimInboxRun(OWNER_INBOX_ID, Date.now(), 1, process.pid,
+        approvalInboxEventKey('ticket_queued', 'ap_fixture'))
+      expect(held).toBeDefined()
+      const [blocked] = run('ready', decide('ready', 'ticket_ready', 'approved'))
+      expect(blocked).toMatchObject({
+        type: 'approval.decided',
+        continuations: [{ taskId: 'ticket_ready', approvalId: 'ap_fixture', state: 'queued' }],
+      })
+      expect(competing.finishInboxRun(held!.id, Date.now())).toBe(true)
     } finally {
-      unpause.close()
+      competing.close()
     }
-    const [completed] = run('ready', decide('ready', 'ticket_ready', 'approved'))
+    const [foreignList] = run('other', list('foreign-after-contention'))
+    expect(foreignList.continuations).not.toContainEqual(expect.objectContaining({ taskId: 'ticket_ready' }))
+    const afterContention = new Store(home)
+    try {
+      expect(afterContention.inboxEventProgress(OWNER_INBOX_ID, approvalInboxEventKey('ticket_ready', 'ap_fixture')))
+        .toBe('queued')
+    } finally {
+      afterContention.close()
+    }
+    const [completed] = run('ready', list('recovered-after-contention'))
     expect(completed).toMatchObject({
-      type: 'approval.decided',
+      type: 'approvals.snapshot',
+      requestId: 'recovered-after-contention',
       continuations: [{
         taskId: 'ticket_ready', approvalId: 'ap_fixture', decision: 'approved', state: 'completed',
         replies: [{ id: expect.any(String), text: 'ready: investigation recorded', createdAt: expect.any(String) }],

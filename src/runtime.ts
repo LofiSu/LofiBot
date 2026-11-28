@@ -3816,6 +3816,16 @@ export class Runtime {
     }
   }
 
+  /** Advances a queued approval for a foreground client without draining unrelated Inbox work. */
+  async continueApproval(ticketId: string, approvalId: string): Promise<void> {
+    const target = approvalInboxEventKey(ticketId, approvalId)
+    if (this.inboxEnabled) {
+      this.wakeInbox()
+      return
+    }
+    await this.processInbox(target)
+  }
+
   collaboration(ticketId: string): CollaborationView {
     return this.engine.collaboration(ticketId)
   }

@@ -449,6 +449,14 @@ export class Store {
     return row?.state
   }
 
+  inboxEventReady(inboxId: string, key: InboxEventKey, now: number): boolean {
+    return this.db.prepare(`
+      SELECT 1 FROM inbox_events
+      WHERE inbox_id = ? AND source = ? AND source_event_id = ?
+        AND run_id IS NULL AND failed_at IS NULL AND ready_at <= ?
+    `).get(inboxId, key.source, key.sourceEventId, now) !== undefined
+  }
+
   claimInboxRun(inboxId: string, now: number, limit: number, pid = process.pid, target?: InboxEventKey): InboxRun | undefined {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('inbox batch limit must be positive')
     const targetSource = target?.source ?? null
