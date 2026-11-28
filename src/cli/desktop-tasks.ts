@@ -1,13 +1,18 @@
+import type { Runtime } from '../runtime.ts'
 import type { Ticket } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { desktopTicketConversation } from './desktop-history.ts'
 
 const TASK_LIMIT = 100
 
+function validRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)
+}
+
 /** Task metadata only, from the active Agent profile. Decision authority stays with the conversation bridge. */
 export function runDesktopTasksRequest(store: Store, request: Record<string, unknown>, emit: (value: object) => void): void {
   const requestId = request.requestId
-  if (typeof requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId)) {
+  if (!validRequestId(requestId)) {
     emit({ type: 'request.error', requestId: null, code: 'invalid_request', message: 'Invalid request ID.' })
     return
   }
@@ -35,5 +40,40 @@ export function runDesktopTasksRequest(store: Store, request: Record<string, unk
     emit({ type: 'tasks.snapshot', requestId, ...snapshot })
   } catch {
     emit({ type: 'request.error', requestId, code: 'request_failed', message: 'Could not load desktop tasks.' })
+  }
+}
+
+/** Only the active conversation can cancel its own task. No model call is required. */
+export function runDesktopCancelRequest(
+  runtime: Runtime,
+  session: string,
+  request: Record<string, unknown>,
+  emit: (value: object) => void,
+): void {
+  const requestId = validRequestId(request.requestId) ? request.requestId : null
+  const taskId = request.taskId
+  const reject = (code: string, message: string) => emit({ type: 'request.error', requestId, code, message })
+  if (!requestId || !validRequestId(taskId)) {
+    reject('invalid_request', 'Invalid desktop cancellation request.')
+    return
+  }
+  try {
+    const state = runtime.store.atomic(() => {
+      const task = runtime.store.getDoc<Ticket>('ticket', taskId)
+      const conversationId = desktopTicketConversation(task)
+      if (!task || !conversationId || session !== 'desktop-' + conversationId || task.speculative || task.ended?.silent) {
+        return 'not_found'
+      }
+      if (task.ended) return 'already_finished'
+      runtime.engine.stop(taskId, 'Stopped by the desktop owner.', 'human')
+      return 'stopped'
+    }, 'immediate')
+    if (state === 'not_found') {
+      reject('task_not_found', 'Task is unavailable in this conversation.')
+      return
+    }
+    emit({ type: 'task.cancelled', requestId, taskId, state })
+  } catch {
+    reject('request_failed', 'Could not stop the desktop task.')
   }
 }

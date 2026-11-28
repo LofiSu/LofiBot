@@ -57,10 +57,10 @@ export class Engine {
     return this.host.repo.atomic(() => this.evals.decide(triggerId, outcome))
   }
 
-  /** End a live ticket on the Router's instruction. Workers and the watchdog cannot call this. */
-  stop(ticketId: string, reason: string): void {
+  /** End a live ticket at the Router's or local owner's direction. */
+  stop(ticketId: string, reason: string, by: 'human' | 'router' = 'router'): void {
     assertSessionMay('stop')
-    this.host.repo.atomic(() => this.tickets.stop(ticketId, reason, 'router'))
+    this.host.repo.atomic(() => this.tickets.stop(ticketId, reason, by))
   }
 
   evaluateDue(threadKey?: string, claimedIds?: ReadonlySet<string>): Decision[] {

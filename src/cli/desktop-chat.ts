@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
-import { runDesktopTasksRequest } from './desktop-tasks.ts'
+import { runDesktopCancelRequest, runDesktopTasksRequest } from './desktop-tasks.ts'
 import { desktopTicketConversation, listDesktopConversations, readDesktopHistory, validDesktopConversationId } from './desktop-history.ts'
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
@@ -224,8 +224,20 @@ export async function runDesktopChat(home: string): Promise<void> {
     const session = 'desktop-' + conversation
     runtime.startForegroundChat(threadKey({ source: 'cli', id: session }))
     input = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false })
+    const activeRuntime = runtime
     input.on('line', line => {
-      if (line === '{"shutdown":true}') close()
+      if (line === '{"shutdown":true}') {
+        close()
+        return
+      }
+      if (closing) return
+      // A cancel frame is handled here even while the request iterator awaits a turn.
+      // The iterator skips it below, so the committed decision is emitted only once.
+      let control: unknown
+      try { control = JSON.parse(line) } catch { return }
+      if (control && typeof control === 'object' && 'type' in control && control.type === 'task.cancel') {
+        runDesktopCancelRequest(activeRuntime, session, control, emitFrame)
+      }
     })
     const history = readDesktopHistory(runtime.store, session)
     const conversations = listDesktopConversations(runtime.store, conversation)
@@ -234,7 +246,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         type: 'hello',
         text: {
           version: Number(DESKTOP_PROTOCOL_VERSION),
-          capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog'],
+          capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'task.cancel'],
         },
       })
     }
@@ -251,6 +263,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         } catch {
           throw new Error('Expected a JSON message.')
         }
+        if (request && typeof request === 'object' && 'type' in request && request.type === 'task.cancel') continue
         if (request && typeof request === 'object' && 'type' in request && request.type === 'tasks.list') {
           runDesktopTasksRequest(runtime.store, request, emitFrame)
           continue

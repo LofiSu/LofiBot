@@ -467,9 +467,72 @@ it('negotiates the desktop protocol and rejects an unknown version before creati
     expect(frames.map(frame => frame.type)).toEqual(['hello', 'model', 'history', 'catalog', 'status'])
     expect(frames[0]).toEqual({
       type: 'hello',
-      text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog'] },
+      text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'task.cancel'] },
     })
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })
   }
 })
+
+it('reads a scoped cancel control while a chat turn is waiting for the owner inbox', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-control-'))
+  const store = new Store(home)
+  const now = Date.now()
+  store.appendInboxEvent({
+    inboxId: 'owner', source: 'fixture', sourceEventId: 'hold', payload: '{}', readyAt: now,
+  })
+  const hold = store.claimInboxRun('owner', now, 1)!
+  store.putDoc('ticket', 'fixture-stoppable', {
+    id: 'fixture-stoppable', title: 'Pending fixture task', brief: 'Pending fixture task', speculative: false,
+    originTriggerId: 'fixture-origin', createdAt: new Date(now).toISOString(), inputs: [],
+    mandate: {
+      strength: 'explicit', policyVersion: 'fixture', scope: 'Pending fixture task',
+      actor: { source: 'cli', id: 'you' }, basis: 'addressed',
+    },
+    assignments: [{ id: 'assignment', state: 'running', speculative: false }],
+    channels: [{ source: 'cli', thread: 'desktop-local', address: { desktop: '1' } }],
+    threadKeys: ['cli:desktop-local'],
+  })
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+    env: {
+      PATH: process.env.PATH, LOFIBOT_HOME: home, LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
+      LOFIBOT_DESKTOP_PROTOCOL: '1',
+    },
+    timeout: 15_000,
+  })
+  const exited = once(child, 'close')
+  const lines = createInterface({ input: child.stdout })
+  let cancelled = false
+  try {
+    for await (const line of lines) {
+      const event = JSON.parse(line)
+      if (event.type === 'status' && event.text === 'Ready') {
+        child.stdin.write(JSON.stringify({ text: 'Please investigate a small fixture note' }) + '\n')
+      } else if (event.type === 'status' && event.text === 'Working…') {
+        child.stdin.write(JSON.stringify({
+          type: 'task.cancel', requestId: 'cancel-fixture', taskId: 'fixture-stoppable',
+        }) + '\n')
+      } else if (event.type === 'task.cancelled') {
+        expect(event).toEqual({
+          type: 'task.cancelled', requestId: 'cancel-fixture', taskId: 'fixture-stoppable', state: 'stopped',
+        })
+        expect(store.getDoc<Ticket>('ticket', 'fixture-stoppable')?.ended).toMatchObject({
+          by: 'human', outcome: 'stopped',
+        })
+        expect(store.finishInboxRun(hold.id, Date.now())).toBe(true)
+        cancelled = true
+        child.stdin.end()
+      } else if (event.type === 'reply') {
+        expect(cancelled).toBe(true)
+      }
+    }
+    expect(await exited).toEqual([0, null])
+    expect(cancelled).toBe(true)
+  } finally {
+    lines.close()
+    child.kill()
+    await exited
+    store.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}, 20_000)

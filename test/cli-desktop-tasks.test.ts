@@ -2,7 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { runDesktopTasksRequest } from '../src/cli/desktop-tasks.ts'
+import { runDesktopCancelRequest, runDesktopTasksRequest } from '../src/cli/desktop-tasks.ts'
+import { MockModel } from '../src/harness/model.ts'
+import { Runtime } from '../src/runtime.ts'
+import type { Ticket } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
 
 it('lists desktop tasks across conversations without exposing shared or non-desktop records', () => {
@@ -45,6 +48,55 @@ it('lists desktop tasks across conversations without exposing shared or non-desk
     expect(frames.at(-1)).toMatchObject({ type: 'request.error', requestId: null, code: 'invalid_request' })
   } finally {
     store.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it('cancels only the selected conversation task and records the owner decision once', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'lofibot-desktop-stop-'))
+  const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
+  try {
+    const makeTicket = (id: string, threads: string[]): Ticket => ({
+      id, title: 'Fixture task', brief: 'Fixture task',
+      originTriggerId: 'fixture-trigger-' + id, createdAt: new Date().toISOString(),
+      inputs: [],
+      mandate: {
+        strength: 'explicit', policyVersion: 'fixture', scope: 'Fixture task',
+        actor: { source: 'cli', id: 'you' }, basis: 'addressed',
+      },
+      assignments: [{ id: 'assignment', state: 'running', speculative: false }],
+      channels: threads.map(thread => ({ source: 'cli', thread, address: { desktop: '1' } })),
+      speculative: false,
+      threadKeys: threads.map(thread => 'cli:' + thread),
+    })
+    for (const [id, threads] of [
+      ['owned', ['desktop-main']],
+      ['foreign', ['desktop-other']],
+      ['shared', ['desktop-main', 'desktop-other']],
+    ] as const) runtime.store.putDoc('ticket', id, makeTicket(id, [...threads]))
+
+    const frames: object[] = []
+    const cancel = (taskId: string) => runDesktopCancelRequest(runtime, 'desktop-main', {
+      taskId, requestId: 'cancel-' + taskId,
+    }, frame => frames.push(frame))
+    cancel('foreign')
+    cancel('shared')
+    cancel('owned')
+    cancel('owned')
+    expect(frames).toMatchObject([
+      { type: 'request.error', requestId: 'cancel-foreign', code: 'task_not_found' },
+      { type: 'request.error', requestId: 'cancel-shared', code: 'task_not_found' },
+      { type: 'task.cancelled', requestId: 'cancel-owned', taskId: 'owned', state: 'stopped' },
+      { type: 'task.cancelled', requestId: 'cancel-owned', taskId: 'owned', state: 'already_finished' },
+    ])
+    const owned = runtime.store.getDoc<Ticket>('ticket', 'owned')
+    expect(owned?.ended).toMatchObject({ outcome: 'stopped', by: 'human' })
+    expect(owned?.assignments[0]?.state).toBe('ended')
+    for (const id of ['foreign', 'shared']) {
+      expect(runtime.store.getDoc<Ticket>('ticket', id)?.ended).toBeUndefined()
+    }
+  } finally {
+    await runtime.finish()
     rmSync(home, { recursive: true, force: true })
   }
 })
