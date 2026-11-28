@@ -506,6 +506,7 @@ async function serve(home: string): Promise<void> {
       admission: createHash('sha256').update(JSON.stringify([
         bennyConfig.appId, bennyConfig.workspace, [...bennyConfig.channels.entries()].sort(),
         bennyApi.protocol, bennyApi.base, bennyApi.model,
+        createHash('sha256').update(bennyApi.apiKey).digest('hex'),
       ])).digest('hex'),
       async classify(store, id, signal) {
         const reports = new BennyReports(store, scope => authorizeBenny(bennyConfig, scope))

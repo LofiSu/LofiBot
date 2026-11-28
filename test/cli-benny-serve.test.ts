@@ -3,6 +3,8 @@ import { createHmac } from 'node:crypto'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import { createServer, type Server } from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
+import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { Store } from '../src/store/sqlite.ts'
 import { tempHome } from './fixtures.ts'
@@ -22,7 +24,7 @@ async function close(server: Server): Promise<void> {
   })
 }
 
-it.each([false, true])('runs signed Slack intake with a bounded model endpoint (redirect: %s)', async redirect => {
+it.each(['classify', 'redirect', 'rotate-key'])('runs signed Slack intake against a loopback model (%s)', async mode => {
   const home = tempHome()
   const payloads: string[] = []
   let forwarded = 0
@@ -30,13 +32,18 @@ it.each([false, true])('runs signed Slack intake with a bounded model endpoint (
     forwarded += 1
     res.writeHead(400).end()
   })
-  const receiverPort = redirect ? await listen(receiver) : undefined
+  const receiverPort = mode === 'redirect' ? await listen(receiver) : undefined
+  let rejectRequests = mode === 'rotate-key'
   const model = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
     payloads.push(body)
     if (receiverPort !== undefined) {
       res.writeHead(307, { location: `http://127.0.0.1:${receiverPort}` }).end()
+      return
+    }
+    if (rejectRequests) {
+      res.writeHead(502).end()
       return
     }
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
@@ -48,22 +55,37 @@ it.each([false, true])('runs signed Slack intake with a bounded model endpoint (
   const slackPort = await listen(reservation)
   await close(reservation)
   const base = `http://127.0.0.1:${modelPort}`
-  const proc = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'serve'], {
-    env: {
-      PATH: process.env.PATH, HOME: home, LOFIBOT_HOME: home, TMPDIR: home, TSX_DISABLE_CACHE: '1', CI: 'true',
-      LOFIBOT_API_BASE: base, LOFIBOT_API_KEY: 'fixture-key', LOFIBOT_API_MODEL: 'fixture',
-      LOFIBOT_BENNY_AUTO_TRIAGE: '1', LOFIBOT_BENNY_MODEL_BASE: base,
-      LOFIBOT_BENNY_SLACK_PORT: String(slackPort), LOFIBOT_BENNY_SLACK_SIGNING_SECRET: 'fixture',
-      LOFIBOT_BENNY_SLACK_APP_ID: 'AAPP', LOFIBOT_BENNY_SLACK_WORKSPACE: 'TTEAM',
-      LOFIBOT_BENNY_SLACK_CHANNELS: 'CPRODUCT', LOFIBOT_BENNY_PROJECT: 'product',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  let output = ''
-  proc.stdout.on('data', chunk => { output += String(chunk) })
-  proc.stderr.on('data', chunk => { output += String(chunk) })
+  const start = (key: string) => {
+    const proc = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'serve'], {
+      env: {
+        PATH: process.env.PATH, HOME: home, LOFIBOT_HOME: home, TMPDIR: home, TSX_DISABLE_CACHE: '1', CI: 'true',
+        LOFIBOT_API_BASE: base, LOFIBOT_API_KEY: key, LOFIBOT_API_MODEL: 'fixture',
+        LOFIBOT_BENNY_AUTO_TRIAGE: '1', LOFIBOT_BENNY_MODEL_BASE: base,
+        LOFIBOT_BENNY_SLACK_PORT: String(slackPort), LOFIBOT_BENNY_SLACK_SIGNING_SECRET: 'fixture',
+        LOFIBOT_BENNY_SLACK_APP_ID: 'AAPP', LOFIBOT_BENNY_SLACK_WORKSPACE: 'TTEAM',
+        LOFIBOT_BENNY_SLACK_CHANNELS: 'CPRODUCT', LOFIBOT_BENNY_PROJECT: 'product',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let output = ''
+    proc.stdout.on('data', chunk => { output += String(chunk) })
+    proc.stderr.on('data', chunk => { output += String(chunk) })
+    return { proc, output: () => output }
+  }
+  const stop = async ({ proc }: ReturnType<typeof start>) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) return
+    const exited = once(proc, 'exit')
+    proc.kill('SIGTERM')
+    const killTimer = setTimeout(() => proc.kill('SIGKILL'), 2_000)
+    try {
+      await exited
+    } finally {
+      clearTimeout(killTimer)
+    }
+  }
+  let server = start('fixture-original-key')
   try {
-    await vi.waitFor(() => expect(output).toContain('Slack intake listening'), { timeout: 8_000 })
+    await vi.waitFor(() => expect(server.output()).toContain('Slack intake listening'), { timeout: 8_000 })
     const body = JSON.stringify({ type: 'event_callback', team_id: 'TTEAM', api_app_id: 'AAPP',
       event: { type: 'message', user: 'UREPORTER', channel: 'CPRODUCT', ts: '100.000001',
         text: 'Wrong count. Contact user@example.test.' } })
@@ -76,8 +98,36 @@ it.each([false, true])('runs signed Slack intake with a bounded model endpoint (
       } })
       expect(response.status).toBe(200)
     }
-    if (redirect) {
-      await vi.waitFor(() => expect(output).toContain('Benny triage failed'), { timeout: 8_000 })
+    if (mode === 'rotate-key') {
+      await vi.waitFor(() => expect(server.output()).toContain('Benny triage failed'), { timeout: 8_000 })
+      await stop(server)
+      const requestsBeforeRestart = payloads.length
+      expect(requestsBeforeRestart).toBeGreaterThan(0)
+      rejectRequests = false
+      server = start('fixture-replacement-key')
+      const db = new DatabaseSync(path.join(home, 'lofibot.db'), { readOnly: true })
+      try {
+        // A mismatch defers the claimed event without requesting another provider.
+        const queued = db.prepare("SELECT ready_at AS readyAt FROM inbox_events WHERE source = 'benny-triage' AND run_id IS NULL")
+        await vi.waitFor(() => {
+          expect(payloads).toHaveLength(requestsBeforeRestart)
+          expect(Number(queued.get()?.readyAt)).toBeGreaterThan(Date.now() + 8_000)
+        }, { timeout: 8_000 })
+      } finally {
+        db.close()
+      }
+      expect(server.output()).not.toContain('fixture-replacement-key')
+      const inspect = Store.openReadOnly(home)
+      try {
+        expect(inspect.listDocs('benny_report')).toHaveLength(1)
+        expect(inspect.listDocs<{ classification?: unknown }>('benny_report')[0]!.classification).toBeUndefined()
+      } finally {
+        inspect.close()
+      }
+      return
+    }
+    if (mode === 'redirect') {
+      await vi.waitFor(() => expect(server.output()).toContain('Benny triage failed'), { timeout: 8_000 })
       expect(payloads.length).toBeGreaterThan(0)
       expect(forwarded).toBe(0)
       const inspect = Store.openReadOnly(home)
@@ -102,16 +152,7 @@ it.each([false, true])('runs signed Slack intake with a bounded model endpoint (
     expect(payloads[0]).toContain('[redacted]')
     expect(payloads[0]).not.toContain('user@example.test')
   } finally {
-    if (proc.exitCode === null) {
-      const exited = once(proc, 'exit')
-      proc.kill('SIGTERM')
-      const killTimer = setTimeout(() => proc.kill('SIGKILL'), 2_000)
-      try {
-        await exited
-      } finally {
-        clearTimeout(killTimer)
-      }
-    }
+    await stop(server)
     await close(model)
     if (receiverPort !== undefined) await close(receiver)
     fs.rmSync(home, { recursive: true, force: true })
