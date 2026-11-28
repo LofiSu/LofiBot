@@ -241,7 +241,7 @@ function help(): void {
   pnpm lofibot prompt [--role router|worker|watchdog] [--layers] [--json]
                             # the layered system prompt and where each layer comes from
   pnpm lofibot agents [--json]  # local specialist agents configured for delegation
-  pnpm lofibot agents peers|list|submit|answer|event|listen  # owner-operated signed Agent correspondence
+  pnpm lofibot agents peers|list|submit|answer|event|listen|pull-context  # owner-operated signed Agent correspondence
   pnpm lofibot skills [--json]  # owner-authored playbooks the agent can load
   pnpm lofibot routines [--json]  # owner-defined recurring work and its channel
   pnpm lofibot evolution run|approve|rollback|status  # offline deliver-gate strategy evolution (fixture dataset)
@@ -251,7 +251,7 @@ function help(): void {
                             # read-only facts for consumed feature-PR approvals; never retries
   pnpm lofibot context import <connector-id> [project]
   pnpm lofibot context search [query] | show <item-id> [revision] | revoke-source <source-id>
-  pnpm lofibot context grant-agent <ticket> <peer> <attempt> <generation> <item>@<revision> [...]
+  pnpm lofibot context grant-agent <ticket> <peer> <attempt> <generation> <item>@<revision> [...] [--allow-cached-export]
   pnpm lofibot context revoke-grant <grant-id>
   pnpm lofibot connectors [status] [--json]  # Google Workspace connector config and index stats
   pnpm lofibot connectors query "invoice" [--service gmail] [--kind message]

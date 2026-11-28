@@ -92,7 +92,7 @@ export interface A2AHttpTransportOptions {
   timeoutMs?: number
 }
 
-class BodyTooLargeError extends Error {
+export class BodyTooLargeError extends Error {
   constructor() {
     super('A2A request body is too large')
     this.name = 'BodyTooLargeError'
@@ -141,7 +141,7 @@ function assertAllowedEndpoint(raw: string): void {
   throw new Error('A2A HTTP transport requires https or a loopback http URL')
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+export function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   if (res.headersSent || res.writableEnded || res.destroyed) return
   const body = JSON.stringify(payload)
   try {
@@ -166,7 +166,7 @@ function hasOwn(value: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, key)
 }
 
-function isJsonContentType(req: IncomingMessage): boolean {
+export function isJsonContentType(req: IncomingMessage): boolean {
   const raw = req.headers['content-type']
   if (typeof raw !== 'string') return false
   return raw.split(';', 1)[0]!.trim().toLowerCase() === JSON_CONTENT_TYPE
@@ -178,7 +178,7 @@ function declaredBodyTooLarge(req: IncomingMessage): boolean {
   return Number(raw) > A2A_HTTP_MAX_BODY_BYTES
 }
 
-function readRawBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+export function readRawBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     let size = 0
     let settled = false

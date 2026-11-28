@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { isA2ASecret } from './a2a-auth.ts'
@@ -104,4 +105,18 @@ export function resolveAgentPeers(peers: readonly PeerReference[], env: NodeJS.P
     ...(peer.inboundSecretEnv ? { inboundSecret: resolve(peer.inboundSecretEnv) } : {}),
     ...(peer.outboundSecretEnv ? { url: peer.url, outboundSecret: resolve(peer.outboundSecretEnv) } : {}),
   }))
+}
+
+
+export function assertUniqueAgentPeerSecrets(peers: readonly AgentCollaborationPeer[]): void {
+  const owners = new Map<string, string>()
+  for (const peer of peers) {
+    for (const secret of [peer.inboundSecret, peer.outboundSecret]) {
+      if (secret === undefined) continue
+      const key = createHmac('sha256', secret).update('lofibot.agent.peer-key-identity.v1').digest('hex')
+      const owner = owners.get(key)
+      if (owner && owner !== peer.id) throw new Error('Agent collaboration secrets must be unique per peer')
+      owners.set(key, peer.id)
+    }
+  }
 }

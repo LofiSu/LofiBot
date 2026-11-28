@@ -4,7 +4,8 @@ import type { A2AHttpHandler } from '../channels/a2a-http.ts'
 import { AGENT_ARTIFACT_PATH, assertCurrentArtifactPeer, createAgentArtifactHandler, fetchAgentArtifactBody } from '../channels/agent-artifact-transport.ts'
 import path from 'node:path'
 import { importAgentArtifactBody, readAgentArtifactBody } from '../channels/agent-artifact-bodies.ts'
-import { exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
+import { AGENT_CONTEXT_HTTP_PATH, createAgentContextHandler, pullAgentCachedContext } from '../channels/agent-context-http.ts'
+import { assertUniqueAgentPeerSecrets, exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
 import { A2ARouter, type A2ADelivery } from '../channels/a2a.ts'
 import {
   AgentCollaboration,
@@ -18,7 +19,16 @@ import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { Store } from '../store/sqlite.ts'
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
-const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | attach <peer> <attempt> <generation> <ticket-id> | artifact-import <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-read <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-register <peer> <attempt> <generation> <artifact-id> | artifact-fetch <peer> <attempt> <generation> <ticket-id> <artifact-id> | listen <port> [--serve-artifacts]'
+const USAGE = [
+  'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json>',
+  'attach <peer> <attempt> <generation> <ticket-id>',
+  'artifact-import <peer> <attempt> <generation> <ticket-id> <artifact-id>',
+  'artifact-read <peer> <attempt> <generation> <ticket-id> <artifact-id>',
+  'artifact-register <peer> <attempt> <generation> <artifact-id>',
+  'artifact-fetch <peer> <attempt> <generation> <ticket-id> <artifact-id>',
+  'listen <port> [--serve-artifacts] [--allow-cached-context]',
+  'pull-context <peer> <ticket> <attempt> <generation> <grant> <item>@<revision>',
+].join(' | ')
 
 const MESSAGE_FIELDS = {
   submit: ['objective', 'allowedProfiles'],
@@ -39,14 +49,21 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   if (action === '--help' && args.length === 1) { console.log(USAGE); return }
   const inspect = action === 'peers' && args.length === 1
   const list = action === 'list' && args.length <= 2
-  const serveArtifacts = action === 'listen' && args.length === 3 && file === '--serve-artifacts'
-  const listen = action === 'listen' && (args.length === 2 || serveArtifacts)
+  const listenerOptions = args.slice(2)
+  const listen = action === 'listen' && target !== undefined
+    && new Set(listenerOptions).size === listenerOptions.length
+    && listenerOptions.every(option => option === '--serve-artifacts' || option === '--allow-cached-context')
+  const serveArtifacts = listen && listenerOptions.includes('--serve-artifacts')
+  const allowCachedContext = listen && listenerOptions.includes('--allow-cached-context')
   const registerArtifact = action === 'artifact-register' && args.length === 5
   const fetchArtifact = action === 'artifact-fetch' && args.length === 6
+  const pull = action === 'pull-context' && args.length === 7
   const attach = action === 'attach' && args.length === 5
   const artifactBody = args.length === 6 && (action === 'artifact-import' || action === 'artifact-read')
   const send = args.length === 3 && (action === 'submit' || action === 'answer' || action === 'event') ? action : undefined
-  if (!inspect && !list && !listen && !send && !attach && !artifactBody && !registerArtifact && !fetchArtifact) throw new Error(USAGE)
+  if (!inspect && !list && !listen && !send && !attach && !pull && !artifactBody && !registerArtifact && !fetchArtifact) {
+    throw new Error(USAGE)
+  }
   const references = readAgentPeers(home)
   if (inspect) {
     console.log(JSON.stringify(references.map(peer => ({
@@ -109,6 +126,23 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
 
   const peers = resolveAgentPeers(references, env)
   const readPeers = () => resolveAgentPeers(readAgentPeers(home), env)
+  if (pull) {
+    assertUniqueAgentPeerSecrets(peers)
+    const peer = peers.find(peer => peer.id === target)
+    if (!peer?.url || !peer.outboundSecret) throw new Error('destination is not an explicitly configured outbound Agent peer')
+    const [,, ticketId, attemptId, rawGeneration, grantId, rawRef] = args as [string, string, string, string, string, string, string]
+    const ref = /^([a-f0-9]{64})@([1-9]\d*)$/.exec(rawRef)
+    if (!ref) throw new Error(USAGE)
+    const result = await pullAgentCachedContext({
+      configuredUrl: peer.url, secret: peer.outboundSecret,
+      request: {
+        peerId: instanceId, ticketId, attemptId, generation: boundedNumber(rawGeneration, 1, 4), grantId,
+        ref: { itemId: ref[1]!, revision: boundedNumber(ref[2]!, 1, Number.MAX_SAFE_INTEGER) },
+      },
+    })
+    console.log(JSON.stringify(result))
+    return
+  }
   const knownSecrets = [
     ...secretValues(env),
     ...peers.flatMap(peer => [peer.inboundSecret, peer.outboundSecret])
@@ -126,7 +160,10 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
       const artifacts = serveArtifacts
         ? createAgentArtifactHandler(store, instanceId, readPeers)
         : undefined
-      await listenOnLoopback(service, port, artifacts)
+      const context = allowCachedContext ? createAgentContextHandler({
+        store, home, ownerId: instanceId, env, redact: text => redactSecrets(text, knownSecrets),
+      }) : undefined
+      await listenOnLoopback(service, port, { artifacts, context })
       return
     }
     if (registerArtifact || fetchArtifact) {
@@ -169,10 +206,16 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   }
 }
 
-async function listenOnLoopback(service: AgentCollaboration, port: number, artifact?: A2AHttpHandler): Promise<void> {
-  const server = createServer((request, response) => {
-    const handle = artifact && request.url === AGENT_ARTIFACT_PATH ? artifact : service.handler
-    void handle(request, response)
+async function listenOnLoopback(
+  service: AgentCollaboration,
+  port: number,
+  { artifacts, context }: { artifacts?: A2AHttpHandler; context?: A2AHttpHandler },
+): Promise<void> {
+  const server = createServer({ headersTimeout: 5_000, requestTimeout: 30_000, connectionsCheckingInterval: 1_000 }, (request, response) => {
+    let handler = service.handler
+    if (request.url === AGENT_ARTIFACT_PATH && artifacts) handler = artifacts
+    if (request.url === AGENT_CONTEXT_HTTP_PATH && context) handler = context
+    void handler(request, response)
   })
   const stop = (): void => {
     server.close()
