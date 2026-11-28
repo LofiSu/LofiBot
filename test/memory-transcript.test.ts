@@ -101,7 +101,7 @@ describe('transcript evidence', () => {
     }
     const upgraded = new Store(home)
     try {
-      expect(upgraded.schemaVersion).toBe(8)
+      expect(upgraded.schemaVersion).toBe(13)
       expect(readMemoryTranscript(upgraded, 'router', {}, redact).entries).toEqual([
         { id: 103, role: 'user', at: '2026-01-01T00:00:00Z', text: 'legacy evidence' },
       ])

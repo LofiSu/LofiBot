@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { renderOutbound } from '../channels/norms.ts'
 import { OUTBOX_RETRY_BASE_KEY, PROACTIVE_RETRY_BASE_MS } from '../channels/outbox-adapter.ts'
 import { maySurface } from '../speculate/gate.ts'
@@ -12,17 +13,9 @@ export class Replies {
     // canned "Acknowledged" before the Router decides would be exactly the
     // noise these features must not send, so the Router's one turn is the only
     // possible output.
-    const connectorOnly = ticket.inputs.length === 1
-      && ticket.inputs[0]?.triggerId === ticket.originTriggerId
-      && ticket.channels.length > 0
-      && ticket.channels.every(channel => channel.address?.connector === '1')
-    const wakeMarker = ticket.channels.map(channel => channel.address?.proactive === '1'
-      ? 'proactive'
-      : connectorOnly && channel.address?.connector === '1'
-        ? 'connector'
-        : undefined).find(Boolean)
-    if (wakeMarker) {
-      this.host.log(`[reply] ack-suppressed ticketId=${ticket.id} channel=${wakeMarker} reason=conversational`)
+    const marker = wakeMarker(ticket)
+    if (marker) {
+      this.host.log(`[reply] ack-suppressed ticketId=${ticket.id} channel=${marker} reason=conversational`)
       return
     }
     const channel = channelFor(ticket, threadKey)
@@ -42,6 +35,12 @@ export class Replies {
       this.host.log(`[speculate] reply held ticketId=${ticket.id} purpose=${purpose}`)
       return
     }
+    this.host.repo.atomic(() => this.enqueue(ticket, text, purpose, threadKey))
+  }
+
+  private enqueue(ticket: Ticket, text: string, purpose: string, threadKey?: string): void {
+    const marker = wakeMarker(ticket)
+    if (marker && !text.trim()) return
     const ref = channelFor(ticket, threadKey)
     const channel = ref?.source ?? 'cli'
     const thread = ref?.thread ?? 'local'
@@ -94,6 +93,13 @@ export class Replies {
     // Split at paragraph/sentence boundaries into at most three bubbles.
     const directChat = (channel === 'imessage' || channel === 'im') && target.group == null
     const parts = directChat ? splitChatText(rendered) : [rendered]
+    const recipient = Object.entries(ref?.address ?? {})
+      .filter(([key]) => !['message_id', 'root_id', 'parent_id', 'thread_id'].includes(key))
+      .sort(([left], [right]) => left.localeCompare(right))
+    const notificationKey = marker && parts.length
+      ? createHash('sha256').update(JSON.stringify([ticket.originTriggerId, channel, thread, recipient])).digest('hex')
+      : undefined
+    if (notificationKey && !this.host.repo.claimWakeNotification(notificationKey)) return
     for (const [index, part] of parts.entries()) {
       const label = parts.length > 1 ? `${purpose} part=${index + 1}/${parts.length}` : purpose
       const createdAt = this.host.now()
@@ -126,7 +132,7 @@ export class Replies {
         target,
         text: part,
         status: 'pending',
-        idempotencyKey: row.id,
+        idempotencyKey: notificationKey ? `wake_${notificationKey}_${index}` : row.id,
         attempts: 0,
         createdAt,
       })
@@ -135,6 +141,18 @@ export class Replies {
       this.host.log(`[outbox] enqueue outboxId=${outboxId} replyId=${row.id} channel=${channel} thread=${thread} ticketId=${ticket.id}`)
     }
   }
+}
+
+function wakeMarker(ticket: Ticket): 'proactive' | 'connector' | undefined {
+  const connectorOnly = ticket.inputs.length === 1
+    && ticket.inputs[0]?.triggerId === ticket.originTriggerId
+    && ticket.channels.length > 0
+    && ticket.channels.every(channel => channel.address?.connector === '1')
+  for (const channel of ticket.channels) {
+    if (channel.address?.proactive === '1') return 'proactive'
+    if (connectorOnly && channel.address?.connector === '1') return 'connector'
+  }
+  return undefined
 }
 
 /** Bubbles per reply, not messages per turn: enough to feel like texting. */

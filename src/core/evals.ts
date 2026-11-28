@@ -26,14 +26,15 @@ export class Evals {
    * Deterministic Eval. It accepts only what Policy can decide without an LLM.
    * A `defer` keeps the Triggers queued and asks the Main Agent to assess them.
    */
-  evaluateDue(threadKey?: string): Decision[] {
+  evaluateDue(threadKey?: string, claimedIds?: ReadonlySet<string>): Decision[] {
     const decisions: Decision[] = []
     const threads = threadKey === undefined
       ? this.host.repo.listDocs<Thread>('thread')
       : [this.host.repo.getDoc<Thread>('thread', threadKey)]
     for (const thread of threads) {
       if (!thread?.pending.length) continue
-      const ids = nextBatch(thread.pending)
+      const ids = nextBatch(claimedIds ? thread.pending.filter(id => claimedIds.has(id)) : thread.pending)
+      if (!ids.length) continue
       const triggers: Trigger[] = []
       const filtered: string[] = []
       for (const id of ids) {
@@ -53,7 +54,7 @@ export class Evals {
       }
       if (!triggers.length) {
         thread.pending = thread.pending.filter(id => !ids.includes(id))
-        thread.deferred = false
+        thread.deferred = claimedIds !== undefined && thread.deferred === true && thread.pending.length > 0
         this.host.repo.putDoc('thread', thread.key, thread)
         continue
       }
@@ -70,11 +71,11 @@ export class Evals {
         thread.deferred = true
         this.host.repo.addEvent('eval.deferred', { threadKey: thread.key, triggerIds: admittedIds, reason: outcome.reason })
         this.host.repo.putDoc('thread', thread.key, thread)
-        this.host.onAssessmentNeeded?.(thread.key)
+        this.host.onAssessmentNeeded?.(thread.key, claimedIds)
         continue
       }
-      thread.deferred = false
       thread.pending = thread.pending.filter(id => !ids.includes(id))
+      thread.deferred = claimedIds !== undefined && thread.deferred === true && thread.pending.length > 0
       const evalId = this.host.repo.nextId('eval')
       this.host.log(`[engine] Evals.batch thread=${thread.key} size=${admittedIds.length} triggerIds=${admittedIds.join(',')}`)
       this.host.repo.addEvent('eval.started', { evalId, threadKey: thread.key, triggerIds: admittedIds, strength })
@@ -122,7 +123,7 @@ export class Evals {
     }
     const batch = triggers as Trigger[]
     thread.pending = thread.pending.filter(id => !ids.includes(id))
-    thread.deferred = false
+    thread.deferred = thread.deferred === true && thread.pending.length > 0
     const primary = batch.find(trigger => trigger.addressed) ?? batch[0]!
     const strength = strengthOf(primary)
     const evalId = this.host.repo.nextId('eval')

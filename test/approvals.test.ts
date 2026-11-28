@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -15,7 +15,7 @@ import { ticketStage } from '../src/core/stage.ts'
 import { bindRolePorts } from '../src/core/role-ports.ts'
 import { LocalEnv } from '../src/env/local-env.ts'
 import { ToolRegistry } from '../src/harness/tools.ts'
-import type { SessionJournal } from '../src/harness/session.ts'
+import { SessionJournal, workerSessionId } from '../src/harness/session.ts'
 import type { CompletionRequest } from '../src/harness/model.ts'
 import { Metrics } from '../src/metrics/metrics.ts'
 import type { Ticket } from '../src/shared/types.ts'
@@ -903,4 +903,138 @@ describe('approval hold end to end', () => {
       .join('\n')
     expect(userLines).toContain('approved: publish the release notes')
   })
+})
+
+it('commits a resident approval decision with its inbox resume event', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  runtime.start({ inbox: true })
+  runtime.store.putDoc('ticket', 'ticket_1', fabricate())
+  const { approval } = runtime.engine.requestApproval('ticket_1', { action: 'publish the release notes' })
+  const append = runtime.store.appendInboxEvent.bind(runtime.store)
+  runtime.store.appendInboxEvent = () => { throw new Error('injected inbox write failure') }
+  await expect(runtime.decideApproval('ticket_1', approval.id, 'approved')).rejects.toThrow('injected inbox write failure')
+  expect(runtime.collaboration('ticket_1').collaboration.approvals?.find(item => item.id === approval.id)?.status).toBe('pending')
+
+  runtime.store.appendInboxEvent = append
+  let resumed = 0
+  runtime.harness.resume = async () => { resumed += 1 }
+  await runtime.decideApproval('ticket_1', approval.id, 'approved')
+  await runtime.drainInbox()
+  expect(resumed).toBe(1)
+  await runtime.drainInbox()
+  expect(resumed).toBe(1)
+})
+
+it('resumes a one-shot approval without taking unrelated inbox work', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  runtime.store.putDoc('ticket', 'ticket_1', fabricate())
+  const { approval } = runtime.engine.requestApproval('ticket_1', { action: 'publish the release notes' })
+  runtime.store.appendInboxEvent({
+    inboxId: 'owner', source: 'unrelated', sourceEventId: 'one', payload: '{}', readyAt: 0,
+  })
+  let resumed = 0
+  runtime.harness.resume = async () => { resumed += 1 }
+  await runtime.decideApproval('ticket_1', approval.id, 'approved')
+  expect(resumed).toBe(1)
+  const pending = runtime.store.claimInboxRun('owner', Date.now(), 16)
+  expect(pending?.events.map(event => event.source)).toEqual(['unrelated'])
+})
+
+it('leaves a one-shot approval ready for the resident worker when the inbox is busy', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  runtime.store.putDoc('ticket', 'ticket_1', fabricate())
+  const { approval } = runtime.engine.requestApproval('ticket_1', { action: 'publish the release notes' })
+  runtime.store.appendInboxEvent({
+    inboxId: 'owner', source: 'unrelated', sourceEventId: 'one', payload: '{}', readyAt: 0,
+  })
+  const busy = runtime.store.claimInboxRun('owner', Date.now(), 1)!
+  let resumed = 0
+  runtime.harness.resume = async () => { resumed += 1 }
+  await runtime.decideApproval('ticket_1', approval.id, 'approved')
+  expect(resumed).toBe(0)
+  runtime.store.finishInboxRun(busy.id, Date.now())
+  runtime.start({ inbox: true })
+  await runtime.drainInbox()
+  expect(resumed).toBe(1)
+})
+
+it.each(['approved', 'denied'] as const)('resolves a bound deferred publish on %s', async decision => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  const ticketId = 'ticket_1'
+  const sessionId = workerSessionId(ticketId)
+  runtime.store.putDoc('ticket', ticketId, fabricate())
+  const publish = {
+    repo: 'LofiSu/LofiBot', head: 'a'.repeat(40), branch: 'peanut/release',
+    base: 'main' as const, title: 'Publish release', body: 'Release notes',
+  }
+  const { approval } = runtime.engine.requestApproval(ticketId, {
+    action: `publish_feature_pr ${JSON.stringify(publish)}`,
+    publish,
+    deferredPublish: { toolName: 'publish_feature_pr', requestCallId: 'call-1', sessionId },
+  })
+  const journal = new SessionJournal(path.join(home, 'sessions'), runtime.store, () => {})
+  journal.append(sessionId, {
+    role: 'tool', kind: 'tool', name: 'request_approval',
+    toolCallId: 'call-1', content: JSON.stringify({ approvalId: approval.id, status: 'pending' }),
+  })
+  const invoke = vi.spyOn(runtime['tools'], 'invoke').mockResolvedValue({ number: 42 })
+  runtime.harness.resume = async () => {}
+  await runtime.decideApproval(ticketId, approval.id, decision)
+
+  if (decision === 'approved') {
+    expect(invoke).toHaveBeenCalledExactlyOnceWith({
+      id: 'call-1', name: 'publish_feature_pr',
+      args: { approvalId: approval.id, title: publish.title, body: publish.body, branch: publish.branch },
+    }, { role: 'worker', sessionId, ticketId, deferredApprovalId: approval.id })
+  } else {
+    expect(invoke).not.toHaveBeenCalled()
+  }
+  expect(runtime.store.getDoc('deferred_tool_result', JSON.stringify([ticketId, approval.id])))
+    .toMatchObject({ outcome: decision === 'approved' ? 'completed' : 'denied', requestCallId: 'call-1' })
+  const resolution = journal.history(sessionId).find(entry => entry.toolCallId === 'call-1')
+  expect(JSON.parse(String(resolution?.content))).toMatchObject({
+    approvalId: approval.id,
+    deferredOutcome: decision === 'approved' ? 'completed' : 'denied',
+  })
+})
+
+it('continues unrelated inbox work during an approval hold and resumes it once after reopen', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const model = new ScriptedModel(() => ({ text: 'Done' }))
+  const first = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(first)
+  first.store.putDoc('ticket', 'ticket_held', fabricate({ id: 'ticket_held' }))
+  const { approval } = first.engine.requestApproval('ticket_held', { action: 'Publish release notes' })
+  const unrelated = imTrigger({ id: 'unrelated-while-held', thread: 'other', text: 'Check another task', addressed: true })
+  first.start({ inbox: true })
+  first.acceptInboxTrigger(unrelated)
+  await first.drainInbox()
+  expect(first.store.getDoc('disposition', unrelated.id)).toBeDefined()
+  expect(first.collaboration('ticket_held').collaboration.approvals?.[0]?.status).toBe('pending')
+  await first.finish()
+
+  const reopened = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(reopened)
+  const resume = vi.spyOn(reopened.harness, 'resume').mockResolvedValue(undefined)
+  reopened.start({ inbox: true })
+  await reopened.drainInbox()
+  expect(resume).not.toHaveBeenCalled()
+  await reopened.decideApproval('ticket_held', approval.id, 'approved')
+  await reopened.drainInbox()
+  await expect(reopened.decideApproval('ticket_held', approval.id, 'approved')).rejects.toThrow('already decided')
+  await reopened.drainInbox()
+  expect(resume).toHaveBeenCalledTimes(1)
 })

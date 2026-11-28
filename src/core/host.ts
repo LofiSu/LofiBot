@@ -26,7 +26,7 @@ export interface Host {
    */
   onAssignmentEnded?: (ticketId: string) => void
   /** Gate deferred this Thread; the Main Agent should assess the queued Triggers. */
-  onAssessmentNeeded?: (threadKey: string) => void
+  onAssessmentNeeded?: (threadKey: string, claimedIds?: ReadonlySet<string>) => void
   /** A direct 1:1 trigger was attached to the conversation envelope; start a turn. */
   onDirectConversation?: (envelope: Ticket, trigger: Trigger, threadKey: string) => void
   /** Infrastructure cleanup for a speculative ticket that ends without delivering. */

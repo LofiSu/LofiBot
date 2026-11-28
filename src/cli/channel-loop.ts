@@ -144,7 +144,7 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
   const outbox = new Outbox(
     runtime.store,
     options.outboxAdapters ?? [new ImessageOutboxAdapter(api, log)],
-    { log },
+    { log, channels: ['imessage', 'cli'] },
   )
   outbox.start(400)
 
@@ -177,10 +177,12 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
         // into that id would make `Runtime.ingest` treat the merged text as a
         // duplicate and silently keep the old text. Filtering first means the
         // new message keeps its own id. This mirrors `Runtime.duplicate`.
-        const fresh = pulled.triggers.filter(
-          trigger => runtime.store.getDoc<Trigger>('trigger', trigger.id) === undefined,
-        )
-        for (const trigger of coalesceTriggers(fresh)) {
+        const incoming = runtime.usesDurableInbox
+          ? pulled.triggers
+          : coalesceTriggers(pulled.triggers.filter(
+            trigger => runtime.store.getDoc<Trigger>('trigger', trigger.id) === undefined,
+          ))
+        for (const trigger of incoming) {
           const preview = trigger.text.replace(/\s+/g, ' ').slice(0, 80)
           log(`[imessage] inbound id=${trigger.id} from=${trigger.actor.id} text=${preview}`)
           try {
@@ -193,7 +195,8 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
           } catch (error) {
             log(`[imessage] ingest failed ${messageOf(error)}`)
             if (
-              error instanceof ResidentIngressRejectedError
+              runtime.usesDurableInbox
+              || error instanceof ResidentIngressRejectedError
               || error instanceof ResidentIngressAbortedError
             ) {
               cursorBlockedByIngress = true
@@ -205,7 +208,7 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
           cursor = pulled.lastRowId
           runtime.store.putDoc('imessage_cursor', 'cursor', { rowId: cursor })
         }
-        void runtime.jobsSettled().catch(error => {
+        if (!runtime.usesDurableInbox) void runtime.jobsSettled().catch(error => {
           log(`[imessage] settle error ${messageOf(error)}`)
         })
         await outbox.flush().catch(error => {
@@ -231,6 +234,7 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
         log(`[imessage] poll error ${messageOf(error)}`)
       }
       if (options.once === true) {
+        if (runtime.usesDurableInbox) await runtime.drainInbox()
         reason = 'once'
         break
       }
