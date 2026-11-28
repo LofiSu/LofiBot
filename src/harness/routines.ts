@@ -55,7 +55,7 @@ export interface RoutineSchedulerOptions {
   lastRun: (id: string) => number | undefined
   saveLastRun: (id: string, at: number) => void
   /** Ingress the trigger. Must be the Runtime path, not Engine.receive directly. */
-  fire: (trigger: Trigger) => ReceiveResult
+  fire: (trigger: Trigger) => ReceiveResult | 'conflict'
   /** Durable retry slot, kept separately from the last completed position. */
   pendingSlot?: {
     load: (id: string) => number | undefined
@@ -274,7 +274,8 @@ export class RoutineScheduler {
 
     const trigger = routineTrigger(spec, new Date(due).toISOString())
     fired.push(spec.id)
-    if (this.opts.fire(trigger) === 'incomplete') {
+    const outcome = this.opts.fire(trigger)
+    if (outcome === 'incomplete') {
       if (!retry) {
         if (checkpoint) checkpoint.save(spec.id, due)
         else this.pendingSlots.set(spec.id, due)
@@ -290,7 +291,11 @@ export class RoutineScheduler {
       if (checkpoint) checkpoint.save(spec.id, undefined)
       else this.pendingSlots.delete(spec.id)
     }
-    this.opts.log?.(`[routine] fired id=${spec.id} at=${trigger.at} source=${spec.source}`)
+    if (outcome === 'conflict') {
+      this.opts.log?.(`[routine] inbox conflict id=${spec.id} triggerId=${trigger.id}`)
+    } else {
+      this.opts.log?.(`[routine] fired id=${spec.id} at=${trigger.at} source=${spec.source}`)
+    }
   }
 
   private findDue(spec: RoutineSpec, at: number, last: number | undefined): number | undefined {

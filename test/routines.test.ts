@@ -398,12 +398,11 @@ describe('runtime routine wiring', () => {
     const due = Date.parse('2026-11-05T08:00:00.000Z')
     const id = 'trg_routine_morning_' + due
     try {
-      first.start({ inbox: true, assessPending: false })
       first.routines?.tick(due - 60_000)
-      const accept = vi.spyOn(first, 'acceptInboxTrigger').mockReturnValueOnce('conflict')
+      const accept = vi.spyOn(first, 'ingest').mockReturnValueOnce('incomplete')
       first.routines?.tick(due)
-      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id }), 'scheduler', true)
-      expect(first.store.routineLastRun('morning')).toBe(due - 86_400_000)
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id }))
+      expect(first.store.getDoc('routine_pending_slot', 'morning')).toEqual({ due })
     } finally {
       await first.finish()
     }
@@ -419,6 +418,34 @@ describe('runtime routine wiring', () => {
         .toBeDefined()
     } finally {
       await reopened.finish()
+    }
+  })
+
+  it('preserves a conflicting Inbox event and advances to the next daily slot', async () => {
+    const home = tempHome()
+    writeRoutines(home, [{ id: 'morning', at: '08:00', prompt: 'Brief me.' }])
+    const runtime = Runtime.create({ home, model: new ScriptedModel(() => ({ text: 'green' })) })
+    const due = Date.parse('2026-11-05T08:00:00.000Z')
+    const next = due + 86_400_000
+    const event = {
+      inboxId: 'owner', source: 'scheduler', sourceEventId: 'trg_routine_morning_' + due,
+      payload: JSON.stringify({ existing: true }), readyAt: due,
+    }
+    try {
+      runtime.start({ inbox: true, assessPending: false })
+      runtime.routines?.tick(due - 60_000)
+      expect(runtime.store.appendInboxEvent(event)).toBe('accepted')
+      runtime.routines?.tick(due)
+      expect(runtime.store.appendInboxEvent(event)).toBe('duplicate')
+      expect(runtime.store.routineLastRun('morning')).toBe(due)
+      expect(runtime.store.getDoc('routine_pending_slot', 'morning')).toBeUndefined()
+      runtime.routines?.tick(next)
+      expect(runtime.store.routineLastRun('morning')).toBe(next)
+      expect(runtime.store.inboxEventState('owner', {
+        source: 'scheduler', sourceEventId: 'trg_routine_morning_' + next,
+      })).toBeDefined()
+    } finally {
+      await runtime.finish()
     }
   })
 
