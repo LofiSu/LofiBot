@@ -135,8 +135,8 @@ describe('routine scheduling', () => {
     const fired = options.fired ?? []
     const runner = new RoutineScheduler(options.specs ?? [spec()], {
       now: () => 0,
-      lastRun: id => lastRun.get(id),
-      saveLastRun: (id, at) => { lastRun.set(id, at) },
+      checkpoint: id => lastRun.has(id) ? { lastRunAt: lastRun.get(id)! } : undefined,
+      saveCheckpoint: (id, checkpoint) => { lastRun.set(id, checkpoint.lastRunAt) },
       fire: trigger => {
         fired.push(trigger)
         return 'stored'
@@ -161,8 +161,8 @@ describe('routine scheduling', () => {
       const triggers: ReturnType<typeof routineTrigger>[] = []
       const runner = new RoutineScheduler([spec()], {
         now: () => 0,
-        lastRun: () => lastRun,
-        saveLastRun: (_id, at) => { lastRun = at },
+        checkpoint: () => ({ lastRunAt: lastRun }),
+        saveCheckpoint: (_id, checkpoint) => { lastRun = checkpoint.lastRunAt },
         fire: trigger => {
           triggers.push(trigger)
           return triggers.length === 1 ? 'incomplete' : status
@@ -230,8 +230,8 @@ describe('routine scheduling', () => {
     const fired: ReturnType<typeof routineTrigger>[] = []
     const runner = new RoutineScheduler([broken, working], {
       now: () => 0,
-      lastRun: id => lastRun.get(id),
-      saveLastRun: () => {},
+      checkpoint: id => ({ lastRunAt: lastRun.get(id)! }),
+      saveCheckpoint: () => {},
       fire: trigger => {
         fired.push(trigger)
         if (trigger.meta.routine === 'broken') throw new Error('boom')
@@ -272,8 +272,8 @@ describe('daily routine scheduling', () => {
     const fired: ReturnType<typeof routineTrigger>[] = []
     const runner = new RoutineScheduler([spec], {
       now: () => 0,
-      lastRun: id => lastRun.get(id),
-      saveLastRun: (id, at) => { lastRun.set(id, at) },
+      checkpoint: id => lastRun.has(id) ? { lastRunAt: lastRun.get(id)! } : undefined,
+      saveCheckpoint: (id, checkpoint) => { lastRun.set(id, checkpoint.lastRunAt) },
       fire: trigger => {
         fired.push(trigger)
         return 'stored'
@@ -281,6 +281,30 @@ describe('daily routine scheduling', () => {
     })
     return { runner, fired, lastRun }
   }
+
+  it('retries a previously attempted daily slot after a restart beyond the next slot', () => {
+    let saved = { lastRunAt: THURSDAY_0800, pendingAt: undefined as number | undefined }
+    const transcripts: string[] = []
+    const makeRunner = (first: boolean) => new RoutineScheduler([daily()], {
+      now: () => 0,
+      checkpoint: () => saved,
+      saveCheckpoint: (_id, checkpoint) => {
+        saved = { lastRunAt: checkpoint.lastRunAt, pendingAt: checkpoint.pendingAt }
+      },
+      fire: trigger => {
+        transcripts.push(trigger.id)
+        return first ? 'incomplete' : 'stored'
+      },
+    })
+    makeRunner(true).tick(FRIDAY_0800)
+    expect(saved).toEqual({ lastRunAt: THURSDAY_0800, pendingAt: FRIDAY_0800 })
+    const restarted = makeRunner(false)
+    restarted.tick(SATURDAY_1200)
+    expect(transcripts[1]).toBe(transcripts[0])
+    expect(saved).toEqual({ lastRunAt: FRIDAY_0800, pendingAt: undefined })
+    restarted.tick(SATURDAY_1200)
+    expect(transcripts[2]).not.toBe(transcripts[1])
+  })
 
   it('parses a daily routine, defaults to every day, and sorts days', () => {
     const home = tempHome()
