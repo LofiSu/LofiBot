@@ -5,6 +5,11 @@ if (mode === 'slow') {
   setTimeout(() => process.exit(0), 10_000)
 } else if (mode === 'noisy') {
   process.stdout.write('x'.repeat(10_000))
+} else if (mode === 'multibyte') {
+  process.stdout.write('😀'.repeat(33))
+  process.stderr.write('界'.repeat(50))
+} else if (mode === 'invalid-utf8') {
+  process.stdout.write(Buffer.alloc(101, 0xff))
 } else if (mode === 'env') {
   process.stdout.write(process.env.LOFIBOT_FIXTURE_TOKEN ?? 'missing')
 } else {

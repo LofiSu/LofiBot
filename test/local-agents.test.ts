@@ -194,6 +194,26 @@ describe('local agent execution', () => {
     expect(result.stdout.length).toBeLessThanOrEqual(500)
   })
 
+  it('caps multibyte stdout and stderr independently without splitting a character', async () => {
+    const result = await registry([
+      echoAgent({ args: [fixture, 'multibyte'], maxOutputBytes: 101 }),
+    ]).run('echo', 'multibyte', 'worker_1')
+    expect(result).toMatchObject({ code: 0, truncated: true })
+    expect(result.stdout).toBe('😀'.repeat(25))
+    expect(result.stderr).toBe('界'.repeat(33))
+    expect(Buffer.byteLength(result.stdout)).toBeLessThanOrEqual(101)
+    expect(Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(101)
+  })
+
+  it('keeps replacement text for invalid UTF-8 within the byte cap', async () => {
+    const result = await registry([
+      echoAgent({ args: [fixture, 'invalid-utf8'], maxOutputBytes: 101 }),
+    ]).run('echo', 'invalid-utf8', 'worker_1')
+    expect(result).toMatchObject({ code: 0, truncated: true })
+    expect(result.stdout).toBe('�'.repeat(33))
+    expect(Buffer.byteLength(result.stdout)).toBeLessThanOrEqual(101)
+  })
+
   it('passes only allowlisted environment names plus the agent opt-in list', async () => {
     const env = {
       PATH: process.env.PATH ?? '',

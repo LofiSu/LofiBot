@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { normalizeSpecialistRouting, type SpecialistLimits, type SpecialistRouting } from '../harness/specialist-policy.ts'
 import { UserError } from '../shared/errors.ts'
 import { ENV_ALLOWLIST } from './sanitize.ts'
@@ -376,24 +377,13 @@ function spawnAgent(input: {
       reject(new UserError(`could not start local agent ${spec.id}: ${messageOf(error)}`))
       return
     }
-    let stdout = ''
-    let stderr = ''
-    let truncated = false
+    const stdout = captureOutput(maxOutputBytes)
+    const stderr = captureOutput(maxOutputBytes)
     let timedOut = false
     let settled = false
     let spawnHookError: unknown
-    const append = (current: string, chunk: Buffer): string => {
-      if (current.length >= maxOutputBytes) {
-        truncated = true
-        return current
-      }
-      const next = current + String(chunk)
-      if (next.length <= maxOutputBytes) return next
-      truncated = true
-      return next.slice(0, maxOutputBytes)
-    }
-    child.stdout?.on('data', (chunk: Buffer) => { stdout = append(stdout, chunk) })
-    child.stderr?.on('data', (chunk: Buffer) => { stderr = append(stderr, chunk) })
+    child.stdout?.on('data', stdout.append)
+    child.stderr?.on('data', stderr.append)
     const timer = setTimeout(() => {
       timedOut = true
       killGroup(child.pid, child)
@@ -417,14 +407,16 @@ function spawnAgent(input: {
       reject(new UserError(`could not start local agent ${spec.id}: ${messageOf(error)}`))
     })
     child.on('close', (code, signal) => {
+      const out = stdout.read()
+      const err = stderr.read()
       settle({
         agent: spec.id,
         code,
         ...(signal ? { signal } : {}),
         timedOut,
-        truncated,
-        stdout,
-        stderr,
+        truncated: out.truncated || err.truncated,
+        stdout: out.text,
+        stderr: err.text,
       })
     })
     try {
@@ -434,6 +426,45 @@ function spawnAgent(input: {
       killGroup(child.pid, child)
     }
   })
+}
+
+function captureOutput(maxBytes: number) {
+  const chunks: Buffer[] = []
+  let size = 0
+  let truncated = false
+  return {
+    append(chunk: Buffer): void {
+      const remaining = maxBytes - size
+      if (chunk.length <= remaining) {
+        chunks.push(chunk)
+        size += chunk.length
+        return
+      }
+      truncated = true
+      if (remaining > 0) {
+        const prefix = Buffer.from(chunk.subarray(0, remaining))
+        chunks.push(prefix)
+        size += prefix.length
+      }
+    },
+    read(): { text: string; truncated: boolean } {
+      const buffer = Buffer.concat(chunks, size)
+      const decoder = new StringDecoder('utf8')
+      // Leave a character cut by the byte cap buffered and omit it from the result.
+      const text = truncated ? decoder.write(buffer) : decoder.end(buffer)
+      if (Buffer.byteLength(text) <= maxBytes) return { text, truncated }
+
+      // Invalid input can expand into UTF-8 replacement characters.
+      let bytes = 0
+      let end = 0
+      for (const character of text) {
+        bytes += Buffer.byteLength(character)
+        if (bytes > maxBytes) break
+        end += character.length
+      }
+      return { text: text.slice(0, end), truncated: true }
+    },
+  }
 }
 
 function killGroup(pid: number | undefined, child: ReturnType<typeof spawn>): void {
