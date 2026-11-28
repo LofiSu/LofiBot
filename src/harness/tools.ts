@@ -28,7 +28,7 @@ import { readObjectFor } from '../memory/acl.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { UserError } from '../shared/errors.ts'
 import type { EnvPort, EnvRunOptions, RolePortFor, RolePorts } from '../shared/ports.ts'
-import { threadKey, type ApprovalRequest, type Disposition, type PublishApprovalBinding, type Role, type Ticket, type Trigger } from '../shared/types.ts'
+import { threadKey, type ApprovalRequest, type Decision, type Disposition, type PublishApprovalBinding, type Role, type Ticket, type Trigger } from '../shared/types.ts'
 import { settleSpeculation, visibleTickets } from '../speculate/index.ts'
 import type { ToolCall, ToolSpec } from './model.ts'
 import type { McpToolSourceLike } from './mcp.ts'
@@ -470,17 +470,22 @@ function mainAgentTools(
           || !envelope.inputs.some(input => input.triggerId === triggerId)) {
           throw new UserError('dispatch_work requires the live conversation envelope that received this trigger')
         }
-        const decision = ports.decide(triggerId, {
-          kind: 'accept',
-          title,
-          scope,
-          strength: 'explicit',
-          reason: 'router-dispatch',
+        const { decision, fresh } = store.atomic(() => {
+          const prior = store.listDocs<Decision>('decision').filter(item => item.triggerIds.includes(triggerId))
+          const decision = ports.decide(triggerId, {
+            kind: 'accept',
+            title,
+            scope,
+            strength: 'explicit',
+            reason: 'router-dispatch',
+          })
+          const fresh = decision.kind === 'accept' && !prior.some(item => item.id === decision.id)
+          if (fresh && decision.ticketId && thread) ports.subscribe(decision.ticketId, thread, { contextOnly: true })
+          return { decision, fresh }
         })
         const workId = decision.ticketId
-        if (workId && thread) ports.subscribe(workId, thread, { contextOnly: true })
-        if (workId) deps.launchWork?.(workId)
-        log(`[harness] dispatch_work workTicketId=${workId ?? '-'} conversation=${conversationTicketId}`)
+        if (fresh && workId) deps.launchWork?.(workId)
+        log(`[harness] dispatch_work workTicketId=${workId ?? '-'} conversation=${conversationTicketId} fresh=${fresh}`)
         return { decision: decision.kind, ticketId: workId, conversationTicketId }
       }),
     },

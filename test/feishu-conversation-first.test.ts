@@ -459,8 +459,8 @@ describe('Feishu conversation-first 1:1', () => {
       const dispatched = request.messages.some(m => m.role === 'tool' && m.name === 'dispatch_work')
       if (!dispatched) {
         return {
-          toolCalls: [{
-            id: 'd1',
+          toolCalls: ['d1', 'd2'].map(id => ({
+            id,
             name: 'dispatch_work',
             args: {
               triggerId: field(prompt, 'triggerId'),
@@ -469,7 +469,7 @@ describe('Feishu conversation-first 1:1', () => {
               scope: '调查登录超时问题',
               thread: 'im:feishu:oc_p2p',
             },
-          }],
+          })),
         }
       }
       return { text: 'done' }
@@ -486,6 +486,9 @@ describe('Feishu conversation-first 1:1', () => {
     expect(envelopes).toHaveLength(1)
     expect(runtime.store.listReplies().some(r => r.text.includes('查'))).toBe(true)
     const work = runtime.store.listDocs<Ticket>('ticket').find(t => !isConversationTicket(t))!
+    const dispatches = runtime.log.text().split('\n').filter(line => line.includes('[harness] dispatch_work'))
+    expect(dispatches).toHaveLength(2)
+    expect(dispatches.filter(line => line.endsWith('fresh=true'))).toHaveLength(1)
     expect(work.assignments[0]?.report?.kind).toBe('ready')
     expect(work.ended?.outcome).not.toBe('stopped')
     expect(runtime.log.text()).not.toContain(`worker skipped ticketId=${work.id} ended=answered-direct-chat`)
