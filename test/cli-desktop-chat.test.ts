@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import { createServer } from 'node:http'
@@ -305,3 +305,95 @@ it('queues CLI chat beside a live owner run without writing a startup recovery b
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('rejects a selected folder that is not a Git checkout root without creating Agent state', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-project-'))
+  try {
+    const home = path.join(temp, 'state')
+    const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        LOFIBOT_HOME: home,
+        LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
+        LOFIBOT_DESKTOP_PROJECT_ROOT: fs.realpathSync(temp),
+      },
+      timeout: 15_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout.trim())).toEqual({
+      type: 'error',
+      text: 'The desktop project must be an accessible Git repository root.',
+    })
+    expect(fs.existsSync(path.join(home, 'lofibot.db'))).toBe(false)
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+it.each([false, true])('seeds the selected Git checkout even when another runtime drains the task (deferred=%s)', async deferred => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-project-'))
+  try {
+    const project = fs.realpathSync(fs.mkdtempSync(path.join(temp, 'project-')))
+    const home = path.join(temp, 'state')
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' })
+    git('init', '-q')
+    fs.writeFileSync(path.join(project, 'desktop-project-marker.txt'), 'selected checkout')
+    git('add', 'desktop-project-marker.txt')
+    git('-c', 'user.name=LofiBot Fixture', '-c', 'user.email=fixture@example.test',
+      '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
+
+    const store = new Store(home)
+    const now = Date.now()
+    if (deferred) store.appendInboxEvent({
+      inboxId: 'owner', source: 'fixture', sourceEventId: 'live', payload: '{}', readyAt: now,
+    })
+    const active = deferred ? store.claimInboxRun('owner', now, 1) : undefined
+    store.close()
+
+    const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+      encoding: 'utf8',
+      input: JSON.stringify({ text: 'Please investigate and write a note' }) + '\n',
+      env: {
+        PATH: process.env.PATH,
+        LOFIBOT_HOME: home,
+        LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
+        LOFIBOT_DESKTOP_PROJECT_ROOT: project,
+      },
+      timeout: 42_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    if (active) {
+      expect(result.stdout).toContain('Message queued')
+      const resident = Runtime.create({
+        home,
+        model: new MockModel(),
+        jobDelayMs: 20,
+        env: { ...process.env, LOFIBOT_MESH_REQUIRED_CAPABILITIES: 'desktop-fixture-remote' },
+      })
+      try {
+        resident.placement.registerRemoteNode({
+          id: 'fixture-remote', peerId: 'fixture-remote', url: 'http://127.0.0.1:9/a2a',
+          secret: 'desktop-project-test-secret-0123456789', capacity: 1,
+          capabilities: ['desktop-fixture-remote'],
+        })
+        expect(resident.store.finishInboxRun(active.id, Date.now())).toBe(true)
+        resident.start({ inbox: true, assessPending: false })
+        await resident.drainInbox()
+      } finally {
+        await resident.finish()
+      }
+    } else {
+      expect(result.stdout).toContain('investigation recorded')
+    }
+    const workspaces = path.join(home, 'workspaces')
+    expect(fs.readdirSync(workspaces).some(entry => {
+      const marker = path.join(workspaces, entry, 'desktop-project-marker.txt')
+      return fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === 'selected checkout'
+    })).toBe(true)
+    expect(fs.readFileSync(path.join(project, 'desktop-project-marker.txt'), 'utf8')).toBe('selected checkout')
+    expect(fs.existsSync(path.join(project, 'notes.txt'))).toBe(false)
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+}, 55_000)

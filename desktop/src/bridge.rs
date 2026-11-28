@@ -1,5 +1,6 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -203,7 +204,7 @@ struct Bridge {
 }
 
 impl Bridge {
-    fn start(shutdown: Shutdown, conversation: &OsStr) -> io::Result<Self> {
+    fn start(shutdown: Shutdown, conversation: &OsStr, project: Option<&Path>) -> io::Result<Self> {
         if shutdown.0.requested.load(Ordering::SeqCst) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -221,6 +222,11 @@ impl Bridge {
             },
             Command::new,
         );
+        if let Some(project) = project {
+            command.env("LOFIBOT_DESKTOP_PROJECT_ROOT", project);
+        } else {
+            command.env_remove("LOFIBOT_DESKTOP_PROJECT_ROOT");
+        }
         let mut child = command
             .arg("desktop-bridge")
             .env("LOFIBOT_DESKTOP_CONVERSATION", conversation)
@@ -302,9 +308,9 @@ impl Bridge {
         Ok(serde_json::from_str(&line)?)
     }
 
-    fn open(shutdown: Shutdown, conversation: &OsStr, emit: &impl Fn(Event)) -> Option<Self> {
+    fn open(shutdown: Shutdown, conversation: &OsStr, project: Option<&Path>, emit: &impl Fn(Event)) -> Option<Self> {
         let result = (|| {
-            let mut bridge = Self::start(shutdown, conversation)?;
+            let mut bridge = Self::start(shutdown, conversation, project)?;
             match bridge.read_event()? {
                 Event::Model(label) => match (
                     bridge.read_event()?,
@@ -371,22 +377,10 @@ impl Drop for Bridge {
     }
 }
 
-pub fn connect(waker: Waker) -> (Sender<Request>, Receiver<Event>, Shutdown) {
-    let conversation = std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION")
-        .unwrap_or_else(|| "local".into());
-    connect_with_value(waker, conversation)
-}
-
 pub fn connect_conversation(
     waker: Waker,
     conversation: String,
-) -> (Sender<Request>, Receiver<Event>, Shutdown) {
-    connect_with_value(waker, conversation.into())
-}
-
-fn connect_with_value(
-    waker: Waker,
-    conversation: OsString,
+    project: Option<PathBuf>,
 ) -> (Sender<Request>, Receiver<Event>, Shutdown) {
     let (requests, pending) = channel::<Request>();
     let (events, replies) = channel();
@@ -398,10 +392,10 @@ fn connect_with_value(
                 waker();
             }
         };
-        let mut bridge = Bridge::open(worker_shutdown.clone(), &conversation, &emit);
+        let mut bridge = Bridge::open(worker_shutdown.clone(), OsStr::new(&conversation), project.as_deref(), &emit);
         for request in pending {
             if bridge.is_none() {
-                bridge = Bridge::open(worker_shutdown.clone(), &conversation, &emit);
+                bridge = Bridge::open(worker_shutdown.clone(), OsStr::new(&conversation), project.as_deref(), &emit);
             }
             let Some(active) = bridge.as_mut() else {
                 continue;
@@ -487,7 +481,7 @@ mod tests {
         shutdown.request();
         drop(input);
         assert!(
-            matches!(Bridge::start(shutdown, OsStr::new("local")), Err(error) if error.kind() == io::ErrorKind::Interrupted)
+            matches!(Bridge::start(shutdown, OsStr::new("local"), None), Err(error) if error.kind() == io::ErrorKind::Interrupted)
         );
     }
 
@@ -521,7 +515,7 @@ mod tests {
             Ok("1")
         );
         assert!(std::env::var_os("LOFIBOT_HOME").is_some());
-        let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into());
+        let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into(), None);
         let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
         assert!(matches!(next(), Event::History(entries) if entries.is_empty()));
         assert!(matches!(next(), Event::Catalog(entries) if entries.iter().any(|entry| entry.id == "smoke")));

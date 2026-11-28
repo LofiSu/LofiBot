@@ -418,7 +418,15 @@ impl Chat {
         self.status = "Opening conversation…".into();
         self.state = workspace::BotState::Idle;
         self.sync_timeline();
-        let (requests, events, shutdown) = bridge::connect_conversation(waker, id);
+        self.connect_active_conversation(waker);
+    }
+
+    fn connect_active_conversation(&mut self, waker: Waker) {
+        let project = self.projects.as_ref()
+            .and_then(|catalog| catalog.project_for(&self.conversation))
+            .map(|project| project.root.clone());
+        let (requests, events, shutdown) =
+            bridge::connect_conversation(waker, self.conversation.clone(), project);
         self.requests = Some(requests);
         self.events = Some(events);
         self.shutdown = shutdown;
@@ -469,7 +477,13 @@ impl Chat {
                 self.project_events = Some(receive);
                 self.project_error = None;
             }
-            Err(error) => self.project_error = Some(error.to_string()),
+            Err(error) => {
+                let message = error.to_string();
+                if self.requests.is_none() {
+                    self.apply(Event::ConnectionError(format!("Could not start project catalog: {message}")));
+                }
+                self.project_error = Some(message);
+            }
         }
     }
 
@@ -503,17 +517,27 @@ impl Chat {
             }
         }) {
             self.project_events = None;
+            let initial_load = self.requests.is_none();
             match projects {
                 Ok(update) => {
                     self.projects = Some(update.catalog);
                     if update.selection.is_some() {
                         self.selected_project = update.selection;
                     }
+                    if initial_load && let Some(waker) = self.waker.clone() {
+                        self.connect_active_conversation(waker);
+                    }
                     if let Some(id) = update.conversation {
                         self.open_conversation(id);
                     }
                 }
-                Err(error) => self.project_error = Some(error.to_string()),
+                Err(error) => {
+                    let message = error.to_string();
+                    if initial_load {
+                        self.apply(Event::ConnectionError(format!("Could not load project catalog: {message}")));
+                    }
+                    self.project_error = Some(message);
+                }
             }
             changed = true;
         }
@@ -542,12 +566,8 @@ fn main() {
             chat.timeline_view.setup(waker.clone(), chat.fixture);
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
-                chat.waker = Some(waker.clone());
+                chat.waker = Some(waker);
                 chat.update_projects(ProjectOperation::Load);
-                let (requests, events, shutdown) = bridge::connect(waker);
-                chat.requests = Some(requests);
-                chat.events = Some(events);
-                chat.shutdown = shutdown;
             }
         }),
         poll: Some(Chat::poll),

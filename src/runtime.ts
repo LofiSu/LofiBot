@@ -779,10 +779,26 @@ export class Runtime {
     // it is actually a git repository; otherwise leave the workspace empty.
     const workspaceSource = configuredSource
       || (isGitRepositorySource(process.cwd()) ? process.cwd() : undefined)
+    const desktopProjectForWorker = (workerId: string): string | undefined => {
+      if (!workerId.startsWith('worker_')) return undefined
+      const ticket = store.getDoc<Ticket>('ticket', workerId.slice('worker_'.length))
+      const channel = ticket && store.getDoc<Trigger>('trigger', ticket.originTriggerId)?.channel
+      if (channel?.source === 'cli' && channel.address?.desktop === '1') {
+        return channel.address.workspaceRoot
+      }
+      return undefined
+    }
     const env = new LocalEnv(path.join(opts.home, 'workspaces'), {
       env: baseEnv,
       timeoutMs: parseBashTimeoutMs(baseEnv),
       sourceRepo: workspaceSource,
+      sourceRepoForWorker: workerId => {
+        const root = desktopProjectForWorker(workerId)
+        if (root && (fs.realpathSync(root) !== root || !isGitRepositorySource(root))) {
+          throw new UserError('The desktop project checkout is no longer available.')
+        }
+        return root
+      },
       sandbox: { enabled: true, allowNetwork: parseBashAllowNetwork(baseEnv) },
       ...(fillVault ? {
         redactValues: fillVault.redactionValues(),
@@ -792,7 +808,12 @@ export class Runtime {
     const ghRepo = githubRepoFromEnv(baseEnv)
     const publishFeaturePr = new FeaturePrPublisher({
       repo: ghRepo,
-      workspace: workerId => env.workspace(workerId),
+      workspace: workerId => {
+        if (desktopProjectForWorker(workerId)) {
+          throw new UserError('PR publication is unavailable for desktop projects until a destination is configured.')
+        }
+        return env.workspace(workerId)
+      },
       assertCredentialsHidden: () => {
         if (!env.credentialsHideEnforced) {
           throw new Error('publish refused: worker credential hides are not enforced by the OS sandbox')
@@ -2054,7 +2075,9 @@ export class Runtime {
       },
       pickNode: (ticketId, ticket) => {
         const need = requiredMeshCapabilities(baseEnv)
-        const nodeId = placement.pickNode(ticketId, need)
+        const nodeId = desktopProjectForWorker(workerSessionId(ticketId))
+          ? placement.local.pickNode(ticketId)?.id
+          : placement.pickNode(ticketId, need)
         if (nodeId) {
           metrics.increment('mesh.assigned')
           // Local placement chosen (the returned id is the in-process node).
