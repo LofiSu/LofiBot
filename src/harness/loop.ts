@@ -1233,7 +1233,7 @@ async function runTurnBody(input: {
       await input.tools.invoke({
         id: 'host_unreported_turn', name: 'report_to_router',
         args: { kind: 'failed', text: reason, deliver: true },
-      }, { sessionId: input.session.id, role: 'worker', ticketId: input.session.ticketId })
+      }, { sessionId: input.session.id, role: 'worker', ticketId: input.session.ticketId, reportRecovery: true })
     } catch (error) {
       input.log(`[harness] worker report recovery failed session=${input.session.id}: ${redact(error instanceof Error ? error.message : String(error))}`)
     }
@@ -1337,6 +1337,7 @@ async function runTurnBody(input: {
           role: input.session.role,
           ticketId: input.session.ticketId,
           captureVerification: record => { verification = record },
+          reportRecovery: recoveringReport,
         }, input.model instanceof HttpAnthropic && imageReads.size < 4 ? read => { readImage = read } : undefined)
         content = redact(JSON.stringify(result))
       } catch (error) {

@@ -7,6 +7,7 @@ import {
   beginDelegateOperation,
   finishDelegateOperation,
 } from '../core/external-effects.ts'
+import { withSessionRole } from '../core/session-role.ts'
 import { ticketStage } from '../core/stage.ts'
 import {
   fillAction,
@@ -26,7 +27,7 @@ import { readObjectFor } from '../memory/acl.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { UserError } from '../shared/errors.ts'
 import type { EnvPort, EnvRunOptions, RolePortFor, RolePorts } from '../shared/ports.ts'
-import type { ApprovalRequest, Disposition, PublishApprovalBinding, Role, Ticket } from '../shared/types.ts'
+import { threadKey, type ApprovalRequest, type Disposition, type PublishApprovalBinding, type Role, type Ticket, type Trigger } from '../shared/types.ts'
 import { settleSpeculation, visibleTickets } from '../speculate/index.ts'
 import type { ToolCall, ToolSpec } from './model.ts'
 import type { McpToolSourceLike } from './mcp.ts'
@@ -41,6 +42,7 @@ export interface ToolSession {
   ticketId?: string
   captureVerification?: (record: VerificationRecord) => void
   deferredApprovalId?: string
+  reportRecovery?: boolean
 }
 
 /** Role-discriminated tool context. Workers receive WorkerPorts, never the Engine. */
@@ -52,6 +54,7 @@ export type ToolContext = {
     captureVerification?: ToolSession['captureVerification']
     callId?: string
     deferredApprovalId?: string
+    reportRecovery?: boolean
     ports: RolePortFor<R>
   }
 }[Role]
@@ -130,6 +133,10 @@ export class ToolRegistry {
         log,
         scheduleJob: deps.scheduleJob,
         routerTurn: deps.routerTurn,
+        restrictedToolPermissions: deps.restrictedToolPermissions,
+        assertCurrentToolPermissions: deps.assertCurrentToolPermissions,
+        replyRecoveredCli: (ticketId, text, purpose, route) =>
+          withSessionRole('router', () => deps.ports.router.reply(ticketId, text, purpose, route)),
         teams: deps.teams,
         publishFeaturePr: deps.publishFeaturePr,
         fill: deps.fill,
@@ -480,6 +487,9 @@ interface WorkerToolDeps {
   log: (line: string) => void
   scheduleJob: (job: { id: string; sessionId: string; ticketId: string }) => void
   routerTurn: (prompt: string) => Promise<void>
+  restrictedToolPermissions?: boolean
+  assertCurrentToolPermissions?: () => void
+  replyRecoveredCli: (ticketId: string, text: string, purpose: string, route: string) => void
   teams?: TeamRegistry
   publishFeaturePr?: FeaturePrPublisher
   fill?: { vault: FillVault; target?: FillTarget }
@@ -717,8 +727,34 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         if (result.verdict === 'discard') log(`[speculate] rollback workdir session=${ctx.sessionId}`)
         // The gate, not the model, decides whether the router may speak.
         const announced = result.verdict === 'deliver'
+        const ticket = ctx.reportRecovery && announced && !deps.restrictedToolPermissions
+          ? store.getDoc<Ticket>('ticket', ticketId)
+          : undefined
+        const origin = ticket ? store.getDoc<Trigger>('trigger', ticket.originTriggerId) : undefined
+        const route = origin?.source === 'cli' && origin.human && origin.addressed === 'direct'
+          && origin.threads.length === 1 && origin.threads[0]?.source === 'cli'
+          ? threadKey(origin.threads[0])
+          : undefined
+        const assignmentId = ticket?.assignments.at(-1)?.id
+        const existingReplies = route && ticket?.channels.length === 1 && ticket.threadKeys.includes(route)
+          ? new Set(store.listReplies().filter(reply => reply.ticketId === ticketId).map(reply => reply.id))
+          : undefined
         const prompt = ['REPORT', `deliver=${announced ? 'true' : 'false'}`, `ticketId=${ticketId}`, `reportText=${text}`].join('\n')
         await deps.routerTurn(prompt)
+        if (route && existingReplies && store.isOpen) {
+          store.atomic(() => {
+            deps.assertCurrentToolPermissions?.()
+            const current = store.getDoc<Ticket>('ticket', ticketId)
+            if (!current || current.ended?.by === 'human' || pendingApproval(current)
+              || current.assignments.at(-1)?.id !== assignmentId
+              || current.channels.length !== 1 || current.channels[0]?.source !== 'cli'
+              || current.channels[0]?.thread !== origin?.threads[0]?.id) return
+            if (store.listReplies().some(reply => reply.ticketId === ticketId && reply.channel === 'cli'
+              && reply.status === 'sent' && !/^(acknowledg|progress|status)/i.test(reply.purpose)
+              && !existingReplies.has(reply.id))) return
+            deps.replyRecoveredCli(ticketId, text, kind === 'ready' ? 'result' : 'worker-outcome', route)
+          })
+        }
         return { ...result, deliver: announced }
       }),
     },

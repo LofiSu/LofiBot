@@ -6,7 +6,7 @@ import type { Ticket } from '../src/shared/types.ts'
 import { tempHome } from './fixtures.ts'
 import { field, lastPrompt, ScriptedModel } from './scripted-model.ts'
 
-it('recovers an unreported plaintext answer with only the report tool and does not redeliver', async () => {
+it.each(['router tool', 'router plaintext'])('delivers an unreported plaintext answer once with %s', async routerMode => {
   const home = tempHome()
   const trigger = cliTrigger({ id: 'plain-worker', text: 'Please only reply READY_SMOKE.' })
   let workerTurns = 0
@@ -23,6 +23,7 @@ it('recovers an unreported plaintext answer with only the report tool and does n
         { id: 'duplicate', name: 'report_to_router', args: { kind: 'ready', text: 'READY_SMOKE', deliver: true } },
       ] }
     }
+    if (prompt.startsWith('REPORT') && routerMode === 'router plaintext') return { text: 'READY_SMOKE' }
     if (prompt.startsWith('REPORT') && !request.messages.some(message =>
       message.toolCallId === 'reply_plain')) {
       return { toolCalls: [{
@@ -43,7 +44,7 @@ it('recovers an unreported plaintext answer with only the report tool and does n
     const [ticket] = runtime.store.listDocs<Ticket>('ticket')
     expect(ticket?.assignments[0]).toMatchObject({ state: 'ended', report: { kind: 'ready' } })
     const [reply] = runtime.store.listReplies().filter(row => row.purpose === 'result')
-    expect(reply).toBeDefined()
+    expect(reply).toMatchObject({ text: 'READY_SMOKE', channel: 'cli' })
     expect(runtime.store.listReplies().filter(row => row.purpose === 'result')).toHaveLength(1)
     expect(runtime.store.listMessages(ticket!.assignments[0]!.workerSessionId!).filter(row =>
       row.body.includes('only the pending report is allowed during report recovery'))).toHaveLength(2)
