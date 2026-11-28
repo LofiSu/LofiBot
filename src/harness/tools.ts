@@ -26,6 +26,7 @@ import { UserError } from '../shared/errors.ts'
 import type { EnvPort, EnvRunOptions, RolePortFor, RolePorts } from '../shared/ports.ts'
 import type { ApprovalRequest, Disposition, PublishApprovalBinding, Role, Ticket } from '../shared/types.ts'
 import { settleSpeculation, visibleTickets } from '../speculate/index.ts'
+import { selectLocalSpecialist } from './specialist-policy.ts'
 import type { ToolCall, ToolSpec } from './model.ts'
 import type { McpToolSourceLike } from './mcp.ts'
 import { routerOwnerShard, routerSessionId, workerSessionId } from './session.ts'
@@ -1037,9 +1038,10 @@ function skillTools(registry: SkillRegistry): ToolDef[] {
 }
 
 /**
- * Owner-configured local specialist agents. The model can only name an agent
- * and supply a task; the command, argv, cwd, environment, and limits come from
- * the owner's configuration. Workers delegate; the Router may only list.
+ * Owner-configured local specialist agents. The model names an agent or
+ * supplies structured requirements along with a task. Command, argv, cwd,
+ * environment, and limits come from the owner's configuration. Workers
+ * delegate, while the Router may only list.
  */
 function localAgentTools(
   registry: LocalAgentRegistry,
@@ -1057,18 +1059,52 @@ function localAgentTools(
     {
       name: 'delegate_agent',
       description: 'Run a configured local specialist agent on one self-contained task. Verify its output before reporting.',
-      parameters: schema({
-        agent: { type: 'string', description: 'Configured agent id; see list_local_agents.' },
-        task: {
-          type: 'string',
-          description: 'Complete task with all context the agent needs. Must not start with "-": it is one argv entry and would be read as an option.',
+      parameters: {
+        type: 'object',
+        properties: {
+          agent: { type: 'string', description: 'Configured agent id; omit when providing requirements.' },
+          requirements: {
+            type: 'object',
+            description: 'Match an owner-declared profile from list_local_agents. Local CLIs cannot verify that profile at runtime.',
+            properties: {
+              capability: { type: 'string' },
+              declaredProfile: {
+                type: 'object',
+                properties: {
+                  harness: { type: 'string' },
+                  provider: { type: 'string' },
+                  model: { type: 'string' },
+                  dataDestination: { type: 'string' },
+                },
+                required: ['harness', 'provider', 'model', 'dataDestination'],
+                additionalProperties: false,
+              },
+              maxTimeoutMs: { type: 'integer', minimum: 1 },
+              maxOutputBytes: { type: 'integer', minimum: 1, description: 'Maximum capture limit per output stream.' },
+              requireVerifiedProfile: { type: 'boolean', description: 'True rejects owner-declared profiles.' },
+            },
+            required: ['capability', 'declaredProfile'],
+            additionalProperties: false,
+          },
+          task: {
+            type: 'string',
+            description: 'Complete task with all context the agent needs. A leading dash would be read as an argv option.',
+          },
         },
-      }),
+        additionalProperties: true,
+      },
       roles: ['worker'],
       run: guard('worker', 'delegate_agent', async (args, ctx) => {
-        const agent = String(args.agent ?? '').trim()
+        const namedAgent = String(args.agent ?? '').trim()
         const task = String(args.task ?? '')
-        if (!agent) throw new UserError('delegate_agent needs an agent id')
+        const hasRequirements = args.requirements !== undefined
+        if (!namedAgent && !hasRequirements) throw new UserError('delegate_agent needs an agent id or requirements')
+        if (hasRequirements && args.agent !== undefined) {
+          throw new UserError('delegate_agent accepts either an agent id or requirements')
+        }
+        if (hasRequirements && Object.keys(args).some(key => key !== 'task' && key !== 'requirements')) {
+          throw new UserError('delegate_agent received an unsupported policy argument')
+        }
         // A local agent runs outside the EnvPort sandbox, so it cannot be
         // isolated for speculation, and an ended ticket must not start one.
         // Like mutableMode, this is a start-time check: a run already in
@@ -1081,6 +1117,8 @@ function localAgentTools(
         }
         const assignmentId = activeAssignmentId(ticket)
         if (!assignmentId) throw new UserError('delegate_agent needs a running assignment on the ticket')
+        const selected = hasRequirements ? selectLocalSpecialist(registry.list(), args.requirements) : undefined
+        const agent = selected?.agent ?? namedAgent
         const now = new Date().toISOString()
         const op = beginDelegateOperation({
           store,
@@ -1108,7 +1146,7 @@ function localAgentTools(
           `[local-agent] agent=${agent} session=${ctx.sessionId} code=${result.code}`
           + ` timedOut=${result.timedOut} truncated=${result.truncated}`,
         )
-        return result
+        return selected ? { ...result, selection: selected.selection } : result
       }),
     },
   ]

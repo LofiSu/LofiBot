@@ -339,9 +339,24 @@ a delivered one clears `speculative` and emits `speculate.delivered`.
 `local-env.ts` confines work to `<stateDir>/workspaces`, caps output, and kills
 the process group on timeout. `local-agents.ts` exposes an opt-in,
 owner-configured list of local specialist CLIs (`local-agents.json` or
-`LOFIBOT_LOCAL_AGENTS`); a Worker can only name an id and pass a task, and the
-runner uses `spawn(command, argv)` with `shell: false`, the Worker workspace as
-cwd, a timeout, an output cap, and an allowlisted environment. `browser-errands.ts`
+`LOFIBOT_LOCAL_AGENTS`). A Worker can name an agent or pass structured
+requirements with a task to `delegate_agent`. To opt into automatic selection,
+set `routing.capabilities` to explicit lowercase tags and set `routing.profile`
+to one tuple with `harness`, `provider`, `model`, and `dataDestination`.
+`list_local_agents` exposes these labels with the enforced timeout and per-stream
+capture limit. With `requirements`, the Worker supplies a `capability` and an exact
+`declaredProfile`, plus optional `maxTimeoutMs` and `maxOutputBytes`. M1
+`specialist-policy.ts` picks the first eligible agent in stable ID order.
+
+The selection result marks the profile as `owner_declared`. These labels do not
+verify CLI behavior or restrict the CLI's network destinations. A requirement
+for a verified profile or an unsupported limit such as a cost ceiling is rejected.
+An adapter would need to verify and enforce a dynamically selected profile before
+running work under stronger constraints.
+
+The local runner uses `spawn(command, argv)` with `shell: false`, the Worker
+workspace as cwd, enforced timeout and capture limits, and an allowlisted
+environment. `browser-errands.ts`
 adds an owner-gated browser adapter (`browser-errands.json` or
 `LOFIBOT_BROWSER_ERRANDS`): the owner configures a local command driver or a
 remote HTTP driver, and Workers can only ask for `navigate`, `read`, `fill`, or

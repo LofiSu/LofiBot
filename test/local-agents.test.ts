@@ -317,6 +317,42 @@ describe('local agent tools', () => {
     expect(JSON.parse(result.stdout).args).toEqual(['echo', 'do the thing'])
   })
 
+  it('selects a configured specialist by capability, declared profile and enforced limits', async () => {
+    const profile = { harness: 'node', provider: 'fixture', model: 'echo', dataDestination: 'workspace' }
+    const runtime = Runtime.create({
+      home: workspace(),
+      model: scriptedModel,
+      jobDelayMs: 0,
+      watchdogIntervalMs: 60_000,
+      localAgents: [
+        echoAgent(),
+        { ...echoAgent(), id: 'a-slow', timeoutMs: 5000, routing: { capabilities: ['summarize'], profile } },
+        { ...echoAgent(), id: 'zz-fit', timeoutMs: 1000, routing: { capabilities: ['summarize'], profile } },
+        { ...echoAgent(), id: 'z-fit', timeoutMs: 2000, routing: { capabilities: ['summarize'], profile } },
+      ],
+    })
+    runtimes.push(runtime)
+    putTicket(runtime, 'ticket_policy')
+    const tools = toolsFor(runtime)
+    const ctx = { role: 'worker' as const, sessionId: 'worker_ticket_policy', ticketId: 'ticket_policy' }
+    const invoke = (requirements: Record<string, unknown>, agent?: string) => tools.invoke(
+      { id: 'select', name: 'delegate_agent', args: { task: 'Summarize a fixture', requirements, ...(agent ? { agent } : {}) } },
+      ctx,
+    )
+    const match = { capability: 'summarize', declaredProfile: profile, maxTimeoutMs: 2500 }
+    await expect(invoke({ ...match, capability: 'unlisted' })).rejects.toThrow(/eligible/)
+    await expect(invoke({ ...match, declaredProfile: { ...profile, dataDestination: 'remote' } })).rejects.toThrow(/eligible/)
+    await expect(invoke({ ...match, maxOutputBytes: 100 })).rejects.toThrow(/eligible/)
+    await expect(invoke({ ...match, requireVerifiedProfile: true })).rejects.toThrow(/verified/)
+    await expect(invoke({ ...match, maxCost: 0 })).rejects.toThrow(/unsupported/)
+    await expect(invoke(match, 'echo')).rejects.toThrow(/either/)
+    const result = await invoke(match)
+    expect(result).toMatchObject({
+      agent: 'z-fit', code: 0,
+      selection: { capability: 'summarize', profile, assurance: 'owner_declared', timeoutMs: 2000 },
+    })
+  })
+
   it('refuses delegation without an active, non-speculative ticket', async () => {
     const runtime = Runtime.create({
       home: tempHome(),

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { normalizeSpecialistRouting, type SpecialistLimits, type SpecialistRouting } from '../harness/specialist-policy.ts'
 import { UserError } from '../shared/errors.ts'
 import { ENV_ALLOWLIST } from './sanitize.ts'
 
@@ -12,7 +13,7 @@ import { ENV_ALLOWLIST } from './sanitize.ts'
  *
  * - the owner names each agent and its argv in `local-agents.json` or
  *   `LOFIBOT_LOCAL_AGENTS`;
- * - the model only supplies an agent id and a task string;
+ * - the model supplies a task and either an agent id or structured requirements;
  * - the task is one argv entry, never a shell string;
  * - cwd is the worker workspace, output and runtime are bounded, and the
  *   child receives only the base allowlist plus explicitly opted-in names.
@@ -27,6 +28,8 @@ export interface LocalAgentSpec {
   description?: string
   timeoutMs?: number
   maxOutputBytes?: number
+  /** Owner opt-in for task-based selection. */
+  routing?: SpecialistRouting
   /** Extra environment names to copy from the parent, e.g. `ANTHROPIC_API_KEY`. */
   env?: string[]
 }
@@ -34,6 +37,7 @@ export interface LocalAgentSpec {
 export interface LocalAgentInfo {
   id: string
   description?: string
+  routing?: SpecialistRouting & SpecialistLimits & { assurance: 'owner_declared' }
 }
 
 export interface LocalAgentRunResult {
@@ -69,7 +73,7 @@ export const MAX_LOCAL_AGENTS = 16
 const ID = /^[a-z][a-z0-9_-]{0,31}$/
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 const COMMAND = /^[A-Za-z0-9._-]+$/
-const SPEC_KEYS = new Set(['id', 'command', 'args', 'description', 'timeoutMs', 'maxOutputBytes', 'env'])
+const SPEC_KEYS = new Set(['id', 'command', 'args', 'description', 'timeoutMs', 'maxOutputBytes', 'env', 'routing'])
 
 /**
  * Read the owner's local-agent list. A file wins over the environment seed.
@@ -178,6 +182,7 @@ export function normalizeLocalAgents(list: readonly unknown[]): LocalAgentSpec[]
         maxOutputBytes: boundedInt(raw.maxOutputBytes, id, 'maxOutputBytes', 100, MAX_LOCAL_AGENT_OUTPUT_BYTES),
       }),
       ...(env.length ? { env: [...env] as string[] } : {}),
+      ...(raw.routing === undefined ? {} : { routing: normalizeSpecialistRouting(raw.routing) }),
     }
   })
 }
@@ -206,7 +211,25 @@ export class LocalAgentRegistry {
     return [...this.specs.values()].map(spec => ({
       id: spec.id,
       ...(spec.description ? { description: spec.description } : {}),
+      ...(spec.routing ? { routing: {
+        capabilities: [...spec.routing.capabilities],
+        profile: { ...spec.routing.profile },
+        assurance: 'owner_declared' as const,
+        ...this.executionLimits(spec),
+      } } : {}),
     }))
+  }
+
+  private executionLimits(spec: LocalAgentSpec): SpecialistLimits {
+    const timeoutMs = Math.min(
+      MAX_LOCAL_AGENT_TIMEOUT_MS,
+      spec.timeoutMs ?? this.defaultTimeoutMs,
+    )
+    const maxOutputBytes = Math.min(
+      MAX_LOCAL_AGENT_OUTPUT_BYTES,
+      spec.maxOutputBytes ?? this.defaultMaxOutputBytes,
+    )
+    return { timeoutMs, maxOutputBytes }
   }
 
   get(id: string): LocalAgentSpec | undefined {
@@ -259,14 +282,7 @@ export class LocalAgentRegistry {
     const args = (spec.args ?? []).map(arg =>
       arg.replaceAll('{workspace}', () => cwd).replaceAll('{task}', () => body))
     if (!(spec.args ?? []).some(arg => arg.includes('{task}'))) args.push(body)
-    const timeoutMs = Math.min(
-      MAX_LOCAL_AGENT_TIMEOUT_MS,
-      spec.timeoutMs ?? this.defaultTimeoutMs,
-    )
-    const maxOutputBytes = Math.min(
-      MAX_LOCAL_AGENT_OUTPUT_BYTES,
-      spec.maxOutputBytes ?? this.defaultMaxOutputBytes,
-    )
+    const { timeoutMs, maxOutputBytes } = this.executionLimits(spec)
     this.running += 1
     try {
       return await spawnAgent({
