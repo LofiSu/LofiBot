@@ -5,7 +5,7 @@ mod sound;
 
 use std::sync::mpsc::{Receiver, Sender};
 
-use bridge::Event;
+use bridge::{Event, HistoryEntry, HistoryRole};
 use rune::tok::{self, Theme, motion, type_};
 use rune::{App, AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
@@ -20,6 +20,7 @@ struct Turn {
 struct Chat {
     draft: TextEdit,
     turns: Vec<Turn>,
+    history: Option<Vec<HistoryEntry>>,
     status: String,
     model: Option<String>,
     connection_error: Option<String>,
@@ -37,6 +38,7 @@ impl Default for Chat {
         Self {
             draft: TextEdit::new(""),
             turns: Vec::new(),
+            history: None,
             status: "Checking model…".into(),
             model: None,
             connection_error: None,
@@ -93,6 +95,10 @@ impl Chat {
 
     fn apply(&mut self, event: Event) {
         let event = match event {
+            Event::History(entries) => {
+                self.history.get_or_insert(entries);
+                return;
+            }
             Event::Model(label) => {
                 self.checking_model = false;
                 self.model = Some(label);
@@ -118,7 +124,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Model(_) | Event::ConnectionError(_) => unreachable!(),
+            Event::Model(_) | Event::History(_) | Event::ConnectionError(_) => unreachable!(),
             Event::Delta(body) => turn.reply.push_str(&body),
             Event::Status(status) => {
                 if self.audio && !self.fixture && status.starts_with("Needs approval") {
@@ -238,6 +244,33 @@ fn reply_blocks(reply: &str, theme: Theme) -> El {
 fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     let theme = tok::theme(cx.system_dark());
     let mut transcript = col().key("transcript").w_full().gap(12.0);
+    if let Some(history) = &chat.history {
+        for entry in history {
+            let role = match entry.role {
+                HistoryRole::User => "You",
+                HistoryRole::Assistant => "Agent",
+            };
+            let content = match entry.role {
+                HistoryRole::User => text(entry.text.clone())
+                    .font(type_::BODY)
+                    .selectable(true)
+                    .color(theme.text)
+                    .w_full(),
+                HistoryRole::Assistant => reply_blocks(&entry.text, theme),
+            };
+            transcript = transcript.child(
+                col()
+                    .key(format!("history-{}", entry.id))
+                    .w_full()
+                    .gap(8.0)
+                    .padding(16.0)
+                    .radius(12.0)
+                    .fill(theme.card)
+                    .child(text(role).font(type_::LABEL).color(theme.text_secondary))
+                    .child(content),
+            );
+        }
+    }
     for (index, turn) in chat.turns.iter().enumerate() {
         let mut item = col()
             .key(format!("turn-{index}"))

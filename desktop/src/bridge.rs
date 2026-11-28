@@ -11,11 +11,26 @@ use serde::Deserialize;
 #[serde(tag = "type", content = "text", rename_all = "lowercase")]
 pub enum Event {
     Model(String),
+    History(Vec<HistoryEntry>),
     ConnectionError(String),
     Delta(String),
     Reply(String),
     Status(String),
     Error(String),
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub role: HistoryRole,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryRole {
+    User,
+    Assistant,
 }
 
 impl Event {
@@ -135,10 +150,17 @@ impl Bridge {
         let result = (|| {
             let mut bridge = Self::start(shutdown)?;
             match bridge.read_event()? {
-                Event::Model(label) => {
-                    emit(Event::Model(label));
-                    Ok(Some(bridge))
-                }
+                Event::Model(label) => match (bridge.read_event()?, bridge.read_event()?) {
+                    (Event::History(entries), Event::Status(status)) if status == "Ready" => {
+                        emit(Event::History(entries));
+                        emit(Event::Model(label));
+                        Ok(Some(bridge))
+                    }
+                    _ => Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Missing desktop history or ready status",
+                    )),
+                },
                 Event::Error(message) => {
                     emit(Event::ConnectionError(message));
                     Ok(None)

@@ -2,6 +2,7 @@ import { Console } from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
+import { readDesktopHistory } from './desktop-history.ts'
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { Runtime } from '../runtime.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
@@ -178,7 +179,9 @@ export async function runDesktopChat(home: string): Promise<void> {
     input.on('line', line => {
       if (line === '{"shutdown":true}') close()
     })
+    const history = readDesktopHistory(runtime.store, session)
     emit('model', selection.label)
+    if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type: 'history', text: history }) + '\n')
     emit('status', 'Ready')
     for await (const line of input) {
       if (closing) break
