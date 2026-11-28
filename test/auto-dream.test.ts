@@ -377,3 +377,83 @@ it('fences a running automatic proposal after edits restore identical note conte
   expect(memory.index(session)).toBeUndefined()
   expect(memory.listDrafts(session)).toEqual([])
 })
+
+it('creates linked Wiki topics and promotes their links without discarding a hand-written index', async () => {
+  const { store, memory } = fixture()
+  const first = '/memories/wiki/build.md'
+  const second = '/memories/wiki/release.md'
+  const index = '/memories/MEMORY.md'
+  memory.execute(session, { command: 'create', path: index, file_text: 'Owner navigation' })
+  append(store, 'Build with pnpm and release from the signed tag.')
+  const model = stub(async () => ({ text: JSON.stringify({
+    evidence_ids: [1],
+    wiki: {
+      pages: [{ path: first, text: `Use pnpm. [Release](${second})` },
+        { path: second, text: `Sign tags. [Build](${first})` }],
+      promote: [first, second],
+    },
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.execute(session, { command: 'view', path: first })).toContain('Evidence rows: 1')
+  expect(memory.execute(session, { command: 'view', path: second })).toContain(first)
+  expect(memory.index(session)).toContain('Owner navigation')
+  expect(memory.index(session)).toContain(second)
+})
+
+it('publishes a merged topic only together with rewritten inbound links', async () => {
+  const { store, memory } = fixture()
+  const current = '/memories/wiki/build.md'
+  const duplicate = '/memories/wiki/install.md'
+  const release = '/memories/wiki/release.md'
+  for (const [path, file_text] of [[current, 'Build'], [duplicate, 'Install pnpm'], [release, `[Install](${duplicate})`]]) {
+    memory.execute(session, { command: 'create', path, file_text })
+  }
+  append(store, 'Build and install mean the same thing here. Use pnpm.')
+  const proposal = { evidence_ids: [1], wiki: {
+    pages: [{ path: current, text: 'Build and install with pnpm.' }],
+    remove: [duplicate],
+  } }
+  const model = stub(async () => ({ text: JSON.stringify(proposal) }))
+  const dream = new AutoDream(store, memory, () => model, redact, () => {})
+  await dream.tick(now)
+  expect(memory.execute(session, { command: 'view', path: duplicate })).toContain('Install pnpm')
+  expect(memory.execute(session, { command: 'view', path: current })).not.toContain('Build and install')
+  proposal.wiki.pages.push({ path: release, text: `[Build](${current})` })
+  await dream.tick(now + 301_000)
+  expect(() => memory.execute(session, { command: 'view', path: duplicate })).toThrow(/does not exist/)
+  expect(memory.execute(session, { command: 'view', path: release })).toContain(current)
+})
+
+it('rejects stale Wiki snapshots even when the intervening note is outside the editable sample', async () => {
+  const { store, memory } = fixture()
+  const changed = '/memories/wiki/reference.md'
+  const created = '/memories/wiki/new.md'
+  memory.execute(session, { command: 'create', path: changed, file_text: 'a'.repeat(1_500) })
+  append(store, 'Verify the new Wiki topic.')
+  const model = stub(async () => {
+    memory.execute(session, { command: 'str_replace', path: changed, old_str: 'a'.repeat(1_500), new_str: 'b'.repeat(1_500) })
+    return { text: JSON.stringify({
+      page: 'A new runtime digest.',
+      evidence_ids: [1],
+      wiki: { pages: [{ path: created, text: 'A new Wiki topic.' }] },
+    }) }
+  })
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(() => memory.execute(session, { command: 'view', path: created })).toThrow(/does not exist/)
+  expect(memory.readConsolidated(memory.consolidationScope(session)!)).toBeUndefined()
+  expect(memory.execute(session, { command: 'view', path: changed })).toContain('b'.repeat(1_500))
+})
+
+it('rolls back Wiki pages when index promotion would overflow the injected budget', async () => {
+  const { store, memory } = fixture()
+  const path = '/memories/wiki/release.md'
+  const manual = Array.from({ length: 200 }, (_, index) => `Owner entry ${index + 1}`).join('\n')
+  memory.execute(session, { command: 'create', path: '/memories/MEMORY.md', file_text: manual })
+  append(store, 'Sign release tags.')
+  const model = stub(async () => ({ text: JSON.stringify({
+    evidence_ids: [1], wiki: { pages: [{ path, text: 'Sign release tags.' }], promote: [path] },
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(() => memory.execute(session, { command: 'view', path })).toThrow(/does not exist/)
+  expect(memory.execute(session, { command: 'view', path: '/memories/MEMORY.md' })).toContain('Owner entry 200')
+})

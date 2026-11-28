@@ -4,6 +4,7 @@ import type { Store } from '../store/sqlite.ts'
 
 const ROOT = '/memories'
 export const CONSOLIDATED_MEMORY_PATH = '/memories/wiki/runtime.md'
+const WIKI_PREFIX = ROOT + '/wiki/'
 const INDEX_PATH = ROOT + '/MEMORY.md'
 const DOCUMENT_KIND = 'memory_notes'
 const MAX_PATH_CHARS = 240
@@ -20,6 +21,15 @@ export interface Note {
   path: string
   text: string
 }
+
+export interface WikiChange {
+  pages: Note[]
+  remove: string[]
+  promote?: string[]
+}
+
+const TOPIC_START = '<!-- managed-memory-topics -->'
+const TOPIC_END = '<!-- /managed-memory-topics -->'
 
 interface NotesDocument {
   files: Note[]
@@ -80,8 +90,12 @@ export class MemoryNotes {
       .map(file => ({ path: file.path, text: this.redact(file.text) }))
   }
 
+  readWikiSnapshot(scope: string): Note[] {
+    return this.load(scopeId(scope))
+  }
+
   /** Caller owns a transaction including scope, cursor and snapshot checks. */
-  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[]): void {
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], wiki?: WikiChange): void {
     const id = scopeId(scope)
     const original = this.loadDocument(id)
     const files = original.files.map(file => ({ ...file }))
@@ -95,8 +109,64 @@ export class MemoryNotes {
       }
     }
     for (const { path, text } of edits) getFile(files, path).text = this.redact(inputText(text, 'consolidated note'))
+    if (wiki) this.applyWiki(files, wiki)
     validateLimits(files)
     this.recordDraft(id, sessionId, original, files, true, 'automatic')
+  }
+
+  private applyWiki(files: Note[], wiki: WikiChange): void {
+    const topicPath = (value: string): string => {
+      const path = this.path(value)
+      if (!path.startsWith(WIKI_PREFIX) || !path.endsWith('.md') || path.includes(' ')
+        || path === CONSOLIDATED_MEMORY_PATH) throw new UserError('Invalid Wiki topic path')
+      return path
+    }
+    const remove = new Set(wiki.remove.map(topicPath))
+    const edited = new Set<string>()
+    for (const path of remove) getFile(files, path)
+    files.splice(0, files.length, ...files.filter(file => !remove.has(file.path)))
+    for (const page of wiki.pages) {
+      const path = topicPath(page.path)
+      if (remove.has(path) || edited.has(path)) throw new UserError('Conflicting Wiki changes')
+      edited.add(path)
+      const text = this.redact(inputText(page.text, 'Wiki page'))
+      const original = files.find(file => file.path === path)
+      if (original) original.text = text
+      else {
+        assertAvailable(files, path)
+        files.push({ path, text })
+      }
+    }
+
+    if (wiki.promote !== undefined) {
+      const promoted = [...new Set(wiki.promote.map(topicPath))]
+      for (const path of promoted) getFile(files, path)
+      const index = files.find(file => file.path === INDEX_PATH)
+      const body = (index?.text ?? '').replace(
+        /^<!-- managed-memory-topics -->\n[\s\S]*?^<!-- \/managed-memory-topics -->(?:\n|$)/gm, '',
+      ).trimEnd()
+      const links = promoted.map(path => `- [${path.split('/').at(-1)!.slice(0, -3)}](${path})`)
+      const section = links.length ? [TOPIC_START, '## Topics', ...links, TOPIC_END].join('\n') : ''
+      const text = [body, section].filter(Boolean).join('\n\n')
+      if (indexPrefix(text) !== text) {
+        throw new UserError('Promoted Wiki index exceeds the memory injection budget')
+      }
+      if (index) index.text = text
+      else if (text) {
+        assertAvailable(files, INDEX_PATH)
+        files.push({ path: INDEX_PATH, text })
+      }
+      edited.add(INDEX_PATH)
+    }
+
+    const existing = new Set(files.map(file => file.path))
+    for (const file of files) {
+      for (const [, target] of file.text.matchAll(/\]\((\/memories\/[^\s)#]+)(?:#[^\s)]*)?\)/g)) {
+        if (target && !existing.has(target) && (edited.has(file.path) || remove.has(target))) {
+          throw new UserError('Wiki changes would leave a broken memory link')
+        }
+      }
+    }
   }
 
   execute(scope: string, args: Record<string, unknown>): string {

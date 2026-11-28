@@ -3,7 +3,7 @@ import { workerSessionId } from '../harness/session.ts'
 import { UserError } from '../shared/errors.ts'
 import { threadKey, type ChannelRef, type Role, type Ticket } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
-import { memoryNoteResult, MemoryNotes, type Note } from './notes.ts'
+import { memoryNoteResult, MemoryNotes, type Note, type WikiChange } from './notes.ts'
 import { readMemoryTranscript, readScopedMemoryTranscript } from './transcript.ts'
 
 export const memorySpec: ToolSpec = {
@@ -180,8 +180,12 @@ export class SessionMemory {
     return this.notes.readEditableNotes(scope)
   }
 
-  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[]): void {
-    this.notes.applyConsolidation(scope, sessionId, page, edits)
+  readWikiSnapshot(scope: string): Note[] {
+    return this.notes.readWikiSnapshot(scope)
+  }
+
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], wiki?: WikiChange): void {
+    this.notes.applyConsolidation(scope, sessionId, page, edits, wiki)
   }
 
   transcript(sessionId: string, args: Record<string, unknown>) {
