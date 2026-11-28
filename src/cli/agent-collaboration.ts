@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import type { A2AHttpHandler } from '../channels/a2a-http.ts'
 import { AGENT_ARTIFACT_PATH, assertCurrentArtifactPeer, createAgentArtifactHandler, fetchAgentArtifactBody } from '../channels/agent-artifact-transport.ts'
 import path from 'node:path'
+import type { Readable } from 'node:stream'
 import { importAgentArtifactBody, readAgentArtifactBody } from '../channels/agent-artifact-bodies.ts'
 import { AGENT_CONTEXT_HTTP_PATH, createAgentContextHandler, pullAgentCachedContext } from '../channels/agent-context-http.ts'
 import { assertUniqueAgentPeerSecrets, exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
@@ -16,7 +17,7 @@ import {
   type AgentTaskMessage,
 } from '../channels/agent-collaboration.ts'
 import { loadAgentDelegations } from '../harness/agent-delegation.ts'
-import { inspectAgentPeerQuestion, observeAgentPeerQuestions } from '../harness/agent-peer-questions.ts'
+import { inspectAgentPeerQuestion, observeAgentPeerQuestions, replyToAgentPeerQuestion } from '../harness/agent-peer-questions.ts'
 import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { Store } from '../store/sqlite.ts'
 
@@ -31,6 +32,7 @@ const USAGE = [
   'listen <port> [--serve-artifacts] [--allow-cached-context]',
   'pull-context <peer> <ticket> <attempt> <generation> <grant> <item>@<revision>',
   'question <ticket> <peer> <attempt> <generation> <message>',
+  'reply-question <ticket> <peer> <attempt> <generation> <message>',
 ].join(' | ')
 
 const MESSAGE_FIELDS = {
@@ -47,7 +49,24 @@ function boundedNumber(raw: string, minimum: number, maximum: number): number {
   return number
 }
 
-export async function runAgentCollaborationCommand(home: string, args: string[], env = process.env): Promise<void> {
+async function readOwnerReply(input: Readable): Promise<string> {
+  if (input === process.stdin && process.stdin.isTTY) throw new Error('redirect the owner reply to stdin')
+  const chunks: Buffer[] = []
+  let bytes = 0
+  try {
+    for await (const chunk of input) {
+      if (!Buffer.isBuffer(chunk)) throw new Error()
+      bytes += chunk.length
+      if (bytes > 4_000) throw new Error()
+      chunks.push(chunk)
+    }
+    const message = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes)).trim()
+    if (message) return message
+  } catch { /* Report only the format limit, never the owner text. */ }
+  throw new Error('owner reply must be nonempty UTF-8 of at most 4000 bytes')
+}
+
+export async function runAgentCollaborationCommand(home: string, args: string[], env = process.env, input: Readable = process.stdin): Promise<void> {
   const [action, target, file] = args
   if (action === '--help' && args.length === 1) { console.log(USAGE); return }
   const inspect = action === 'peers' && args.length === 1
@@ -61,7 +80,7 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   const registerArtifact = action === 'artifact-register' && args.length === 5
   const fetchArtifact = action === 'artifact-fetch' && args.length === 6
   const pull = action === 'pull-context' && args.length === 7
-  const question = action === 'question' && args.length === 6
+  const question = (action === 'question' || action === 'reply-question') && args.length === 6
   const attach = action === 'attach' && args.length === 5
   const artifactBody = args.length === 6 && (action === 'artifact-import' || action === 'artifact-read')
   const send = args.length === 3 && (action === 'submit' || action === 'answer' || action === 'event') ? action : undefined
@@ -94,11 +113,17 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
 
   const readAgentPolicy = () => loadAgentDelegations(home, env, { verifyAllPeerSecrets: true })
   if (question) {
-    const store = Store.openReadOnly(home)
+    const scope = {
+      instanceId, peerId: file!, attemptId: args[3]!, generation: boundedNumber(args[4]!, 1, 4), messageId: args[5]!,
+    }
+    const message = action === 'reply-question' ? await readOwnerReply(input) : undefined
+    const store = message === undefined ? Store.openReadOnly(home) : new Store(home)
     try {
-      console.log(JSON.stringify(inspectAgentPeerQuestion(store, {
-        instanceId, peerId: file!, attemptId: args[3]!, generation: boundedNumber(args[4]!, 1, 4), messageId: args[5]!,
-      }, target!, readAgentPolicy)))
+      const result = message === undefined
+        ? inspectAgentPeerQuestion(store, scope, target!, readAgentPolicy)
+        : await replyToAgentPeerQuestion(store, scope, target!, message, readAgentPolicy,
+          (text, additionalSecrets) => redactSecrets(text, [...secretValues(env), ...additionalSecrets]))
+      console.log(JSON.stringify(result))
     } finally {
       store.close()
     }

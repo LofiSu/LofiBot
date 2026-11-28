@@ -68,7 +68,7 @@ export function loadAgentDelegations(home: string, env: NodeJS.ProcessEnv, optio
   const allPeers = options?.verifyAllPeerSecrets ? resolveAgentPeers(references, env) : undefined
   if (allPeers) assertUniqueAgentPeerSecrets(allPeers)
   const peers = allPeers?.filter(peer => peerIds.has(peer.id)) ?? resolveAgentPeers(selected, env)
-  const secrets = peers.flatMap(peer => [peer.outboundSecret, peer.inboundSecret])
+  const secrets = (allPeers ?? peers).flatMap(peer => [peer.outboundSecret, peer.inboundSecret])
     .filter((secret): secret is string => typeof secret === 'string')
   return { grants, peers, secrets }
 }

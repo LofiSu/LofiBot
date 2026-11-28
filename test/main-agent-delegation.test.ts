@@ -16,6 +16,8 @@ import type { Ticket, Trigger } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
 
 const SIGNING = 'public-delegation-test-key-0000000001'
+const NEIGHBOR_INBOUND = 'ungranted-inbound-credential-00000001'
+const NEIGHBOR_OUTBOUND = 'ungranted-outbound-credential-00000001'
 const cleanups: Array<() => void | Promise<void>> = []
 
 afterEach(async () => {
@@ -112,7 +114,10 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   const writePeer = (url: string, allowMainArtifactFetch = true, inboundSecretEnv = 'COLLAB_TEST_AUTH', duplicate = false): void => {
     fs.writeFileSync(path.join(home, 'agent-peers.json'), JSON.stringify({ peers: [{
       id: 'peer', url, outboundSecretEnv: 'COLLAB_TEST_AUTH', inboundSecretEnv, allowMainArtifactFetch,
-    }, ...(duplicate ? [{ id: 'ungranted-peer', url, outboundSecretEnv: 'COLLAB_TEST_AUTH' }] : [])] }))
+    }, {
+      id: 'ungranted-peer', url, inboundSecretEnv: 'UNRELATED_A',
+      outboundSecretEnv: duplicate ? 'COLLAB_TEST_AUTH' : 'UNRELATED_B',
+    }] }))
   }
   writePeer(endpoint)
   fs.writeFileSync(path.join(home, 'agent-delegations.json'), JSON.stringify({ grants: [{
@@ -120,7 +125,9 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
     objective: `Compare public reports ${SIGNING}`, allowedProfiles: [profile],
   }] }))
   const model = new DelegationModel()
-  const opts = { home, instanceId: 'owner', model, env: { ...process.env, COLLAB_TEST_AUTH: SIGNING, COLLAB_ROTATED_AUTH: 'public-delegation-rotated-key-00000001' } }
+  const opts = { home, instanceId: 'owner', model, env: { ...process.env, COLLAB_TEST_AUTH: SIGNING, COLLAB_ROTATED_AUTH: 'public-delegation-rotated-key-00000001',
+    UNRELATED_A: NEIGHBOR_INBOUND, UNRELATED_B: NEIGHBOR_OUTBOUND,
+  } }
   const otherEndpoint = endpoint.replace('127.0.0.1', 'localhost')
   writePeer(otherEndpoint)
   expect(() => Runtime.create(opts)).toThrow(/expected endpoint/)
@@ -310,6 +317,65 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   expect(peerStore.listDocs('ticket')).toEqual([])
 
   fs.writeFileSync(grantPath, grantFile)
+  const replyQuestion = { ...question, messageId: 'question-for-owner-reply' }
+  const replyArgs = [...args.slice(0, -1), replyQuestion.messageId]
+  expect((await peer.sendEvent('owner', replyQuestion)).status).toBe('delivered')
+  await runtime.drainInbox()
+  expect(await inspect(replyArgs)).toMatchObject({ status: 'pending' })
+  const reply = async (fields: string[], input: Readable) => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await runAgentCollaborationCommand(home, ['reply-question', ...fields.slice(1)],
+        { ...opts.env, LOFIBOT_INSTANCE_ID: 'owner' }, input)
+      const output = String(log.mock.calls[0]?.[0])
+      expect(output).not.toContain('owner reply')
+      expect(output).not.toContain(SIGNING)
+      expect(output).not.toContain(NEIGHBOR_INBOUND)
+      expect(output).not.toContain(NEIGHBOR_OUTBOUND)
+      return JSON.parse(output)
+    } finally { log.mockRestore() }
+  }
+  const ownerNote = () => Readable.from([Buffer.from(`owner reply ${SIGNING} ${NEIGHBOR_INBOUND} ${NEIGHBOR_OUTBOUND}`)])
+  const outboundBeforeReply = linksBeforeRequests.length
+  await expect(reply(['question', 'wrong-ticket', ...args.slice(2)], ownerNote())).rejects.toThrow(/pending Agent question/)
+  await expect(reply([...args.slice(0, -1), 'unknown-message'], ownerNote())).rejects.toThrow(/pending Agent question/)
+  await expect(reply(replyArgs, Readable.from([Buffer.alloc(4001, 65)]))).rejects.toThrow(/4000 bytes/)
+  async function* revokedWhileReading() {
+    yield Buffer.from('owner reply ')
+    writePeer(endpoint, true, 'COLLAB_ROTATED_AUTH')
+    yield Buffer.from('never send')
+  }
+  await expect(reply(replyArgs, Readable.from(revokedWhileReading()))).rejects.toThrow(/authorization changed/)
+  expect(runtime.store.listDocs('agent_owner_answer')).toEqual([])
+  expect(linksBeforeRequests).toHaveLength(outboundBeforeReply)
+
+  writePeer(endpoint)
+  holdTaskResponse = res => {
+    res.end = (() => { res.destroy(); return res }) as typeof res.end
+  }
+  const unknown = await reply(replyArgs, ownerNote())
+  holdTaskResponse = undefined
+  expect(unknown).toMatchObject({ status: 'delivery_unknown', answerId: /^owner-answer-/ })
+  expect(await reply(replyArgs, ownerNote())).toEqual(unknown)
+  expect(await inspect(replyArgs)).toMatchObject(unknown)
+  expect(linksBeforeRequests).toHaveLength(outboundBeforeReply + 1)
+  expect(peer.listAttempts()[0]?.lastAnswer).toMatchObject({
+    inReplyTo: replyQuestion.messageId, messageId: unknown.answerId, message: 'owner reply [redacted] [redacted] [redacted]',
+  })
+
+  const nextQuestion = { ...question, messageId: 'question-2' }
+  const nextArgs = [...args.slice(0, -1), nextQuestion.messageId]
+  expect((await peer.sendEvent('owner', nextQuestion)).status).toBe('delivered')
+  await runtime.drainInbox()
+  expect(await inspect(nextArgs)).toMatchObject({ status: 'pending' })
+  const confirmed = await reply(nextArgs, ownerNote())
+  expect(confirmed).toMatchObject({ status: 'delivery_confirmed', answerId: /^owner-answer-/ })
+  expect(await reply(nextArgs, ownerNote())).toEqual(confirmed)
+  expect(await inspect(nextArgs)).toMatchObject(confirmed)
+  expect(linksBeforeRequests).toHaveLength(outboundBeforeReply + 2)
+  expect(peer.listAttempts()[0]?.lastAnswer).toMatchObject({
+    inReplyTo: nextQuestion.messageId, messageId: confirmed.answerId,
+  })
   const later = { attemptId: link.attemptId, generation: 2 }
   const sendLater = ownerChannel.prepareSubmission('peer', {
     ...later, messageId: 'owner-task-2', objective: 'A different owner task', allowedProfiles: [profile],
@@ -337,6 +403,54 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   }
   expect(artifactRequests).toBe(2)
   expect(runtime.store.listDocs('agent_artifact_body')).toEqual(savedBodies)
+
+  const tlsHome = createHome()
+  const tlsEndpoint = endpoint.replace('http:', 'https:')
+  const tlsTicket = { ...ticket, id: 'tls-ticket' }
+  fs.writeFileSync(path.join(tlsHome, 'agent-peers.json'), JSON.stringify({ peers: [{
+    id: 'peer', url: tlsEndpoint, inboundSecretEnv: 'COLLAB_TEST_AUTH', outboundSecretEnv: 'COLLAB_TEST_AUTH',
+  }] }))
+  fs.writeFileSync(path.join(tlsHome, 'agent-delegations.json'), JSON.stringify({ grants: [{
+    ticketId: tlsTicket.id, peerId: 'peer', expectedEndpoint: tlsEndpoint,
+    objective: 'Compare public reports', allowedProfiles: [profile],
+  }] }))
+  // Route only the TLS test's nominal HTTPS target to the offline signed
+  // loopback fixture. An actual request attempted during denial is counted.
+  const realFetch = globalThis.fetch
+  const targetRequests = vi.fn()
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    if (String(input) !== tlsEndpoint) return realFetch(input, init)
+    targetRequests()
+    return realFetch(endpoint, init)
+  })
+  const tlsRuntime = Runtime.create({ ...opts, home: tlsHome })
+  cleanups.push(() => tlsRuntime.finish())
+  try {
+    ownerChannel = tlsRuntime.agentCollaboration([{ id: 'peer', inboundSecret: SIGNING }])
+    tlsRuntime.store.putDoc('ticket', tlsTicket.id, tlsTicket)
+    tlsRuntime.store.putDoc('disposition', trigger.id, { fanout: [], at })
+    model.fetchArgs = undefined
+    await tlsRuntime.harness.conversationTurn(tlsTicket, trigger)
+    expect(targetRequests).toHaveBeenCalledTimes(1)
+    const [tlsLink] = tlsRuntime.store.listDocs<{ attemptId: string }>('agent_collaboration_ticket')
+    if (!tlsLink) throw new Error('missing TLS test Ticket link')
+    const tlsIdentity = { attemptId: tlsLink.attemptId, generation: 1 }
+    expect((await peer.sendEvent('owner', { ...tlsIdentity, kind: 'accepted', messageId: 'tls-accept', message: 'Ready', profile })).status).toBe('delivered')
+    expect((await peer.sendEvent('owner', { ...tlsIdentity, kind: 'needs_input', messageId: 'tls-question', message: 'Which report?' })).status).toBe('delivered')
+    tlsRuntime.start({ inbox: true, assessPending: false })
+    await tlsRuntime.drainInbox()
+    vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0')
+    await expect(runAgentCollaborationCommand(tlsHome,
+      ['reply-question', tlsTicket.id, 'peer', tlsIdentity.attemptId, '1', 'tls-question'],
+      { ...opts.env, LOFIBOT_INSTANCE_ID: 'owner' }, ownerNote())).rejects.toThrow(/HTTPS requires certificate verification/)
+    expect(targetRequests).toHaveBeenCalledTimes(1)
+    expect(tlsRuntime.store.listDocs('agent_owner_answer')).toEqual([])
+    expect(tlsRuntime.store.listDocs('agent_collaboration_answer')).toEqual([])
+  } finally {
+    vi.unstubAllEnvs()
+    fetchSpy.mockRestore()
+  }
+
 })
 
 
