@@ -51,5 +51,6 @@ Source locations come from the capture's local file and zero-based line
 metadata, which the command displays as one-based lines. Frames without a
 safe local location still contribute timing. The comparison matches
 located frames by file, line, and symbol. Share changes are fractions of
-sampled time. Capture the same workload under comparable conditions before
+sampled time and are unavailable when either capture has zero sampled
+time. Capture the same workload under comparable conditions before
 interpreting a difference. A single capture supplies hotspot evidence.

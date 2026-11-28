@@ -197,14 +197,17 @@ export function inspectCpuProfiles(file: string, compare?: string) {
       changes.set(id, change)
     }
   }
+  const beforeSampledUs = baseline.summary.sampledUs
+  const afterSampledUs = candidate.summary.sampledUs
   return {
     kind: 'paired', evidence: 'Differences compare these captures. Workload, environment, and causation require independent evidence.',
     baseline: baseline.summary, candidate: candidate.summary,
     changes: [...changes.values()].map(change => ({
       ...change, deltaSelfUs: change.afterSelfUs - change.beforeSelfUs,
-      deltaShare: change.afterSelfUs / (candidate.summary.sampledUs || 1)
-        - change.beforeSelfUs / (baseline.summary.sampledUs || 1),
+      deltaShare: beforeSampledUs && afterSampledUs
+        ? change.afterSelfUs / afterSampledUs - change.beforeSelfUs / beforeSampledUs
+        : null,
     })).sort((a, b) => Math.abs(b.deltaSelfUs) - Math.abs(a.deltaSelfUs)
-      || Math.abs(b.deltaShare) - Math.abs(a.deltaShare)).slice(0, TOP),
+      || Math.abs(b.deltaShare ?? 0) - Math.abs(a.deltaShare ?? 0)).slice(0, TOP),
   }
 }

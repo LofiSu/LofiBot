@@ -55,6 +55,21 @@ it('compares matching source locations and reports exact self duration and share
   ] })
 })
 
+it.each([
+  ['zero samples', { ...profile([]), samples: [] }],
+  ['all-zero deltas', profile([0, 0, 0])],
+])('leaves comparison shares unavailable for %s', (_case, empty) => {
+  const dir = fixture()
+  const noTiming = write(dir, 'empty', empty)
+  const withTiming = write(dir, 'captured', profile())
+  for (const [before, after] of [[noTiming, withTiming], [withTiming, noTiming]] as const) {
+    const result = inspectCpuProfiles(before, after)
+    expect(result).toMatchObject({ kind: 'paired', changes: [
+      { frame: { symbol: 'compute' }, deltaShare: null },
+    ] })
+  }
+})
+
 it('rejects inconsistent graphs, unknown samples, invalid deltas and symlinks', () => {
   const dir = fixture()
   const cycle = profile()
