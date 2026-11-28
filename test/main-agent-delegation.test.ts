@@ -1,8 +1,12 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
+import { importAgentArtifactBody } from '../src/channels/agent-artifact-bodies.ts'
+import { AGENT_ARTIFACT_PATH, createAgentArtifactHandler } from '../src/channels/agent-artifact-transport.ts'
 import { AgentCollaboration } from '../src/channels/agent-collaboration.ts'
 import { A2ARouter } from '../src/channels/a2a.ts'
 import { MockModel, type CompletionRequest } from '../src/harness/model.ts'
@@ -25,16 +29,24 @@ function createHome(): string {
 
 class DelegationModel extends MockModel {
   sawTool = false
+  sawFetch = false
+  fetchArgs?: { peerId: string; attemptId: string; artifactId: string }
   results: string[] = []
   private requestNumber = 0
 
   override async complete(request: CompletionRequest) {
     this.sawTool = request.tools.some(tool => tool.name === 'delegate_public_task')
+    this.sawFetch = request.tools.some(tool => tool.name === 'fetch_agent_artifact')
     if (!this.sawTool) return { text: 'No configured delegation' }
     const events = request.messages.filter(message => message.role === 'tool')
     this.results = events.map(message => message.content)
     if (request.messages.at(-1)?.role === 'tool') return { text: 'Done' }
     const id = ++this.requestNumber
+    if (this.fetchArgs) return { toolCalls: [
+      { id: `forge-fetch-${id}`, name: 'fetch_agent_artifact', args: { ...this.fetchArgs, ticketId: 'ticket_public' } },
+      { id: `wrong-fetch-${id}`, name: 'fetch_agent_artifact', args: { ...this.fetchArgs, attemptId: 'another-attempt' } },
+      { id: `fetch-${id}`, name: 'fetch_agent_artifact', args: this.fetchArgs },
+    ] }
     return { toolCalls: [
       { id: `forged-${id}`, name: 'delegate_public_task', args: { peerId: 'peer', objective: 'private model draft' } },
       { id: `target-${id}`, name: 'delegate_public_task', args: { peerId: 'other' } },
@@ -50,37 +62,53 @@ it('does not expose Main Agent delegation without an explicit owner grant file',
   cleanups.push(() => runtime.finish())
   await runtime.harness.routerTurn('Check optional tools')
   expect(model.sawTool).toBe(false)
+  expect(model.sawFetch).toBe(false)
 })
 
 it('sends only the fixed owner-approved public objective from an exact Main Agent Ticket turn', async () => {
   const home = createHome()
   const peerStore = new Store(createHome())
   cleanups.push(() => peerStore.close())
-  const peer = new AgentCollaboration(peerStore, 'peer', new A2ARouter(), [
-    { id: 'owner', inboundSecret: SIGNING, acceptTaskMessages: true },
-  ], text => text)
+  async function listen(server: ReturnType<typeof createServer>): Promise<string> {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    cleanups.push(() => new Promise<void>(resolve => {
+      server.close(() => resolve())
+      server.closeAllConnections()
+    }))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing listener address')
+    return `http://127.0.0.1:${address.port}/a2a`
+  }
+  let ownerChannel: AgentCollaboration
+  const ownerUrl = await listen(createServer((req, res) => { void ownerChannel.handler(req, res) }))
+  const recipient = {
+    id: 'owner', url: ownerUrl, inboundSecret: SIGNING, outboundSecret: SIGNING,
+    acceptTaskMessages: true, serveArtifacts: true,
+  }
+  const peer = new AgentCollaboration(peerStore, 'peer', new A2ARouter(), [recipient], text => text)
+  const artifactHandler = createAgentArtifactHandler(peerStore, 'peer', () => [recipient])
   let runtime: Runtime
+  let artifactRequests = 0
+  let beforeArtifactResponse: (() => void) | undefined
   const linksBeforeRequests: unknown[][] = []
-  const server = createServer((req, res) => {
+  const endpoint = await listen(createServer((req, res) => {
+    if (req.url === AGENT_ARTIFACT_PATH) {
+      artifactRequests++
+      beforeArtifactResponse?.()
+      void artifactHandler(req, res)
+      return
+    }
     linksBeforeRequests.push(runtime.store.listDocs('agent_collaboration_ticket'))
     void peer.handler(req, res)
-  })
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
-  cleanups.push(() => new Promise<void>(resolve => {
-    server.close(() => resolve())
-    server.closeAllConnections()
   }))
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('missing listener address')
   const taskId = 'ticket_public'
   const profile = { harness: 'codex', model: 'analysis' }
-  const endpoint = `http://127.0.0.1:${address.port}/a2a`
-  const writePeer = (url: string): void => {
+  const writePeer = (url: string, allowMainArtifactFetch = true): void => {
     fs.writeFileSync(path.join(home, 'agent-peers.json'), JSON.stringify({ peers: [{
-      id: 'peer', url, outboundSecretEnv: 'COLLAB_TEST_AUTH',
+      id: 'peer', url, outboundSecretEnv: 'COLLAB_TEST_AUTH', inboundSecretEnv: 'COLLAB_TEST_AUTH', allowMainArtifactFetch,
     }] }))
   }
   writePeer(endpoint)
@@ -90,11 +118,12 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   }] }))
   const model = new DelegationModel()
   const opts = { home, instanceId: 'owner', model, env: { ...process.env, COLLAB_TEST_AUTH: SIGNING } }
-  const otherEndpoint = `http://localhost:${address.port}/a2a`
+  const otherEndpoint = endpoint.replace('127.0.0.1', 'localhost')
   writePeer(otherEndpoint)
   expect(() => Runtime.create(opts)).toThrow(/expected endpoint/)
   writePeer(endpoint)
   runtime = Runtime.create(opts)
+  ownerChannel = runtime.agentCollaboration([{ id: 'peer', inboundSecret: SIGNING }])
   cleanups.push(() => runtime.finish())
   const at = '2026-11-29T00:00:00.000Z'
   const trigger: Trigger = {
@@ -124,6 +153,7 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   expect(linksBeforeRequests).toEqual([])
   runtime.store.putDoc = putDoc
   await runtime.harness.conversationTurn(ticket, trigger)
+  expect(model.sawFetch).toBe(true)
   expect(model.results.join('\n')).toMatch(/only the configured peer ID/)
   expect(model.results.join('\n')).toMatch(/no owner-approved public Agent grant/)
   expect(peer.listAttempts()).toMatchObject([{
@@ -133,6 +163,43 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   const [link] = runtime.store.listDocs<{ ticketId: string; attemptId: string }>('agent_collaboration_ticket')
   expect(link).toMatchObject({ ticketId: ticket.id, attemptId: peer.listAttempts()[0]?.attemptId })
   expect(linksBeforeRequests).toEqual([[link]])
+  if (!link) throw new Error('missing linked attempt')
+  const body = Buffer.from('artifact plaintext must stay outside model output')
+  const artifact = {
+    id: 'report-1', label: 'Report', mediaType: 'text/plain',
+    sizeBytes: body.length, sha256: createHash('sha256').update(body).digest('hex'),
+  }
+  const identity = { attemptId: link.attemptId, generation: 1 }
+  model.fetchArgs = { peerId: 'peer', attemptId: link.attemptId, artifactId: artifact.id }
+  await runtime.harness.routerTurn('Fetch from an unbound prompt')
+  await runtime.harness.conversationTurn(ticket, trigger)
+  expect(model.results.join('\n')).toMatch(/signed Agent artifact declaration is unavailable/)
+  expect(artifactRequests).toBe(0)
+  expect((await peer.sendEvent('owner', { ...identity, messageId: 'accept', kind: 'accepted', message: 'Ready', profile })).status).toBe('delivered')
+  expect((await peer.sendEvent('owner', { ...identity, messageId: 'artifact', kind: 'artifact', artifact })).status).toBe('delivered')
+  await importAgentArtifactBody(peerStore, { ...identity, instanceId: 'peer', peerId: 'owner', artifactId: artifact.id }, Readable.from([body]))
+  await runtime.harness.routerTurn('Fetch from an unbound prompt')
+  expect(model.results.join('\n')).toMatch(/active authorized Ticket turn/)
+  expect(artifactRequests).toBe(0)
+  writePeer(endpoint, false)
+  await runtime.harness.conversationTurn(ticket, trigger)
+  expect(model.results.join('\n')).toMatch(/artifact grant or destination changed/)
+  expect(artifactRequests).toBe(0)
+  writePeer(endpoint)
+  beforeArtifactResponse = () => writePeer(endpoint, false)
+  await runtime.harness.conversationTurn(ticket, trigger)
+  expect(model.results.join('\n')).toMatch(/Agent artifact transfer failed/)
+  expect(runtime.store.listDocs('agent_artifact_body')).toEqual([])
+  expect(artifactRequests).toBe(1)
+  beforeArtifactResponse = undefined
+  writePeer(endpoint)
+  await runtime.harness.conversationTurn(ticket, trigger)
+  expect(model.results.join('\n')).toMatch(/only peerId, attemptId and artifactId/)
+  expect(model.results.join('\n')).toMatch(/requires the delivered attempt for this Ticket/)
+  expect(model.results.join('\n')).toContain(artifact.sha256)
+  expect(model.results.join('\n')).not.toContain(body.toString())
+  expect(artifactRequests).toBe(2)
+  model.fetchArgs = undefined
   writePeer(otherEndpoint)
   await runtime.harness.conversationTurn(ticket, trigger)
   expect(model.results.at(-1)).toMatch(/expected endpoint/)

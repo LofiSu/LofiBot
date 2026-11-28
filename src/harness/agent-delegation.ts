@@ -5,8 +5,10 @@ import {
   AgentCollaboration,
   parseAgentExecutionProfiles,
   type AgentCollaborationPeer,
+  type AgentCollaborationAttempt,
   type AgentExecutionProfile,
 } from '../channels/agent-collaboration.ts'
+import { assertCurrentArtifactPeer, fetchAgentArtifactBody } from '../channels/agent-artifact-transport.ts'
 import { exactAgentObject, isAgentPeerUrl, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
 import type { A2ARouter } from '../channels/a2a.ts'
 import { UserError } from '../shared/errors.ts'
@@ -98,6 +100,44 @@ export class MainAgentDelegation {
     private readonly readConfig: () => AgentDelegationConfig | undefined,
   ) {
     this.service = new AgentCollaboration(store, instanceId, router, config.peers, redact)
+  }
+
+  get artifactFetchEnabled(): boolean {
+    return this.config.peers.some(peer => peer.allowMainArtifactFetch)
+  }
+
+  async fetchArtifact(
+    ticketId: string, peerId: string, attemptId: string, artifactId: string, authorizeTicket: () => void,
+  ) {
+    const matches = (grant: AgentDelegationGrant) => grant.ticketId === ticketId && grant.peerId === peerId
+    const grant = this.config.grants.find(matches)
+    const peer = this.config.peers.find(candidate => candidate.id === peerId)
+    if (!grant || !peer?.allowMainArtifactFetch) {
+      throw new UserError('no owner-approved Agent artifact fetch for this Ticket and peer')
+    }
+    const binding = grantBinding(grant, peer)
+    const lookup = () => {
+      authorizeTicket()
+      const current = this.readConfig()
+      const activeGrant = current?.grants.find(matches)
+      const activePeer = current?.peers.find(candidate => candidate.id === peerId)
+      if (!binding || !activeGrant || !activePeer?.allowMainArtifactFetch || grantBinding(activeGrant, activePeer) !== binding) {
+        throw new UserError('owner Agent artifact grant or destination changed')
+      }
+      const claim = this.store.getDoc<DispatchClaim>('main_agent_delegation', JSON.stringify([this.instanceId, ticketId, peerId]))
+      if (!claim || claim.attemptId !== attemptId || claim.binding !== binding || claim.status !== 'delivered') {
+        throw new UserError('Agent artifact fetch requires the delivered attempt for this Ticket')
+      }
+      return [activePeer]
+    }
+    assertCurrentArtifactPeer(peer, lookup)
+    const attemptKey = JSON.stringify([this.instanceId, 'outgoing', peerId, attemptId])
+    const attempt = this.store.getDoc<AgentCollaborationAttempt>('agent_collaboration_attempt', attemptKey)
+    if (!attempt) throw new UserError('Agent artifact attempt is unavailable')
+    const { status, sizeBytes, sha256 } = await fetchAgentArtifactBody(this.store, {
+      instanceId: this.instanceId, peerId, ticketId, attemptId, generation: attempt.generation, artifactId,
+    }, peer, lookup)
+    return { status, sizeBytes, sha256 }
   }
 
   async submit(ticketId: string, peerId: string) {

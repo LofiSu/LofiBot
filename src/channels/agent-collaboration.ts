@@ -87,6 +87,8 @@ export interface AgentCollaborationPeer {
   acceptTaskMessages?: boolean
   /** Permit explicit registration and serving of artifact bytes to this task peer. */
   serveArtifacts?: boolean
+  /** Permit the Main Agent to fetch verified bodies during an owner-granted Ticket turn. */
+  allowMainArtifactFetch?: boolean
   /** Opt into existing generic A2A ingress for this peer. */
   allowGenericA2A?: boolean
 }

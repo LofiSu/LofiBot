@@ -15,6 +15,7 @@ interface PeerReference {
   url?: string
   acceptTaskMessages: boolean
   serveArtifacts: boolean
+  allowMainArtifactFetch: boolean
 }
 
 export function readAgentJson(file: string, label: string): unknown {
@@ -61,8 +62,8 @@ export function readAgentPeers(home: string): PeerReference[] {
   if (!Array.isArray(config.peers) || config.peers.length > MAX_PEERS) throw new Error(invalid)
   const ids = new Set<string>()
   return config.peers.map(value => {
-    const raw = exactAgentObject(value, ['id', 'url', 'inboundSecretEnv', 'outboundSecretEnv', 'acceptTaskMessages', 'serveArtifacts'], invalid)
-    const { id, url, inboundSecretEnv, outboundSecretEnv, acceptTaskMessages, serveArtifacts } = raw
+    const raw = exactAgentObject(value, ['id', 'url', 'inboundSecretEnv', 'outboundSecretEnv', 'acceptTaskMessages', 'serveArtifacts', 'allowMainArtifactFetch'], invalid)
+    const { id, url, inboundSecretEnv, outboundSecretEnv, acceptTaskMessages, serveArtifacts, allowMainArtifactFetch } = raw
     if (typeof id !== 'string' || !ID.test(id) || ids.has(id)
       || (inboundSecretEnv !== undefined && (typeof inboundSecretEnv !== 'string' || !ENV_NAME.test(inboundSecretEnv)))
       || (outboundSecretEnv !== undefined && (typeof outboundSecretEnv !== 'string' || !ENV_NAME.test(outboundSecretEnv)))
@@ -72,12 +73,15 @@ export function readAgentPeers(home: string): PeerReference[] {
       || (acceptTaskMessages !== undefined && typeof acceptTaskMessages !== 'boolean')
       || (acceptTaskMessages === true && !inboundSecretEnv)
       || (serveArtifacts !== undefined && typeof serveArtifacts !== 'boolean')
-      || (serveArtifacts === true && (!acceptTaskMessages || !outboundSecretEnv))) {
+      || (serveArtifacts === true && (!acceptTaskMessages || !outboundSecretEnv))
+      || (allowMainArtifactFetch !== undefined && typeof allowMainArtifactFetch !== 'boolean')
+      || (allowMainArtifactFetch === true && (!inboundSecretEnv || !outboundSecretEnv))) {
       throw new Error(invalid)
     }
     ids.add(id)
     return {
       id, acceptTaskMessages: acceptTaskMessages === true, serveArtifacts: serveArtifacts === true,
+      allowMainArtifactFetch: allowMainArtifactFetch === true,
       ...(inboundSecretEnv ? { inboundSecretEnv } : {}),
       ...(outboundSecretEnv ? { outboundSecretEnv, url: url as string } : {}),
     }
@@ -96,6 +100,7 @@ export function resolveAgentPeers(peers: readonly PeerReference[], env: NodeJS.P
     id: peer.id,
     acceptTaskMessages: peer.acceptTaskMessages,
     serveArtifacts: peer.serveArtifacts,
+    allowMainArtifactFetch: peer.allowMainArtifactFetch,
     ...(peer.inboundSecretEnv ? { inboundSecret: resolve(peer.inboundSecretEnv) } : {}),
     ...(peer.outboundSecretEnv ? { url: peer.url, outboundSecret: resolve(peer.outboundSecretEnv) } : {}),
   }))

@@ -420,6 +420,16 @@ endpoint or numeric HTTP loopback. It declines redirects, content encodings,
 and responses with unexpected sizes. The CLI keeps execution and external
 actions under operator control.
 
+For Main Agent–delegated attempts, the receiving owner can also set
+`allowMainArtifactFetch: true` on the producer peer in `agent-peers.json`.
+The Main Agent can then use `fetch_agent_artifact` during an active human
+Ticket turn with the exact owner delegation grant. The tool accepts the peer,
+attempt and artifact IDs. It resolves the Ticket, generation, and endpoint
+from trusted state. Changes to the Ticket, grant, or peer credentials are
+checked again before storing the body. The tool returns the verification
+status, size, and digest. The owner can retrieve the bytes using
+`agents artifact-read`.
+
 
 This API stores correspondence. It does not start work, create a Ticket,
 or attach workspace data, credentials, or personal context. The runtime

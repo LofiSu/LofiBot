@@ -126,6 +126,7 @@ export class ToolRegistry {
       listTasks(store),
       ...mainAgentTools(deps.ports.router, deps, store, log),
       ...(deps.agentDelegation ? [delegatePublicTask(deps.agentDelegation, store)] : []),
+      ...(deps.agentDelegation?.artifactFetchEnabled ? [fetchAgentArtifact(deps.agentDelegation, store)] : []),
       ...executorTools(deps.ports.worker, {
         store,
         env: deps.env,
@@ -306,14 +307,43 @@ function delegatePublicTask(delegation: MainAgentDelegation, store: Store): Tool
       if (typeof args.peerId !== 'string' || Object.keys(args).some(key => key !== 'peerId')) {
         throw new UserError('delegate_public_task accepts only the configured peer ID')
       }
-      const ticketId = ctx.delegationTicketId
-      const ticket = ticketId ? store.getDoc<Ticket>('ticket', ticketId) : undefined
-      if (!ticketId || !ticket || ticket.speculative || ticket.ended || ticket.collab?.paused
-        || ticket.collab?.approvals?.some(approval => approval.status === 'pending')) {
-        throw new UserError('delegate_public_task requires an active authorized Ticket turn')
-      }
-      assertShardOwner(store, ctx.sessionId, { ticketId })
+      const ticketId = requireActiveDelegationTicket(store, ctx, 'delegate_public_task')
       return delegation.submit(ticketId, args.peerId)
+    }),
+  }
+}
+
+function requireActiveDelegationTicket(store: Store, ctx: ToolContext, tool: string): string {
+  const ticketId = ctx.role === 'router' ? ctx.delegationTicketId : undefined
+  const ticket = ticketId ? store.getDoc<Ticket>('ticket', ticketId) : undefined
+  if (!ticketId || !ticket || ticket.speculative || ticket.ended || ticket.collab?.paused
+    || ticket.collab?.approvals?.some(approval => approval.status === 'pending')) {
+    throw new UserError(`${tool} requires an active authorized Ticket turn`)
+  }
+  assertShardOwner(store, ctx.sessionId, { ticketId })
+  return ticketId
+}
+
+function fetchAgentArtifact(delegation: MainAgentDelegation, store: Store): ToolDef {
+  const fields = ['peerId', 'attemptId', 'artifactId']
+  return {
+    name: 'fetch_agent_artifact',
+    description: 'Fetch verified artifact bytes for an owner-approved Agent attempt on this Ticket. Returns only a verification receipt.',
+    parameters: {
+      type: 'object',
+      properties: { peerId: { type: 'string' }, attemptId: { type: 'string' }, artifactId: { type: 'string' } },
+      required: fields,
+      additionalProperties: false,
+    },
+    roles: ['router'],
+    run: guard('router', 'fetch_agent_artifact', async (args, ctx) => {
+      const { peerId, attemptId, artifactId } = args
+      if (typeof peerId !== 'string' || typeof attemptId !== 'string' || typeof artifactId !== 'string'
+        || Object.keys(args).some(key => !fields.includes(key))) {
+        throw new UserError('fetch_agent_artifact accepts only peerId, attemptId and artifactId')
+      }
+      const authorizeTicket = () => requireActiveDelegationTicket(store, ctx, 'fetch_agent_artifact')
+      return delegation.fetchArtifact(authorizeTicket(), peerId, attemptId, artifactId, authorizeTicket)
     }),
   }
 }
