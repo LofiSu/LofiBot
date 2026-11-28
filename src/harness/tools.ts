@@ -1,6 +1,6 @@
 import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
 import { APPROVAL_ANSWERS } from '../core/approval-card.ts'
-import { approvalActionId } from '../core/collab.ts'
+import { approvalActionId, pendingApproval } from '../core/collab.ts'
 import {
   activeAssignmentId,
   beginDelegateOperation,
@@ -38,6 +38,7 @@ export interface ToolSession {
   role: Role
   ticketId?: string
   captureVerification?: (record: VerificationRecord) => void
+  deferredApprovalId?: string
 }
 
 /** Role-discriminated tool context. Workers receive WorkerPorts, never the Engine. */
@@ -47,6 +48,8 @@ export type ToolContext = {
     role: R
     ticketId?: string
     captureVerification?: ToolSession['captureVerification']
+    callId?: string
+    deferredApprovalId?: string
     ports: RolePortFor<R>
   }
 }[Role]
@@ -81,6 +84,7 @@ export interface ToolDeps {
   fill?: { vault: FillVault; target?: FillTarget }
   /** Owner-configured browser errands. Absent means the browser tools are off. */
   browserErrands?: BrowserErrands
+  scheduleFollowUp?: (ticketId: string, dueAt: number, instruction: string) => unknown
 }
 
 interface ToolDef extends ToolSpec {
@@ -130,6 +134,7 @@ export class ToolRegistry {
       ...(deps.localAgents ? localAgentTools(deps.localAgents, store, log) : []),
       ...(deps.skills ? skillTools(deps.skills) : []),
       ...(deps.browserErrands ? browserErrandTools(deps.browserErrands, store) : []),
+      ...(deps.scheduleFollowUp ? [scheduleFollowUpTool(deps.scheduleFollowUp)] : []),
     ]
   }
 
@@ -169,7 +174,7 @@ export class ToolRegistry {
     if (!tool || !tool.roles.includes(session.role)) {
       throw new UserError(`tool ${call.name} is not available to ${session.role}`)
     }
-    return redactUnknown(await tool.run(call.args, this.context(session)), this.redact)
+    return redactUnknown(await tool.run(call.args, { ...this.context(session), callId: call.id }), this.redact)
   }
 
   /** Release external MCP server processes. Safe when none are configured. */
@@ -185,6 +190,27 @@ export class ToolRegistry {
 
   private memoryFor(role: Role, sessionId?: string): SessionMemory | undefined {
     return supportsSessionMemory(role, sessionId) ? this.deps.memory : undefined
+  }
+}
+
+function scheduleFollowUpTool(schedule: NonNullable<ToolDeps['scheduleFollowUp']>): ToolDef {
+  return {
+    name: 'schedule_follow_up',
+    description: 'Schedule one future check on this ticket. No message is sent now.',
+    parameters: schema({
+      due_at: { type: 'string', description: 'Future UTC timestamp in ISO 8601 format.' },
+      instruction: { type: 'string', description: 'What to check when the ticket wakes.' },
+    }),
+    roles: ['worker'],
+    run: guard('worker', 'schedule_follow_up', async (args, ctx) => {
+      if (!ctx.ticketId || ctx.sessionId !== workerSessionId(ctx.ticketId)) {
+        throw new UserError('follow-up must belong to the current worker ticket')
+      }
+      if (typeof args.due_at !== 'string' || !args.due_at.endsWith('Z') || typeof args.instruction !== 'string') {
+        throw new UserError('follow-up needs a UTC due_at and an instruction')
+      }
+      return schedule(ctx.ticketId, Date.parse(args.due_at), args.instruction)
+    }),
   }
 }
 
@@ -654,6 +680,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         action: { type: 'string', description: 'The exact action you will perform if approved, one line.' },
         reason: { type: 'string', description: 'Why it needs the owner, one short line.' },
         publish: { type: 'object', description: 'Optional exact PR publish intent; the host binds the approval to the current commit and configured repository.' },
+        resume_publish: { type: 'boolean', description: 'Run the exact bound publish operation when the owner approves.' },
       }),
       roles: ['worker'],
       run: guard('worker', 'request_approval', async (args, ctx) => {
@@ -684,10 +711,20 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
           if (!action) throw new UserError('request_approval needs the exact action')
         }
         const reason = args.reason == null ? undefined : oneLine(String(args.reason)).slice(0, 300)
+        const resumePublish = args.resume_publish === true
+        if (resumePublish) {
+          if (!publish || !ctx.callId || ctx.sessionId !== workerSessionId(ctx.ticketId)) {
+            throw new UserError('resume_publish requires a bound publish request from the current worker')
+          }
+          action += ' | Host executes this exact publish after approval.'
+        }
         const result = ctx.ports.requestApproval(ctx.ticketId, {
           action,
           ...(reason ? { reason } : {}),
           ...(publish ? { publish } : {}),
+          ...(resumePublish ? {
+            deferredPublish: { toolName: 'publish_feature_pr' as const, sessionId: ctx.sessionId, requestCallId: ctx.callId! },
+          } : {}),
         })
         const prompt = [
           'APPROVAL',
@@ -852,6 +889,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
           if (current.ended) {
             throw new UserError(`ticket ${current.id} has ended (${current.ended.outcome}); cannot publish`)
           }
+          if (current.collab?.paused || pendingApproval(current)) throw new UserError('ticket is held; cannot publish')
           return current
         }
         const ticket = ticketOf(store, ctx)
@@ -870,6 +908,10 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         if (!approval || approval.status !== 'approved' || approval.decidedBy !== 'human' || !approval.publish) {
           throw new UserError('publish_feature_pr needs a matching owner-approved publish request')
         }
+        if (approval.deferredPublish && (
+          ctx.deferredApprovalId !== approval.id || ctx.callId !== approval.deferredPublish.requestCallId
+          || ctx.sessionId !== approval.deferredPublish.sessionId
+        )) throw new UserError('deferred publish is owned by the approval worker')
         const requested = await deps.publishFeaturePr.prepare({
           workerId: ctx.sessionId,
           title,
@@ -880,17 +922,17 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
           throw new UserError('publish_feature_pr approval does not match this repository, commit, branch, or PR metadata')
         }
         const currentTicket = assertTicketCanPublish()
-        if (!store.admitPublishApprovalOnce({
+        const admitted = store.admitPublishApprovalOnce({
           ticketId: currentTicket.id,
           approvalId: approval.id,
           binding: approval.publish,
-        })) {
+        })
+        if (!admitted && !approval.deferredPublish) {
           throw new UserError('publish_feature_pr approval has already been used')
         }
-        // Commit the publisher boundary before calling out. A crash before this
-        // marker is known not to have entered the publisher; after it, outcome
-        // stays unknown until a successful return is durably recorded.
-        store.markPublishAttemptStarted(currentTicket.id, approval.id)
+        // For a bound deferred call, the matching admitted row proves that
+        // publisher entry has not happened. Its transition is single-use.
+        store.markPublishAttemptStarted(currentTicket.id, approval.id, approval.publish)
         let result
         try {
           result = await deps.publishFeaturePr.publish({

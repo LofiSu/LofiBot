@@ -1,9 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { LifecycleEvent } from '../core/lifecycle.ts'
 import type { DomainEventName } from '../shared/events.ts'
 import { UserError } from '../shared/errors.ts'
+import { isLocalProcessAlive } from '../shared/process-alive.ts'
 import type { JobRow, ObjectRef, OutboxRow, PublishApprovalBinding, ReplyRow, SessionRow } from '../shared/types.ts'
 import { LATEST_SCHEMA_VERSION, migrate } from './schema.ts'
 
@@ -176,6 +179,52 @@ export interface ReceiptExternalOperation {
   updatedAt?: string
 }
 
+export interface FollowUpTimer {
+  id: string
+  ticketId: string
+  dueAt: number
+  instruction: string
+}
+
+export const OWNER_INBOX_ID = 'owner'
+
+export interface AlwaysOnStatus {
+  claimsPaused: boolean
+  queued: number
+  failed: number
+  activeRuns: number
+  oldestQueuedReadyAt: number | null
+  oldestRunStartedAt: number | null
+  pendingFollowUps: number
+  nextTimerDueAt: number | null
+  uncertainSends: number
+}
+
+export interface InboxEventInput {
+  inboxId: string
+  source: string
+  sourceEventId: string
+  route?: string
+  payload: string
+  spool?: boolean
+  readyAt: number
+}
+
+const MAX_INBOX_ATTEMPTS = 5
+
+export type InboxEventKey = Pick<InboxEventInput, 'source' | 'sourceEventId'>
+
+export interface InboxRun {
+  id: number
+  events: Array<{
+    id: number
+    source: string
+    sourceEventId: string
+    attempts: number
+    payload: string
+  }>
+}
+
 export class Store {
   readonly path: string
   private readonly db: DatabaseSync
@@ -184,6 +233,7 @@ export class Store {
   private afterCommitEffects: (() => void)[] = []
   private closed = false
   private schemaVersionValue = 0
+  private readonly activeInboxRun = new AsyncLocalStorage<number>()
 
   static openReadOnly(home: string): Store {
     return new Store(home, { readOnly: true })
@@ -222,6 +272,275 @@ export class Store {
     // Switch to WAL only after migrating: a database recorded at a newer
     // version must fail closed without touching the file.
     this.db.exec('PRAGMA journal_mode = WAL')
+  }
+
+  reconcileRoutineTimers(ids: readonly string[]): void {
+    this.assertWritable()
+    this.db.prepare(`
+      UPDATE timers SET state = CASE
+        WHEN id IN (SELECT value FROM json_each(?)) THEN 'pending' ELSE 'canceled' END
+      WHERE kind = 'routine' AND scope_id = ?
+    `).run(JSON.stringify(ids), OWNER_INBOX_ID)
+  }
+
+  routineLastRun(id: string): number | undefined {
+    const row = this.db.prepare(`
+      SELECT last_run_at AS lastRunAt FROM timers WHERE kind = 'routine' AND scope_id = ? AND id = ?
+    `).get(OWNER_INBOX_ID, id)
+    return typeof row?.lastRunAt === 'number' ? row.lastRunAt : undefined
+  }
+
+  saveRoutineTimer(id: string, lastRunAt: number, dueAt: number, spec: string): void {
+    this.assertWritable()
+    this.db.prepare(`
+      INSERT INTO timers (kind, scope_id, id, last_run_at, due_at, spec)
+      VALUES ('routine', ?, ?, ?, ?, ?)
+      ON CONFLICT (kind, scope_id, id) DO UPDATE SET
+        last_run_at = excluded.last_run_at, due_at = excluded.due_at, spec = excluded.spec
+    `).run(OWNER_INBOX_ID, id, lastRunAt, dueAt, spec)
+  }
+
+  scheduleFollowUp(timer: FollowUpTimer): boolean {
+    this.assertWritable()
+    const result = this.db.prepare(`
+      INSERT INTO timers (kind, scope_id, id, due_at, instruction)
+      SELECT 'follow-up', ?, ?, ?, ?
+      WHERE (SELECT count(*) FROM timers
+        WHERE kind = 'follow-up' AND scope_id = ? AND state = 'pending') < 16
+      ON CONFLICT (kind, scope_id, id) DO NOTHING
+    `).run(timer.ticketId, timer.id, timer.dueAt, timer.instruction, timer.ticketId)
+    return result.changes === 1
+  }
+
+  cancelFollowUps(ticketId: string): void {
+    this.assertWritable()
+    this.db.prepare(`
+      UPDATE timers SET state = 'canceled'
+      WHERE kind = 'follow-up' AND scope_id = ? AND state = 'pending'
+    `).run(ticketId)
+  }
+
+  fireDueFollowUps(now: number, ticketState: (ticketId: string) => boolean | 'held'): number {
+    return this.atomic(() => {
+      const timers = this.db.prepare(`
+        UPDATE timers SET state = 'fired'
+        WHERE (kind, scope_id, id) IN (
+          SELECT kind, scope_id, id FROM timers
+          WHERE kind = 'follow-up' AND state = 'pending' AND due_at <= ? AND (check_after IS NULL OR check_after <= ?)
+          ORDER BY due_at, scope_id, id LIMIT 32
+        )
+        RETURNING scope_id AS ticketId, id, due_at AS dueAt, instruction
+      `).all(now, now) as unknown as FollowUpTimer[]
+      let fired = 0
+      for (const timer of timers) {
+        const state = ticketState(timer.ticketId)
+        if (state !== true) {
+          this.db.prepare(`
+            UPDATE timers SET state = ?, check_after = ?
+            WHERE kind = 'follow-up' AND scope_id = ? AND id = ?
+          `).run(state === 'held' ? 'pending' : 'canceled', state === 'held' ? now + 15_000 : null,
+            timer.ticketId, timer.id)
+          continue
+        }
+        const result = this.appendInboxEvent({
+          inboxId: OWNER_INBOX_ID,
+          source: 'follow-up',
+          sourceEventId: JSON.stringify([timer.ticketId, timer.id, timer.dueAt]),
+          route: JSON.stringify(['ticket', timer.ticketId]),
+          payload: JSON.stringify({ version: 1, ...timer }),
+          readyAt: timer.dueAt,
+        })
+        if (result === 'conflict') throw new Error('follow-up inbox identity conflict')
+        fired += 1
+      }
+      return fired
+    })
+  }
+
+  appendInboxEvent(event: InboxEventInput): 'accepted' | 'duplicate' | 'conflict' {
+    return this.atomic(() => {
+      const route = event.route ?? ''
+      const digest = createHash('sha256').update(event.payload).digest('hex')
+      const insert = this.db.prepare(`
+        INSERT INTO inbox_events (inbox_id, source, source_event_id, route, payload, ready_at, payload_digest)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (inbox_id, source, source_event_id) DO NOTHING
+      `).run(event.inboxId, event.source, event.sourceEventId, route, event.spool ? '' : event.payload, event.readyAt, digest)
+      if (insert.changes) {
+        if (event.spool) {
+          this.db.prepare('UPDATE inbox_events SET spool_spill_id = ? WHERE id = ?')
+            .run(this.putSpill(event.payload), insert.lastInsertRowid)
+        }
+        return 'accepted'
+      }
+      const existing = this.db.prepare(`
+        SELECT route, payload, payload_digest AS digest FROM inbox_events
+        WHERE inbox_id = ? AND source = ? AND source_event_id = ?
+      `).get(event.inboxId, event.source, event.sourceEventId)
+      if (!existing || existing.route !== route) return 'conflict'
+      const matches = typeof existing.digest === 'string' ? existing.digest === digest : existing.payload === event.payload
+      return matches ? 'duplicate' : 'conflict'
+    })
+  }
+
+  setInboxClaimsPaused(paused: boolean): void {
+    if (paused) this.putDoc('always_on_control', OWNER_INBOX_ID, { paused: true })
+    else this.deleteDoc('always_on_control', OWNER_INBOX_ID)
+  }
+
+  alwaysOnStatus(): AlwaysOnStatus {
+    const row = this.db.prepare(`
+      WITH queued AS (
+        SELECT count(*) AS n, min(ready_at) AS oldest FROM inbox_events
+        WHERE inbox_id = ? AND run_id IS NULL AND failed_at IS NULL
+      ), active AS (
+        SELECT count(*) AS n, min(started_at) AS oldest FROM inbox_runs
+        WHERE inbox_id = ? AND finished_at IS NULL
+      )
+      SELECT queued.n AS queued, queued.oldest AS oldestQueuedReadyAt,
+        active.n AS activeRuns, active.oldest AS oldestRunStartedAt,
+        EXISTS (SELECT 1 FROM documents WHERE kind = 'always_on_control' AND id = ?) AS claimsPaused,
+        (SELECT count(*) FROM inbox_events WHERE inbox_id = ? AND failed_at IS NOT NULL) AS failed,
+        (SELECT count(*) FROM timers WHERE kind = 'follow-up' AND state = 'pending') AS pendingFollowUps,
+        (SELECT min(due_at) FROM timers WHERE state = 'pending') AS nextTimerDueAt,
+        (SELECT count(*) FROM outbox WHERE status = 'unknown_outcome') AS uncertainSends
+      FROM queued, active
+    `).get(OWNER_INBOX_ID, OWNER_INBOX_ID, OWNER_INBOX_ID, OWNER_INBOX_ID) as unknown as
+      Omit<AlwaysOnStatus, 'claimsPaused'> & { claimsPaused: number }
+    return { ...row, claimsPaused: row.claimsPaused === 1 }
+  }
+
+  inboxEventState(inboxId: string, key: InboxEventKey): 'queued' | 'running' | 'finished' | 'failed' | undefined {
+    const row = this.db.prepare(`
+      SELECT CASE
+        WHEN e.failed_at IS NOT NULL THEN 'failed'
+        WHEN r.finished_at IS NOT NULL THEN 'finished'
+        WHEN r.id IS NOT NULL THEN 'running'
+        ELSE 'queued'
+      END AS state
+      FROM inbox_events e LEFT JOIN inbox_runs r ON r.id = e.run_id
+      WHERE e.inbox_id = ? AND e.source = ? AND e.source_event_id = ?
+    `).get(inboxId, key.source, key.sourceEventId) as {
+      state: 'queued' | 'running' | 'finished' | 'failed'
+    } | undefined
+    return row?.state
+  }
+
+  claimInboxRun(inboxId: string, now: number, limit: number, pid = process.pid, target?: InboxEventKey): InboxRun | undefined {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('inbox batch limit must be positive')
+    const targetSource = target?.source ?? null
+    const targetId = target?.sourceEventId ?? null
+    const ready = `inbox_id = ? AND run_id IS NULL AND failed_at IS NULL AND ready_at <= ?
+      AND (? IS NULL OR (source = ? AND source_event_id = ?))`
+    const filter = [inboxId, now, targetSource, targetSource, targetId] as const
+    return this.atomic(() => {
+      // Claim with a write first so a second SQLite connection cannot race a read.
+      const run = this.db.prepare(`
+        INSERT INTO inbox_runs (inbox_id, started_at, pid)
+        SELECT ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM documents WHERE kind = 'always_on_control' AND id = ?)
+          AND EXISTS (SELECT 1 FROM inbox_events WHERE ${ready})
+        ON CONFLICT (inbox_id) WHERE finished_at IS NULL DO NOTHING
+        RETURNING id
+      `).get(inboxId, now, pid, inboxId, ...filter) as { id: number } | undefined
+      if (!run) return undefined
+      const events = this.db.prepare(`
+        WITH pending AS (
+          SELECT id, route, ready_at FROM inbox_events
+          WHERE ${ready}
+        )
+        UPDATE inbox_events SET run_id = ?, attempts = attempts + 1
+        WHERE id IN (
+          SELECT id FROM pending
+          WHERE route = (SELECT route FROM pending ORDER BY ready_at, id LIMIT 1)
+          ORDER BY ready_at, id LIMIT ?
+        )
+        RETURNING id, source, source_event_id AS sourceEventId, attempts, payload, spool_spill_id AS spoolId, ready_at AS readyAt
+      `).all(...filter, run.id, limit) as Array<InboxRun['events'][number] & { readyAt: number; spoolId: string | null }>
+      for (const event of events) {
+        if (event.spoolId) event.payload = this.getSpill(event.spoolId) ?? ''
+      }
+      events.sort((left, right) => left.readyAt - right.readyAt || left.id - right.id)
+      const link = this.db.prepare('INSERT INTO inbox_run_events (run_id, event_id) VALUES (?, ?)')
+      for (const event of events) link.run(run.id, event.id)
+      return { id: run.id, events }
+    })
+  }
+
+  finishInboxRun(id: number, now: number): boolean {
+    return this.atomic(() => {
+      if (!this.closeInboxRun(id, now)) return false
+      this.pruneInboxPayloads(id)
+      return true
+    })
+  }
+
+  private closeInboxRun(id: number, now: number): boolean {
+    const update = this.db.prepare(`
+      UPDATE inbox_runs SET finished_at = ? WHERE id = ? AND finished_at IS NULL
+    `).run(now, id)
+    return update.changes === 1
+  }
+
+  private pruneInboxPayloads(runId: number): void {
+    const rows = this.db.prepare(`
+      SELECT e.id, e.payload, e.payload_digest AS digest, e.spool_spill_id AS spoolId
+      FROM inbox_run_events linked JOIN inbox_events e ON linked.event_id = e.id
+      WHERE linked.run_id = ? AND (e.run_id = ? OR e.failed_at IS NOT NULL)
+    `).all(runId, runId) as Array<{ id: number; payload: string; digest: string | null; spoolId: string | null }>
+    const clear = this.db.prepare("UPDATE inbox_events SET payload = '', payload_digest = ?, spool_spill_id = NULL WHERE id = ?")
+    for (const event of rows) {
+      const digest = event.digest ?? createHash('sha256').update(event.payload).digest('hex')
+      clear.run(digest, event.id)
+      if (event.spoolId) this.deleteSpill(event.spoolId)
+    }
+  }
+
+  retryInboxRun(
+    id: number, now: number, readyAt: number,
+    eventIds?: readonly number[], deferredIds: readonly number[] = [],
+  ): boolean {
+    return this.atomic(() => {
+      if (!this.closeInboxRun(id, now)) return false
+      if (deferredIds.length) {
+        this.db.prepare(`
+          UPDATE inbox_events SET run_id = NULL, ready_at = ?, attempts = attempts - 1
+          WHERE run_id = ? AND id IN (SELECT value FROM json_each(?))
+        `).run(now + 15_000, id, JSON.stringify(deferredIds))
+      }
+      this.db.prepare(`
+        UPDATE inbox_events
+        SET run_id = NULL, ready_at = ?,
+            failed_at = CASE WHEN attempts >= ? THEN ? END
+        WHERE run_id = ? AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
+      `).run(readyAt, MAX_INBOX_ATTEMPTS, now, id, eventIds === undefined ? null : 1,
+        eventIds === undefined ? null : JSON.stringify(eventIds))
+      this.pruneInboxPayloads(id)
+      return true
+    })
+  }
+
+  claimInboxRecovery(inboxId: string, now: number): number | undefined {
+    this.assertWritable()
+    const row = this.db.prepare(`
+      INSERT INTO inbox_runs (inbox_id, started_at, pid)
+      SELECT ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM documents WHERE kind = 'always_on_control' AND id = ?)
+      ON CONFLICT (inbox_id) WHERE finished_at IS NULL DO NOTHING
+      RETURNING id
+    `).get(inboxId, now, process.pid, inboxId) as { id: number } | undefined
+    return row?.id
+  }
+
+  recoverInboxRuns(isProcessAlive: (pid: number) => boolean, now: number): number {
+    const active = this.db.prepare(`
+      SELECT id, pid FROM inbox_runs WHERE finished_at IS NULL
+    `).all() as Array<{ id: number; pid: number }>
+    let recovered = 0
+    for (const run of active) {
+      if (!isProcessAlive(run.pid) && this.retryInboxRun(run.id, now, now)) recovered += 1
+    }
+    return recovered
   }
 
   /** The schema version recorded in this database after migration. */
@@ -446,12 +765,14 @@ export class Store {
   }
 
   /** Publisher entry is possible only after this marker commits. */
-  markPublishAttemptStarted(ticketId: string, approvalId: string): void {
+  markPublishAttemptStarted(ticketId: string, approvalId: string, binding?: PublishApprovalBinding): void {
+    const expected = binding ? JSON.stringify(binding) : null
     const result = this.db.prepare(
       `UPDATE publish_approval_admissions
        SET observation_state = 'attempt_started', observed_at = ?
-       WHERE ticket_id = ? AND approval_id = ? AND observation_state = 'admitted'`,
-    ).run(new Date().toISOString(), ticketId, approvalId)
+       WHERE ticket_id = ? AND approval_id = ? AND observation_state = 'admitted'
+         AND (? IS NULL OR binding_json = ?)`,
+    ).run(new Date().toISOString(), ticketId, approvalId, expected, expected)
     if (result.changes !== 1) throw new Error('publish admission is not awaiting publisher entry')
   }
 
@@ -605,6 +926,15 @@ export class Store {
     }))
   }
 
+  claimWakeNotification(key: string): boolean {
+    this.assertWritable()
+    const result = this.db.prepare(`
+      INSERT INTO documents (kind, id, payload) VALUES ('wake_notification', ?, '{}')
+      ON CONFLICT (kind, id) DO NOTHING
+    `).run(key)
+    return result.changes === 1
+  }
+
   enqueueOutbox(row: OutboxRow): void {
     this.assertWritable()
     this.db.prepare(
@@ -673,15 +1003,15 @@ export class Store {
   claimOutbox(id: string): boolean {
     this.assertWritable()
     const result = this.db.prepare(
-      `UPDATE outbox SET status = 'sending' WHERE id = ? AND status = 'pending'`,
-    ).run(id)
+      `UPDATE outbox SET status = 'sending', sending_pid = ? WHERE id = ? AND status = 'pending'`,
+    ).run(process.pid, id)
     return Number(result.changes ?? 0) > 0
   }
 
   markOutboxSent(id: string, externalId?: string): void {
     this.assertWritable()
     this.db.prepare(
-      `UPDATE outbox SET status = 'sent', external_id = ?, sent_at = ?, next_attempt_at = NULL WHERE id = ?`,
+      `UPDATE outbox SET status = 'sent', sending_pid = NULL, external_id = ?, sent_at = ?, next_attempt_at = NULL WHERE id = ?`,
     ).run(externalId ?? null, new Date().toISOString(), id)
   }
 
@@ -697,24 +1027,43 @@ export class Store {
   markOutboxRetry(id: string, error: string, nextAttemptAt: string, attempts: number): void {
     this.assertWritable()
     this.db.prepare(
-      `UPDATE outbox SET status = 'pending', error = ?, next_attempt_at = ?, attempts = ? WHERE id = ?`,
+      `UPDATE outbox SET status = 'pending', sending_pid = NULL, error = ?, next_attempt_at = ?, attempts = ? WHERE id = ?`,
     ).run(error, nextAttemptAt, attempts, id)
   }
 
   markOutboxFailed(id: string, error: string): void {
     this.assertWritable()
     this.db.prepare(
-      `UPDATE outbox SET status = 'failed', error = ?, next_attempt_at = NULL WHERE id = ?`,
+      `UPDATE outbox SET status = 'failed', sending_pid = NULL, error = ?, next_attempt_at = NULL WHERE id = ?`,
     ).run(error, id)
   }
 
-  /** Mid-send rows after a crash: unknown outcome until the owner releases retry. */
-  markSendingOutboxUnknownOutcome(): number {
+  markOwnedOutboxUnknownOutcome(id: string, externalId: string): void {
     this.assertWritable()
-    const result = this.db.prepare(
-      `UPDATE outbox SET status = 'unknown_outcome', error = COALESCE(error, 'interrupted while sending') WHERE status = 'sending'`,
-    ).run()
-    return Number(result.changes ?? 0)
+    this.db.prepare(`
+      UPDATE outbox SET status = 'unknown_outcome', sending_pid = NULL,
+        error = 'provider acceptance could not be recorded',
+        external_id = COALESCE(external_id, ?)
+      WHERE id = ? AND status = 'sending' AND sending_pid = ?
+    `).run(externalId, id, process.pid)
+  }
+
+  /** Mid-send rows after a crash: unknown outcome until the owner releases retry. */
+  markSendingOutboxUnknownOutcome(isAlive = isLocalProcessAlive): number {
+    this.assertWritable()
+    const candidates = this.db.prepare(`
+      SELECT id, sending_pid AS pid FROM outbox WHERE status = 'sending'
+    `).all() as Array<{ id: string; pid: number | null }>
+    const mark = this.db.prepare(`
+      UPDATE outbox SET status = 'unknown_outcome', sending_pid = NULL,
+        error = COALESCE(error, 'interrupted while sending')
+      WHERE id = ? AND status = 'sending' AND sending_pid IS ?
+    `)
+    let changed = 0
+    for (const row of candidates) {
+      if (row.pid === null || !isAlive(row.pid)) changed += Number(mark.run(row.id, row.pid).changes)
+    }
+    return changed
   }
 
   /** After UNKNOWN-OUTCOME approval: return rows to pending for idempotent drain. */
@@ -839,21 +1188,74 @@ export class Store {
     return rows.map(row => row.grantee)
   }
 
+  withInboxRun<T>(id: number, work: () => T): T {
+    return this.activeInboxRun.run(id, work)
+  }
+
+  startInboxSession(session: SessionRow): void {
+    const runId = this.activeInboxRun.getStore()
+    if (runId === undefined) {
+      this.upsertSession(session)
+      return
+    }
+    this.atomic(() => {
+      this.upsertSession(session)
+      this.db.prepare(`
+        INSERT INTO inbox_run_sessions (run_id, session_id)
+        SELECT id, ? FROM inbox_runs WHERE id = ? AND finished_at IS NULL
+        ON CONFLICT (run_id, session_id) DO NOTHING
+      `).run(session.id, runId)
+    })
+  }
+
+  inboxRunSessions(runId: number): string[] {
+    const rows = this.db.prepare(`
+      SELECT session_id AS id FROM inbox_run_sessions WHERE run_id = ? ORDER BY session_id
+    `).all(runId) as Array<{ id: string }>
+    return rows.map(row => row.id)
+  }
+
+  recoverableInboxJobs(runId: number): JobRow[] {
+    const rows = this.db.prepare(`
+      SELECT DISTINCT j.id FROM inbox_run_events current
+      JOIN inbox_run_events prior ON prior.event_id = current.event_id AND prior.run_id <> current.run_id
+      JOIN inbox_run_jobs linked ON linked.run_id = prior.run_id
+      JOIN jobs j ON j.id = linked.job_id
+      WHERE current.run_id = ? AND (j.status = 'running' OR EXISTS (
+        SELECT 1 FROM documents WHERE kind = 'job_completion' AND id = j.id
+      ))
+      ORDER BY j.id
+    `).all(runId) as Array<{ id: string }>
+    return rows.flatMap(row => {
+      const job = this.getJob(row.id)
+      return job ? [job] : []
+    })
+  }
+
   createJob(input: { sessionId: string; ticketId: string; name: string }): JobRow {
     this.assertWritable()
-    const row: JobRow = {
-      id: this.nextId('job'),
-      sessionId: input.sessionId,
-      ticketId: input.ticketId,
-      name: input.name,
-      status: 'running',
-      createdAt: new Date().toISOString(),
-    }
-    this.db.prepare(
-      `INSERT INTO jobs(id, session_id, ticket_id, name, status, created_at, finished_at)
-       VALUES(?, ?, ?, ?, ?, ?, NULL)`,
-    ).run(row.id, row.sessionId, row.ticketId, row.name, row.status, row.createdAt)
-    return row
+    return this.atomic(() => {
+      const row: JobRow = {
+        id: this.nextId('job'),
+        sessionId: input.sessionId,
+        ticketId: input.ticketId,
+        name: input.name,
+        status: 'running',
+        createdAt: new Date().toISOString(),
+      }
+      this.db.prepare(
+        `INSERT INTO jobs(id, session_id, ticket_id, name, status, created_at, finished_at)
+         VALUES(?, ?, ?, ?, ?, ?, NULL)`,
+      ).run(row.id, row.sessionId, row.ticketId, row.name, row.status, row.createdAt)
+      const runId = this.activeInboxRun.getStore()
+      if (runId !== undefined) {
+        this.db.prepare(`
+          INSERT INTO inbox_run_jobs (run_id, job_id)
+          SELECT id, ? FROM inbox_runs WHERE id = ? AND finished_at IS NULL
+        `).run(row.id, runId)
+      }
+      return row
+    })
   }
 
   completeJob(id: string, status: JobRow['status'] = 'succeeded'): void {

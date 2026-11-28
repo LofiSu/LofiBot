@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
-import type { Trigger } from '../shared/types.ts'
+import type { ReceiveResult, Trigger } from '../shared/types.ts'
 
 /**
  * Owner-defined routines: "every N minutes, do this". The owner writes
@@ -55,7 +55,8 @@ export interface RoutineSchedulerOptions {
   lastRun: (id: string) => number | undefined
   saveLastRun: (id: string, at: number) => void
   /** Ingress the trigger. Must be the Runtime path, not Engine.receive directly. */
-  fire: (trigger: Trigger) => void
+  fire: (trigger: Trigger) => ReceiveResult
+  atomic?: (work: () => boolean) => boolean
   log?: (line: string) => void
 }
 
@@ -291,10 +292,18 @@ export class RoutineScheduler {
         }
         const trigger = routineTrigger(spec, new Date(due).toISOString())
         fired.push(spec.id)
-        this.opts.fire(trigger)
-        // Interval routines save the tick time so missed slots are not
-        // replayed; daily routines save the slot so a late tick fires once.
-        this.opts.saveLastRun(spec.id, daily ? due : at)
+        const commit = (): boolean => {
+          if (this.opts.fire(trigger) === 'incomplete') return false
+          // Interval routines save the tick time so missed slots are not replayed.
+          // Daily routines save the slot so a late tick fires once.
+          this.opts.saveLastRun(spec.id, daily ? due : at)
+          return true
+        }
+        const committed = this.opts.atomic ? this.opts.atomic(commit) : commit()
+        if (!committed) {
+          this.opts.log?.(`[routine] ingress incomplete id=${spec.id} triggerId=${trigger.id}`)
+          continue
+        }
         this.opts.log?.(`[routine] fired id=${spec.id} at=${trigger.at} source=${spec.source}`)
       } catch (error) {
         this.opts.log?.(`[routine] failed id=${spec.id}: ${messageOf(error)}`)
@@ -328,6 +337,16 @@ export function latestDailySlot(now: number, spec: DailyRoutine): number | undef
     candidate -= DAY_MS
   }
   return undefined
+}
+
+/** Next eligible slot after the last armed/fired position. */
+export function nextRoutineDue(last: number, spec: RoutineSpec): number {
+  if (!isDaily(spec)) return last + spec.everyMinutes * 60_000
+  for (let days = 1; days <= 7; days += 1) {
+    const candidate = latestDailySlot(last + days * DAY_MS, spec)
+    if (candidate !== undefined && candidate > last) return candidate
+  }
+  throw new Error(`no next slot for routine ${spec.id}`)
 }
 
 /** The owner-authored trigger one due slot produces. */

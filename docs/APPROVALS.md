@@ -27,15 +27,23 @@ can present to unlock anything.
    gets the action, the reason, and the approval id.
 4. The owner runs `lofibot approvals`, then `lofibot approve`, `deny`, or
    `dismiss` with the ticket id and approval id. The card shows the action id.
-5. The decision is stored with the note and timestamp, guidance is written for
-   the Worker, and the Harness starts the normal RESUME turns. The Worker sees
-   the decision as guidance before it acts again.
+5. The decision, Worker guidance, and a resume event commit together. The
+   resident inbox worker verifies the saved action before starting the normal
+   RESUME turns. The CLI can process its own event immediately when the inbox
+   is available, or leave it for the resident worker when a run is active.
 
 ```
 Worker ── request_approval ──▶ pending on Ticket ──▶ Router asks owner
    ▲                                                      │
    └──── RESUME + decision guidance ◀── approve / deny ◀──┘
 ```
+
+Workers can set `resume_publish: true` with a structured `publish` request.
+The card shows that the host will execute the bound operation after approval.
+The inbox worker checks the action, session, and publish parameters, then uses
+the existing one-use publisher admission. A denied or dismissed decision
+records an outcome without invoking the publisher. An uncertain publisher
+result requires verification before further action.
 
 ## CLI
 

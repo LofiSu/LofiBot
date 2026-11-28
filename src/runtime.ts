@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import { setTimeout as wait } from 'node:timers/promises'
 import path from 'node:path'
 import type {
   ApprovalDecision,
@@ -10,7 +12,7 @@ import type {
   PauseOutcome,
   ResumeOutcome,
 } from './core/collab.ts'
-import { pendingApproval } from './core/collab.ts'
+import { approvalActionId, deferredPublishArgsDigest, pendingApproval } from './core/collab.ts'
 import { assessWithMainAgent } from './core/assessment.ts'
 import { Engine } from './core/engine.ts'
 import {
@@ -53,7 +55,7 @@ import {
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
-import { loadRoutines, normalizeRoutines, RoutineScheduler, type RoutineSpec } from './harness/routines.ts'
+import { loadRoutines, nextRoutineDue, normalizeRoutines, RoutineScheduler, type RoutineSpec } from './harness/routines.ts'
 import {
   loadProactiveConfig,
   normalizeProactiveConfig,
@@ -65,7 +67,7 @@ import { McpToolSource } from './harness/mcp.ts'
 import { parseMcpServers, type McpServerConfig } from './harness/mcp-config.ts'
 import { TeamRegistry } from './harness/team.ts'
 import { createModelFromEnv, HttpAnthropic, HttpOpenAI, roleModelsFromEnv, type Model } from './harness/model.ts'
-import { directChatRouterShard, SessionJournal, workerSessionId } from './harness/session.ts'
+import { directChatRouterShard, SessionJournal, workerSessionId, type DeferredToolResolution } from './harness/session.ts'
 import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
 import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
 import { SkillRegistry } from './env/skills.ts'
@@ -90,7 +92,7 @@ import {
   type SemanticPolicy,
 } from './ingress/policy.ts'
 import { RouterShardRegistry, type RouterShard } from './ingress/shards.ts'
-import { inlineOrSpill } from './memory/recall.ts'
+import { INLINE_LIMIT, inlineOrSpill } from './memory/recall.ts'
 import { DEFAULT_EMBEDDING_FLOOR, HashedEmbedding, type EmbeddingPort } from './memory/embedding.ts'
 import { refsForTrigger, triggerRef } from './memory/graph.ts'
 import { AutoDream } from './memory/auto-dream.ts'
@@ -109,10 +111,17 @@ import { recordRemoteResult, remoteResultSeen } from './harness/remote-results.t
 import type { RemoteEligibleReason, RemoteMeshAssignmentResultEvent } from './harness/remote-node.ts'
 import type { WorkerReport } from './shared/ports.ts'
 import { Logger } from './shared/log.ts'
-import { threadKey, type Assignment, type Disposition, type ObjectRef, type ReceiveResult, type Role, type Thread, type Ticket, type Trigger, type TriggerTrust } from './shared/types.ts'
-import { Store } from './store/sqlite.ts'
+import { isLocalProcessAlive } from './shared/process-alive.ts'
+import { threadKey, type ApprovalRequest, type Assignment, type Disposition, type ObjectRef, type ReceiveResult, type Role, type Thread, type Ticket, type Trigger, type TriggerTrust } from './shared/types.ts'
+import { OWNER_INBOX_ID, Store, type FollowUpTimer, type InboxEventKey, type InboxRun } from './store/sqlite.ts'
 import { Watchdog } from './watchdog/watchdog.ts'
 import { settleSpeculation } from './speculate/silent.ts'
+
+interface InboxHandoff {
+  eventId: number
+  deliveries: Array<{ ticketId: string; kind: 'conversation' | 'worker'; completed?: boolean }>
+  spillId?: string
+}
 
 export interface RuntimeOptions {
   home: string
@@ -552,6 +561,10 @@ export class Runtime {
   private recoveryAttempted = false
   /** In-flight resident channel ingests (serve loops); used for backpressure. */
   private residentIngressInFlight = 0
+  private inboxEnabled = false
+  private inboxDrain?: Promise<void>
+  private startupRecovery?: Promise<void>
+  private startupRecoveryBlocked = false
   /**
    * True only after the real persisted-state restore ran in `start()` (a
    * `MockModel` deferral leaves it false: late-bind must not consume work that
@@ -794,16 +807,30 @@ export class Runtime {
     const routineSpecs = opts.routines === undefined
       ? loadRoutines(opts.home, baseEnv)
       : normalizeRoutines(opts.routines)
+    const routineById = new Map(routineSpecs.map(spec => [spec.id, spec]))
     const routines = routineSpecs.length
       ? new RoutineScheduler(routineSpecs, {
         now: () => Date.parse(now()),
-        lastRun: id => store.getDoc<{ lastRunAt?: number }>('routine', id)?.lastRunAt,
-        saveLastRun: (id, at) => store.putDoc('routine', id, {
-          id,
-          lastRunAt: at,
-          updatedAt: new Date(at).toISOString(),
-        }),
+        lastRun: id => {
+          const saved = store.routineLastRun(id)
+          if (saved !== undefined) return saved
+          const legacy = store.getDoc<{ lastRunAt?: number }>('routine', id)?.lastRunAt
+          if (runtime.usesDurableInbox && typeof legacy === 'number' && Number.isFinite(legacy)) {
+            const spec = routineById.get(id)!
+            store.saveRoutineTimer(id, legacy, nextRoutineDue(legacy, spec), JSON.stringify(spec))
+          }
+          return legacy
+        },
+        saveLastRun: (id, at) => {
+          if (runtime.usesDurableInbox || store.routineLastRun(id) !== undefined) {
+            const spec = routineById.get(id)!
+            store.saveRoutineTimer(id, at, nextRoutineDue(at, spec), JSON.stringify(spec))
+          } else {
+            store.putDoc('routine', id, { id, lastRunAt: at, updatedAt: new Date(at).toISOString() })
+          }
+        },
         fire: trigger => fireRoutine(trigger),
+        atomic: work => runtime.usesDurableInbox ? store.atomic(work) : work(),
         log: line => log.info(line),
       })
       : undefined
@@ -1812,6 +1839,11 @@ export class Runtime {
         }
       },
       onTicketEnded: ticket => {
+        try {
+          store.cancelFollowUps(ticket.id)
+        } catch (error) {
+          log.info(`[timer] cancellation will be retried at due time ticketId=${ticket.id}: ${error instanceof Error ? error.message : String(error)}`)
+        }
         // Capacity first, then let the scheduler start a queued Worker, but
         // only after the Engine transaction has committed the terminal state.
         releaseMesh(ticket.id)
@@ -1879,6 +1911,7 @@ export class Runtime {
     const tools = new ToolRegistry({
       store,
       memory,
+      scheduleFollowUp: (ticketId, dueAt, instruction) => runtime.scheduleFollowUp(ticketId, dueAt, instruction),
       ports: bindRolePorts(engine),
       env,
       metrics,
@@ -2211,8 +2244,10 @@ export class Runtime {
       proactive,
       connectorWake,
       autoDream,
+      { tick: () => runtime.wakeInbox() },
+      () => !runtime.startupRecoveryBlocked,
     )
-    const runtime = new Runtime({
+    const runtime: Runtime = new Runtime({
       home: opts.home,
       log,
       store,
@@ -2261,7 +2296,9 @@ export class Runtime {
     placement.setRemoteEligibleListener((nodeId, reason) =>
       runtime.handleRemoteNodeEligible(nodeId, reason))
     // Gate-deferred work goes to the Main Agent, not to an automatic accept.
-    fireRoutine = trigger => runtime.ingest(trigger)
+    fireRoutine = trigger => runtime.usesDurableInbox
+      ? runtime.enqueueRulesTrigger(trigger, 'scheduler')
+      : runtime.ingest(trigger)
     host.onAssessmentNeeded = () => runtime.assessPending()
     // Local A2A endpoint: an envelope addressed to this instance becomes a normal,
     // untrusted Trigger and goes through the same ingress filter.
@@ -2275,7 +2312,8 @@ export class Runtime {
       log.info(`[a2a] received id=${envelope.id ?? '-'} from=${envelope.from} triggerId=${trigger.id}`)
       // A2A inbound stays synchronous and rules-only in this change (ADR-011);
       // remote peers do not get the opt-in model Slow Path until it is audited.
-      runtime.ingest(trigger)
+      if (runtime.usesDurableInbox) runtime.enqueueRulesTrigger(trigger, 'a2a')
+      else runtime.ingest(trigger)
     })
     return runtime
   }
@@ -2527,23 +2565,50 @@ export class Runtime {
    * is still disabled unless `proactive.json` enables it, and connector polling
    * stays off unless `connectors.json` enables it.
    */
-  start(options: { assessPending?: boolean; routines?: boolean; proactive?: boolean; connectors?: boolean; memoryOnExit?: boolean } = {}): void {
+  start(options: { assessPending?: boolean; routines?: boolean; proactive?: boolean; connectors?: boolean; inbox?: boolean; memoryOnExit?: boolean } = {}): void {
     this.assessmentsEnabled = options.assessPending !== false
     this.memoryOnExit = options.memoryOnExit === true
     // The Router layer is resident: every configured shard gets its Session
     // before recovery, assessment, or the first Trigger.
     this.armResidentRouters()
-    this.recoverInterrupted()
-    this.cleanupDirectConversationThreads()
+    this.inboxEnabled = options.inbox === true
+    this.store.recoverInboxRuns(isLocalProcessAlive, Date.now())
+    this.tryStartupRecovery()
+    if (this.inboxEnabled) this.store.reconcileRoutineTimers(this.routines?.list().map(routine => routine.id) ?? [])
     this.daemon.start({
+      inbox: this.inboxEnabled,
       routines: options.routines === true,
       proactive: options.proactive === true,
       connectors: options.connectors === true,
       memory: !this.memoryOnExit,
     })
-    if (this.assessmentsEnabled) {
-      // Resume Gate-deferred work left in SQLite by a previous process.
-      this.assessPending()
+  }
+
+  private tryStartupRecovery(): void {
+    if (this.recoveryAttempted || this.startupRecovery) return
+    const runId = this.store.claimInboxRecovery(OWNER_INBOX_ID, Date.now())
+    this.startupRecoveryBlocked = runId === undefined
+    if (runId === undefined) return
+    try {
+      this.recoverInterrupted()
+      this.cleanupDirectConversationThreads()
+      if (this.assessmentsEnabled) this.assessPending()
+    } catch (error) {
+      this.store.finishInboxRun(runId, Date.now())
+      throw error
+    }
+    this.startupRecovery = this.settleStartupRecovery(runId)
+  }
+
+  private async settleStartupRecovery(runId: number): Promise<void> {
+    try {
+      await this.assessmentsSettled()
+      await this.harness.jobsSettled()
+    } catch (error) {
+      this.log.info(`[recovery] startup work did not settle: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      if (this.store.isOpen) this.store.finishInboxRun(runId, Date.now())
+      this.startupRecovery = undefined
     }
   }
 
@@ -3021,16 +3086,275 @@ export class Runtime {
     throw new Error('main-agent assessments did not settle')
   }
 
+  get usesDurableInbox(): boolean {
+    return this.inboxEnabled
+  }
+
+  /** Persist a trigger before acknowledging its delivery. This database is one owner boundary. */
+  acceptInboxTrigger(trigger: Trigger, namespace = trigger.source, rulesOnly = false): 'accepted' | 'duplicate' | 'conflict' {
+    const threads = trigger.threads
+    if (!trigger.id || !namespace || threads.length === 0) throw new UserError('invalid inbox trigger identity or route')
+    const safe = { ...trigger, text: this.redact(trigger.text), meta: {}, refs: undefined }
+    const result = this.store.appendInboxEvent({
+      inboxId: OWNER_INBOX_ID,
+      source: namespace,
+      sourceEventId: trigger.id,
+      route: JSON.stringify(threads.map(threadKey)),
+      payload: JSON.stringify({ version: 1, trigger: safe, rulesOnly }),
+      spool: safe.text.length > INLINE_LIMIT,
+      readyAt: Date.now(),
+    })
+    if (result === 'conflict') this.log.info(`[inbox] conflicting delivery id=${trigger.id} source=${namespace}`)
+    this.store.afterCommit(() => this.wakeInbox())
+    return result
+  }
+
+  private inboxTriggerId(namespace: string, trigger: Trigger): string {
+    const sourceKey = JSON.stringify([namespace, trigger.id])
+    const mapped = this.store.getDoc<{ id: string }>('inbox_trigger_identity', sourceKey)
+    if (mapped) return mapped.id
+    return this.store.atomic(() => {
+      const owner = this.store.getDoc<{ sourceKey: string }>('inbox_trigger_owner', trigger.id)
+      const historical = this.store.getDoc<Trigger>('trigger', trigger.id)
+      const occupied = owner ? owner.sourceKey !== sourceKey : historical && historical.source !== trigger.source
+      const id = occupied || trigger.id.startsWith('trg_inbox_')
+        ? `trg_inbox_${createHash('sha256').update(sourceKey).digest('hex')}`
+        : trigger.id
+      this.store.putDoc('inbox_trigger_owner', id, { sourceKey })
+      this.store.putDoc('inbox_trigger_identity', sourceKey, { id })
+      return id
+    })
+  }
+
+  /** Persist foreground input and claim only its event when the owner inbox is idle. */
+  async submitInboxTrigger(trigger: Trigger, waitForClaimMs = 0): Promise<'stored' | 'filtered' | 'queued' | 'failed'> {
+    const key = { source: trigger.source, sourceEventId: trigger.id }
+    if (this.acceptInboxTrigger(trigger, key.source, true) === 'conflict') return 'failed'
+    const deadline = Date.now() + waitForClaimMs
+    do {
+      await this.processInbox(key)
+      const state = this.store.inboxEventState(OWNER_INBOX_ID, key)
+      if (state === 'failed') return 'failed'
+      if (state === 'finished') {
+        const identity = this.store.getDoc<{ id: string }>('inbox_trigger_identity', JSON.stringify([key.source, trigger.id]))
+        const id = identity?.id ?? trigger.id
+        const disposition = this.store.getDoc<Disposition>('disposition', id)
+        return disposition?.filtered ? 'filtered' : disposition ? 'stored' : 'failed'
+      }
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return 'queued'
+      await wait(Math.min(remaining, 250))
+    } while (this.store.isOpen)
+    return 'queued'
+  }
+
+  private enqueueRulesTrigger(trigger: Trigger, namespace: string): ReceiveResult {
+    const result = this.acceptInboxTrigger(trigger, namespace, true)
+    if (result === 'conflict') return 'incomplete'
+    return result === 'accepted' ? 'stored' : 'duplicate'
+  }
+
+  private scheduleFollowUp(ticketId: string, dueAt: number, text: string): { id: string; scheduled: boolean } {
+    if (!this.inboxEnabled) throw new UserError('follow-ups require the resident Always On runtime')
+    const ticket = this.store.getDoc<Ticket>('ticket', ticketId)
+    if (!ticket || ticket.ended || !ticket.channels.length) throw new UserError('follow-up needs an open routed ticket')
+    const now = Date.now()
+    if (!Number.isSafeInteger(dueAt) || dueAt < now + 60_000 || dueAt > now + 30 * 86_400_000) {
+      throw new UserError('follow-up must be scheduled between one minute and 30 days ahead')
+    }
+    const instruction = this.redact(text.trim())
+    if (!instruction || instruction.length > 2000) throw new UserError('follow-up instruction must be 1 to 2000 characters')
+    const id = createHash('sha256').update(JSON.stringify([dueAt, instruction])).digest('hex')
+    return { id, scheduled: this.store.scheduleFollowUp({ id, ticketId, dueAt, instruction }) }
+  }
+
+  private followUpTicket(ticketId: string): Ticket | 'held' | undefined {
+    const ticket = this.store.getDoc<Ticket>('ticket', ticketId)
+    if (!ticket || ticket.ended) return undefined
+    const assignment = ticket.assignments.at(-1)
+    if (ticket.collab?.paused || pendingApproval(ticket) || !assignment || assignment.state === 'pending'
+        || (assignment.node !== undefined && assignment.node !== this.instanceId)) return 'held'
+    return ticket
+  }
+
+  private async deliverFollowUp(timer: FollowUpTimer, eventId: number): Promise<'held' | void> {
+    const ticket = this.followUpTicket(timer.ticketId)
+    if (ticket === 'held') return 'held'
+    if (!ticket) return
+    const channel = ticket.channels[0]
+    if (!channel) throw new Error('follow-up lost its ticket route')
+    await this.harness.deliver(ticket.id, {
+      id: `follow_up_${eventId}`,
+      source: 'follow-up',
+      actor: { source: 'follow-up', id: 'scheduler' },
+      threads: [{ source: channel.source, id: channel.thread }],
+      human: false,
+      at: new Date(timer.dueAt).toISOString(),
+      text: timer.instruction,
+      channel,
+      meta: {},
+    })
+  }
+
+  private wakeInbox(): void {
+    if (!this.inboxEnabled || this.inboxDrain) return
+    void this.drainInbox().catch(error => {
+      this.log.info(`[inbox] drain failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+
+  drainInbox(): Promise<void> {
+    if (this.inboxDrain) return this.inboxDrain
+    const drain = Promise.resolve().then(() => this.processInbox())
+    this.inboxDrain = drain
+    const clear = (): void => { if (this.inboxDrain === drain) this.inboxDrain = undefined }
+    void drain.then(clear, clear)
+    return drain
+  }
+
+  private async processInbox(target?: InboxEventKey): Promise<void> {
+    this.store.recoverInboxRuns(isLocalProcessAlive, Date.now())
+    if (this.inboxEnabled) this.tryStartupRecovery()
+    await this.startupRecovery
+    if (this.inboxEnabled) this.store.fireDueFollowUps(Date.now(), ticketId => {
+      const ticket = this.followUpTicket(ticketId)
+      return ticket === 'held' ? ticket : ticket !== undefined
+    })
+    while (this.inboxEnabled || target) {
+      const run = this.store.claimInboxRun(OWNER_INBOX_ID, Date.now(), target ? 1 : 16, process.pid, target)
+      if (!run) return
+      await this.store.withInboxRun(run.id, () => this.processInboxRun(run))
+    }
+  }
+
+  private async processInboxRun(run: InboxRun): Promise<void> {
+    try {
+      for (const job of this.store.recoverableInboxJobs(run.id)) this.harness.scheduleJob(job)
+      const retries: number[] = []
+      const deferred: number[] = []
+      for (const event of run.events) {
+        try {
+          if (event.source === 'approval-decision') {
+            const approval = JSON.parse(event.payload) as {
+              version: number; ticketId: string; approvalId: string; actionId: string; decision: ApprovalDecision
+            }
+            if (approval.version !== 1) throw new Error('unsupported approval decision payload version')
+            const ticket = this.store.getDoc<Ticket>('ticket', approval.ticketId)
+            const saved = ticket?.collab?.approvals?.find(item => item.id === approval.approvalId)
+            if (!ticket || ticket.ended || !saved || saved.actionId !== approval.actionId
+                || approvalActionId(saved.action) !== approval.actionId || saved.status !== approval.decision) continue
+            if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
+            else {
+              await this.resumeDeferredPublish(ticket, saved)
+              const current = this.store.getDoc<Ticket>('ticket', ticket.id)
+              if (current && !current.ended) await this.harness.resume(current)
+            }
+            continue
+          }
+          if (event.source === 'follow-up') {
+            const timer = JSON.parse(event.payload) as FollowUpTimer & { version: number }
+            if (timer.version !== 1) throw new Error('unsupported follow-up payload version')
+            if (await this.deliverFollowUp(timer, event.id) === 'held') deferred.push(event.id)
+            continue
+          }
+          const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean }
+          if (payload.version !== 1) throw new Error('unsupported inbox payload version')
+          const trigger = { ...payload.trigger, id: this.inboxTriggerId(event.source, payload.trigger) }
+          const result = payload.rulesOnly
+            ? this.ingest(trigger, event.id)
+            : await this.ingestAsync(trigger, event.id)
+          if (result === 'incomplete') throw new Error('incomplete ingress')
+          await this.deliverInboxHandoff(trigger.id, event.id)
+        } catch (error) {
+          retries.push(event.id)
+          this.log.info(`[inbox] event=${event.id} attempt=${event.attempts}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      // The claimed batch owns the evaluation boundary, even when normal
+      // direct ingress is configured to wait on a process-local batch timer.
+      this.flushEvals()
+      await this.assessmentsSettled()
+      await this.harness.jobsSettled()
+      const now = Date.now()
+      if (retries.length || deferred.length) this.store.retryInboxRun(run.id, now, now + 1000, retries, deferred)
+      else this.store.finishInboxRun(run.id, now)
+    } catch (error) {
+      const now = Date.now()
+      this.store.retryInboxRun(run.id, now, now + 1000)
+      this.log.info(`[inbox] run=${run.id} retry: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private async resumeDeferredPublish(ticket: Ticket, approval: ApprovalRequest): Promise<void> {
+    const call = approval.deferredPublish
+    if (!call) return
+    const receiptId = JSON.stringify([ticket.id, approval.id])
+    if (this.store.getDoc('deferred_tool_result', receiptId)) return
+    const binding = approval.publish
+    let outcome: string
+    if (approval.status !== 'approved') {
+      outcome = approval.status
+    } else if (approval.decidedBy !== 'human' || !binding || call.toolName !== 'publish_feature_pr'
+        || call.sessionId !== workerSessionId(ticket.id)
+        || call.argsDigest !== deferredPublishArgsDigest(binding)) {
+      outcome = 'binding rejected'
+    } else {
+      const existing = this.store.listPublishAdmissions(ticket.id).find(item => item.approvalId === approval.id)
+      if (existing && existing.observationState !== 'admitted') {
+        outcome = existing.observationState === 'returned' ? 'completed' : 'operator verification required'
+      } else {
+        try {
+          await withSessionRole('worker', () => this.tools.invoke({
+            id: call.requestCallId,
+            name: call.toolName,
+            args: { approvalId: approval.id, title: binding.title, body: binding.body, branch: binding.branch },
+          }, { role: 'worker', sessionId: call.sessionId, ticketId: ticket.id, deferredApprovalId: approval.id }))
+          outcome = 'completed'
+        } catch (error) {
+          this.log.info(`[approval] deferred publish did not complete ticketId=${ticket.id} approvalId=${approval.id}: ${error instanceof Error ? error.message : String(error)}`)
+          outcome = 'operator verification required'
+        }
+      }
+    }
+    this.store.atomic(() => {
+      this.store.putDoc('deferred_tool_result', receiptId, { ...call, outcome })
+      const session = this.store.getDoc<Record<string, DeferredToolResolution>>('deferred_tool_session', call.sessionId) ?? {}
+      this.store.putDoc('deferred_tool_session', call.sessionId, {
+        ...session, [call.requestCallId]: { approvalId: approval.id, outcome },
+      })
+      if (!this.store.getDoc<Ticket>('ticket', ticket.id)?.ended) {
+        this.engine.intervene(ticket.id, `Deferred publish ${approval.id}: ${outcome}.`, { actor: 'runtime', pause: false })
+      }
+    })
+  }
+
+  private async deliverInboxHandoff(triggerId: string, eventId: number): Promise<void> {
+    const handoff = this.store.getDoc<InboxHandoff>('inbox_handoff', triggerId)
+    if (!handoff || handoff.eventId !== eventId) return
+    const trigger = this.store.getDoc<Trigger>('trigger', triggerId)
+    if (!trigger) throw new Error('handoff is missing its stored trigger')
+    for (const delivery of handoff.deliveries) {
+      if (delivery.completed) continue
+      const ticket = this.store.getDoc<Ticket>('ticket', delivery.ticketId)
+      if (ticket && !ticket.ended) {
+        if (delivery.kind === 'conversation') await this.harness.conversationTurn(ticket, trigger)
+        else await this.harness.deliver(ticket.id, trigger, handoff.spillId)
+      }
+      delivery.completed = true
+      this.store.putDoc('inbox_handoff', triggerId, handoff)
+    }
+  }
+
   /**
    * Synchronous ingress. Always rules-only: existing callers (A2A inbound,
    * demos, tests, gate-adjacent paths) keep their behavior. Use
    * `ingestAsync` where the opt-in model Slow Path is desired.
    */
-  ingest(trigger: Trigger): ReceiveResult {
+  ingest(trigger: Trigger, inboxEventId?: number): ReceiveResult {
     const duplicate = this.duplicate(trigger)
     if (duplicate) return duplicate
     const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
-    return this.commitIngress(safe, filterTrigger(safe, this.model, this.admission))
+    return this.commitIngress(safe, filterTrigger(safe, this.model, this.admission), inboxEventId)
   }
 
   /**
@@ -3038,7 +3362,7 @@ export class Runtime {
    * sync path; in model mode it awaits the policy (which never rejects and
    * falls back to `ruleClassify` on timeout, throw, or invalid output).
    */
-  async ingestAsync(trigger: Trigger): Promise<ReceiveResult> {
+  async ingestAsync(trigger: Trigger, inboxEventId?: number): Promise<ReceiveResult> {
     const duplicate = this.duplicate(trigger)
     if (duplicate) return duplicate
     const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
@@ -3051,7 +3375,7 @@ export class Runtime {
     // learn from Engine.receive that it was a duplicate.
     const raced = this.duplicate(trigger)
     if (raced) return raced
-    return this.commitIngress(safe, verdict)
+    return this.commitIngress(safe, verdict, inboxEventId)
   }
 
   get residentIngressDepth(): number {
@@ -3090,7 +3414,7 @@ export class Runtime {
    * admission sidecar, inline/spill, shards, Engine.receive, filtered/disposition
    * logging, fan-out delivery, and Eval scheduling.
    */
-  private commitIngress(safe: Trigger, verdict: FilterVerdict): ReceiveResult {
+  private commitIngress(safe: Trigger, verdict: FilterVerdict, inboxEventId?: number): ReceiveResult {
     if (verdict.action === 'pass') this.metrics.increment('ingress.admit')
     else this.metrics.increment('ingress.drop')
     this.log.info(
@@ -3133,7 +3457,21 @@ export class Runtime {
       }
       incoming = { ...safe, text: recall.inline, meta: {}, refs: triggerRefs }
     }
-    const result = this.engine.receive(incoming, trust)
+    const result = inboxEventId === undefined
+      ? this.engine.receive(incoming, trust)
+      : this.store.atomic(() => {
+          const received = this.engine.receive(incoming, { ...trust, deferDelivery: true })
+          if (received !== 'stored') return received
+          const disposition = this.store.getDoc<Disposition>('disposition', incoming.id)
+          const plan = this.store.getDoc<{ conversationEnvelope?: string }>('intake_route_plan', incoming.id)
+          const deliveries: InboxHandoff['deliveries'] = (disposition?.fanout ?? [])
+            .map(ticketId => ({ ticketId, kind: 'worker' }))
+          if (plan?.conversationEnvelope) deliveries.push({ ticketId: plan.conversationEnvelope, kind: 'conversation' })
+          if (deliveries.length) {
+            this.store.putDoc('inbox_handoff', incoming.id, { eventId: inboxEventId, deliveries, spillId: trust.spillId })
+          }
+          return received
+        })
     this.observeIngress(incoming, verdict, trust, result)
     this.log.info(`[engine] Intake.receive id=${incoming.id} result=${result}`)
     if (result === 'filtered') {
@@ -3145,9 +3483,11 @@ export class Runtime {
       return result
     }
     if (result !== 'stored') return result
-    this.scheduleEval()
-    const disposition = this.store.getDoc<Disposition>('disposition', incoming.id)
-    for (const ticketId of disposition?.fanout ?? []) this.harness.deliver(ticketId, incoming, trust.spillId)
+    if (inboxEventId === undefined) {
+      this.scheduleEval()
+      const disposition = this.store.getDoc<Disposition>('disposition', incoming.id)
+      for (const ticketId of disposition?.fanout ?? []) this.harness.deliver(ticketId, incoming, trust.spillId)
+    }
     return result
   }
 
@@ -3295,11 +3635,28 @@ export class Runtime {
     note?: string,
     expectedActionId?: string,
   ): Promise<DecideApprovalOutcome> {
-    const outcome = this.engine.decideApproval(ticketId, approvalId, decision, {
+    const decide = () => this.engine.decideApproval(ticketId, approvalId, decision, {
       ...(note ? { note } : {}),
       ...(expectedActionId ? { expectedActionId } : {}),
     })
-    if (!outcome.ticket.ended) await this.harness.resume(outcome.ticket)
+    const target = { source: 'approval-decision', sourceEventId: JSON.stringify([ticketId, approvalId]) }
+    const outcome = this.store.atomic(() => {
+      const result = decide()
+      const accepted = this.store.appendInboxEvent({
+        ...target,
+        inboxId: OWNER_INBOX_ID,
+        route: JSON.stringify(['ticket', ticketId]),
+        payload: JSON.stringify({ version: 1, ticketId, approvalId, actionId: result.approval.actionId, decision }),
+        readyAt: Date.now(),
+      })
+      if (accepted === 'conflict') throw new Error('approval inbox identity conflict')
+      return result
+    })
+    if (this.inboxEnabled) {
+      this.wakeInbox()
+      return outcome
+    }
+    await this.processInbox(target)
     return {
       ...outcome,
       ticket: this.store.getDoc<Ticket>('ticket', ticketId) ?? outcome.ticket,
@@ -3363,6 +3720,7 @@ export class Runtime {
       // Stop pulse admissions and fence connector polling before any final drain.
       this.daemon.stop()
       if (!this.memoryOnExit) this.autoDream?.stop()
+      this.inboxEnabled = false
       await this.connectorWake.stop()
       // Local specialists and browser drivers run detached in their own
       // process group, so they would outlive this process. Kill them before
@@ -3370,8 +3728,10 @@ export class Runtime {
       // survive finish().
       this.localAgents?.killAll()
       this.browserErrands?.killAll()
+      await this.inboxDrain
+      await this.startupRecovery
       await this.assessmentsSettled()
-      this.flushEvals()
+      if (!this.startupRecoveryBlocked) this.flushEvals()
       await this.harness.jobsSettled()
       if (this.memoryOnExit) await this.autoDream?.finishPass(this.foregroundThreadKey)
     } catch (error) {

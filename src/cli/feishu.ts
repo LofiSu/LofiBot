@@ -197,7 +197,7 @@ export async function runFeishuLoop(options: FeishuLoopOptions): Promise<FeishuL
   const outbox = new Outbox(
     runtime.store,
     options.outboxAdapters ?? [new FeishuOutboxAdapter(client, log)],
-    { log },
+    { log, channels: ['im', 'cli'] },
   )
   outbox.start(400)
 

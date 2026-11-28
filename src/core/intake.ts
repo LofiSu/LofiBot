@@ -89,7 +89,7 @@ export class Intake {
           if (envelope && !envelope.ended) {
             attachInboundToEnvelope(this.host, envelope, owned)
             const primaryKey = thread.key
-            this.host.repo.afterCommit(() => {
+            if (!trust.deferDelivery) this.host.repo.afterCommit(() => {
               try {
                 this.host.onDirectConversation?.(envelope, owned, primaryKey)
               } catch (error) {
@@ -207,7 +207,7 @@ export class Intake {
       attachInboundToEnvelope(this.host, envelope, owned)
       conversationEnvelope = envelope.id
       const primaryKey = primary.key
-      this.host.repo.afterCommit(() => {
+      if (!trust.deferDelivery) this.host.repo.afterCommit(() => {
         try {
           this.host.onDirectConversation?.(envelope, owned, primaryKey)
         } catch (error) {

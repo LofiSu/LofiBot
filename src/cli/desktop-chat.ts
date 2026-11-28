@@ -79,7 +79,11 @@ export async function chatTurn(
   }, 100)
   try {
     emit('status', 'Working…')
-    const result = runtime.ingest(trigger)
+    const result = await runtime.submitInboxTrigger(trigger, 30_000)
+    if (result === 'queued') {
+      emit('reply', 'Message queued. The Agent will work on it when the inbox is available.')
+      return
+    }
     if (result !== 'stored') throw new Error('The Agent did not accept this message.')
     await runtime.assessmentsSettled()
     for (const ticket of runtime.store.listDocs<Ticket>('ticket')) {

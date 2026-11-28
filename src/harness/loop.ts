@@ -166,6 +166,7 @@ export class Harness {
   private settling?: Promise<void>
   private readonly running = new Set<string>()
   private readonly pendingJobs: Promise<void>[] = []
+  private readonly scheduledJobIds = new Set<string>()
   private readonly routersReady = new Set<string>()
   /** FIFO of Workers waiting for mesh capacity. Owned by the scheduler, not the registry. */
   private readonly queued: { ticketId: string; resolve: () => void }[] = []
@@ -798,6 +799,8 @@ export class Harness {
   }
 
   scheduleJob(job: { id: string; sessionId: string; ticketId: string }): void {
+    if (this.scheduledJobIds.has(job.id)) return
+    this.scheduledJobIds.add(job.id)
     const done = new Promise<void>((resolve, reject) => {
       setTimeout(() => {
         try {
@@ -806,36 +809,44 @@ export class Harness {
             return
           }
           // stop_job marks the row stopped. The timer must not resurrect it.
-          const row = this.opts.store.getJob(job.id)
-          if (!row || row.status !== 'running') {
+          const store = this.opts.store
+          const row = store.getJob(job.id)
+          const pending = store.getDoc<{ prompt: string }>('job_completion', job.id)
+          if (!row || (row.status !== 'running' && !pending)) {
             this.opts.log(`[job] async job skipped jobId=${job.id} status=${row?.status ?? 'missing'}`)
             resolve()
             return
           }
-          // A ticket can end (deliver, discard, Router stop, watchdog fail) while a job runs.
-          // Its completion must not start a fresh Worker turn on a finished ticket.
-          const ticket = this.opts.store.getDoc<Ticket>('ticket', job.ticketId)
+          const ticket = store.getDoc<Ticket>('ticket', job.ticketId)
           if (!ticket || ticket.ended) {
-            this.opts.store.completeJob(job.id, 'stopped')
+            store.atomic(() => {
+              store.completeJob(job.id, 'stopped')
+              store.deleteDoc('job_completion', job.id)
+            })
             this.opts.log(`[job] async job skipped jobId=${job.id} ticket=${ticket ? 'ended' : 'missing'}`)
             resolve()
             return
           }
-          const teamId = this.opts.teams?.teamIdForJob(job.id)
-          if (teamId && this.opts.teams) {
-            this.opts.teams.reportFromMember(job.id, 'member done', 'succeeded')
-            this.opts.log(`[team] member done teamId=${teamId} jobId=${job.id}`)
-            const prompt = `TEAM_MEMBER_DONE\nteamId=${teamId}\njobId=${job.id}\nticketId=${job.ticketId}\naggregate=${this.opts.teams.aggregateReport(teamId)}`
-            const turn = this.enqueue(job.sessionId, () => this.run(job.sessionId, 'worker', job.ticketId, prompt))
-            this.track(turn)
-            turn.then(() => resolve(), reject)
-            return
-          }
-          this.opts.store.completeJob(job.id, 'succeeded')
-          this.opts.log(`[job] async job finished jobId=${job.id} status=succeeded`)
+          const prompt = pending?.prompt ?? store.atomic(() => {
+            const teams = this.opts.teams
+            const teamId = teams?.teamIdForJob(job.id)
+            let message = `JOB_DONE\njobId=${job.id}\nticketId=${job.ticketId}`
+            if (teamId && teams) {
+              teams.reportFromMember(job.id, 'member done', 'succeeded')
+              this.opts.log(`[team] member done teamId=${teamId} jobId=${job.id}`)
+              message = `TEAM_MEMBER_DONE\nteamId=${teamId}\njobId=${job.id}\nticketId=${job.ticketId}\naggregate=${teams.aggregateReport(teamId)}`
+            } else {
+              store.completeJob(job.id, 'succeeded')
+              this.opts.log(`[job] async job finished jobId=${job.id} status=succeeded`)
+            }
+            store.putDoc('job_completion', job.id, { prompt: message })
+            return message
+          })
           this.opts.log(`[job] completion trigger session=${job.sessionId} jobId=${job.id}`)
-          const prompt = `JOB_DONE\njobId=${job.id}\nticketId=${job.ticketId}`
-          const turn = this.enqueue(job.sessionId, () => this.run(job.sessionId, 'worker', job.ticketId, prompt))
+          const turn = this.enqueue(job.sessionId, async () => {
+            await this.run(job.sessionId, 'worker', job.ticketId, prompt)
+            if (store.isOpen) store.deleteDoc('job_completion', job.id)
+          })
           this.track(turn)
           turn.then(() => resolve(), reject)
         } catch (error) {
@@ -843,6 +854,8 @@ export class Harness {
         }
       }, this.opts.jobDelayMs)
     })
+    const release = () => { this.scheduledJobIds.delete(job.id) }
+    void done.then(release, release)
     this.pendingJobs.push(done)
   }
 
@@ -991,7 +1004,7 @@ export class Harness {
     // reset it like a per-Ticket Worker session.
     const existing = this.opts.store.listSessions().find(row => row.id === sessionId)
     const createdAt = existing?.createdAt ?? new Date().toISOString()
-    this.opts.store.upsertSession({
+    this.opts.store.startInboxSession({
       id: sessionId,
       role,
       ticketId,

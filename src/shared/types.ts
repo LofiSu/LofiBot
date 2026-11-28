@@ -84,6 +84,8 @@ export function threadKey(ref: ThreadRef): string {
  * which is untrusted and may be set by any channel adapter or caller.
  */
 export interface TriggerTrust {
+  /** Inbox owns post-commit delivery for this ingress. */
+  deferDelivery?: boolean
   /** Spill the ingress layer itself created for this trigger. The only grant source. */
   spillId?: string
   /** Engine-owned Chain-of-Recall refs, including adjacent Thread triggers. */
@@ -240,6 +242,12 @@ export interface PublishApprovalBinding {
   body?: string
 }
 
+export interface DeferredPublishCall {
+  toolName: 'publish_feature_pr'
+  requestCallId: string
+  sessionId: string
+}
+
 export interface ApprovalRequest {
   id: string
   at: string
@@ -249,6 +257,7 @@ export interface ApprovalRequest {
   actionId: string
   /** Structured, immutable publish intent when this approval covers a PR publish. */
   publish?: PublishApprovalBinding
+  deferredPublish?: DeferredPublishCall & { argsDigest: string }
   reason?: string
   /** Session id that asked. */
   requestedBy: string

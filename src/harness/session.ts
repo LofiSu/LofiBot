@@ -67,6 +67,11 @@ export function routerOwnerShard(ticket: Ticket, dispositionShard?: string): str
   return directChatRouterShard(ticket) ?? dispositionShard ?? 'default'
 }
 
+export interface DeferredToolResolution {
+  approvalId: string
+  outcome: string
+}
+
 /** Append-only JSONL plus a SQLite copy so a restart can still read the session. */
 export class SessionJournal {
   private announced = false
@@ -99,10 +104,27 @@ export class SessionJournal {
   history(sessionId: string): JournalEntry[] {
     const lines = this.lines(sessionId)
     const entries: JournalEntry[] = []
+    const resolved = this.store.isOpen
+      ? this.store.getDoc<Record<string, DeferredToolResolution>>('deferred_tool_session', sessionId)
+      : undefined
     for (const line of lines) {
       try {
         const parsed = JSON.parse(line) as JournalEntry
-        if (parsed && typeof parsed === 'object') entries.push(parsed)
+        if (!parsed || typeof parsed !== 'object') continue
+        const result = parsed.toolCallId && resolved && Object.hasOwn(resolved, parsed.toolCallId)
+          ? resolved[parsed.toolCallId]
+          : undefined
+        if (result && parsed.role === 'tool' && parsed.name === 'request_approval') {
+          try {
+            const prior = JSON.parse(String(parsed.content)) as { approvalId?: string }
+            if (prior?.approvalId === result.approvalId) {
+              parsed.content = JSON.stringify({ ...prior, deferredOutcome: result.outcome })
+            }
+          } catch {
+            // Preserve raw legacy tool results.
+          }
+        }
+        entries.push(parsed)
       } catch {
         // A torn line is not a turn.
       }

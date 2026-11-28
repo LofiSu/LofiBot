@@ -36,7 +36,7 @@ import { SessionMemory, supportsSessionMemory } from '../memory/tools.ts'
 import type { LongTermMemoryEntry } from '../memory/long-term.ts'
 import { Runtime } from '../runtime.ts'
 import { visibleTickets } from '../speculate/index.ts'
-import type { JobRow, Role, SessionRow, Ticket } from '../shared/types.ts'
+import { threadKey, type JobRow, type Role, type SessionRow, type Ticket, type Trigger } from '../shared/types.ts'
 import { readPublishAdmissionsReadOnly, Store, type ReceiptTicket } from '../store/sqlite.ts'
 import { healthProbe } from '../watchdog/health.ts'
 import { startEmbeddedGateway } from '../gateway/embedded.ts'
@@ -177,6 +177,7 @@ function help(): void {
   pnpm lofibot retry <ticketId> # new Assignment on the same Ticket
   pnpm lofibot status
   pnpm lofibot health
+  pnpm lofibot always-on <pause|resume>
   pnpm lofibot serve [--imessage] [--feishu] [--handle <id>] [--chat <id>]
                             [--allow-any] [--allow-groups] [--interval <ms>]
                             [--since <epoch-ms>] [--once]
@@ -344,6 +345,7 @@ Incomplete explicit model configuration fails instead of falling back.`)
 async function withRuntime(
   work: (runtime: Runtime) => Promise<void> | void,
   model?: Model,
+  foregroundThread?: string,
 ): Promise<void> {
   const runtime = Runtime.create({
     home: defaultHome(),
@@ -351,7 +353,8 @@ async function withRuntime(
     jobDelayMs: 20,
     watchdogIntervalMs: 60_000,
   })
-  runtime.start({ memoryOnExit: true })
+  if (foregroundThread === undefined) runtime.start({ memoryOnExit: true })
+  else runtime.startForegroundChat(foregroundThread)
   try {
     await work(runtime)
     await runtime.finish()
@@ -361,6 +364,14 @@ async function withRuntime(
       runtime.store.close()
     }
   }
+}
+
+async function submitForeground(trigger: Trigger): Promise<void> {
+  await withRuntime(async runtime => {
+    const result = await runtime.submitInboxTrigger(trigger)
+    if (result === 'queued') console.log('Message queued in the owner inbox.')
+    if (result === 'failed') throw new Error('The Agent could not process this message.')
+  }, undefined, threadKey(trigger.threads[0]!))
 }
 
 /**
@@ -471,7 +482,7 @@ async function serve(home: string): Promise<void> {
     // Only the long-lived serving process ticks owner routines, the
     // owner-gated idle wake, and connector polling. One-shot commands
     // (approve, retry, chat, resume, emit) must not fire them.
-    runtime.start({ assessPending: canAssess, routines: true, proactive: true, connectors: true })
+    runtime.start({ assessPending: canAssess, routines: true, proactive: true, connectors: true, inbox: true })
   } catch (error) {
     channels?.abort()
     channels?.close()
@@ -603,6 +614,17 @@ async function main(): Promise<void> {
       }
       console.log(`retry queued ${ticket.id} "${ticket.title}" (new Assignment, stage ${ticketStage(ticket)})`)
     }, requireLiveModelFromEnv())
+    return
+  }
+  if (cmd === 'always-on') {
+    if (sub !== 'pause' && sub !== 'resume') throw new Error('usage: lofibot always-on <pause|resume>')
+    const store = new Store(home)
+    try {
+      store.setInboxClaimsPaused(sub === 'pause')
+      console.log(JSON.stringify(store.alwaysOnStatus()))
+    } finally {
+      store.close()
+    }
     return
   }
   if (cmd === 'health') {
@@ -960,7 +982,7 @@ async function main(): Promise<void> {
       console.log(formatApprovalCard(outcome.approval, '  '))
       if (note) console.log(`  note: ${note}`)
       console.log(`  stage: ${ticketStage(outcome.ticket)}`)
-    }, requireLiveModelFromEnv())
+    }, requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`)
     return
   }
   if (cmd === 'pause') {
@@ -1074,7 +1096,7 @@ async function main(): Promise<void> {
   if (cmd === 'chat') {
     const text = process.argv.slice(3).filter(part => !part.startsWith('--')).join(' ').trim()
     if (!text) throw new Error('chat needs text')
-    await runWithEmbeddedGateway(home, () => withRuntime(runtime => { runtime.ingest(cliTrigger({ text })) }))
+    await runWithEmbeddedGateway(home, () => submitForeground(cliTrigger({ text })))
     return
   }
   if (cmd === 'imessage') {
@@ -1144,18 +1166,14 @@ async function main(): Promise<void> {
     const thread = option('thread') ?? 'topic/general'
     const text = option('text')
     if (!text) throw new Error('emit im needs --text')
-    await withRuntime(runtime => {
-      runtime.ingest(imTrigger({ thread, text, addressed: option('mention') !== 'false' }))
-    })
+    await submitForeground(imTrigger({ thread, text, addressed: option('mention') !== 'false' }))
     return
   }
   if (cmd === 'emit' && sub === 'github') {
     const pr = Number(option('pr') ?? '0')
     const text = option('text')
     if (!text || !Number.isFinite(pr) || pr <= 0) throw new Error('emit github needs --pr and --text')
-    await withRuntime(runtime => {
-      runtime.ingest(githubTrigger({ pr, text, speculate: option('speculate') === 'true' }))
-    })
+    await submitForeground(githubTrigger({ pr, text, speculate: option('speculate') === 'true' }))
     return
   }
   if (cmd === 'prompt') {
