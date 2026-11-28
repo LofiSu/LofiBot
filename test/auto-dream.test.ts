@@ -398,6 +398,21 @@ it('creates linked Wiki topics and promotes their links without discarding a han
   expect(memory.execute(session, { command: 'view', path: second })).toContain(first)
   expect(memory.index(session)).toContain('Owner navigation')
   expect(memory.index(session)).toContain(second)
+
+  const [draft] = memory.listDrafts(session)
+  expect(draft).toMatchObject({ status: 'published', source: 'automatic' })
+  expect(memory.reviewDraft(session, draft!.id, 'show')).toMatchObject({
+    changes: expect.arrayContaining([
+      { path: first, before: null, after: expect.stringContaining(second) },
+      { path: second, before: null, after: expect.stringContaining(first) },
+      { path: index, before: 'Owner navigation', after: expect.stringContaining(second) },
+    ]),
+  })
+  expect(memory.reviewDraft(session, draft!.id, 'restore')).toMatchObject({ status: 'restored' })
+  expect(memory.index(session)).toBe('Owner navigation')
+  for (const topic of [first, second]) {
+    expect(() => memory.execute(session, { command: 'view', path: topic })).toThrow(/does not exist/)
+  }
 })
 
 it('publishes a merged topic only together with rewritten inbound links', async () => {
