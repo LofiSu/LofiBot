@@ -8,13 +8,15 @@ LofiBot 是一个本地运行的 TypeScript 智能助手，把消息和定时事
 
 ## 快速开始
 
-需要 Node.js 22+、pnpm 和模型 API 密钥。
+需要 Node.js 22+、pnpm 和 OpenAI 兼容模型。将下列示例值替换成你的模型配置。
 
 ```bash
 git clone https://github.com/LofiSu/LofiBot.git
 cd LofiBot
 pnpm install
-export DEEPSEEK_API_KEY=your-key
+export LOFIBOT_API_BASE=https://models.example/v1
+export LOFIBOT_API_KEY=your-key
+export LOFIBOT_API_MODEL=your-model-id
 pnpm lofibot init
 pnpm lofibot chat "总结当前未关闭的任务"
 pnpm lofibot tasks

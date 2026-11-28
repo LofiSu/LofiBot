@@ -1,7 +1,7 @@
 # LofiBot — project instructions
 
 Thin TypeScript harness plus a proactive domain engine. Node.js 22+, pnpm.
-Not an official DeepSeek product. Owner-only repository: only LofiSu
+Owner-only repository: only LofiSu
 contributes, and commit trailers naming other authors are not used.
 
 ## Commands
@@ -9,7 +9,7 @@ contributes, and commit trailers naming other authors are not used.
 ```bash
 pnpm typecheck                     # tsc --noEmit
 pnpm lint                          # scripts/lint.ts (repo invariants)
-pnpm test                          # vitest; fills local Magpie defaults
+pnpm test                          # offline Vitest fixture suite
 pnpm test:coverage                 # offline fixture suite with coverage
 pnpm lofibot <command>            # run the CLI
 pnpm demo                          # real GitHub channel acceptance (needs gh auth)

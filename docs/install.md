@@ -27,17 +27,15 @@ The package does build. `pnpm build` emits `dist/` and the `bin.lofibot` entry
 registry, see [docs/RELEASE.md]({{ site.repository_url }}/blob/main/docs/RELEASE.md)
 and run `pnpm tsx scripts/package-smoke.ts`.
 
-`pnpm test` and `pnpm demo` both need a live OpenAI-compatible model. MockModel is not used on that path. `pnpm demo:local` is an in-memory fixture smoke check. It is not the acceptance path.
+`pnpm test` runs the offline fixture suite. Use `pnpm test:live` for explicit live checks.
 
-Set `LOFIBOT_API_BASE`, `LOFIBOT_API_KEY`, and `LOFIBOT_API_MODEL` before `pnpm test`. If any of the three is missing, the `test` script fills a local Magpie default: base `http://127.0.0.1:3425/v1`, key `magpie`, model `workbuddy/deepseek-v4.1-flash`. Without that gateway, the tests cannot reach a model. A provider key alone, such as `DEEPSEEK_API_KEY`, does not replace those defaults. The script sets `LOFIBOT_API_BASE` and `LOFIBOT_API_KEY` itself, so the preset path never sees the lone key.
-
-`pnpm demo` and `pnpm lofibot chat` do not apply that Magpie default. For those, set both `LOFIBOT_API_BASE` and `LOFIBOT_API_KEY`, or one provider key. Setting only one of that pair exits with an error. Omit `LOFIBOT_API_MODEL` on the pair and the client sends `deepseek-chat`. `DEEPSEEK_API_KEY` alone defaults to `deepseek-flash`.
+For a custom OpenAI-compatible endpoint, configure the base URL, key, and model ID. A built-in provider preset can supply its own base URL and model.
 
 ```bash
-export LOFIBOT_API_BASE=https://api.deepseek.com
-export LOFIBOT_API_KEY=sk-...
-export LOFIBOT_API_MODEL=deepseek-flash
-pnpm test
+export LOFIBOT_API_BASE=https://models.example/v1
+export LOFIBOT_API_KEY=your-key
+export LOFIBOT_API_MODEL=your-model-id
+pnpm test:live
 ```
 
 `pnpm demo` uses real channels only. It creates and reads real GitHub issues, and posts real issue comments through `gh`. There is no fake IM or GitHub fallback. Log in with `gh auth login`, and set `LOFIBOT_GH_REPO` to a repository this `gh` login can write, before the demo. Unset, the demo uses `LofiSu/LofiBot`.
@@ -54,7 +52,7 @@ pnpm lofibot chat "fix the login timeout"
 ```bash
 export LOFIBOT_API_BASE=http://127.0.0.1:3425/v1
 export LOFIBOT_API_KEY=magpie
-export LOFIBOT_API_MODEL=deepseek/deepseek-flash
+export LOFIBOT_API_MODEL=your-gateway-model-id
 export LOFIBOT_GH_REPO=your-account/your-writable-repo
 pnpm demo
 ```
