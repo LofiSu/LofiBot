@@ -610,10 +610,21 @@ mod tests {
         );
         desktop.frame(0.0);
         assert!(desktop.find(&screen_key(2)).is_some());
-        let (x, y) = desktop.find("project-all").unwrap();
-        desktop.pointer_down(x, y);
-        desktop.pointer_up(x, y);
-        desktop.frame(0.016);
+        let click = |desktop: &mut rune::Runtime<Chat>, key: &str| {
+            let (x, y) = desktop.find(key).unwrap();
+            desktop.pointer_down(x, y);
+            desktop.pointer_up(x, y);
+            desktop.frame(0.016);
+        };
+        click(&mut desktop, "files-tab");
+        assert!(desktop.state.files.is_some());
+        assert!(desktop.find(&screen_key(2)).is_some());
+        click(&mut desktop, "changes-tab");
+        assert!(desktop.state.git.is_some());
+        assert!(desktop.find(&screen_key(2)).is_some());
+        click(&mut desktop, "project-all");
+        assert!(desktop.state.files.is_none());
+        assert!(desktop.state.git.is_none());
         assert_eq!(desktop.state.selected_project, None);
         assert_eq!(desktop.state.terminal.active, None);
         assert!(desktop.find(&screen_key(2)).is_none());
