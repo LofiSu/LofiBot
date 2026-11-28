@@ -1,3 +1,4 @@
+import { advanceDreamCheckpoint, checkpointIsCurrent, type DreamCheckpoint } from './progress.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
@@ -45,6 +46,7 @@ interface DreamDraft {
   beforeRevision?: string
   after: Note[]
   publishedRevision?: string
+  checkpoint?: DreamCheckpoint
   status: 'pending' | 'published' | 'discarded' | 'restored'
 }
 
@@ -82,7 +84,7 @@ export class MemoryNotes {
   }
 
   /** Caller owns a transaction including scope, cursor and snapshot checks. */
-  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], publish: boolean): void {
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], checkpoint?: DreamCheckpoint): void {
     const id = scopeId(scope)
     const original = this.loadDocument(id)
     const files = original.files.map(file => ({ ...file }))
@@ -97,7 +99,7 @@ export class MemoryNotes {
     }
     for (const { path, text } of edits) getFile(files, path).text = this.redact(inputText(text, 'consolidated note'))
     validateLimits(files)
-    this.recordDraft(id, sessionId, original, files, publish, 'automatic')
+    this.recordDraft(id, sessionId, original, files, checkpoint === undefined, 'automatic', checkpoint)
   }
 
   execute(scope: string, args: Record<string, unknown>): string {
@@ -149,12 +151,12 @@ export class MemoryNotes {
 
   private recordDraft(
     id: string, sessionId: string, original: NotesDocument, after: Note[], publish: boolean,
-    source: DreamDraft['source'],
+    source: DreamDraft['source'], checkpoint?: DreamCheckpoint,
   ): string {
     const draftId = randomUUID()
     const draft: DreamDraft = {
       scope: id, sessionId, source, before: original.files, beforeRevision: original.revision,
-      after, status: 'pending',
+      after, status: 'pending', checkpoint,
     }
     if (publish) {
       draft.publishedRevision = this.replaceSnapshot(id, original.revision, after)
@@ -177,7 +179,9 @@ export class MemoryNotes {
     if (!draftId) return undefined
     const draft = this.store.getDoc<DreamDraft>(DRAFT_KIND, draftId)
     return draft?.scope === id && draft.source === 'automatic' && draft.status === 'pending'
-      && this.loadDocument(id).revision === draft.beforeRevision ? draft.sessionId : undefined
+      && this.loadDocument(id).revision === draft.beforeRevision
+      && draft.checkpoint && checkpointIsCurrent(this.store, scope, draft.sessionId, draft.checkpoint)
+      ? draft.sessionId : undefined
   }
 
   listDrafts(scope: string, sessionId: string) {
@@ -213,7 +217,15 @@ export class MemoryNotes {
       draft.status = 'restored'
     } else {
       if (draft.status !== 'pending') throw new UserError('Only pending Dream drafts can be accepted or discarded')
-      if (action === 'accept') draft.publishedRevision = this.replaceSnapshot(id, draft.beforeRevision, draft.after)
+      const checkpoint = draft.checkpoint
+      const validCheckpoint = checkpoint && this.store.getDoc<string>(PENDING_AUTO_DREAM_KIND, id) === draftId
+        && this.loadDocument(id).revision === draft.beforeRevision
+        && checkpointIsCurrent(this.store, scope, sessionId, checkpoint)
+      if (action === 'accept') {
+        if (checkpoint && !validCheckpoint) throw new UserError('Memory changed while Dreaming; rerun consolidation')
+        draft.publishedRevision = this.replaceSnapshot(id, draft.beforeRevision, draft.after)
+      }
+      if (validCheckpoint) advanceDreamCheckpoint(this.store, scope, sessionId, checkpoint)
       draft.status = action === 'accept' ? 'published' : 'discarded'
     }
     this.store.putDoc(DRAFT_KIND, draftId, draft)

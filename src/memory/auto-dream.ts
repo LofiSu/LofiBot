@@ -6,9 +6,8 @@ import { sharedWorkerThreads, type MemorySession, type SessionMemory } from './t
 import type { Note } from './notes.ts'
 import { readPendingMemoryEvidence } from './transcript.ts'
 
-const STATE_KIND = 'memory_dream_progress'
+import { advanceDreamCheckpoint, STATE_KIND, SCOPE_KIND, type DreamProgress } from './progress.ts'
 const LEASE_KIND = 'memory_dream_lease'
-const SCOPE_KIND = 'memory_dream_scope'
 const SCAN_KIND = 'memory_dream_scan'
 const SESSION_SCAN_LIMIT = 32
 const IDLE_MS = 30_000
@@ -16,11 +15,6 @@ const INTERVAL_MS = 60_000
 const LEASE_MS = 180_000
 const RETRY_MS = 300_000
 const MAX_PAGE = 3_000
-
-interface Progress {
-  through: number
-  retryAt?: number
-}
 
 interface Lease {
   token: string
@@ -133,8 +127,8 @@ export class AutoDream {
     }
   }
 
-  private progress(sessionId: string): Progress {
-    return this.store.getDoc<Progress>(STATE_KIND, sessionId) ?? { through: 0 }
+  private progress(sessionId: string): DreamProgress {
+    return this.store.getDoc<DreamProgress>(STATE_KIND, sessionId) ?? { through: 0 }
   }
 
   private claim(now: number, idleMs: number): Work | undefined {
@@ -262,11 +256,17 @@ export class AutoDream {
         || (this.store.getDoc<number>(SCOPE_KIND, work.scope) ?? 0) !== work.scopeThrough
         || this.memory.consolidationScope(work.session) !== work.scope
         || this.memory.revision(work.scope) !== work.revision) return
-      if (plan.page !== undefined || plan.edits.length) {
-        this.memory.applyConsolidation(work.scope, work.session.sessionId, plan.page, plan.edits, !this.reviewRequired)
+      const id = work.session.sessionId
+      const checkpoint = {
+        sessionThrough: this.progress(id).through, scopeThrough: work.scopeThrough,
+        nextSessionThrough: work.through, nextScopeThrough: work.entries.at(-1)!.id,
       }
-      this.store.putDoc(STATE_KIND, work.session.sessionId, { through: work.through })
-      this.store.putDoc(SCOPE_KIND, work.scope, work.entries.at(-1)!.id)
+      const changed = plan.page !== undefined || plan.edits.length > 0
+      const pending = changed && this.reviewRequired
+      if (changed) {
+        this.memory.applyConsolidation(work.scope, id, plan.page, plan.edits, pending ? checkpoint : undefined)
+      }
+      if (!pending) advanceDreamCheckpoint(this.store, work.scope, id, checkpoint)
     })
   }
 

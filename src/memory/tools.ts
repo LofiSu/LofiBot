@@ -1,3 +1,4 @@
+import type { DreamCheckpoint } from './progress.ts'
 import type { ToolSpec } from '../harness/model.ts'
 import { workerSessionId } from '../harness/session.ts'
 import { UserError } from '../shared/errors.ts'
@@ -189,8 +190,8 @@ export class SessionMemory {
     }) === scope
   }
 
-  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], publish: boolean): void {
-    this.notes.applyConsolidation(scope, sessionId, page, edits, publish)
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], checkpoint?: DreamCheckpoint): void {
+    this.notes.applyConsolidation(scope, sessionId, page, edits, checkpoint)
   }
 
   transcript(sessionId: string, args: Record<string, unknown>) {

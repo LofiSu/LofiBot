@@ -404,3 +404,27 @@ it('stages background output for review and resumes processing only after an ope
   expect(complete).toHaveBeenCalledTimes(2)
   expect(memory.execute(session, { command: 'view', path: '/memories/wiki/runtime.md' })).not.toContain('updated')
 })
+
+it('keeps unreviewed evidence retryable when a pending automatic draft becomes stale', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  const seen: number[] = []
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    seen.push(evidence.id)
+    return { text: JSON.stringify({ page: evidence.text, evidence_ids: [evidence.id] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {}, true)
+  await auto.tick(now)
+  const [stale] = memory.listDrafts(session)
+  memory.execute(session, { command: 'create', path: '/memories/operator.md', file_text: 'Concurrent note' })
+  expect(() => memory.reviewDraft(session, stale!.id, 'accept')).toThrow(/changed/)
+  await auto.tick(now + 60_000)
+  expect(seen).toEqual([1, 1])
+  const [replacement] = memory.listDrafts(session)
+  expect(replacement?.id).not.toBe(stale!.id)
+  memory.reviewDraft(session, stale!.id, 'discard')
+  memory.reviewDraft(session, replacement!.id, 'accept')
+  await auto.tick(now + 120_000)
+  expect(seen).toEqual([1, 1])
+})
