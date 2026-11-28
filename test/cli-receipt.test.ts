@@ -138,6 +138,24 @@ describe('lofibot receipt', () => {
       detail: 'private-operation-detail',
     }
     store.putDoc(EXTERNAL_OP_KIND, operation.id, operation)
+    const at = '2026-11-19T12:01:00.000Z'
+    for (const [id, role, ticketId] of [
+      ['worker_ticket_1', 'worker', ticket.id], ['worker_ticket_2', 'worker', 'ticket_2'],
+      ['router', 'router', ticket.id],
+    ] as const) {
+      store.upsertSession({ id, role, ticketId, status: 'idle', createdAt: at, heartbeat: at })
+    }
+    const journal = (sessionId: string, usage?: { inputTokens: number; outputTokens: number }) => {
+      store.appendMessage(sessionId, 'assistant', JSON.stringify({
+        kind: 'message', role: 'assistant', content: 'private-worker-body', ...(usage ? { usage } : {}),
+      }))
+    }
+    journal('worker_ticket_1', { inputTokens: 20, outputTokens: 3 })
+    journal('worker_ticket_1', { inputTokens: 8, outputTokens: 5 })
+    journal('worker_ticket_1')
+    journal('worker_ticket_2', { inputTokens: 520, outputTokens: 9 })
+    journal('router', { inputTokens: 824, outputTokens: 17 })
+
 
     // Ordinary writable document reads retain the complete Ticket contract.
     expect(store.getDoc<Ticket>('ticket', ticket.id)).toMatchObject({
@@ -193,6 +211,7 @@ describe('lofibot receipt', () => {
       status: 'success',
       delivery: { status: 'success', items: [{ channel: 'im', status: 'success' }] },
       trackedExternalEffects: [{ kind: 'delegate_agent', status: 'success' }],
+      workerModelUsage: { reportedReplies: 2, unreportedReplies: 1, inputTokens: 28, outputTokens: 8 },
       inputs: [{ kind: 'trigger' }],
       channels: ['other'],
     })
@@ -201,7 +220,7 @@ describe('lofibot receipt', () => {
       'private-destination', 'private-input-body', 'private-origin-trigger', 'private-trigger-id',
       'private-report-body', 'private-outbound-body', 'private-external-id',
       'private-idempotency-secret', 'private-operation-key', 'private-operation-detail',
-      'receipt-must-not-show-this-api-key', 'ticket_2',
+      'receipt-must-not-show-this-api-key', 'private-worker-body', 'ticket_2',
     ]) {
       expect(result.stdout).not.toContain(privateValue)
       expect(result.stderr).not.toContain(privateValue)

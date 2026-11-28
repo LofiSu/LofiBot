@@ -1,5 +1,5 @@
 import type { ReplyRow } from '../shared/types.ts'
-import type { ReceiptTicket, Store } from '../store/sqlite.ts'
+import type { ReceiptTicket, ReceiptWorkerModelUsage, Store } from '../store/sqlite.ts'
 
 export type ReceiptStatus = 'success' | 'failed' | 'unknown'
 export type ReceiptDeliveryStatus = ReceiptStatus | 'none'
@@ -30,6 +30,7 @@ export interface ExecutionReceipt {
       at?: string
     }>
   }
+  workerModelUsage?: ReceiptWorkerModelUsage
   trackedExternalEffects: Array<{
     id: string
     kind: 'delegate_agent' | 'other'
@@ -62,6 +63,7 @@ const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
  */
 export function executionReceipt(store: Store, ticket: ReceiptTicket): ExecutionReceipt {
   const ticketId = safeId(ticket.id)
+  const workerModelUsage = store.receiptWorkerModelUsage(ticket.id)
   const replies = store.listReceiptReplies(ticket.id)
   const outbox = store.listReceiptOutbox(ticket.id)
   const operations = store.listReceiptExternalOperations(ticket.id)
@@ -121,12 +123,14 @@ export function executionReceipt(store: Store, ticket: ReceiptTicket): Execution
       status: aggregateDelivery(deliveryItems),
       items: deliveryItems,
     },
+    ...(workerModelUsage ? { workerModelUsage } : {}),
     trackedExternalEffects,
     scope: {
       evidence: [
         'persisted ticket inputs and assignments',
         'local CLI replies and durable outbound queue rows',
         'tracked external-operation records (excluding outbound rows shown above)',
+        ...(workerModelUsage ? ['provider usage reported on recorded local Worker responses'] : []),
       ],
       limitation: 'Input and reply bodies, destinations, raw errors, and credentials are omitted. This receipt cannot prove arbitrary model/tool reads or uninstrumented effects; absence means no matching record was persisted, not that nothing happened.',
     },
@@ -158,6 +162,13 @@ export function formatExecutionReceipt(receipt: ExecutionReceipt): string {
   if (receipt.delivery.items.length === 0) lines.push('  no delivery record')
   for (const item of receipt.delivery.items) {
     lines.push(`  ${item.id} channel=${item.channel} status=${item.status}${item.at ? ` at=${item.at}` : ''}`)
+  }
+  if (receipt.workerModelUsage) {
+    const { reportedReplies, unreportedReplies, inputTokens, outputTokens } = receipt.workerModelUsage
+    lines.push(`local Worker model usage: ${reportedReplies} reported, ${unreportedReplies} unreported responses`)
+    if (inputTokens !== undefined && outputTokens !== undefined) {
+      lines.push(`  reported tokens: input=${inputTokens} output=${outputTokens}`)
+    }
   }
   lines.push('tracked external effects:')
   if (receipt.trackedExternalEffects.length === 0) lines.push('  none recorded')

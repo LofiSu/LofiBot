@@ -168,6 +168,13 @@ export interface ReceiptTicket {
   }>
 }
 
+export interface ReceiptWorkerModelUsage {
+  reportedReplies: number
+  unreportedReplies: number
+  inputTokens?: number
+  outputTokens?: number
+}
+
 export interface ReceiptExternalOperation {
   id: string
   kind: string
@@ -362,6 +369,48 @@ export class Store {
       FROM documents WHERE kind = ? AND id = ?
     `).get('ticket', id) as { payload: string }
     return JSON.parse(projected.payload) as ReceiptTicket
+  }
+
+  /** Summarize recorded local Worker responses without loading transcript text. */
+  receiptWorkerModelUsage(ticketId: string): ReceiptWorkerModelUsage | undefined {
+    const row = this.db.prepare(`
+      WITH replies AS (
+        SELECT
+          CASE WHEN json_valid(messages.body) THEN
+            CASE WHEN json_type(messages.body, '$.usage.inputTokens') = 'integer'
+              THEN json_extract(messages.body, '$.usage.inputTokens') END
+          END AS input_tokens,
+          CASE WHEN json_valid(messages.body) THEN
+            CASE WHEN json_type(messages.body, '$.usage.outputTokens') = 'integer'
+              THEN json_extract(messages.body, '$.usage.outputTokens') END
+          END AS output_tokens
+        FROM messages
+        JOIN sessions ON messages.session_id = sessions.id
+        WHERE sessions.ticket_id = ? AND sessions.role = 'worker' AND messages.role = 'assistant'
+      ), validated AS (
+        SELECT input_tokens, output_tokens,
+          (input_tokens BETWEEN 0 AND 9007199254740991
+            AND output_tokens BETWEEN 0 AND 9007199254740991) AS reported
+        FROM replies
+      )
+      SELECT COUNT(*) AS total_replies,
+        COUNT(CASE WHEN reported THEN 1 END) AS reported_replies,
+        SUM(CASE WHEN reported THEN CAST(input_tokens AS REAL) END) AS input_tokens,
+        SUM(CASE WHEN reported THEN CAST(output_tokens AS REAL) END) AS output_tokens
+      FROM validated
+    `).get(ticketId) as {
+      total_replies: number
+      reported_replies: number
+      input_tokens: number | null
+      output_tokens: number | null
+    }
+    if (row.total_replies === 0) return undefined
+    return {
+      reportedReplies: row.reported_replies,
+      unreportedReplies: row.total_replies - row.reported_replies,
+      ...(row.input_tokens !== null && Number.isSafeInteger(row.input_tokens) ? { inputTokens: row.input_tokens } : {}),
+      ...(row.output_tokens !== null && Number.isSafeInteger(row.output_tokens) ? { outputTokens: row.output_tokens } : {}),
+    }
   }
 
   /** Read external-operation receipt metadata without loading private details. */
