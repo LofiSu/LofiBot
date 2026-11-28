@@ -22,7 +22,7 @@ function readSkillFile(file: string): Buffer {
   }
 }
 
-function validateReference(root: string, dir: string, link: string): string | undefined {
+function validateReference(root: string, dir: string, link: string, validDocument: boolean): string | undefined {
   if (!link || link.startsWith('#') || /^https?:\/\//i.test(link) || /^mailto:/i.test(link)) return
   let target: string
   try { target = decodeURIComponent(link.split(/[?#]/, 1)[0] ?? '') }
@@ -35,6 +35,7 @@ function validateReference(root: string, dir: string, link: string): string | un
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     return 'outside-skill-directory'
   }
+  if (validDocument && resolved === path.join(dir, SKILL_FILE)) return
   try {
     let prefix = root
     for (const part of relative.split(path.sep)) {
@@ -143,7 +144,13 @@ export function readOwnerSkillValidation(home: string, id: string) {
   if (!fs.lstatSync(root).isDirectory() || !fs.lstatSync(dir).isDirectory()) {
     throw new Error('skill package must use real directories')
   }
-  const raw = readSkillFile(path.join(dir, SKILL_FILE))
+  return validateSkillDocument(root, id, readSkillFile(path.join(dir, SKILL_FILE)))
+}
+
+export function validateSkillDocument(root: string, id: string, raw: Buffer) {
+  if (!SKILL_ID_PATTERN.test(id)) throw new Error('invalid skill ID')
+  if (raw.length < 1 || raw.length > MAX_SKILL_FILE_BYTES) throw new Error('invalid skill file size')
+  const dir = path.join(root, id)
   const text = new TextDecoder('utf-8', { fatal: true }).decode(raw)
   const parsed = parseSkill(text)
   const issues: Array<{ code: string; link?: string }> = []
@@ -159,7 +166,7 @@ export function readOwnerSkillValidation(home: string, id: string) {
         break
       }
       links.add(link)
-      const code = validateReference(root, dir, link)
+      const code = validateReference(root, dir, link, parsed.name === id)
       if (code) issues.push({ code, link })
     }
   }

@@ -26,6 +26,7 @@ import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { rejectLegacyConfig } from '../env/legacy-config.ts'
 import { LOCAL_AGENTS_FILE, loadLocalAgents } from '../env/local-agents.ts'
 import { tryOwnerSkill } from '../env/skill-trial.ts'
+import { createOwnerSkill } from '../env/skill-authoring.ts'
 import { validateOwnerSkill } from '../env/skill-validation.ts'
 import { SKILLS_DIR, SKILL_FILE, SkillRegistry } from '../env/skills.ts'
 import { loadRoutines, ROUTINES_ENV, ROUTINES_FILE } from '../harness/routines.ts'
@@ -247,6 +248,7 @@ function help(): void {
   pnpm lofibot agents [--json]  # local specialist agents configured for delegation
   pnpm lofibot skills [--json]  # owner-authored playbooks the agent can load
   pnpm lofibot skills validate <id> # check a skill’s frontmatter and local references
+  pnpm lofibot skills create <id> --description <text> <body> # create a validated owner skill
   pnpm lofibot skills try <id> --expect <text> <task> # exercise a skill in one fresh text-only request
   pnpm lofibot routines [--json]  # owner-defined recurring work and its channel
   pnpm lofibot evolution run|approve|rollback|status  # offline deliver-gate strategy evolution (fixture dataset)
@@ -1355,6 +1357,14 @@ async function main(): Promise<void> {
         `${routine.id.padEnd(24)}${schedule}  ${routine.source}:${routine.thread}  ${routine.prompt}`,
       )
     }
+    return
+  }
+  if (cmd === 'skills' && sub === 'create') {
+    const [id, flag, description, body, ...rest] = process.argv.slice(4)
+    if (!id || flag !== '--description' || !description || body === undefined || rest.length) {
+      throw new Error('usage: lofibot skills create <id> --description <text> <body>')
+    }
+    console.log(JSON.stringify(createOwnerSkill(home, id, description, body), null, 2))
     return
   }
   if (cmd === 'skills' && sub === 'try') {

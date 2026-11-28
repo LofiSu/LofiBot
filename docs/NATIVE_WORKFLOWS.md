@@ -39,6 +39,23 @@ implementation adapter waits after baseline verification. An interrupted
 implementation with an unknown result waits for reconciliation, since another
 implementation attempt could duplicate its effect.
 
+## Create an owner skill
+
+```sh
+lofibot skills create release-check --description "Check a release before publishing." \
+  "Summarize the release candidate, test status, and any remaining follow-ups."
+```
+
+Pass the Markdown body as one quoted argument. The command writes a canonical
+`SKILL.md` under `$LOFIBOT_HOME/skills/<id>/` with the supplied name,
+description, and body. It applies skill validation before publishing the file
+and returns the validation report and digest. A package with the same ID
+remains intact. Use `lofibot skills try` to exercise the generated skill.
+Authoring commands share a private lock in the owner home. Direct filesystem
+edits should run separately from authoring commands. An interruption before
+publication leaves the package ID available for a retry. It can leave a hidden
+staging directory under `skills/`.
+
 ## Validate an owner skill
 
 Use `lofibot skills validate <id>` before trying a new or changed skill.

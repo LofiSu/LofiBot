@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -28,7 +28,7 @@ function runCli(home: string, args: string[], env?: NodeJS.ProcessEnv, preload?:
     encoding: 'utf8',
     env: { ...process.env, ...env, LOFIBOT_HOME: home, NODE_NO_WARNINGS: '1' },
   })
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr }
+  return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr }
 }
 
 describe('lofibot skills', () => {
@@ -55,6 +55,139 @@ describe('lofibot skills', () => {
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toContain('no skills configured')
   })
+
+  it('creates a canonical package before validating and trying it offline', () => {
+    const home = tempHome()
+    const body = 'Give the status in uppercase.\n'
+    const result = runCli(home, ['skills', 'create', 'status', '--description', 'Status: "ready".', body])
+    expect(result.status, result.stderr).toBe(0)
+    const report = JSON.parse(result.stdout)
+    const file = path.join(home, 'skills', 'status', 'SKILL.md')
+    expect(fs.lstatSync(file).isFile()).toBe(true)
+    expect(fs.readFileSync(file, 'utf8')).toBe('---\nname: status\ndescription: "Status: \\"ready\\"."\n---\n\n' + body)
+    expect(JSON.parse(runCli(home, ['skills', 'validate', 'status']).stdout)).toEqual(report)
+    const shim = path.join(home, 'fixture.mjs')
+    fs.writeFileSync(shim, `
+      globalThis.fetch = async (_url, options) => {
+        const request = JSON.parse(options.body)
+        if (!request.messages.some(message => message.content === 'Give the status in uppercase.')) throw new Error('missing skill')
+        return Response.json({ choices: [{ message: { content: 'READY' } }] })
+      }
+    `)
+    const trial = runCli(home, ['skills', 'try', 'status', '--expect', 'READY', 'What is the status?'], {
+      LOFIBOT_API_BASE: 'https://skill-model.invalid/v1', LOFIBOT_API_KEY: 'fixture', LOFIBOT_API_MODEL: 'model',
+      LOFIBOT_SKILL_MODEL_BASE: 'https://skill-model.invalid/v1',
+      LOFIBOT_TOOL_PERMISSIONS: undefined,
+    }, shim)
+    expect(trial.status, trial.stderr).toBe(0)
+    expect(JSON.parse(trial.stdout)).toMatchObject({ id: 'status', ok: true, actual: 'READY', digest: report.digest })
+  }, 40_000)
+
+  it('rejects invalid input, existing packages and symlink roots', () => {
+    const home = tempHome()
+    const create = (id: string, description: string, body: string) =>
+      runCli(home, ['skills', 'create', id, '--description', description, body])
+    expect(create('../escaped', 'escape', 'Body').status).toBe(1)
+    expect(create('broken', 'Known rules', '[Escape](../../outside.md)').status).toBe(1)
+    expect(create('empty', 'Known rules', '   ').status).toBe(1)
+    expect(create('large', 'Known rules', 'x'.repeat(16_001)).status).toBe(1)
+    expect(create('multiline', 'Inject\nname: different', 'Body').status).toBe(1)
+    const root = path.join(home, 'skills')
+    fs.mkdirSync(root, { recursive: true })
+    expect(fs.readdirSync(root)).toEqual([])
+    writeSkill(home, 'existing', 'Keep this')
+    const existing = path.join(root, 'existing')
+    fs.writeFileSync(path.join(existing, 'notes.md'), 'Keep this too')
+    expect(create('existing', 'Replace it', 'New body').status).toBe(1)
+    expect(fs.readFileSync(path.join(existing, 'SKILL.md'), 'utf8')).toContain('Keep this')
+    expect(fs.readFileSync(path.join(existing, 'notes.md'), 'utf8')).toBe('Keep this too')
+    const outside = tempHome()
+    const linkedHome = tempHome()
+    fs.symlinkSync(outside, path.join(linkedHome, 'skills'))
+    expect(runCli(linkedHome, ['skills', 'create', 'escaped', '--description', 'No escapes', 'Body']).status).toBe(1)
+    fs.symlinkSync(outside, path.join(root, 'linked'))
+    expect(create('linked', 'No escapes', 'Body').status).toBe(1)
+    expect(fs.lstatSync(path.join(root, 'linked')).isSymbolicLink()).toBe(true)
+    expect(fs.readdirSync(outside)).toEqual([])
+  }, 40_000)
+
+  it('validates invalid input before creating the owner home or skills root', () => {
+    const parent = tempHome()
+    const home = path.join(parent, 'new-home')
+    const create = (at: string) => runCli(at, [
+      'skills', 'create', 'broken', '--description', 'A local guide', '[Missing](guide.md)',
+    ])
+    expect(create(home).status).toBe(1)
+    expect(fs.readdirSync(parent)).toEqual([])
+    expect(create(parent).status).toBe(1)
+    expect(fs.readdirSync(parent)).toEqual([])
+  }, 40_000)
+
+  it('retries after a process stops immediately before publication and leaves empty conflicts intact', () => {
+    const home = tempHome()
+    const shim = path.join(home, 'interrupt.mjs')
+    fs.writeFileSync(shim, `
+      import fs from 'node:fs'
+      import path from 'node:path'
+      const rename = fs.renameSync
+      fs.renameSync = (from, to) => {
+        if (path.basename(to) === 'recoverable' && path.basename(path.dirname(to)) === 'skills') process.kill(process.pid, 'SIGKILL')
+        else return rename(from, to)
+        throw new Error('expected process interruption')
+      }
+    `)
+    const args = ['skills', 'create', 'recoverable', '--description', 'Recover a skill', 'Body']
+    const root = path.join(home, 'skills')
+    fs.mkdirSync(path.join(root, 'empty'), { recursive: true })
+    const interrupted = runCli(home, args, undefined, shim)
+    expect(interrupted.signal, interrupted.stderr).toBe('SIGKILL')
+    expect(fs.existsSync(path.join(root, 'recoverable'))).toBe(false)
+    expect(runCli(home, args).status).toBe(0)
+    expect(fs.readFileSync(path.join(root, 'recoverable', 'SKILL.md'), 'utf8')).toContain('Body')
+    expect(runCli(home, ['skills', 'create', 'empty', '--description', 'Preserve empty', 'Body']).status).toBe(1)
+    expect(fs.readdirSync(path.join(root, 'empty'))).toEqual([])
+  }, 40_000)
+
+  it('preserves a late unmanaged file and rejects an aliased publication lock', () => {
+    const home = tempHome()
+    const shim = path.join(home, 'unmanaged.mjs')
+    fs.writeFileSync(shim, `
+      import fs from 'node:fs'
+      import path from 'node:path'
+      const rename = fs.renameSync
+      fs.renameSync = (from, to) => {
+        if (path.basename(to) === 'unmanaged') fs.writeFileSync(to, 'Owner file', { flag: 'wx' })
+        return rename(from, to)
+      }
+    `)
+    expect(runCli(home, ['skills', 'create', 'unmanaged', '--description', 'Skill', 'Body'], undefined, shim).status).toBe(1)
+    expect(fs.readFileSync(path.join(home, 'skills', 'unmanaged'), 'utf8')).toBe('Owner file')
+    const lock = path.join(home, '.skill-authoring.sqlite')
+    const outside = path.join(home, 'keep.txt')
+    fs.writeFileSync(outside, 'Keep')
+    fs.unlinkSync(lock)
+    fs.symlinkSync(outside, lock)
+    expect(runCli(home, ['skills', 'create', 'another', '--description', 'Skill', 'Body']).status).toBe(1)
+    expect(fs.lstatSync(lock).isSymbolicLink()).toBe(true)
+    expect(fs.readFileSync(outside, 'utf8')).toBe('Keep')
+  }, 40_000)
+
+  it('allows only one concurrent creator and retains the winning complete package', async () => {
+    const home = tempHome()
+    const create = (body: string) => new Promise<number | null>((resolve, reject) => {
+      const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts',
+        'skills', 'create', 'same', '--description', 'One writer', body], {
+        env: { ...process.env, LOFIBOT_HOME: home, NODE_NO_WARNINGS: '1' }, stdio: 'ignore',
+      })
+      child.once('error', reject)
+      child.once('close', resolve)
+    })
+    const statuses = await Promise.all([create('First body'), create('Second body')])
+    expect(statuses).toEqual(expect.arrayContaining([0, 1]))
+    const root = path.join(home, 'skills')
+    expect(fs.readdirSync(root)).toEqual(['same'])
+    expect(fs.readFileSync(path.join(root, 'same', 'SKILL.md'), 'utf8')).toContain(statuses[0] === 0 ? 'First body' : 'Second body')
+  }, 40_000)
 
   it('validates a named skill and reports broken or escaping references without reading their contents', () => {
     const home = tempHome()
