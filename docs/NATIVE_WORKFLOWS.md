@@ -58,7 +58,8 @@ To classify incoming reports through the durable owner Inbox, set
 `LOFIBOT_BENNY_AUTO_TRIAGE=1` and `LOFIBOT_BENNY_MODEL_BASE` to the
 resolved direct provider base for your configured model. Only the
 redacted root report is sent to that endpoint. Benny rejects HTTP
-redirects and supplies no model tools. The Inbox keeps the original
+redirects, limits model response bodies to 64 KiB, and supplies no model
+tools. The Inbox keeps the original
 model, credential, and Slack routing across retries. The stored fingerprint
 contains no plaintext credential. Rotating the provider key holds existing
 queued reports for owner reconciliation, even when the endpoint and model

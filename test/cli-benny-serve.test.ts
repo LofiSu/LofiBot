@@ -24,7 +24,7 @@ async function close(server: Server): Promise<void> {
   })
 }
 
-it.each(['classify', 'redirect', 'rotate-key'])('runs signed Slack intake against a loopback model (%s)', async mode => {
+it.each(['classify', 'redirect', 'rotate-key', 'oversized-success', 'oversized-error'])('runs signed Slack intake against a loopback model (%s)', async mode => {
   const home = tempHome()
   const payloads: string[] = []
   let forwarded = 0
@@ -34,12 +34,21 @@ it.each(['classify', 'redirect', 'rotate-key'])('runs signed Slack intake agains
   })
   const receiverPort = mode === 'redirect' ? await listen(receiver) : undefined
   let rejectRequests = mode === 'rotate-key'
+  const oversized = mode === 'oversized-success' || mode === 'oversized-error'
+  let cancelledOversized = 0
   const model = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
     payloads.push(body)
     if (receiverPort !== undefined) {
       res.writeHead(307, { location: `http://127.0.0.1:${receiverPort}` }).end()
+      return
+    }
+    if (oversized) {
+      res.once('close', () => { if (!res.writableEnded) cancelledOversized += 1 })
+      res.writeHead(mode === 'oversized-success' ? 200 : 502, { 'Content-Type': 'application/json' })
+      // Leave the body open so only a streaming bound or immediate cancellation can settle the request.
+      res.write(Buffer.alloc(80 * 1024, 'a'))
       return
     }
     if (rejectRequests) {
@@ -126,10 +135,11 @@ it.each(['classify', 'redirect', 'rotate-key'])('runs signed Slack intake agains
       }
       return
     }
-    if (mode === 'redirect') {
+    if (mode === 'redirect' || oversized) {
       await vi.waitFor(() => expect(server.output()).toContain('Benny triage failed'), { timeout: 8_000 })
       expect(payloads.length).toBeGreaterThan(0)
       expect(forwarded).toBe(0)
+      if (oversized) await vi.waitFor(() => expect(cancelledOversized).toBeGreaterThan(0))
       const inspect = Store.openReadOnly(home)
       try {
         expect(inspect.listDocs<{ classification?: unknown }>('benny_report')).toHaveLength(1)

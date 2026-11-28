@@ -428,6 +428,8 @@ async function runWithEmbeddedGateway(home: string, run: () => Promise<void>): P
   }
 }
 
+const BENNY_MODEL_HTTP_OPTIONS = { rejectRedirects: true, maxResponseBytes: 64 * 1024 }
+
 function requireBennyModelApi(env: NodeJS.ProcessEnv) {
   // Resolve a direct provider separately from Runtime's optional forwarding gateway.
   const api = resolveLiveApi(env)
@@ -496,7 +498,7 @@ async function serve(home: string): Promise<void> {
   const autoBenny = process.env.LOFIBOT_BENNY_AUTO_TRIAGE === '1'
   if (autoBenny && !bennyConfig) throw new Error('automatic Benny triage requires Slack intake configuration')
   const bennyApi = autoBenny ? requireBennyModelApi(process.env) : undefined
-  const bennyModel = bennyApi && createLiveModel(bennyApi, process.env, { rejectRedirects: true })
+  const bennyModel = bennyApi && createLiveModel(bennyApi, process.env, BENNY_MODEL_HTTP_OPTIONS)
   const redactBenny = bennyRedactor(process.env)
 
   const runtime = Runtime.create({
@@ -801,7 +803,7 @@ async function main(): Promise<void> {
     let classification = report.classification
     if (!classification) {
       const api = requireBennyModelApi(process.env)
-      const model = createLiveModel(api, process.env, { rejectRedirects: true })
+      const model = createLiveModel(api, process.env, BENNY_MODEL_HTTP_OPTIONS)
       const store = new Store(home)
       try {
         const result = await classifyBennyReport(new BennyReports(store, authorize), report, model,
