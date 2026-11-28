@@ -108,7 +108,10 @@ func run() async throws -> [String: Any] {
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 1)
     if request.action == "inspect" {
-        AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
+            // Electron publishes its renderer tree asynchronously after enabling Accessibility.
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
     }
     guard let rawWindow = attribute(root, kAXFocusedWindowAttribute),
           CFGetTypeID(rawWindow) == AXUIElementGetTypeID() else {
@@ -144,20 +147,33 @@ func run() async throws -> [String: Any] {
         return ["image": jpeg.base64EncodedString()]
     }
     if request.action == "inspect" {
-        let roles: Set<String> = [kAXButtonRole, kAXTextFieldRole, kAXTextAreaRole, kAXStaticTextRole,
-                                  kAXCheckBoxRole, kAXRadioButtonRole, kAXPopUpButtonRole, "AXLink"]
-        var scanned = 0
-        var controls: [Target] = []
-        func visit(_ element: AXUIElement, path: [Int]) {
-            guard scanned < 220, controls.count < 80, path.count <= 12 else { return }
-            scanned += 1
-            let target = describe(element, path: path)
-            if roles.contains(target.role) { controls.append(target) }
-            for (index, child) in children(element).enumerated() {
-                visit(child, path: path + [index])
+        let editableRoles: Set<String> = [kAXTextFieldRole, kAXTextAreaRole]
+        let actionRoles: Set<String> = [kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole,
+                                        kAXPopUpButtonRole, "AXLink"]
+        var editable: [Target] = []
+        var actionable: [Target] = []
+        var text: [Target] = []
+        var queue: [(AXUIElement, [Int])] = [(window, [])]
+        var index = 0
+        while index < queue.count {
+            let (element, path) = queue[index]
+            index += 1
+            let role = attribute(element, kAXRoleAttribute) as? String ?? ""
+            if editableRoles.contains(role), editable.count < 16 {
+                editable.append(describe(element, path: path))
+            } else if actionRoles.contains(role), actionable.count < 48 {
+                actionable.append(describe(element, path: path))
+            } else if role == kAXStaticTextRole, text.count < 24 {
+                text.append(describe(element, path: path))
+            }
+            if path.count < 24, queue.count < 640 {
+                let available = 640 - queue.count
+                for (childIndex, child) in children(element).prefix(available).enumerated() {
+                    queue.append((child, path + [childIndex]))
+                }
             }
         }
-        visit(window, path: [])
+        let controls = editable + actionable + text
         let encoded = try JSONEncoder().encode(controls)
         return ["pid": app.processIdentifier, "windowTitle": windowTitle,
                 "windowNumber": number.map { $0 as Any } ?? NSNull(),
