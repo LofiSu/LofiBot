@@ -1037,6 +1037,8 @@ export class Store {
         AND COALESCE(json_extract(ticket.payload, '$.speculative'), 0) = 0
         AND COALESCE(json_extract(ticket.payload, '$.ended.silent'), 0) = 0
         AND message.id > COALESCE(json_extract(progress.payload, '$.through'), 0)
+        AND json_type(ticket.payload, '$.threadKeys') = 'array'
+        AND json_type(ticket.payload, '$.memoryThreadKeys') = 'array'
         AND (SELECT COUNT(DISTINCT value) FROM json_each(ticket.payload, '$.threadKeys')) = json_array_length(?)
         AND (SELECT COUNT(DISTINCT value) FROM json_each(ticket.payload, '$.memoryThreadKeys')) = json_array_length(?)
         AND NOT EXISTS (SELECT value FROM json_each(ticket.payload, '$.threadKeys') EXCEPT SELECT value FROM json_each(?))

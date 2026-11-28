@@ -27,14 +27,14 @@ function tempHome(): string {
   return home
 }
 
-function open(home: string) {
+function open(home: string, env = {} as EnvPort) {
   const store = new Store(home)
   stores.push(store)
   const memory = new SessionMemory(store, redact)
   const metrics = new Metrics(home)
   const tools = new ToolRegistry({
     store, memory, metrics, redact, log: () => {},
-    ports: {} as RolePorts, env: {} as EnvPort,
+    ports: {} as RolePorts, env,
     scheduleJob: () => {}, routerTurn: async () => {},
   })
   return { store, memory, metrics, tools, redact, log: () => {},
@@ -95,9 +95,12 @@ it('persists tool-authored notes across restart and injects only the current sco
 })
 
 it('records a verification from completed Worker tool calls without making raw output recallable', async () => {
-  const state = open(tempHome())
+  const bash = vi.fn<EnvPort['bash']>().mockResolvedValue({ code: 1, stdout: 'raw internal output', stderr: '' })
+  const state = open(tempHome(), {
+    bash, discardIsolated: async () => {}, promoteIsolated: async () => {},
+    writeFile: async () => '', readFile: async () => '',
+  })
   const session = { id: 'worker_verification', role: 'worker' as const, ticketId: 'verification' }
-  const invoke = vi.spyOn(state.tools, 'invoke').mockResolvedValue({ code: 1, stdout: 'raw internal output' })
   let step = 0
   const model = scripted(async () => {
     if (step++ > 0) return { text: 'Checked' }
@@ -107,10 +110,18 @@ it('records a verification from completed Worker tool calls without making raw o
     ] }
   })
   await runTurn({ ...state, session, prompt: 'Verify', model })
-  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(bash).toHaveBeenCalledTimes(2)
   const entries = state.memory.transcript(session.id, {}).entries.filter(entry => entry.role === 'verification')
-  expect(entries).toMatchObject([{ text: 'pnpm test exited with code 1' }])
+  expect(entries).toMatchObject([{ text: 'pnpm test returned status code 1' }])
   expect(JSON.stringify(entries)).not.toContain('raw internal output')
+  const speculative = { id: 'worker_isolated', role: 'worker' as const, ticketId: 'isolated' }
+  state.store.putDoc('ticket', speculative.ticketId, { id: speculative.ticketId, speculative: true })
+  step = 0
+  await runTurn({ ...state, session: speculative, prompt: 'Verify in isolation', model })
+  expect(bash).toHaveBeenLastCalledWith(speculative.id, expect.any(String), { isolated: true })
+  state.store.putDoc('ticket', speculative.ticketId, { id: speculative.ticketId, speculative: false })
+  expect(state.memory.transcript(speculative.id, {}).entries.some(entry => entry.role === 'verification')).toBe(false)
+
 })
 
 it('consolidates with scoped evidence and exposes only memory tools', async () => {

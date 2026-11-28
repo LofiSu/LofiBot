@@ -6,15 +6,21 @@ function verification(command: unknown, exitCode: unknown) {
   return { command, exitCode }
 }
 
-/** Record a known command and its observed exit code without copying tool output or arbitrary arguments. */
-export function memoryVerification(tool: string, command: unknown, result: unknown) {
-  if (tool !== 'bash' || typeof result !== 'object' || result === null || !('code' in result)) return undefined
-  const verified = verification(command, result.code)
+export interface VerificationRecord {
+  role: 'verification'
+  kind: 'memory.verification'
+  command: string
+  exitCode: number
+}
+
+/** Record a known command and the execution status without including output or arbitrary arguments. */
+export function memoryVerification(command: unknown, exitCode: unknown): VerificationRecord | undefined {
+  const verified = verification(command, exitCode)
   return verified ? { role: 'verification', kind: 'memory.verification', ...verified } : undefined
 }
 
 export function verificationText(message: Record<string, unknown> | null): string | undefined {
   if (message?.kind !== 'memory.verification' || message.role !== 'verification') return undefined
   const verified = verification(message.command, message.exitCode)
-  return verified ? `${verified.command} exited with code ${verified.exitCode}` : undefined
+  return verified ? `${verified.command} returned status code ${verified.exitCode}` : undefined
 }

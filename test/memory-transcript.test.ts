@@ -42,13 +42,19 @@ describe('transcript evidence', () => {
       store.appendMessage('worker_first', 'verification', JSON.stringify({
         kind: 'memory.verification', role: 'verification', command: 'pnpm typecheck && cat secret', exitCode: 0,
       }))
+      store.putDoc('ticket', 'broken', { id: 'broken', threadKeys: keys[0], memoryThreadKeys: { source: keys[0] } })
+      store.upsertSession({ id: 'worker_broken', role: 'worker', ticketId: 'broken', status: 'idle', createdAt: at, heartbeat: at })
+      store.appendMessage('worker_broken', 'verification', JSON.stringify({
+        kind: 'memory.verification', role: 'verification', command: 'pnpm lint', exitCode: 0,
+      }))
+      expect(store.earliestMemorySibling('worker_first', keys, at, 0, 4)).toBeUndefined()
       const memory = new SessionMemory(store, redact)
       const result = memory.transcript('worker_next', { scope: 'memory', query: 'typecheck' })
-      expect(result.entries).toMatchObject([{ id: 2, role: 'verification', text: 'pnpm typecheck exited with code 0' }])
+      expect(result.entries).toMatchObject([{ id: 2, role: 'verification', text: 'pnpm typecheck returned status code 0' }])
       expect(JSON.stringify(result)).not.toContain('secret')
       expect(memory.transcript('worker_next', { ref: { id: 2 } }).entries).toHaveLength(1)
       expect(readPendingMemoryEvidence(store, 'worker_first', 0, redact)).toEqual({
-        through: 3, entries: [{ id: 2, kind: 'verification', text: 'pnpm typecheck exited with code 0' }],
+        through: 3, entries: [{ id: 2, kind: 'verification', text: 'pnpm typecheck returned status code 0' }],
       })
       expect(memory.transcript('router:thread:unrelated', { ref: { id: 2 } }).entries).toEqual([])
     } finally {
