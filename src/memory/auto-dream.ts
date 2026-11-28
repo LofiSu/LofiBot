@@ -262,7 +262,7 @@ export class AutoDream {
         || this.memory.readConsolidated(work.scope) !== work.previous
         || JSON.stringify(this.memory.readEditableNotes(work.scope)) !== JSON.stringify(work.notes)) return
       if (plan.page !== undefined || plan.edits.length) {
-        this.memory.applyConsolidation(work.scope, plan.page, plan.edits)
+        this.memory.applyConsolidation(work.scope, work.session.sessionId, plan.page, plan.edits)
       }
       this.store.putDoc(STATE_KIND, work.session.sessionId, { through: work.through })
       this.store.putDoc(SCOPE_KIND, work.scope, work.entries.at(-1)!.id)

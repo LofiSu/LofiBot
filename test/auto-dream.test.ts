@@ -343,3 +343,21 @@ it('accepts canonical decimal citations from real model outputs and keeps proven
   const scope = memory.consolidationScope(session)!
   expect(memory.readConsolidated(scope)).toBe('Use the WAL-safe backup.\n\nEvidence rows: 1\n')
 })
+
+it('keeps an inspectable recovery point for an automatically published Dream', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the documented release sequence.')
+  const model = stub(async () => ({
+    text: '{"page":"Use the documented release sequence.","evidence_ids":[1]}',
+  }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  const [entry] = memory.listDrafts(session)
+  expect(entry).toMatchObject({ status: 'published', source: 'automatic' })
+  expect(memory.reviewDraft(session, entry!.id, 'show')).toMatchObject({
+    changes: [{ path: '/memories/wiki/runtime.md', before: null, after: expect.stringContaining('documented release') }],
+  })
+  memory.reviewDraft(session, entry!.id, 'restore')
+  expect(memory.index(session)).toBeUndefined()
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now + 60_000)
+  expect(memory.index(session)).toBeUndefined()
+})

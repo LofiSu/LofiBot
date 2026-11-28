@@ -98,6 +98,13 @@ export class SessionMemory {
     }
   }
 
+  listDrafts(session: MemorySession) {
+    return this.store.readSnapshot(() => {
+      const scope = this.consolidationScope(session)
+      return scope ? this.notes.listDrafts(scope, session.sessionId) : []
+    })
+  }
+
   reviewDraft(session: MemorySession, draftId: string, action: 'show' | 'accept' | 'discard' | 'restore') {
     const review = () => {
       const scope = this.consolidationScope(session)
@@ -157,8 +164,8 @@ export class SessionMemory {
     return this.notes.readEditableNotes(scope)
   }
 
-  applyConsolidation(scope: string, page: string | undefined, edits: Note[]): void {
-    this.notes.applyConsolidation(scope, page, edits)
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[]): void {
+    this.notes.applyConsolidation(scope, sessionId, page, edits)
   }
 
   transcript(sessionId: string, args: Record<string, unknown>) {

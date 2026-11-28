@@ -207,6 +207,7 @@ function help(): void {
   pnpm lofibot memory [--session <id>] [--limit 10]   # current memory scopes and index
   pnpm lofibot memory archive [--limit 10]  # old Ticket and Decision snapshots
   pnpm lofibot memory dream --session <id> [--draft]  # consolidate or prepare a reviewable draft
+  pnpm lofibot memory drafts --session <id>  # list Dreaming drafts
   pnpm lofibot memory draft --session <id> --id <draft-id> [--action <show|accept|discard|restore>]
   pnpm lofibot a2a [--limit 10]      # persisted A2A envelopes
   pnpm lofibot prompt [--role router|worker|watchdog] [--layers] [--json]
@@ -633,7 +634,7 @@ async function main(): Promise<void> {
     console.log(formatMetricsJson(home))
     return
   }
-  if (cmd === 'memory' && (sub === 'dream' || sub === 'draft')) {
+  if (cmd === 'memory' && (sub === 'dream' || sub === 'draft' || sub === 'drafts')) {
     const sessionId = option('session')
     if (!sessionId || sessionId.startsWith('--')) throw new Error(`memory ${sub} requires --session <id>`)
     const draftId = sub === 'draft' ? option('id') : undefined
@@ -644,7 +645,7 @@ async function main(): Promise<void> {
     if (action !== 'show' && action !== 'accept' && action !== 'discard' && action !== 'restore') {
       throw new Error('Unknown memory draft action')
     }
-    const store = draftId && action === 'show' ? openInspectStore(home) : new Store(home)
+    const store = sub === 'drafts' || (draftId && action === 'show') ? openInspectStore(home) : new Store(home)
     try {
       const session = store.listSessions().find(row => row.id === sessionId)
       if (!session || !supportsSessionMemory(session.role, session.id)) {
@@ -653,10 +654,13 @@ async function main(): Promise<void> {
       try {
         const redact = promptRedactor(process.env)
         const memory = new SessionMemory(store, redact)
+        const scope = { sessionId: session.id, role: session.role, ticketId: session.ticketId ?? undefined }
+        if (sub === 'drafts') {
+          console.log(JSON.stringify(memory.listDrafts(scope), null, 2))
+          return
+        }
         if (draftId) {
-          console.log(JSON.stringify(memory.reviewDraft({
-            sessionId: session.id, role: session.role, ticketId: session.ticketId ?? undefined,
-          }, draftId, action), null, 2))
+          console.log(JSON.stringify(memory.reviewDraft(scope, draftId, action), null, 2))
           return
         }
         await runWithEmbeddedGateway(home, async () => {

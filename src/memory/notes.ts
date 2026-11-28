@@ -40,6 +40,7 @@ export function memoryNoteResult(outcome: { result: string; overflow?: boolean }
 interface DreamDraft {
   scope: string
   sessionId: string
+  source: 'manual' | 'automatic'
   before: Note[]
   beforeRevision?: string
   after: Note[]
@@ -76,9 +77,10 @@ export class MemoryNotes {
   }
 
   /** Caller owns a transaction including scope, cursor and snapshot checks. */
-  applyConsolidation(scope: string, page: string | undefined, edits: Note[]): void {
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[]): void {
     const id = scopeId(scope)
-    const files = this.load(id)
+    const original = this.loadDocument(id)
+    const files = original.files.map(file => ({ ...file }))
     if (page !== undefined) {
       const note = files.find(file => file.path === CONSOLIDATED_MEMORY_PATH)
       const safePage = this.redact(inputText(page, 'consolidated memory'))
@@ -90,7 +92,7 @@ export class MemoryNotes {
     }
     for (const { path, text } of edits) getFile(files, path).text = this.redact(inputText(text, 'consolidated note'))
     validateLimits(files)
-    this.writeSnapshot(id, files)
+    this.recordDraft(id, sessionId, original, files, true, 'automatic')
   }
 
   execute(scope: string, args: Record<string, unknown>): string {
@@ -136,26 +138,41 @@ export class MemoryNotes {
         if (indexPrefix(index) !== index) return memoryNoteResult({ result, overflow: true })
         return result + indexWriteReminder(index)
       },
-      save: (publish: boolean): string => {
-        const draftId = randomUUID()
-        const draft: DreamDraft = {
-          scope: id, sessionId, before, beforeRevision: original.revision, after: files, status: 'pending',
-        }
-        if (publish) {
-          draft.publishedRevision = this.replaceSnapshot(id, original.revision, files)
-          draft.status = 'published'
-        }
-        const historyId = scopeId(JSON.stringify([id, sessionId]))
-        const history = this.store.getDoc<string[]>(DRAFT_HISTORY_KIND, historyId) ?? []
-        history.push(draftId)
-        for (const oldId of history.splice(0, Math.max(0, history.length - MAX_DRAFT_HISTORY))) {
-          this.store.deleteDoc(DRAFT_KIND, oldId)
-        }
-        this.store.putDoc(DRAFT_KIND, draftId, draft)
-        this.store.putDoc(DRAFT_HISTORY_KIND, historyId, history)
-        return draftId
-      },
+      save: (publish: boolean): string => this.recordDraft(id, sessionId, original, files, publish, 'manual'),
     }
+  }
+
+  private recordDraft(
+    id: string, sessionId: string, original: NotesDocument, after: Note[], publish: boolean,
+    source: DreamDraft['source'],
+  ): string {
+    const draftId = randomUUID()
+    const draft: DreamDraft = {
+      scope: id, sessionId, source, before: original.files, beforeRevision: original.revision,
+      after, status: 'pending',
+    }
+    if (publish) {
+      draft.publishedRevision = this.replaceSnapshot(id, original.revision, after)
+      draft.status = 'published'
+    }
+    const history = this.store.getDoc<string[]>(DRAFT_HISTORY_KIND, id) ?? []
+    history.push(draftId)
+    for (const oldId of history.splice(0, Math.max(0, history.length - MAX_DRAFT_HISTORY))) {
+      this.store.deleteDoc(DRAFT_KIND, oldId)
+    }
+    this.store.putDoc(DRAFT_KIND, draftId, draft)
+    this.store.putDoc(DRAFT_HISTORY_KIND, id, history)
+    return draftId
+  }
+
+  listDrafts(scope: string, sessionId: string) {
+    const id = scopeId(scope)
+    const history = this.store.getDoc<string[]>(DRAFT_HISTORY_KIND, id) ?? []
+    return history.reverse().flatMap(draftId => {
+      const draft = this.store.getDoc<DreamDraft>(DRAFT_KIND, draftId)
+      return draft?.scope === id && draft.sessionId === sessionId
+        ? [{ id: draftId, status: draft.status, source: draft.source }] : []
+    })
   }
 
   reviewDraft(scope: string, sessionId: string, draftId: string, action: 'show' | 'accept' | 'discard' | 'restore') {
