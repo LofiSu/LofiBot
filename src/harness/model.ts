@@ -1,3 +1,4 @@
+import type { MemoryImage } from '../memory/image.ts'
 import path from 'node:path'
 import { readGatewayToken } from '../gateway/token.ts'
 import { ruleClassify, type SemanticHit, type SemanticModel } from '../ingress/filter.ts'
@@ -36,6 +37,7 @@ export interface ModelMessage {
   content: string
   name?: string
   toolCallId?: string
+  toolImage?: MemoryImage
   toolCalls?: ToolCall[]
 }
 
@@ -351,12 +353,23 @@ export class HttpOpenAI implements Model, SemanticPolicy {
   }
 }
 
+type AnthropicImageBlock = {
+  type: 'image'
+  source: { type: 'base64'; media_type: MemoryImage['mediaType']; data: string }
+}
+
 type AnthropicBlock =
   | { type: 'text'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
-  | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: true }
+  | { type: 'tool_result'; tool_use_id: string; content: string | AnthropicImageBlock[]; is_error?: true }
 
-function anthropicResult(call: ToolCall, content: string): AnthropicBlock {
+function anthropicResult(call: ToolCall, message: ModelMessage): AnthropicBlock {
+  const { content, toolImage } = message
+  if (call.name === 'memory' && toolImage) {
+    return { type: 'tool_result', tool_use_id: call.id, content: [
+      { type: 'image', source: { type: 'base64', media_type: toolImage.mediaType, data: toolImage.data } },
+    ] }
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(content)
@@ -377,7 +390,7 @@ function anthropicMessages(history: ModelMessage[]) {
   const messages: { role: 'user' | 'assistant'; content: AnthropicBlock[] }[] = []
   const systems: string[] = []
   let pending: ToolCall[] = []
-  const results = new Map<string, string>()
+  const results = new Map<string, ModelMessage>()
   const append = (role: 'user' | 'assistant', content: AnthropicBlock[]): void => {
     if (!content.length) return
     const last = messages.at(-1)
@@ -403,7 +416,7 @@ function anthropicMessages(history: ModelMessage[]) {
     if (message.role === 'tool') {
       if (message.toolCallId && pending.some(call => call.id === message.toolCallId)
         && !results.has(message.toolCallId)) {
-        results.set(message.toolCallId, message.content)
+        results.set(message.toolCallId, message)
       }
       continue
     }

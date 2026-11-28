@@ -1,3 +1,5 @@
+import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
+import type { MemoryImage } from '../memory/image.ts'
 import { APPROVAL_ANSWERS } from '../core/approval-card.ts'
 import { approvalActionId } from '../core/collab.ts'
 import {
@@ -36,6 +38,7 @@ export interface ToolSession {
   sessionId: string
   role: Role
   ticketId?: string
+  captureVerification?: (record: VerificationRecord) => void
 }
 
 /** Role-discriminated tool context. Workers receive WorkerPorts, never the Engine. */
@@ -44,6 +47,7 @@ export type ToolContext = {
     sessionId: string
     role: R
     ticketId?: string
+    captureVerification?: ToolSession['captureVerification']
     ports: RolePortFor<R>
   }
 }[Role]
@@ -147,12 +151,22 @@ export class ToolRegistry {
     return specs
   }
 
-  async invoke(call: ToolCall, session: ToolSession): Promise<unknown> {
+  async invoke(call: ToolCall, session: ToolSession, captureImage?: (read: () => MemoryImage | undefined) => void): Promise<unknown> {
     if (call.name === memorySpec.name || call.name === transcriptSpec.name) {
       const memory = this.memoryFor(session.role, session.sessionId)
       if (!memory) throw new UserError(`tool ${call.name} is not available to ${session.role} in this session`)
       const result = call.name === memorySpec.name
-        ? memory.execute(session, call.args)
+        ? memory.execute(session, call.args, captureImage && (initial => captureImage(() => {
+          let authorized: MemoryImage | undefined
+          try {
+            memory.execute(session, call.args, current => {
+              if (current.mediaType === initial.mediaType && current.data === initial.data) authorized = current
+            })
+          } catch {
+            // The image may have been removed or its scope revoked since the tool call.
+          }
+          return authorized
+        })))
         : memory.transcript(session.sessionId, call.args)
       return redactUnknown(result, this.redact)
     }
@@ -558,7 +572,10 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
       roles: ['worker'],
       run: guard('worker', 'bash', async (args, ctx) => {
         const mode = mutableMode(store, env, ctx)
-        const result = await env.bash(ctx.sessionId, String(args.command ?? ''), mode)
+        const command = String(args.command ?? '')
+        const result = await env.bash(ctx.sessionId, command, mode)
+        const verification = mode.isolated ? undefined : memoryVerification(command, result.code)
+        if (verification) ctx.captureVerification?.(verification)
         log(`[env] bash session=${ctx.sessionId} isolated=${mode.isolated} code=${result.code}`)
         return { code: result.code, stdout: result.stdout.trim(), stderr: result.stderr.trim() }
       }),

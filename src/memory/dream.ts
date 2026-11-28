@@ -1,3 +1,4 @@
+import { dreamFocusInstruction } from './dream-focus.ts'
 import { SavedMemoryIndexOverflow } from './notes.ts'
 import { redactRecord } from '../env/sanitize.ts'
 import type { Model, ModelMessage } from '../harness/model.ts'
@@ -26,6 +27,7 @@ export async function dreamMemory(
   session: Pick<SessionRow, 'id' | 'role' | 'ticketId'>,
   redact: (text: string) => string,
   preview = false,
+  focus?: string,
 ): Promise<{ summary: string; writes: number; limitReached: boolean; draftId?: string }> {
   if (!supportsSessionMemory(session.role, session.id)) throw new Error('This session has no agent memory')
   const messages: ModelMessage[] = [
@@ -37,14 +39,15 @@ export async function dreamMemory(
         + 'Use dated evidence IDs for corrections and distinguish user evidence from model statements. '
         + 'Create or revise concise linked pages for verified, durable findings. '
         + 'Maintain a short /memories/MEMORY.md index of useful paths. '
-        + 'If evidence is missing or ambiguous, leave the note intact. Summarize confirmed writes.',
+        + 'If evidence is missing or ambiguous, leave the note intact. Summarize confirmed writes.'
+        + dreamFocusInstruction(focus, redact),
     },
     { role: 'user', content: 'Review and consolidate this session’s persistent memory.' },
   ]
   const scope = { sessionId: session.id, role: session.role, ticketId: session.ticketId }
   const draft = memory.beginDraft(scope)
   let writes = 0
-  const evidence = new Map<number, 'user' | 'assistant'>()
+  const evidence = new Map<number, 'user' | 'assistant' | 'verification'>()
   for (let step = 0; step < MAX_STEPS; step++) {
     draft.assertCurrentScope()
     const result = await model.complete({
@@ -60,7 +63,7 @@ export async function dreamMemory(
     }
     if (calls.length > MAX_CALLS_PER_STEP) throw new Error('Memory consolidation requested too many calls')
     messages.push({ role: 'assistant', content: summary, toolCalls: calls })
-    const readThisStep: [number, 'user' | 'assistant'][] = []
+    const readThisStep: [number, 'user' | 'assistant' | 'verification'][] = []
     for (const call of calls) {
       let output: unknown
       try {
@@ -71,9 +74,9 @@ export async function dreamMemory(
         } else if (call.name === memorySpec.name) {
           const { command, evidence_ids: ids, ...args } = call.args
           if (command !== 'view') {
-            if (!Array.isArray(ids) || ids.length > 12 || !ids.some(id => evidence.get(id) === 'user')
+            if (!Array.isArray(ids) || ids.length > 12 || !ids.some(id => evidence.get(id) === 'user' || evidence.get(id) === 'verification')
               || ids.some(id => !Number.isSafeInteger(id) || !evidence.has(id))) {
-              throw new Error('Read user transcript evidence before editing and cite returned evidence_ids')
+              throw new Error('Read user transcript evidence or a verified outcome before editing and cite returned evidence_ids')
             }
             if (!['create', 'str_replace', 'insert'].includes(String(command))) {
               throw new Error('Consolidation permits create and edits only')
