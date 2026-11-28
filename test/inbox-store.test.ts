@@ -114,6 +114,27 @@ describe('durable inbox store', () => {
     expect(first.inbox.claim('owner-a', 2000)).toBeUndefined()
   })
 
+  it('discovers running-only inboxes after reopening and pages safely while recovering them', () => {
+    for (const inboxId of ['owner-c', 'owner-a', 'owner-b']) {
+      first.inbox.append({ ...append, inboxId })
+      expect(first.inbox.claim(inboxId, 100)).toBeDefined()
+    }
+    first.close()
+    first = new Store(home)
+    expect(first.inbox.dueInboxes(1000)).toEqual([])
+
+    const pageOne = first.inbox.listActiveRuns({ limit: 2 })
+    expect(pageOne.runs.map(run => run.inboxId)).toEqual(['owner-a', 'owner-b'])
+    expect(pageOne.nextCursor).toBe('owner-b')
+    for (const run of pageOne.runs) expect(second.inbox.recoverAbandoned(run, 1000)).toBe(true)
+
+    const pageTwo = first.inbox.listActiveRuns({ limit: 2, afterInboxId: pageOne.nextCursor! })
+    expect(pageTwo.runs.map(run => run.inboxId)).toEqual(['owner-c'])
+    expect(pageTwo.nextCursor).toBeUndefined()
+    expect(second.inbox.recoverAbandoned(pageTwo.runs[0]!, 1000)).toBe(true)
+    expect(first.inbox.listActiveRuns()).toEqual({ runs: [] })
+  })
+
   it('reschedules inside retry budget without dropping the prior run history', () => {
     const { eventId } = first.inbox.append(append)
     const run = first.inbox.claim('owner-a', 100)!

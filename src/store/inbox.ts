@@ -150,6 +150,22 @@ export class InboxStore {
       .get(inboxId) as unknown as InboxRun | undefined
   }
 
+  /** Scan active runs by inbox ID so settling an earlier page cannot shift the next one. */
+  listActiveRuns(
+    { afterInboxId, limit = 100 }: { afterInboxId?: string; limit?: number } = {},
+  ): { runs: InboxRun[]; nextCursor?: string } {
+    if (afterInboxId !== undefined) assertKey(afterInboxId)
+    assertInt(limit, 1, 100)
+    const rows = this.db.prepare(`
+      SELECT ${RUN_COLUMNS} FROM inbox_runs
+      WHERE state = 'running' AND inbox_id > ?
+      ORDER BY inbox_id LIMIT ?
+    `).all(afterInboxId ?? '', limit + 1) as unknown as InboxRun[]
+    if (rows.length <= limit) return { runs: rows }
+    const runs = rows.slice(0, limit)
+    return { runs, nextCursor: runs[limit - 1]!.inboxId }
+  }
+
   /** List ready inboxes as a hint. Claim always rechecks eligibility transactionally. */
   dueInboxes(now: number, limit = 100): string[] {
     assertInt(now, 0)
