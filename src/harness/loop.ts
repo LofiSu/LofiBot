@@ -30,7 +30,7 @@ export interface HarnessOptions {
   /** Optional per-role models (Router is usually lighter than the Worker). */
   models?: Partial<Record<Role, Model>>
   workerProfiles?: ReadonlyMap<string, WorkerModelProfile>
-  workerProfileUnavailable?: (ticket: Ticket) => void
+  workerBlocked?: (ticket: Ticket, reason: string) => void
   tools: ToolRegistry
   store: Store
   /** Host bookkeeping when a worker session starts. The harness does not hold the Engine. */
@@ -189,10 +189,24 @@ export class Harness {
       const selected = this.opts.workerProfiles?.get(ticket.workerModel.profile)
       if (selected && selected.selection.configuration === ticket.workerModel.configuration) return selected.model
       this.opts.log(`[harness] selected Worker model unavailable ticketId=${ticket.id}`)
-      this.opts.workerProfileUnavailable?.(ticket)
+      this.opts.workerBlocked?.(ticket,
+        'The selected local Worker model profile is unavailable. Restore its original configuration before retrying.')
       return undefined
     }
     return this.opts.models?.[role] ?? this.opts.model
+  }
+
+  private reserveProfileCall(ticket: Ticket): boolean {
+    const selection = ticket.workerModel
+    if (!selection || selection.maxCallsPerTask === undefined) return true
+    if (this.opts.store.reserveWorkerModelCall(ticket.id, selection)) return true
+    const used = this.opts.store.workerModelCallsReserved(ticket.id)
+    const reason = used >= selection.maxCallsPerTask
+      ? `Worker model call budget exhausted (${used}/${selection.maxCallsPerTask} reserved).`
+      : 'Worker model call budget could not be reserved.'
+    this.opts.log(`[harness] ticketId=${ticket.id} ${reason}`)
+    this.opts.workerBlocked?.(ticket, reason)
+    return false
   }
 
   /**
@@ -1029,6 +1043,8 @@ export class Harness {
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
         pause: () => this.pauseReason(ticketId, prompt),
+        ...(ticket?.workerModel?.maxCallsPerTask === undefined
+          ? {} : { reserveModelCall: () => this.reserveProfileCall(ticket) }),
       })
     } finally {
       if (this.opts.store.isOpen) {
@@ -1059,6 +1075,7 @@ export async function runTurn(input: {
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
   maxSteps?: number
+  reserveModelCall?: () => boolean
   /** Return a reason to stop this turn before the next model call or tool call. */
   pause?: () => string | undefined
 }): Promise<void> {
@@ -1079,6 +1096,7 @@ async function runTurnBody(input: {
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
   maxSteps?: number
+  reserveModelCall?: () => boolean
   pause?: () => string | undefined
 }): Promise<void> {
   const label = input.session.role === 'router'
@@ -1132,6 +1150,7 @@ async function runTurnBody(input: {
     // running, which is exactly the signal the Watchdog detects (T43).
     let out: Awaited<ReturnType<Model['complete']>>
     try {
+      if (input.reserveModelCall && !input.reserveModelCall()) return
       input.metrics.increment('model.call')
       out = await input.model.complete({ role: input.session.role, messages, tools })
     } catch (error) {

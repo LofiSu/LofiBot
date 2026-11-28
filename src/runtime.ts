@@ -1926,11 +1926,12 @@ export class Runtime {
       model,
       models,
       workerProfiles: requiredWorkerCapabilities.length ? new Map() : workerProfiles,
-      workerProfileUnavailable: ticket => {
-        if (ticket.ended || ticket.assignments.at(-1)?.state === 'ended') return
+      workerBlocked: (ticket, reason) => {
+        const current = store.getDoc<Ticket>('ticket', ticket.id)
+        if (!current || current.ended || current.assignments.at(-1)?.state === 'ended') return
         engine.report(ticket.id, {
           kind: 'blocked',
-          text: 'The selected local Worker model profile is unavailable. Restore its original configuration before retrying.',
+          text: reason,
           deliver: false,
         })
       },

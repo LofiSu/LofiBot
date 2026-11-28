@@ -1,3 +1,4 @@
+import type { WorkerModelSelection } from '../shared/types.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -316,6 +317,37 @@ export class Store {
       'SELECT payload FROM documents WHERE kind = ? AND id = ?',
     ).get(kind, id) as { payload: string } | undefined
     return row ? JSON.parse(row.payload) as T : undefined
+  }
+
+  /** Reserve before contacting the provider. The single statement owns the writer
+   * lock and keeps the counter separate from Ticket rewrites and retries.
+   */
+  reserveWorkerModelCall(ticketId: string, selection: WorkerModelSelection): boolean {
+    this.assertWritable()
+    const limit = selection.maxCallsPerTask
+    if (limit === undefined || !Number.isSafeInteger(limit) || limit < 1) return false
+    const result = this.db.prepare(`
+      INSERT INTO documents (kind, id, payload)
+      SELECT 'worker_model_calls', id, json_object('reserved', 1)
+      FROM documents
+      WHERE kind = 'ticket' AND id = ?
+        AND json_extract(payload, '$.workerModel.profile') = ?
+        AND json_extract(payload, '$.workerModel.configuration') = ?
+        AND json_type(payload, '$.workerModel.maxCallsPerTask') = 'integer'
+        AND json_extract(payload, '$.workerModel.maxCallsPerTask') = ?
+        AND json_extract(payload, '$.ended') IS NULL
+      ON CONFLICT (kind, id) DO UPDATE
+      SET payload = json_set(documents.payload, '$.reserved', json_extract(documents.payload, '$.reserved') + 1)
+      WHERE json_type(documents.payload, '$.reserved') = 'integer'
+        AND json_extract(documents.payload, '$.reserved') >= 1
+        AND json_extract(documents.payload, '$.reserved') < ?
+    `).run(ticketId, selection.profile, selection.configuration, limit, limit)
+    return result.changes === 1
+  }
+
+  workerModelCallsReserved(ticketId: string): number {
+    const reserved = this.getDoc<{ reserved: number }>('worker_model_calls', ticketId)?.reserved
+    return typeof reserved === 'number' && Number.isSafeInteger(reserved) && reserved > 0 ? reserved : 0
   }
 
   /** Read only allowlisted Ticket fields used by the execution receipt. */

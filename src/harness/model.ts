@@ -605,7 +605,22 @@ export function workerModelProfilesFromEnv(env: NodeJS.ProcessEnv): ReadonlyMap<
   }
   const base = direct ?? fallback
   if (!base) throw new Error('Worker model profiles need a configured model provider')
-  for (const [profile, modelId] of Object.entries(entries)) {
+  for (const [profile, entry] of Object.entries(entries)) {
+    let modelId: unknown = entry
+    let maxCallsPerTask: number | undefined
+    if (isRecord(entry)) {
+      if (Object.keys(entry).some(key => key !== 'model' && key !== 'maxCallsPerTask')) {
+        throw new Error('Worker model profiles require concrete model IDs and an optional maxCallsPerTask')
+      }
+      modelId = entry.model
+      if ('maxCallsPerTask' in entry) {
+        const count = entry.maxCallsPerTask
+        if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) {
+          throw new Error('Worker model profile maxCallsPerTask must be a positive safe integer')
+        }
+        maxCallsPerTask = count
+      }
+    }
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(profile) || typeof modelId !== 'string'
       || !/^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]{0,127}$/.test(modelId)
       || modelId.includes('://') || modelId === 'auto') {
@@ -615,7 +630,10 @@ export function workerModelProfilesFromEnv(env: NodeJS.ProcessEnv): ReadonlyMap<
       .update(JSON.stringify([base.provider, base.protocol ?? 'openai', base.base, modelId]))
       .digest('hex')
     profiles.set(profile, {
-      selection: { profile, configuration },
+      selection: {
+        profile, configuration,
+        ...(maxCallsPerTask === undefined ? {} : { maxCallsPerTask }),
+      },
       model: createLiveModel({ ...base, model: modelId }, env),
     })
   }

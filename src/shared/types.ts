@@ -82,6 +82,8 @@ export interface WorkerModelSelection {
   profile: string
   /** Fingerprint of the owner-configured transport and model; no credentials. */
   configuration: string
+  /** Native Worker completion attempts allowed across this task's lifetime. */
+  maxCallsPerTask?: number
 }
 
 /**

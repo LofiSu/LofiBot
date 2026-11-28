@@ -158,3 +158,113 @@ it('ignores inbound metadata that claims a Worker profile', async () => {
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('reserves the final model call only once across SQLite connections', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-worker-budget-'))
+  const first = new Store(home)
+  const other = new Store(home)
+  const choice = { profile: 'review', configuration: 'config', maxCallsPerTask: 2 }
+  try {
+    first.putDoc('ticket', 'ticket_budget', { workerModel: choice })
+    expect(first.reserveWorkerModelCall('ticket_budget', { ...choice, maxCallsPerTask: 3 })).toBe(false)
+    expect(first.reserveWorkerModelCall('ticket_budget', choice)).toBe(true)
+    expect(other.workerModelCallsReserved('ticket_budget')).toBe(1)
+    expect(other.reserveWorkerModelCall('ticket_budget', choice)).toBe(true)
+    // A stale ticket write must not replace the separate durable counter.
+    first.putDoc('ticket', 'ticket_budget', { workerModel: choice })
+    expect(first.reserveWorkerModelCall('ticket_budget', choice)).toBe(false)
+    expect(other.reserveWorkerModelCall('ticket_budget', choice)).toBe(false)
+    expect(first.workerModelCallsReserved('ticket_budget')).toBe(2)
+  } finally {
+    other.close()
+    first.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it('enforces a snapshotted budget on each native completion after restart', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-worker-budget-cli-'))
+  let budgetCalls = 0
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = []
+    request.on('data', chunk => chunks.push(chunk))
+    request.on('end', () => {
+      const payload = JSON.parse(Buffer.concat(chunks).toString()) as {
+        model: string; messages: { role: string; content: string }[]
+      }
+      if (payload.model === 'budget-worker') {
+        budgetCalls += 1
+        if (budgetCalls === 1) {
+          response.writeHead(500).end('fixture interrupted completion')
+          return
+        }
+      }
+      const callProgress = payload.model === 'budget-worker' && budgetCalls === 2
+      const id = /ticketId=(ticket_\d+)/.exec(payload.messages.at(-1)?.content ?? '')?.[1]
+      const message = callProgress && id
+        ? {
+          content: '',
+          tool_calls: [{
+            id: 'spend-second-call', type: 'function',
+            function: {
+              name: 'report_to_router',
+              arguments: JSON.stringify({ ticketId: id, kind: 'progress', text: 'Still working', deliver: false }),
+            },
+          }],
+        }
+        : { content: 'fixture result' }
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ choices: [{ message }] }))
+    })
+  })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    const env = {
+      LOFIBOT_API_BASE: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+      LOFIBOT_API_KEY: key,
+      LOFIBOT_API_MODEL: 'default-model',
+      LOFIBOT_WORKER_MODEL: 'worker-default',
+      LOFIBOT_WORKER_MODEL_PROFILES: '{"review":{"model":"budget-worker","maxCallsPerTask":2}}',
+      LOFIBOT_API_TIMEOUT_MS: '2000',
+    }
+    expect(() => workerModelProfilesFromEnv({
+      ...env, LOFIBOT_WORKER_MODEL_PROFILES: '{"review":{"model":"budget-worker","maxCallsPerTask":0}}',
+    })).toThrow(/positive safe integer/)
+    const started = await cli(home, env, ['chat', '--worker-model=review', 'fix the login timeout'])
+    expect(started.code, started.stderr).toBe(0)
+    expect(budgetCalls).toBe(1)
+    let read = Store.openReadOnly(home)
+    const ticket = read.listDocs<Ticket>('ticket').find(item => item.workerModel?.profile === 'review')
+    expect(ticket?.workerModel?.maxCallsPerTask).toBe(2)
+    expect(read.workerModelCallsReserved(ticket!.id)).toBe(1)
+    read.close()
+
+    const newDefault = {
+      ...env,
+      LOFIBOT_WORKER_MODEL_PROFILES: '{"review":{"model":"budget-worker","maxCallsPerTask":9}}',
+    }
+    const restarted = await cli(home, newDefault, ['chat', 'fix the other timeout'])
+    expect(restarted.code, restarted.stderr).toBe(0)
+    expect(budgetCalls).toBe(2)
+    read = Store.openReadOnly(home)
+    try {
+      const persisted = read.getDoc<Ticket>('ticket', ticket!.id)
+      expect(persisted?.workerModel?.maxCallsPerTask).toBe(2)
+      expect(read.workerModelCallsReserved(ticket!.id)).toBe(2)
+      expect(persisted?.assignments.at(-1)?.report).toMatchObject({
+        kind: 'blocked', text: 'Worker model call budget exhausted (2/2 reserved).',
+      })
+    } finally {
+      read.close()
+    }
+    const tasks = await cli(home, newDefault, ['tasks'])
+    expect(tasks.stdout).toContain('worker-model-calls=2/2')
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}, 20_000)

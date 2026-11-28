@@ -39,7 +39,14 @@ the selected alias and a configuration fingerprint, and `lofibot tasks`
 shows the alias. A changed or missing profile blocks further Worker turns
 until the original configuration is restored. A selected profile uses a
 local Worker slot and is incompatible with required remote capabilities.
-Ordinary chat keeps the configured default.
+Ordinary chat keeps the configured default. The object form
+`{"review":{"model":"configured-model-id","maxCallsPerTask":12}}`
+sets a positive model-call limit for new work items using that profile. The
+task retains that limit across retries and restarts. Each completion
+attempt reserves one call before contacting the model. Failed or interrupted
+requests remain counted. `lofibot tasks` displays reservations and the limit.
+This counts native Worker completion attempts. Token use and provider charges
+are separate.
 
 
 `loop.ts` runs Router/Worker turns, async jobs, guidance injection, and the

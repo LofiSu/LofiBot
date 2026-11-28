@@ -552,7 +552,9 @@ async function main(): Promise<void> {
     if (tickets.length === 0) console.log('no tickets')
     for (const ticket of tickets) {
       const profile = ticket.workerModel?.profile
-      console.log(`${ticket.id}\t${ticketStage(ticket)}\t${ticket.title}${profile ? `\tworker-model=${profile}` : ''}`)
+      const limit = ticket.workerModel?.maxCallsPerTask
+      const calls = limit === undefined ? '' : `\tworker-model-calls=${store.workerModelCallsReserved(ticket.id)}/${limit}`
+      console.log(`${ticket.id}\t${ticketStage(ticket)}\t${ticket.title}${profile ? `\tworker-model=${profile}` : ''}${calls}`)
     }
     store.close()
     return
