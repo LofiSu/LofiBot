@@ -36,7 +36,7 @@ pub(crate) struct ChangePreview<T = InspectionPreview> {
 }
 
 enum Reply {
-    Status(io::Result<Vec<GitChange>>),
+    Status(io::Result<(Vec<GitChange>, bool)>),
     Preview(ChangePreview<PreparedPreview>),
 }
 
@@ -46,6 +46,7 @@ pub(crate) struct GitBrowser {
     waker: Waker,
     pending: Option<(Receiver<Reply>, Arc<AtomicBool>)>,
     pub(crate) changes: Vec<GitChange>,
+    pub(crate) clean_filters_disabled: bool,
     pub(crate) shown: usize,
     pub(crate) raw_offset: usize,
     pub(crate) preview: Option<ChangePreview>,
@@ -60,6 +61,7 @@ impl GitBrowser {
             waker,
             pending: None,
             changes: Vec::new(),
+            clean_filters_disabled: false,
             shown: PAGE_SIZE,
             raw_offset: 0,
             preview: None,
@@ -140,7 +142,8 @@ impl GitBrowser {
         };
         self.pending = None;
         match reply {
-            Some(Reply::Status(Ok(changes))) => {
+            Some(Reply::Status(Ok((changes, clean_filters_disabled)))) => {
+                self.clean_filters_disabled = clean_filters_disabled;
                 self.changes = changes;
                 self.shown = PAGE_SIZE;
             }

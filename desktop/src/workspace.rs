@@ -356,7 +356,11 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
         panel = panel.child(caption("Loading files…".into()));
     }
     if let Some(error) = &files.error {
-        panel = panel.child(caption(error.clone()));
+        panel = panel.child(caption(error.clone())).child(control("reload-project-folder", "Reload folder", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                files.open(files.path.clone());
+            }
+        }));
     }
     if let Some((path, result)) = &files.preview {
         let mut preview = col().key("file-preview").w_full().gap(6.0)
@@ -436,7 +440,9 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     if git.loading() {
         return panel.child(caption("Reading Git changes…".into()));
     }
-    panel = panel.child(caption("Working-tree status and diffs are approximate when the repository uses clean filters.".into()));
+    if git.clean_filters_disabled && git.preview.as_ref().is_none_or(|preview| preview.side == ChangeView::Unstaged) {
+        panel = panel.child(caption("Git clean filters are disabled. Working-tree comparisons may differ from Git.".into()));
+    }
     if let Some(error) = &git.error {
         panel = panel.child(caption(error.clone()));
     }

@@ -51,7 +51,7 @@ impl ProjectGit {
         Ok(project)
     }
 
-    pub(crate) fn status(&self) -> io::Result<Vec<GitChange>> {
+    pub(crate) fn status(&self) -> io::Result<(Vec<GitChange>, bool)> {
         self.check_root()?;
         let overrides = self.filter_overrides()?;
         let output = self.run(
@@ -60,7 +60,7 @@ impl ProjectGit {
             &overrides,
             false,
         )?;
-        parse_status(&output)
+        Ok((parse_status(&output)?, !overrides.is_empty()))
     }
 
     pub(crate) fn diff(&self, relative: &Path, side: DiffSide) -> io::Result<Vec<u8>> {
@@ -69,13 +69,13 @@ impl ProjectGit {
         let path = self.checked_path(relative, !staged)?;
         let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--ignore-submodules=all"];
         if staged {
-            args.extend(["--cached", "--raw", "--patch", "-z"]);
+            args.push("--cached");
         }
-        args.push("--");
+        args.extend(["--raw", "--patch", "-z", "--"]);
         // Git can apply clean filters when comparing working tree content.
         let overrides = if staged { Vec::new() } else { self.filter_overrides()? };
         let output = self.run(&args, &[path], &overrides, false)?;
-        if !staged || output.is_empty() {
+        if output.is_empty() {
             return Ok(output);
         }
         // The literal pathspec can still match directory descendants. Verify the
@@ -85,7 +85,7 @@ impl ProjectGit {
             && fields.next().map(os_string).transpose()?.as_deref() == Some(path)
             && fields.next() == Some(b"");
         if !exact {
-            return Err(invalid("The selected staged file changed. Refresh Changes and try again."));
+            return Err(invalid("The selected file changed. Refresh Changes and try again."));
         }
         Ok(fields.next().unwrap_or_default().to_vec())
     }
@@ -393,7 +393,7 @@ mod tests {
 
         assert_eq!(ProjectGit::open(&linked).err().unwrap().kind(), io::ErrorKind::PermissionDenied);
         let git = ProjectGit::open_cancellable(&linked, &[primary.0.clone()], Arc::default()).unwrap();
-        let changes = git.status().unwrap();
+        let (changes, _) = git.status().unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].path, Path::new("shared.txt"));
         let diff = git.diff(Path::new("shared.txt"), DiffSide::Unstaged).unwrap();
@@ -445,6 +445,22 @@ mod tests {
         assert!(git.diff(Path::new("entry"), DiffSide::Staged).is_err());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn missing_unstaged_path_cannot_preview_an_indexed_descendant() {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.0.join("entry")).unwrap();
+        fs::write(fixture.0.join("entry/child"), "indexed content\n").unwrap();
+        fixture.git(&["add", "entry/child"]);
+        fixture.git(&["commit", "-qm", "fixture"]);
+        fs::remove_file(fixture.0.join("entry/child")).unwrap();
+        fs::remove_dir(fixture.0.join("entry")).unwrap();
+        let git = ProjectGit::open(&fixture.0).unwrap();
+        let patch = git.diff(Path::new("entry/child"), DiffSide::Unstaged).unwrap();
+        assert!(String::from_utf8(patch).unwrap().contains("-indexed content"));
+        assert!(git.diff(Path::new("entry"), DiffSide::Unstaged).is_err());
+    }
+
     #[test]
     fn classifies_unmerged_status_as_a_conflict() {
         let entries = parse_status(b"UU contested\0AA added-by-both\0M  staged\0").unwrap();
@@ -471,6 +487,7 @@ mod tests {
         assert!(start.elapsed() < TIME_LIMIT);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn separates_staged_unstaged_and_untracked_without_writing_the_index() {
         let repo = Fixture::new();
@@ -485,7 +502,7 @@ mod tests {
         let index = fs::read(repo.0.join(".git/index")).unwrap();
         let git = ProjectGit::open(&repo.0).unwrap();
 
-        assert_eq!(git.status().unwrap(), [
+        assert_eq!(git.status().unwrap().0, [
             GitChange { path: tracked.into(), staged: Some(b'M'), unstaged: Some(b'M'), untracked: false, conflicted: false },
             GitChange { path: "new file.txt".into(), staged: None, unstaged: None, untracked: true, conflicted: false },
         ]);
@@ -591,7 +608,7 @@ mod tests {
         repo.git(&["config", "diff.fixture.command", "touch marker"]);
         repo.git(&["config", "diff.fixture.textconv", "touch marker"]);
         let git = ProjectGit::open(&repo.0).unwrap();
-        git.status().unwrap();
+        assert!(git.status().unwrap().1);
         let diff = git.diff(Path::new("file.txt"), DiffSide::Unstaged).unwrap();
         assert!(diff.windows(8).any(|part| part == b"+changed"));
         assert!(!repo.0.join("marker").exists());

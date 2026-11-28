@@ -140,7 +140,7 @@ impl FileBrowser {
             }
             Reply::More(Err(error)) => {
                 self.has_more = false;
-                self.error = Some(format!("{error}. Reopen the folder to reload the list."));
+                self.error = Some(format!("{error}. Reload the folder to rebuild the list."));
             }
             Reply::Directory(_, Err(error)) => {
                 self.error = Some(error.to_string());
