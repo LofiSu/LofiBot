@@ -11,6 +11,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(5);
 
 pub(crate) struct ProjectGit {
     root: PathBuf,
+    git_binary: PathBuf,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,7 +30,7 @@ pub(crate) enum DiffSide {
 
 impl ProjectGit {
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
-        let project = Self { root: root.to_owned() };
+        let project = Self { root: root.to_owned(), git_binary: resolve_git()? };
         project.check_root()?;
         Ok(project)
     }
@@ -114,58 +115,88 @@ impl ProjectGit {
     }
 
     fn run(&self, args: &[&str], paths: &[&OsStr], overrides: &[String], allow_no_match: bool) -> io::Result<Vec<u8>> {
-        let mut command = Command::new(if cfg!(target_os = "macos") { "/usr/bin/git" } else { "git" });
-        command.env_clear();
-        for name in ["PATH", "SYSTEMROOT"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        const PROFILE: &str = r#"
+            (version 1)
+            (allow default)
+            (deny process-fork)
+            (deny process-exec)
+            (allow process-exec (literal (param "GIT_BINARY")))
+            (deny network*)
+            (deny file-write*)
+            (allow file-write* (literal "/dev/null"))
+        "#;
+        let mut binary_param = OsString::from("GIT_BINARY=");
+        binary_param.push(&self.git_binary);
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.env_clear().arg("-D").arg(binary_param).args(["-p", PROFILE]).arg(&self.git_binary);
         command.current_dir(&self.root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
             .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
             .args(["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false"]);
         for item in overrides {
             command.args(["-c", item]);
         }
-        command.args(args).args(paths).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
+        command.args(args).args(paths);
+        bounded_output(command, allow_no_match)
+    }
+}
 
-        let mut child = command.spawn()?;
-        let pipe = child.stdout.take().expect("piped Git output");
-        let (send, receive) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let read = pipe.take((OUTPUT_LIMIT + 1) as u64).read_to_end(&mut bytes);
-            let _ = send.send(read.map(|_| bytes));
-        });
-        let deadline = Instant::now() + TIME_LIMIT;
-        let output = match receive.recv_timeout(TIME_LIMIT) {
-            Ok(Ok(bytes)) if bytes.len() <= OUTPUT_LIMIT => bytes,
+fn resolve_git() -> io::Result<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "Read-only Git inspection requires macOS confinement."));
+    }
+    // Resolve Apple's Git outside the checkout. The /usr/bin/git shim may need to
+    // launch the developer tools resolver, which is disallowed inside confinement.
+    let mut command = Command::new("/usr/bin/xcrun");
+    command.env_clear().current_dir("/").args(["--find", "git"]);
+    let found = bounded_output(command, false)?;
+    let found = found.strip_suffix(b"\n").ok_or_else(|| invalid("Could not locate Apple Git"))?;
+    let binary = fs::canonicalize(PathBuf::from(os_string(found)?))?;
+    if !binary.is_absolute() {
+        return Err(invalid("Expected an absolute Git executable path"));
+    }
+    Ok(binary)
+}
+
+fn bounded_output(mut command: Command, allow_no_match: bool) -> io::Result<Vec<u8>> {
+    command.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
+    let mut child = command.spawn()?;
+    let pipe = child.stdout.take().expect("piped Git output");
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = pipe.take((OUTPUT_LIMIT + 1) as u64).read_to_end(&mut bytes);
+        let _ = send.send(read.map(|_| bytes));
+    });
+    let deadline = Instant::now() + TIME_LIMIT;
+    let output = match receive.recv_timeout(TIME_LIMIT) {
+        Ok(Ok(bytes)) if bytes.len() <= OUTPUT_LIMIT => bytes,
+        result => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(match result {
+                Ok(Ok(_)) => io::Error::other("Git output exceeds the preview limit"),
+                Ok(Err(error)) => error,
+                Err(_) => io::Error::new(io::ErrorKind::TimedOut, "Git command timed out"),
+            });
+        }
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() || allow_no_match && status.code() == Some(1) => {
+                return Ok(output);
+            }
+            Ok(Some(_)) => return Err(io::Error::other("Could not inspect the selected Git checkout")),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(match result {
-                    Ok(Ok(_)) => io::Error::other("Git output exceeds the preview limit"),
-                    Ok(Err(error)) => error,
-                    Err(_) => io::Error::new(io::ErrorKind::TimedOut, "Git command timed out"),
-                });
-            }
-        };
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() || allow_no_match && status.code() == Some(1) => {
-                    return Ok(output);
-                }
-                Ok(Some(_)) => return Err(io::Error::other("Could not inspect the selected Git checkout")),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                result => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(result.err().unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Git command timed out")));
-                }
+                return Err(result.err().unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Git command timed out")));
             }
         }
     }
@@ -239,6 +270,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn separates_staged_unstaged_and_untracked_without_writing_the_index() {
         let repo = Fixture::new();
@@ -264,6 +296,7 @@ mod tests {
         assert_eq!(fs::read(repo.0.join(".git/index")).unwrap(), index);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn refuses_patches_larger_than_the_output_limit() {
         let repo = Fixture::new();
@@ -286,7 +319,7 @@ mod tests {
         assert_eq!(changes[1].unstaged, Some(b'D'));
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[test]
     fn rejects_nested_roots_traversal_and_symlinks() {
         let repo = Fixture::new();
@@ -299,7 +332,52 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn never_starts_a_promisor_transport_for_missing_objects() {
+        let repo = Fixture::new();
+        fs::write(repo.0.join("file.txt"), "original\n").unwrap();
+        repo.git(&["add", "file.txt"]);
+        repo.git(&["commit", "-qm", "initial"]);
+        let id = Command::new("git").current_dir(&repo.0)
+            .args(["rev-parse", "HEAD:file.txt"]).output().unwrap();
+        assert!(id.status.success());
+        let id = String::from_utf8(id.stdout).unwrap();
+        let id = id.trim();
+        fs::remove_file(repo.0.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
+        fs::write(repo.0.join("file.txt"), "changed\n").unwrap();
+        repo.git(&["config", "core.repositoryformatversion", "1"]);
+        repo.git(&["config", "extensions.partialclone", "fixture"]);
+        repo.git(&["config", "remote.fixture.promisor", "true"]);
+        repo.git(&["config", "remote.fixture.url", "ext::touch marker"]);
+        repo.git(&["config", "protocol.ext.allow", "always"]);
+
+        let git = ProjectGit::open(&repo.0).unwrap();
+        assert!(git.diff(Path::new("file.txt"), DiffSide::Unstaged).is_err());
+        assert!(!repo.0.join("marker").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn blocks_a_helper_added_after_discovering_filter_keys() {
+        let repo = Fixture::new();
+        fs::write(repo.0.join("file.txt"), "initial\n").unwrap();
+        repo.git(&["add", "file.txt"]);
+        repo.git(&["commit", "-qm", "initial"]);
+        let git = ProjectGit::open(&repo.0).unwrap();
+        let overrides = git.filter_overrides().unwrap();
+
+        fs::write(repo.0.join(".gitattributes"), "*.txt filter=late\n").unwrap();
+        fs::write(repo.0.join("file.txt"), "changed\n").unwrap();
+        repo.git(&["config", "filter.late.clean", "touch marker; cat"]);
+        repo.git(&["config", "filter.late.required", "true"]);
+        let result = git.run(&["diff", "--no-ext-diff", "--no-textconv", "--"],
+            &[OsStr::new("file.txt")], &overrides, false);
+        assert!(result.is_err());
+        assert!(!repo.0.join("marker").exists());
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn disables_repository_configured_filters_and_external_diff_programs() {
         let repo = Fixture::new();

@@ -1,4 +1,5 @@
 use super::{Chat, bridge::{ContinuationDecision, ContinuationState, Decision}};
+use crate::git_browser::ChangeView;
 use crate::project_files::{EntryKind, Preview};
 use rune::tok::{self, Theme, type_};
 use rune::{Color, Cx, El, Image, ImageCache, ImageFilter, ScrollSpec, SurfaceFit, Waker, col, el, row, text, text_input};
@@ -48,6 +49,7 @@ pub(crate) enum InspectorTab {
     Details,
     Activity,
     Files,
+    Changes,
     Settings,
 }
 
@@ -417,20 +419,133 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
     panel
 }
 
+fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
+    let caption = |label: String| text(label).font(type_::LABEL).color(theme.text_secondary).w_full().wrap();
+    let mut panel = col().key("project-changes").w_full().gap(8.0);
+    let Some(project_id) = chat.selected_project else {
+        return panel.child(caption("Select a project to view changes.".into()));
+    };
+    let Some(git) = &chat.git else {
+        return panel.child(caption("Project changes are unavailable.".into()));
+    };
+    if git.loading() {
+        return panel.child(caption("Reading Git changes…".into()));
+    }
+    if let Some(error) = &git.error {
+        panel = panel.child(caption(error.clone()));
+    }
+    if let Some(preview) = &git.preview {
+        panel = panel.child(control("close-git-preview", "Back to changes", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                git.preview = None;
+            }
+        }));
+        let path = &preview.path;
+        panel = panel.child(caption(path.to_string_lossy().into_owned()));
+        if let Some(change) = git.changes.iter().find(|change| change.path == *path) {
+            let mut sides = row().gap(6.0);
+            for (available, side) in [
+                (change.staged.is_some(), ChangeView::Staged),
+                (change.unstaged.is_some(), ChangeView::Unstaged),
+            ] {
+                if available {
+                    let path = path.clone();
+                    sides = sides.child(control(side.title(), side.title(), theme, preview.side == side, move |chat| {
+                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                            git.show(path.clone(), side);
+                        }
+                    }));
+                }
+            }
+            if !change.untracked {
+                panel = panel.child(sides);
+            }
+        }
+        if preview.side == ChangeView::Untracked {
+            panel = panel.child(caption("Untracked file".into()));
+        }
+        return panel.child(match &preview.contents {
+            Ok(Preview::Text(contents)) if contents.is_empty() => caption("No changes to display.".into()),
+            Ok(Preview::Text(contents)) => {
+                const DISPLAY_LIMIT: usize = 64 * 1024;
+                let shown = &contents[..contents.floor_char_boundary(contents.len().min(DISPLAY_LIMIT))];
+                col().w_full().gap(6.0)
+                    .child(text(shown.to_owned()).key("git-preview-text")
+                        .font(type_::MONO_CAPTION.mono()).color(theme.text).w_full().wrap().selectable(true))
+                    .children((shown.len() < contents.len()).then(|| caption("Showing the first 64 KiB.".into())))
+            }
+            Ok(Preview::Binary) => caption("Binary or non-UTF-8 content.".into()),
+            Ok(Preview::TooLarge) => caption("File exceeds the 512 KiB preview limit.".into()),
+            Err(error) => caption(error.to_string()),
+        });
+    }
+    panel = panel.child(control("refresh-project-changes", "Refresh", theme, false, move |chat| {
+        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+            git.refresh();
+        }
+    }));
+    if git.changes.is_empty() && git.error.is_none() {
+        panel = panel.child(caption("No Git changes.".into()));
+    }
+    for change in git.changes.iter().take(git.shown) {
+        let name = change.path.to_string_lossy();
+        let side = if change.untracked { ChangeView::Untracked }
+            else if change.unstaged.is_some() { ChangeView::Unstaged }
+            else { ChangeView::Staged };
+        let mut flags = Vec::new();
+        if let Some(code) = change.staged {
+            flags.push(format!("Staged {}", char::from(code)));
+        }
+        if let Some(code) = change.unstaged {
+            flags.push(format!("Unstaged {}", char::from(code)));
+        }
+        if change.untracked {
+            flags.push("Untracked".into());
+        }
+        let label = format!("{name} · {}", flags.join(" · "));
+        let path = change.path.clone();
+        panel = panel.child(el().key(format!("git-file-{project_id}-{path:?}"))
+            .role("button").label(label.clone()).focusable(true).w_full().padding(6.0).radius(6.0)
+            .hover(tone("#343434")).child(text(label).font(type_::LABEL).color(theme.text).w_full().wrap())
+            .on_press(move |chat: &mut Chat| {
+                if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                    git.show(path.clone(), side);
+                }
+            }));
+    }
+    if git.shown < git.changes.len() {
+        panel = panel.child(control("more-git-changes", "Load more", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                git.more();
+            }
+        }));
+    }
+    panel
+}
+
 fn inspector(chat: &Chat, theme: Theme) -> El {
     let mut tabs = row().w_full().center().gap(4.0);
+    let mut project_tabs = row().w_full().center().gap(4.0);
     for (tab, key, label) in [
         (InspectorTab::Details, "details-tab", "Details"),
         (InspectorTab::Activity, "activity-tab", "Activity"),
         (InspectorTab::Files, "files-tab", "Files"),
+        (InspectorTab::Changes, "changes-tab", "Changes"),
         (InspectorTab::Settings, "settings-tab", "Settings"),
     ] {
-        tabs = tabs.child(control(key, label, theme, chat.inspector_tab == tab, move |chat| {
+        let button = control(key, label, theme, chat.inspector_tab == tab, move |chat| {
             chat.inspector_tab = tab;
-            if tab == InspectorTab::Files {
-                chat.open_project_files();
+            match tab {
+                InspectorTab::Files => chat.open_project_files(),
+                InspectorTab::Changes => chat.open_project_changes(),
+                _ => {}
             }
-        }));
+        });
+        if matches!(tab, InspectorTab::Files | InspectorTab::Changes) {
+            project_tabs = project_tabs.child(button);
+        } else {
+            tabs = tabs.child(button);
+        }
     }
     let body = match chat.inspector_tab {
         InspectorTab::Details => col().w_full().gap(9.0)
@@ -452,6 +567,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             body
         }
         InspectorTab::Files => project_files_panel(chat, theme),
+        InspectorTab::Changes => project_changes_panel(chat, theme),
         InspectorTab::Settings => col().w_full().gap(9.0)
             .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
                 |state| state.audio = !state.audio)),
@@ -460,6 +576,12 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         && chat.files.as_ref().is_some_and(|files| files.preview.is_some())
     {
         "inspector-file-preview-scroll"
+    } else if chat.inspector_tab == InspectorTab::Changes {
+        if chat.git.as_ref().is_some_and(|git| git.preview.is_some()) {
+            "inspector-git-preview-scroll"
+        } else {
+            "inspector-git-list-scroll"
+        }
     } else {
         "inspector-scroll"
     };
@@ -470,6 +592,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
         .child(tabs)
+        .child(project_tabs)
         .child(body.key(scroll_key).grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
 }
 
