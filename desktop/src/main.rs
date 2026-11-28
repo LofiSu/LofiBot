@@ -136,6 +136,12 @@ impl Chat {
         );
     }
 
+    fn selected_project_contains_active_conversation(&self) -> bool {
+        self.selected_project.is_none() || self.projects.as_ref()
+            .and_then(|catalog| catalog.project_for(&self.conversation))
+            .map(|project| project.id) == self.selected_project
+    }
+
     fn send(&mut self) {
         let prompt = self.draft.text.trim().to_owned();
         if self.checking_model || self.busy || self.approvals.pending.is_some() || prompt.is_empty() {

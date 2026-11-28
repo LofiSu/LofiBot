@@ -205,6 +205,12 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         Some(&chat.timeline.transcript),
     );
 
+    let viewing_active_project = chat.selected_project_contains_active_conversation();
+    let status = if viewing_active_project {
+        chat.connection_error.as_ref().unwrap_or(&chat.status).clone()
+    } else {
+        "Select a conversation in this project or start a new one.".into()
+    };
     let input = text_input(&chat.draft, type_::BODY)
         .key("composer")
         .label("Message")
@@ -224,7 +230,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .on_press(|state: &mut Chat| state.inspector = !state.inspector)))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
-            .child(text(chat.connection_error.as_ref().unwrap_or(&chat.status).clone())
+            .child(text(status)
                 .key("status").font(type_::LABEL).color(theme.text_secondary))
             .child(row().w_full().h(46.0).center_y().gap(5.0).px(5.0)
                 .radius(19.0).fill(tone("#202020")).border(1.0, tone("#343434"))
