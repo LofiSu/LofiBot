@@ -5,6 +5,26 @@ import { tempHome } from './fixtures.ts'
 const readOnlySupported = supportsReadOnlyDatabaseSync()
 
 describe('read-only Store writes', () => {
+  it('counts and lists exact Unicode prefixes with a limit', () => {
+    const store = new Store(tempHome())
+    try {
+      const last = String.fromCodePoint(0x10FFFF)
+      for (const id of ['prefix', `prefix${last}`, `prefix${last}child`, 'prefiy', last, `${last}child`]) {
+        store.putDoc('sample', id, { id })
+      }
+      store.putDoc('other', 'prefix', {})
+      expect(store.countDocsByPrefix('sample', 'prefix', 5)).toBe(3)
+      expect(store.countDocsByPrefix('sample', 'prefix', 2)).toBe(2)
+      expect(store.countDocsByPrefix('sample', last, 5)).toBe(2)
+      expect(store.countDocsByPrefix('sample', '', 5)).toBe(5)
+      expect(store.listDocsByPrefix('sample', 'prefix', 2)).toEqual([
+        { id: `prefix${last}child` }, { id: `prefix${last}` },
+      ])
+    } finally {
+      store.close()
+    }
+  })
+
   describe.skipIf(!readOnlySupported)('success path on runtimes with a read-only SQLite opener', () => {
     it('rejects document writes and ID allocation before SQLite, while keeping reads available', () => {
       const home = tempHome()

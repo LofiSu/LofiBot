@@ -10,6 +10,18 @@ import { isLocalProcessAlive } from '../shared/process-alive.ts'
 import type { JobRow, ObjectRef, OutboxRow, PublishApprovalBinding, ReplyRow, SessionRow } from '../shared/types.ts'
 import { LATEST_SCHEMA_VERSION, migrate } from './schema.ts'
 
+function documentPrefixRange(prefix: string): { clause: string; bindings: string[] } {
+  const lower = Buffer.from(prefix).toString('utf8')
+  const characters = Array.from(lower)
+  for (let index = characters.length - 1; index >= 0; index--) {
+    const point = characters[index]!.codePointAt(0)!
+    if (point === 0x10FFFF) continue
+    const upper = characters.slice(0, index).join('') + String.fromCodePoint(point === 0xD7FF ? 0xE000 : point + 1)
+    return { clause: 'id >= ? AND id < ? AND instr(id, ?) = 1', bindings: [lower, upper, lower] }
+  }
+  return { clause: 'id >= ? AND instr(id, ?) = 1', bindings: [lower, lower] }
+}
+
 export type PublishObservationState =
   | 'admitted'
   | 'attempt_started'
@@ -779,14 +791,24 @@ export class Store {
 
   /** Count matching document keys up to the requested ceiling without loading payloads. */
   countDocsByPrefix(kind: string, prefix: string, ceiling: number): number {
+    const { clause, bindings } = documentPrefixRange(prefix)
     const row = this.db.prepare(
       `SELECT count(*) AS count FROM (
          SELECT 1 FROM documents
-         WHERE kind = ? AND instr(id, ?) = 1
+         WHERE kind = ? AND ${clause}
          LIMIT ?
        )`,
-    ).get(kind, prefix, ceiling) as { count: number }
+    ).get(kind, ...bindings, ceiling) as { count: number }
     return row.count
+  }
+
+  /** Load a bounded prefix match in reverse insertion order. */
+  listDocsByPrefix<T>(kind: string, prefix: string, limit: number): T[] {
+    const { clause, bindings } = documentPrefixRange(prefix)
+    const rows = this.db.prepare(
+      `SELECT payload FROM documents WHERE kind = ? AND ${clause} ORDER BY rowid DESC LIMIT ?`,
+    ).all(kind, ...bindings, limit) as { payload: string }[]
+    return rows.map(row => JSON.parse(row.payload) as T)
   }
 
   listDocs<T>(kind: string): T[] {
