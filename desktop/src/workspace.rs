@@ -124,9 +124,34 @@ fn control(
 }
 
 fn sidebar(chat: &Chat, theme: Theme) -> El {
-    let mut roster = col().w_full().gap(6.0)
-        .child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
+    let mut roster = col().w_full().gap(6.0);
+    if !chat.fixture {
+        roster = roster.child(text("Projects").font(type_::LABEL).color(theme.text_secondary));
+        roster = roster.child(el().key("open-project").role("button").label("Open folder")
+            .focusable(true).padding(9.0).radius(8.0).fill(tone("#202020"))
+            .child(text("Open folder").font(type_::LABEL).color(theme.text))
+            .on_press_tx(Chat::choose_project));
+        roster = roster.child(control("project-all", "All conversations", theme,
+            chat.selected_project.is_none(), |chat| chat.selected_project = None));
+        for project in chat.projects.iter().flat_map(|catalog| catalog.projects()) {
+            let id = project.id;
+            let name = project.root.file_name().unwrap_or(project.root.as_os_str()).to_string_lossy().into_owned();
+            roster = roster.child(el().key(format!("project-{id}")).role("button").label(name.clone())
+                .focusable(true).padding(9.0).radius(8.0)
+                .fill(tone(if chat.selected_project == Some(id) { "#2c51bd" } else { "#202020" }))
+                .child(text(name).font(type_::LABEL).color(theme.text))
+                .on_press(move |chat: &mut Chat| chat.selected_project = Some(id)));
+        }
+        if let Some(error) = &chat.project_error {
+            roster = roster.child(text(error.clone()).font(type_::LABEL).color(theme.text_secondary));
+        }
+    }
+    roster = roster.child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
     for session in &chat.conversations {
+        let project = chat.projects.as_ref().and_then(|catalog| catalog.project_for(&session.id));
+        if chat.selected_project.is_some() && project.map(|project| project.id) != chat.selected_project {
+            continue;
+        }
         let id = session.id.clone();
         let active = id == chat.conversation;
         roster = roster.child(el().key(format!("conversation-{id}"))
@@ -180,6 +205,12 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         Some(&chat.timeline.transcript),
     );
 
+    let viewing_active_project = chat.selected_project_contains_active_conversation();
+    let status = if viewing_active_project {
+        chat.connection_error.as_ref().unwrap_or(&chat.status).clone()
+    } else {
+        "Select a conversation in this project or start a new one.".into()
+    };
     let input = text_input(&chat.draft, type_::BODY)
         .key("composer")
         .label("Message")
@@ -199,7 +230,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .on_press(|state: &mut Chat| state.inspector = !state.inspector)))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
-            .child(text(chat.connection_error.as_ref().unwrap_or(&chat.status).clone())
+            .child(text(status)
                 .key("status").font(type_::LABEL).color(theme.text_secondary))
             .child(row().w_full().h(46.0).center_y().gap(5.0).px(5.0)
                 .radius(19.0).fill(tone("#202020")).border(1.0, tone("#343434"))
@@ -209,7 +240,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
 }
 
 fn approval_panel(chat: &Chat, theme: Theme) -> El {
-    let available = !chat.busy && !chat.checking_model && chat.approvals.pending.is_none();
+    let available = !chat.approvals.unavailable && !chat.busy && !chat.checking_model && chat.approvals.pending.is_none();
     let mut panel = col().key("approval-panel").w_full().gap(8.0)
         .child(text("Approvals").font(type_::LABEL).color(theme.text_secondary));
     if let Some(notice) = &chat.approvals.notice {

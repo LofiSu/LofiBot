@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod projects;
 mod sound;
 mod timeline;
 mod workspace;
@@ -21,6 +22,7 @@ struct Turn {
 
 #[derive(Default)]
 struct Approvals {
+    unavailable: bool,
     entries: Vec<Approval>,
     continuations: Vec<ApprovalContinuation>,
     poll_request: Option<String>,
@@ -29,6 +31,19 @@ struct Approvals {
     loaded: bool,
     notice: Option<String>,
     notes: HashMap<(String, String), TextEdit>,
+}
+
+enum ProjectOperation {
+    Load,
+    Add(std::path::PathBuf),
+    OpenConversation(String),
+    NewConversation { id: String, project: u64 },
+}
+
+struct ProjectUpdate {
+    catalog: projects::ProjectCatalog,
+    selection: Option<u64>,
+    conversation: Option<String>,
 }
 
 struct Chat {
@@ -56,7 +71,10 @@ struct Chat {
     waker: Option<Waker>,
     conversation: String,
     conversations: Vec<bridge::Conversation>,
-    next_conversation: u32,
+    projects: Option<projects::ProjectCatalog>,
+    project_events: Option<Receiver<std::io::Result<ProjectUpdate>>>,
+    project_error: Option<String>,
+    selected_project: Option<u64>,
 }
 
 impl Default for Chat {
@@ -86,7 +104,10 @@ impl Default for Chat {
             waker: None,
             conversation: std::env::var("LOFIBOT_DESKTOP_CONVERSATION").unwrap_or_else(|_| "local".into()),
             conversations: Vec::new(),
-            next_conversation: 0,
+            projects: None,
+            project_events: None,
+            project_error: None,
+            selected_project: None,
         }
     }
 }
@@ -115,9 +136,21 @@ impl Chat {
         );
     }
 
+    fn selected_project_contains_active_conversation(&self) -> bool {
+        self.selected_project.is_none() || self.projects.as_ref()
+            .and_then(|catalog| catalog.project_for(&self.conversation))
+            .map(|project| project.id) == self.selected_project
+    }
+
     fn send(&mut self) {
         let prompt = self.draft.text.trim().to_owned();
-        if self.checking_model || self.busy || self.approvals.pending.is_some() || prompt.is_empty() {
+        if self.checking_model
+            || self.busy
+            || self.approvals.pending.is_some()
+            || self.project_events.is_some()
+            || !self.selected_project_contains_active_conversation()
+            || prompt.is_empty()
+        {
             return;
         }
         self.draft = TextEdit::new("");
@@ -147,7 +180,7 @@ impl Chat {
         &mut self,
         make_request: impl FnOnce(String) -> ApprovalRequest,
     ) {
-        if self.fixture || self.busy || self.checking_model || self.approvals.pending.is_some() {
+        if self.fixture || self.busy || self.checking_model || self.approvals.unavailable || self.approvals.pending.is_some() {
             return;
         }
         self.next_approval_request = self.next_approval_request.wrapping_add(1);
@@ -170,6 +203,7 @@ impl Chat {
         if self.fixture
             || self.busy
             || self.model.is_none()
+            || self.approvals.unavailable
             || self.approvals.pending.is_some()
             || self.approvals.poll_request.is_some()
             || !self.approvals.continuations.iter().any(|item| item.state.needs_refresh())
@@ -193,6 +227,9 @@ impl Chat {
     }
 
     fn decide_approval(&mut self, task_id: &str, approval_id: &str, action_id: &str, decision: Decision) {
+        if !self.selected_project_contains_active_conversation() {
+            return;
+        }
         let Some(item) = self.approvals.entries.iter().find(|item| {
             item.task_id == task_id && item.approval_id == approval_id && item.action_id == action_id && !item.paused
         }) else {
@@ -272,6 +309,13 @@ impl Chat {
 
     fn apply(&mut self, event: Event) {
         let event = match event {
+            Event::Hello(hello) => {
+                self.approvals.unavailable = !hello.supports("approvals");
+                if self.approvals.unavailable {
+                    self.approvals.notice = Some("This Agent bridge does not support desktop approvals.".into());
+                }
+                return;
+            }
             Event::History(entries) => {
                 self.history.get_or_insert(entries);
                 return;
@@ -316,7 +360,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) => unreachable!(),
+            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) => unreachable!(),
             Event::Delta(body) => turn.reply.push_str(&body),
             Event::Status(status) => {
                 if status.starts_with("Needs approval") {
@@ -359,6 +403,12 @@ impl Chat {
     }
 
     fn open_conversation(&mut self, id: String) {
+        if !self.busy && self.approvals.pending.is_none() && self.conversation != id {
+            self.update_projects(ProjectOperation::OpenConversation(id));
+        }
+    }
+
+    fn activate_conversation(&mut self, id: String) {
         if self.busy || self.approvals.pending.is_some() || self.conversation == id {
             return;
         }
@@ -382,19 +432,87 @@ impl Chat {
         self.status = "Opening conversation…".into();
         self.state = workspace::BotState::Idle;
         self.sync_timeline();
-        let (requests, events, shutdown) = bridge::connect_conversation(waker, id);
+        self.connect_active_conversation(waker);
+    }
+
+    fn connect_active_conversation(&mut self, waker: Waker) {
+        let project = self.projects.as_ref()
+            .and_then(|catalog| catalog.project_for(&self.conversation))
+            .map(|project| project.root.clone());
+        let (requests, events, shutdown) =
+            bridge::connect_conversation(waker, self.conversation.clone(), project);
         self.requests = Some(requests);
         self.events = Some(events);
         self.shutdown = shutdown;
     }
 
     fn new_conversation(&mut self) {
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        self.next_conversation = self.next_conversation.wrapping_add(1);
-        self.open_conversation(format!("chat-{millis}-{}", self.next_conversation));
+        if self.busy || self.approvals.pending.is_some() || self.project_events.is_some() {
+            return;
+        }
+        let id = format!("chat-{}", uuid::Uuid::new_v4());
+        if let Some(project) = self.selected_project {
+            self.update_projects(ProjectOperation::NewConversation { id, project });
+        } else {
+            self.open_conversation(id);
+        }
+    }
+
+    fn update_projects(&mut self, operation: ProjectOperation) {
+        if self.project_events.is_some() {
+            return;
+        }
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        let path = self.projects.as_ref().map(|catalog| catalog.path().to_owned());
+        let (send, receive) = std::sync::mpsc::channel();
+        let started = rune::task::spawn("lofibot-projects", move || {
+            let catalog = match path {
+                Some(path) => projects::ProjectCatalog::open(path),
+                None => projects::ProjectCatalog::open_default(),
+            };
+            let result = catalog.and_then(|mut catalog| {
+                let (selection, conversation) = match operation {
+                    ProjectOperation::Load => (None, None),
+                    ProjectOperation::Add(root) => (Some(catalog.add_checkout(&root)?.id), None),
+                    ProjectOperation::OpenConversation(id) => (None, Some(id)),
+                    ProjectOperation::NewConversation { id, project } => {
+                        catalog.assign_conversation(&id, project)?;
+                        (Some(project), Some(id))
+                    }
+                };
+                Ok(ProjectUpdate { catalog, selection, conversation })
+            });
+            let _ = send.send(result);
+            waker();
+        });
+        match started {
+            Ok(()) => {
+                self.project_events = Some(receive);
+                self.project_error = None;
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if self.requests.is_none() {
+                    self.apply(Event::ConnectionError(format!("Could not start project catalog: {message}")));
+                }
+                self.project_error = Some(message);
+            }
+        }
+    }
+
+    fn choose_project(&mut self, tx: &mut Tx) {
+        if self.project_events.is_some() {
+            return;
+        }
+        tx.open_folder(rune::FileDialogOptions::default(), |chat: &mut Chat, result, _| {
+            match result {
+                Ok(Some(directory)) => chat.update_projects(ProjectOperation::Add(directory)),
+                Ok(None) => {}
+                Err(error) => chat.project_error = Some(error.to_string()),
+            }
+        });
     }
 
     fn close(&mut self, _: &mut Tx) {
@@ -404,6 +522,39 @@ impl Chat {
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
+        if let Some(projects) = self.project_events.as_ref().and_then(|events| {
+            match events.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(std::io::Error::other("Project catalog worker disconnected")))
+                }
+            }
+        }) {
+            self.project_events = None;
+            let initial_load = self.requests.is_none();
+            match projects {
+                Ok(update) => {
+                    self.projects = Some(update.catalog);
+                    if update.selection.is_some() {
+                        self.selected_project = update.selection;
+                    }
+                    if let Some(id) = update.conversation {
+                        self.activate_conversation(id);
+                    } else if initial_load && let Some(waker) = self.waker.clone() {
+                        self.connect_active_conversation(waker);
+                    }
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    if initial_load {
+                        self.apply(Event::ConnectionError(format!("Could not load project catalog: {message}")));
+                    }
+                    self.project_error = Some(message);
+                }
+            }
+            changed = true;
+        }
         while let Some(event) = self
             .events
             .as_ref()
@@ -429,11 +580,8 @@ fn main() {
             chat.timeline_view.setup(waker.clone(), chat.fixture);
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
-                chat.waker = Some(waker.clone());
-                let (requests, events, shutdown) = bridge::connect(waker);
-                chat.requests = Some(requests);
-                chat.events = Some(events);
-                chat.shutdown = shutdown;
+                chat.waker = Some(waker);
+                chat.update_projects(ProjectOperation::Load);
             }
         }),
         poll: Some(Chat::poll),
@@ -458,6 +606,75 @@ mod tests {
         chat.open_conversation("another".into());
         assert_eq!(chat.conversation, original);
         assert_eq!(chat.approvals.pending.as_deref(), Some("approval1"));
+    }
+
+    #[test]
+    fn two_windows_can_create_independent_conversations_in_one_project() {
+        use std::{fs, time::Duration};
+        let dir = std::env::temp_dir().join(format!("lofibot-conversation-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(dir);
+        let path = temp.0.join("projects.json");
+        let mut catalog = projects::ProjectCatalog::open(path.clone()).unwrap();
+        let project = catalog.add_project(&temp.0).unwrap();
+        let window = || Chat {
+            projects: Some(projects::ProjectCatalog::open(path.clone()).unwrap()),
+            waker: Some(std::sync::Arc::new(|| {})),
+            selected_project: Some(project.id),
+            ..Default::default()
+        };
+        let mut first = window();
+        let mut second = window();
+        first.new_conversation();
+        second.new_conversation();
+        let id = |chat: &mut Chat| chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5))
+            .unwrap().unwrap().conversation.unwrap();
+        let first = id(&mut first);
+        let second = id(&mut second);
+        assert_ne!(first, second);
+        let catalog = projects::ProjectCatalog::open(path).unwrap();
+        assert_eq!(catalog.project_for(&first), Some(&project));
+        assert_eq!(catalog.project_for(&second), Some(&project));
+    }
+
+    #[test]
+    fn opening_a_conversation_reloads_a_binding_created_by_another_window() {
+        use std::{fs, time::{Duration, SystemTime, UNIX_EPOCH}};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("lofibot-project-switch-{}-{stamp}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(dir);
+        let path = temp.0.join("projects.json");
+        let first = projects::ProjectCatalog::open(path.clone()).unwrap();
+        let mut second = projects::ProjectCatalog::open(path).unwrap();
+        let project = second.add_project(&temp.0).unwrap();
+        second.assign_conversation("other-window", project.id).unwrap();
+        assert!(first.project_for("other-window").is_none());
+
+        let mut chat = Chat { projects: Some(first), waker: Some(std::sync::Arc::new(|| {})), ..Default::default() };
+        chat.open_conversation("other-window".into());
+        let update = chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(update.conversation.as_deref(), Some("other-window"));
+        assert_eq!(update.catalog.project_for("other-window"), Some(&project));
+    }
+
+    #[test]
+    fn a_project_filter_does_not_send_to_an_unassigned_conversation() {
+        let mut chat = Chat::default();
+        chat.fixture();
+        chat.selected_project = Some(1);
+        let before = chat.turns.len();
+        chat.send();
+        assert_eq!(chat.turns.len(), before);
+        assert!(!chat.draft.text.is_empty());
     }
 
     #[test]
