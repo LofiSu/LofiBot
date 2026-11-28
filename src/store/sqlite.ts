@@ -9,6 +9,7 @@ import { UserError } from '../shared/errors.ts'
 import { isLocalProcessAlive } from '../shared/process-alive.ts'
 import type { JobRow, ObjectRef, OutboxRow, PublishApprovalBinding, ReplyRow, SessionRow } from '../shared/types.ts'
 import { LATEST_SCHEMA_VERSION, migrate } from './schema.ts'
+import { WorkflowStore } from './workflows.ts'
 
 export type PublishObservationState =
   | 'admitted'
@@ -227,6 +228,7 @@ export interface InboxRun {
 
 export class Store {
   readonly path: string
+  readonly workflows: WorkflowStore
   private readonly db: DatabaseSync
   private readonly readOnly: boolean
   private depth = 0
@@ -255,6 +257,7 @@ export class Store {
         this.db.close()
         throw error
       }
+      this.workflows = this.workflowStore()
       return
     }
 
@@ -273,6 +276,14 @@ export class Store {
     // Switch to WAL only after migrating: a database recorded at a newer
     // version must fail closed without touching the file.
     this.db.exec('PRAGMA journal_mode = WAL')
+    this.workflows = this.workflowStore()
+  }
+
+  private workflowStore(): WorkflowStore {
+    return new WorkflowStore(this.db, this.schemaVersionValue, work => {
+      this.assertWritable()
+      return this.transaction(work, 'BEGIN IMMEDIATE')
+    }, work => this.readSnapshot(work))
   }
 
   reconcileRoutineTimers(ids: readonly string[]): void {
@@ -576,9 +587,9 @@ export class Store {
     return 'ok'
   }
 
-  atomic<T>(work: () => T): T {
+  atomic<T>(work: () => T, mode?: 'immediate'): T {
     this.assertWritable()
-    return this.transaction(work)
+    return this.transaction(work, mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN')
   }
 
   /** Keep related reads on one SQLite snapshot, including on inspect stores. */
@@ -586,14 +597,14 @@ export class Store {
     return this.transaction(work)
   }
 
-  private transaction<T>(work: () => T): T {
+  private transaction<T>(work: () => T, begin = 'BEGIN'): T {
     if (this.depth > 0) return work()
     this.depth += 1
     this.afterCommitEffects = []
     let committed = false
     let effects: (() => void)[] = []
     try {
-      this.db.exec('BEGIN')
+      this.db.exec(begin)
       const result = work()
       this.db.exec('COMMIT')
       committed = true

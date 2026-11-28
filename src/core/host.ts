@@ -10,6 +10,8 @@ export interface Host {
   scope: SourceScope
   metrics: Metrics
   onQueued?: (threadKey: string, triggerId: string, pending: readonly string[]) => void
+  /** Optional owner-configured workflow admission. Runs inside Ticket creation, before publication. */
+  attachWorkflow?: (ticket: Ticket) => void
   /** Lifecycle hook. Must not throw into the Engine transaction. */
   onTicketCreated?: (ticket: Ticket) => void
   /** Lifecycle hook for every terminal ticket path (deliver, discard, stop, fail). */

@@ -91,9 +91,13 @@ describe('desktop chat bridge', () => {
     }
   })
 
-  it('injects a note into a restarted bridge process and isolates a new conversation', async () => {
+  it('recalls notes and long source evidence after a bridge restart with conversation isolation', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
     const learned = 'The desktop inbox project uses pnpm.'
+    const source = 'Please investigate and remember the desktop inbox.\n'
+      + 'This detailed configuration was approved by the operator for every release.\n'.repeat(3)
+      + 'The original evidence code is INBOX-SOURCE-811.'
+    const evidence = new Map<string, string>()
     const indexes = new Map<string, string>()
     const call = (name: string, args: Record<string, unknown>) => ({
       tool_calls: [{ id: 'call_' + name, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
@@ -118,6 +122,11 @@ describe('desktop chat bridge', () => {
         }
         if (previous === 'user' && prompt.includes('remember the desktop inbox')) {
           message = call('memory', { command: 'create', path: '/memories/MEMORY.md', file_text: learned })
+        } else if (previous === 'user' && prompt.includes('search for the original inbox evidence')) {
+          message = call('memory_transcript', { scope: 'memory', query: 'INBOX-SOURCE-811' })
+        } else if (previous === 'tool' && input.messages.at(-1)?.content?.startsWith('{"entries":')) {
+          evidence.set(prompt, input.messages.at(-1)!.content!)
+          message = call('report_to_router', { ticketId, text: 'Recorded.', deliver: true, kind: 'ready' })
         } else if (previous === 'user' || input.messages.at(-1)?.content?.includes('/memories/MEMORY.md')) {
           message = call('report_to_router', { ticketId, text: 'Recorded.', deliver: true, kind: 'ready' })
         }
@@ -155,17 +164,21 @@ describe('desktop chat bridge', () => {
         expect(events[1]?.type).toBe('history')
         return events[1]?.text
       }
-      const firstPrompt = 'Please investigate and remember the desktop inbox.\n' + 'Keep this multiline input.\n'.repeat(8).trimEnd()
-      expect(await run('local', firstPrompt)).toEqual([])
-      expect(await run('local', 'Please investigate the desktop inbox again.')).toEqual(expect.arrayContaining([
-        expect.objectContaining({ role: 'user', text: firstPrompt }),
-        expect.objectContaining({ role: 'assistant', text: 'Recorded.' }),
-      ]))
-      expect(await run('new-chat', 'Please investigate this isolated desktop inbox.')).toEqual([])
+      expect(await run('local', source)).toEqual([])
+      expect(await run('local', 'Please investigate the desktop inbox again and search for the original inbox evidence.'))
+        .toEqual(expect.arrayContaining([
+          expect.objectContaining({ role: 'user', text: source }),
+          expect.objectContaining({ role: 'assistant', text: 'Recorded.' }),
+        ]))
+      expect(await run('new-chat', 'Please investigate this isolated desktop inbox and search for the original inbox evidence.'))
+        .toEqual([])
       const observed = (phrase: string): string | undefined =>
         [...indexes].find(([prompt]) => prompt.includes(phrase))?.[1]
       expect(observed('desktop inbox again')).toContain(learned)
       expect(observed('isolated desktop inbox')).toBe('')
+      const result = (phrase: string) => [...evidence].find(([prompt]) => prompt.includes(phrase))?.[1]
+      expect(JSON.parse(result('desktop inbox again') ?? '{}')).toMatchObject({ entries: [{ text: source }] })
+      expect(JSON.parse(result('isolated desktop inbox') ?? '{}')).toEqual({ entries: [] })
     } finally {
       model.close()
       fs.rmSync(home, { recursive: true, force: true })
