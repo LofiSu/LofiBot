@@ -225,6 +225,14 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .h(40.0).px(9.0)
         .on_edit(|state: &mut Chat| &mut state.draft)
         .on_submit(|state: &mut Chat, _| state.send());
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let terminal_toggle = crate::terminal_panel::toggle(chat, theme);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let terminal_toggle: Option<El> = None;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let terminal = crate::terminal_panel::view(chat, theme);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let terminal: Option<El> = None;
     col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
         .child(row().w_full().h(48.0).center()
             .child(row().key("conversation-profile").role("button").label("LofiBot details")
@@ -232,7 +240,8 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .radius(19.0).fill(tone("#202020"))
                 .child(main_avatar(chat, 22.0))
                 .child(text("LofiBot").font(type_::BODY).color(theme.text))
-                .on_press(|state: &mut Chat| state.inspector = !state.inspector)))
+                .on_press(|state: &mut Chat| state.inspector = !state.inspector))
+            .children(terminal_toggle))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
             .child(text(status)
@@ -242,6 +251,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(input)
                 .child(control("send", if waiting { "Working…" } else { "Send" },
                     theme, !waiting && !chat.checking_model, Chat::send))))
+        .children(terminal)
 }
 
 fn approval_panel(chat: &Chat, theme: Theme) -> El {

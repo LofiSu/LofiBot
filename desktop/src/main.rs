@@ -10,6 +10,13 @@ mod projects;
 mod sound;
 mod timeline;
 mod workspace;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod local_pty;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod local_vt;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod terminal_panel;
+
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -84,6 +91,8 @@ struct Chat {
     git: Option<git_browser::GitBrowser>,
     inspection_fallback: inspection_preview::ViewerFallback,
     file_error: Option<String>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    terminal: terminal_panel::Panel,
 }
 
 impl Default for Chat {
@@ -121,6 +130,8 @@ impl Default for Chat {
             git: None,
             inspection_fallback: inspection_preview::ViewerFallback::default(),
             file_error: None,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            terminal: terminal_panel::Panel::default(),
         }
     }
 }
@@ -520,6 +531,11 @@ impl Chat {
             return;
         }
         self.selected_project = project;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let root = self.selected_project_root().map(std::path::Path::to_owned);
+            self.terminal.project_changed(root.as_deref());
+        }
         // The worker's reply receiver is owned by this selection. Abandoning it prevents
         // a directory or preview from the previous project appearing in the new one.
         self.files = None;
@@ -532,10 +548,14 @@ impl Chat {
         }
     }
 
-    fn selected_project_folder(&self) -> Option<(std::path::PathBuf, Waker)> {
+    fn selected_project_root(&self) -> Option<&std::path::Path> {
         let selected = self.selected_project?;
         let project = self.projects.as_ref()?.projects().iter().find(|project| project.id == selected)?;
-        Some((project.root.clone(), self.waker.clone()?))
+        Some(&project.root)
+    }
+
+    fn selected_project_folder(&self) -> Option<(std::path::PathBuf, Waker)> {
+        Some((self.selected_project_root()?.to_owned(), self.waker.clone()?))
     }
 
     fn open_project_changes(&mut self) {
@@ -578,6 +598,8 @@ impl Chat {
     }
 
     fn close(&mut self, _: &mut Tx) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.terminal.shutdown();
         self.requests.take();
         self.shutdown.request();
     }
@@ -586,6 +608,10 @@ impl Chat {
         let files_changed = self.files.as_mut().is_some_and(file_browser::FileBrowser::poll);
         let git_changed = self.git.as_mut().is_some_and(git_browser::GitBrowser::poll);
         let mut changed = false;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let terminal_changed = self.terminal.poll();
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let terminal_changed = false;
         if let Some(projects) = self.project_events.as_ref().and_then(|events| {
             match events.try_recv() {
                 Ok(result) => Some(result),
@@ -639,8 +665,15 @@ impl Chat {
         }
         self.poll_approvals(now, tx);
         self.timeline.clock = now;
-        changed | files_changed | git_changed | session_view::poll(self, now, tx)
+        changed | terminal_changed | files_changed | git_changed | session_view::poll(self, now, tx)
     }
+}
+
+fn terminal_ime(chat: &mut Chat, ime: &rune::Ime, tx: &mut Tx) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    { terminal_panel::Panel::ime(chat, ime, tx) }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    { let _ = (chat, ime, tx); false }
 }
 
 fn main() {
@@ -658,6 +691,7 @@ fn main() {
         poll: Some(Chat::poll),
         ..AppSpec::new("LofiBot", (1280.0, 724.0), Chat::default, workspace::view)
     })
+    .on_ime(terminal_ime)
     .on_close(Chat::close)
     .on_quit(Chat::close)
     .run();
