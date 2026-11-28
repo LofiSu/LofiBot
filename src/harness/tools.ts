@@ -684,12 +684,12 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
     },
     {
       name: 'report_to_router',
-      description: 'Report progress. deliver=true lets the router speak.',
+      description: 'Report progress or an explicit outcome. Use ready for a verified final result. A terminal report is sent once.',
       parameters: schema({
         ticketId: { type: 'string' },
         text: { type: 'string' },
         deliver: { type: 'boolean' },
-        kind: { type: 'string' },
+        kind: { type: 'string', enum: ['progress', 'ready', 'failed', 'dropped', 'blocked', 'waiting'] },
       }),
       roles: ['worker'],
       run: guard('worker', 'report_to_router', async (args, ctx) => {
@@ -704,6 +704,12 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         const deliver = args.deliver === true
         const text = String(args.text ?? '').replace(/\n/g, ' ')
         const kind = String(args.kind ?? (deliver ? 'ready' : 'progress'))
+        if (!['progress', 'ready', 'failed', 'dropped', 'blocked', 'waiting'].includes(kind)) {
+          throw new UserError('report kind must be progress, ready, failed, dropped, blocked, or waiting')
+        }
+        if (store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)?.state === 'ended') {
+          throw new UserError('this assignment has already reported its outcome')
+        }
         const result = ports.report(ticketId, { kind, text, deliver })
         settleSpeculation(env, ctx.sessionId, result.verdict)
         if (result.verdict === 'discard') log(`[speculate] rollback workdir session=${ctx.sessionId}`)

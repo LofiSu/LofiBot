@@ -415,7 +415,11 @@ describe('Feishu conversation-first 1:1', () => {
       const prompt = lastPrompt(request)
       if (request.role === 'worker') {
         workerPrompts.push(prompt)
-        return { text: 'worker started' }
+        if (request.messages.some(message => message.toolCallId === 'work-ready')) return { text: 'done' }
+        return { toolCalls: [{
+          id: 'work-ready', name: 'report_to_router',
+          args: { ticketId: field(prompt, 'ticketId'), kind: 'ready', text: 'Investigation complete.' },
+        }] }
       }
       if (request.role !== 'router') return { text: 'noop' }
       if (prompt.startsWith('TICKET_CREATED')) {
@@ -482,7 +486,7 @@ describe('Feishu conversation-first 1:1', () => {
     expect(envelopes).toHaveLength(1)
     expect(runtime.store.listReplies().some(r => r.text.includes('查'))).toBe(true)
     const work = runtime.store.listDocs<Ticket>('ticket').find(t => !isConversationTicket(t))!
-    expect(work.assignments.some(a => a.state === 'pending' || a.state === 'running')).toBe(true)
+    expect(work.assignments[0]?.report?.kind).toBe('ready')
     expect(work.ended?.outcome).not.toBe('stopped')
     expect(runtime.log.text()).not.toContain(`worker skipped ticketId=${work.id} ended=answered-direct-chat`)
   })
