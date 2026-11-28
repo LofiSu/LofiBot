@@ -34,6 +34,17 @@ impl Default for Timeline {
 }
 
 impl Timeline {
+    pub(crate) fn observe_continuations(&mut self, turns: usize, busy: bool, continuations: &[ApprovalContinuation]) {
+        if self.continuation_session != self.transcript.session {
+            self.continuation_session.clone_from(&self.transcript.session);
+            self.continuation_slots.clear();
+        }
+        let slot = turns.saturating_sub(usize::from(busy));
+        for reply in continuations.iter().flat_map(|item| &item.replies) {
+            self.continuation_slots.entry(reply.id.clone()).or_insert(slot);
+        }
+    }
+
     pub(crate) fn rebuild(
         &mut self,
         history: &[HistoryEntry],
@@ -42,10 +53,7 @@ impl Timeline {
         continuations: &[ApprovalContinuation],
     ) {
         self.revision = self.revision.wrapping_add(1);
-        if self.continuation_session != self.transcript.session {
-            self.continuation_session.clone_from(&self.transcript.session);
-            self.continuation_slots.clear();
-        }
+        self.observe_continuations(turns.len(), busy, continuations);
         let messages = &mut self.transcript.messages;
         messages.clear();
         messages.extend(history.iter().map(|entry| {
@@ -59,13 +67,12 @@ impl Timeline {
             }
         }));
         let mut known_ids: HashSet<&str> = history.iter().map(|entry| entry.id.as_str()).collect();
-        let active_slot = turns.len().saturating_sub(usize::from(busy));
         let mut replies: Vec<_> = continuations
             .iter()
             .flat_map(|item| &item.replies)
             .filter(|reply| known_ids.insert(&reply.id))
             .map(|reply| {
-                let slot = *self.continuation_slots.entry(reply.id.clone()).or_insert(active_slot);
+                let slot = self.continuation_slots[&reply.id];
                 (slot, reply)
             })
             .collect();
@@ -161,6 +168,26 @@ impl TimelineHost for Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_reply_keeps_the_slot_observed_before_chat_completion() {
+        let mut timeline = Timeline::default();
+        let continuations = [ApprovalContinuation {
+            task_id: "task-1".into(),
+            approval_id: "approval-1".into(),
+            decision: crate::bridge::ContinuationDecision::Approved,
+            state: crate::bridge::ContinuationState::Completed,
+            replies: vec![crate::bridge::ContinuationReply {
+                id: "continued".into(), text: "Approval result".into(), created_at: "2026-11-29".into(),
+            }],
+        }];
+        timeline.observe_continuations(1, true, &continuations);
+        let turns = [Turn { prompt: "Concurrent chat".into(), ..Turn::default() }];
+        timeline.rebuild(&[], &turns, false, &continuations);
+        let [Message::Assistant(approval), Message::User { .. }, Message::Assistant(_)] =
+            timeline.transcript.messages.as_slice() else { panic!("unexpected message order") };
+        assert_eq!(approval.id, "saved-continued");
+    }
 
     #[test]
     fn restores_history_before_live_prompt_and_keeps_progress_separate() {

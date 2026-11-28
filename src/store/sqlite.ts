@@ -529,6 +529,14 @@ export class Store {
     }
   }
 
+  failInboxEvent(runId: number, eventId: number, now: number): void {
+    this.assertWritable()
+    this.db.prepare(`
+      UPDATE inbox_events SET failed_at = ?
+      WHERE run_id = ? AND id = ? AND failed_at IS NULL
+    `).run(now, runId, eventId)
+  }
+
   retryInboxRun(
     id: number, now: number, readyAt: number,
     eventIds?: readonly number[], deferredIds: readonly number[] = [],
@@ -538,14 +546,14 @@ export class Store {
       if (deferredIds.length) {
         this.db.prepare(`
           UPDATE inbox_events SET run_id = NULL, ready_at = ?, attempts = attempts - 1
-          WHERE run_id = ? AND id IN (SELECT value FROM json_each(?))
+          WHERE run_id = ? AND failed_at IS NULL AND id IN (SELECT value FROM json_each(?))
         `).run(now + 15_000, id, JSON.stringify(deferredIds))
       }
       this.db.prepare(`
         UPDATE inbox_events
         SET run_id = NULL, ready_at = ?,
             failed_at = CASE WHEN attempts >= ? THEN ? END
-        WHERE run_id = ? AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
+        WHERE run_id = ? AND failed_at IS NULL AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
       `).run(readyAt, MAX_INBOX_ATTEMPTS, now, id, eventIds === undefined ? null : 1,
         eventIds === undefined ? null : JSON.stringify(eventIds))
       this.pruneInboxPayloads(id)

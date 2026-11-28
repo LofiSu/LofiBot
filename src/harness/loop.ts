@@ -660,7 +660,7 @@ export class Harness {
    * Continue a ticket whose pause was just cleared. Router and Worker both get a RESUME
    * turn. Unseen human guidance and follow-ups received while paused are in the prompt.
    */
-  resume(ticket: Ticket): Promise<void> {
+  resume(ticket: Ticket, onWorkerModelFailure?: () => void): Promise<void> {
     if (ticket.ended) {
       this.opts.log(`[collab] resume refused ticketId=${ticket.id} ended=${ticket.ended.outcome}`)
       return Promise.resolve()
@@ -764,6 +764,7 @@ export class Harness {
       return this.run(
         session, role, role === 'worker' ? ticket.id : undefined, build(guidance),
         separateEvidence ? undefined : combinedEvidence || undefined, separateEvidence ? evidence : undefined,
+        role === 'worker' ? onWorkerModelFailure : undefined,
       )
     }
 
@@ -1038,7 +1039,7 @@ export class Harness {
 
   private async run(
     sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
-    pendingEvidence: string[] = [],
+    pendingEvidence: string[] = [], onModelFailure?: () => void,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     // A resident Router owns one stable creation time; a ticket turn must not
@@ -1069,6 +1070,7 @@ export class Harness {
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
         pause: () => this.pauseReason(ticketId, prompt),
+        onModelFailure,
       })
     } finally {
       if (this.opts.store.isOpen) {
@@ -1101,6 +1103,7 @@ export async function runTurn(input: {
   maxSteps?: number
   /** Return a reason to stop this turn before the next model call or tool call. */
   pause?: () => string | undefined
+  onModelFailure?: () => void
 }): Promise<void> {
   return withSessionRole(input.session.role, () => runTurnBody(input))
 }
@@ -1120,6 +1123,7 @@ async function runTurnBody(input: {
   skills?: readonly SkillInfo[]
   maxSteps?: number
   pause?: () => string | undefined
+  onModelFailure?: () => void
 }): Promise<void> {
   const label = input.session.role === 'router'
     ? 'MainSession'
@@ -1185,6 +1189,7 @@ async function runTurnBody(input: {
       input.log(`[harness] model error session=${input.session.id} role=${input.session.role} error=${message}`)
       input.metrics.increment('model.error')
       input.journal.append(input.session.id, { kind: 'error', content: `model error: ${message}` })
+      input.onModelFailure?.()
       return
     }
     input.metrics.observeModelLatency(performance.now() - started)

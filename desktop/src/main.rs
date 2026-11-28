@@ -224,11 +224,13 @@ impl Chat {
             ApprovalResponse::Snapshot { approvals, continuations, .. } => {
                 self.approvals.loaded = true;
                 self.approvals.entries = approvals;
+                self.timeline.observe_continuations(self.turns.len(), self.busy, &continuations);
                 self.approvals.continuations = continuations;
             }
             ApprovalResponse::Decided { approvals, resume_failed, continuations, .. } => {
                 self.approvals.loaded = true;
                 self.approvals.entries = approvals;
+                self.timeline.observe_continuations(self.turns.len(), self.busy, &continuations);
                 self.approvals.continuations = continuations;
                 self.approvals.notice = Some(if resume_failed {
                     "Decision saved. The Agent could not resume the task.".into()

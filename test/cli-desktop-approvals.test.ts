@@ -2,8 +2,9 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { approvalActionId } from '../src/core/collab.ts'
+import { runDesktopApprovalRequest } from '../src/cli/desktop-approvals.ts'
 import { Runtime } from '../src/runtime.ts'
 import type { Disposition, Ticket } from '../src/shared/types.ts'
 import { approvalInboxEventKey, OWNER_INBOX_ID, Store } from '../src/store/sqlite.ts'
@@ -255,6 +256,52 @@ it('recovers approval reply provenance for a pending Inbox job after reopen', as
     ])
   } finally {
     await runtime?.finish()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it('records a failed approval continuation when the resumed worker model fails', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-approval-worker-fail-'))
+  const at = new Date().toISOString()
+  const action = 'Continue the fixture task'
+  const actionId = approvalActionId(action)
+  const id = 'ticket_failed_resume'
+  const approvalId = 'ap_fixture'
+  const runtime = Runtime.create({ home, env: {}, model: new ScriptedModel(async request => {
+    if (request.role === 'worker') throw new Error('fixture provider unavailable')
+    return { text: '' }
+  }) })
+  try {
+    const ticket: Ticket = {
+      id, title: action, brief: action,
+      mandate: {
+        strength: 'explicit', policyVersion: 'policy-v1', scope: action,
+        actor: { source: 'cli', id: 'you' }, basis: 'addressed',
+      },
+      threadKeys: ['cli:desktop-local'], inputs: [],
+      channels: [{ source: 'cli', thread: 'desktop-local', address: { desktop: '1' } }],
+      assignments: [{ id: 'asg_fixture', state: 'running', speculative: false, startedAt: at }],
+      speculative: false, originTriggerId: 'trg_fixture', createdAt: at,
+      collab: {
+        guidance: [], resumes: [],
+        approvals: [{ id: approvalId, at, action, actionId, requestedBy: 'worker', status: 'pending' }],
+      },
+    }
+    runtime.store.putDoc('ticket', id, ticket)
+    runtime.store.putDoc('disposition', ticket.originTriggerId, { fanout: [id], shards: ['default'], at } satisfies Disposition)
+    const frames: object[] = []
+    const drain = vi.spyOn(runtime.harness, 'jobsSettled').mockRejectedValueOnce(new Error('fixture drain interrupted'))
+    await runDesktopApprovalRequest(runtime, 'desktop-local', {
+      type: 'approval.decide', requestId: 'decide', taskId: id, approvalId, actionId, decision: 'approved',
+    }, frame => frames.push(frame))
+    expect(drain).toHaveBeenCalled()
+    expect(frames).toEqual([expect.objectContaining({
+      type: 'approval.decided',
+      continuations: [expect.objectContaining({ approvalId, state: 'failed', replies: [] })],
+    })])
+    expect(runtime.store.getDoc<Ticket>('ticket', id)?.collab?.approvals?.[0]?.status).toBe('approved')
+  } finally {
+    await runtime.finish()
     fs.rmSync(home, { recursive: true, force: true })
   }
 })

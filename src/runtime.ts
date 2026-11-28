@@ -3351,7 +3351,13 @@ export class Runtime {
               } else {
                 await this.resumeDeferredApproval(ticket, saved)
                 const current = this.store.getDoc<Ticket>('ticket', ticket.id)
-                if (current && !current.ended) await this.harness.resume(current)
+                if (current && !current.ended) {
+                  await this.harness.resume(current, () => {
+                    // The resumed turn may already have executed actions. Keep
+                    // the receipt failed for inspection without replaying them.
+                    this.store.failInboxEvent(run.id, event.id, Date.now())
+                  })
+                }
               }
             })
             continue
