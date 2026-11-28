@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { UserError } from '../shared/errors.ts'
 
@@ -95,7 +96,7 @@ CREATE TABLE IF NOT EXISTS events (
 `
 
 /** The schema version this build writes and understands. */
-export const LATEST_SCHEMA_VERSION = 8
+export const LATEST_SCHEMA_VERSION = 13
 
 const SCHEMA_MIGRATIONS_DDL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -195,6 +196,96 @@ CREATE INDEX IF NOT EXISTS outbox_ticket_id_idx ON outbox(ticket_id);
     up: db => db.exec(
       'CREATE INDEX IF NOT EXISTS messages_session_id_idx ON messages(session_id, id)',
     ),
+  },
+  {
+    version: 9,
+    up: db => db.exec(`
+CREATE TABLE inbox_runs (
+  id INTEGER PRIMARY KEY,
+  inbox_id TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  pid INTEGER NOT NULL,
+  finished_at INTEGER
+);
+CREATE UNIQUE INDEX inbox_runs_active ON inbox_runs(inbox_id) WHERE finished_at IS NULL;
+CREATE TABLE inbox_events (
+  id INTEGER PRIMARY KEY,
+  inbox_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  source_event_id TEXT NOT NULL,
+  route TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  ready_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  failed_at INTEGER,
+  run_id INTEGER REFERENCES inbox_runs(id),
+  UNIQUE (inbox_id, source, source_event_id)
+);
+CREATE INDEX inbox_events_pending ON inbox_events(inbox_id, ready_at, id) WHERE run_id IS NULL AND failed_at IS NULL;
+CREATE INDEX inbox_events_run ON inbox_events(run_id) WHERE run_id IS NOT NULL;
+`),
+  },
+  {
+    version: 10,
+    up: db => db.exec(`
+CREATE TABLE timers (
+  kind TEXT NOT NULL CHECK (kind IN ('follow-up', 'routine')),
+  scope_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  due_at INTEGER NOT NULL,
+  instruction TEXT NOT NULL DEFAULT '',
+  spec TEXT,
+  last_run_at INTEGER,
+  check_after INTEGER,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'fired', 'canceled')),
+  PRIMARY KEY (kind, scope_id, id)
+);
+CREATE INDEX timers_follow_up_due ON timers(due_at, scope_id, id)
+  WHERE kind = 'follow-up' AND state = 'pending';
+`),
+  },
+  {
+    version: 11,
+    up: db => db.exec(`
+CREATE TABLE inbox_run_events (
+  run_id INTEGER NOT NULL REFERENCES inbox_runs(id),
+  event_id INTEGER NOT NULL REFERENCES inbox_events(id),
+  PRIMARY KEY (run_id, event_id)
+);
+CREATE INDEX inbox_run_events_by_event ON inbox_run_events(event_id, run_id);
+INSERT INTO inbox_run_events(run_id, event_id)
+SELECT run_id, id FROM inbox_events WHERE run_id IS NOT NULL;
+CREATE TABLE inbox_run_sessions (
+  run_id INTEGER NOT NULL REFERENCES inbox_runs(id),
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  PRIMARY KEY (run_id, session_id)
+);
+CREATE TABLE inbox_run_jobs (
+  run_id INTEGER NOT NULL REFERENCES inbox_runs(id),
+  job_id TEXT NOT NULL REFERENCES jobs(id),
+  PRIMARY KEY (run_id, job_id)
+);
+`),
+  },
+  {
+    version: 12,
+    up: db => ensureColumn(db, 'outbox', 'sending_pid', 'INTEGER'),
+  },
+  {
+    version: 13,
+    up: db => {
+      ensureColumn(db, 'inbox_events', 'payload_digest', 'TEXT')
+      ensureColumn(db, 'inbox_events', 'spool_spill_id', 'TEXT')
+      const terminal = db.prepare(`
+        SELECT e.id, e.payload FROM inbox_events e
+        LEFT JOIN inbox_runs r ON r.id = e.run_id
+        WHERE e.failed_at IS NOT NULL OR r.finished_at IS NOT NULL
+      `).iterate() as Iterable<{ id: number; payload: string }>
+      const prune = db.prepare("UPDATE inbox_events SET payload_digest = ?, payload = '' WHERE id = ?")
+      for (const row of terminal) {
+        prune.run(createHash('sha256').update(row.payload).digest('hex'), row.id)
+      }
+    },
   },
 ]
 

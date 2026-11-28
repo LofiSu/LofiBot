@@ -40,7 +40,7 @@ describe('health probe', () => {
         watchdogIdle: true,
       })
       expect(result.capabilities.schemaVersion).toBe(LATEST_SCHEMA_VERSION)
-      expect(LATEST_SCHEMA_VERSION).toBe(8)
+      expect(LATEST_SCHEMA_VERSION).toBe(13)
       expect(result.capabilities.readIsolation).toEqual({ requested: 'off', enforced: 'unknown' })
       expect(result.capabilities.workerSandbox).toEqual({ requested: 'on', enforced: 'unknown' })
       expect(result.capabilities.sandboxAvailability).toEqual(probeSandboxAvailability(process.env))
@@ -134,4 +134,33 @@ describe('health probe', () => {
       store.close()
     }
   })
+})
+
+it('reports durable queue and timer state without returning payloads or changing claims', () => {
+  const home = tempHome()
+  const writer = new Store(home)
+  try {
+    writer.appendInboxEvent({
+      inboxId: 'owner', source: 'cli', sourceEventId: 'hidden-event-id', payload: 'hidden-event-body', readyAt: 100,
+    })
+    writer.scheduleFollowUp({ id: 'hidden-timer', ticketId: 'hidden-ticket', dueAt: 300, instruction: 'hidden instruction' })
+    writer.saveRoutineTimer('removed-routine', 1, 200, '{}')
+    writer.reconcileRoutineTimers([])
+    writer.setInboxClaimsPaused(true)
+    const reader = Store.openReadOnly(home)
+    try {
+      const health = healthProbe(reader, home)
+      expect(health.alwaysOn).toMatchObject({
+        claimsPaused: true, queued: 1, activeRuns: 0, failed: 0,
+        oldestQueuedReadyAt: 100, pendingFollowUps: 1, nextTimerDueAt: 300, waitingApprovals: 0,
+      })
+      expect(JSON.stringify(health)).not.toContain('hidden')
+    } finally {
+      reader.close()
+    }
+    expect(writer.claimInboxRun('owner', 100, 1)).toBeUndefined()
+  } finally {
+    writer.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
 })

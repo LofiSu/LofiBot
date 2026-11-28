@@ -100,7 +100,7 @@ export function beginDelegateOperation(input: {
 export function finishDelegateOperation(
   store: Store,
   id: string,
-  phase: 'completed' | 'failed',
+  phase: 'completed' | 'failed' | 'unknown_outcome',
   now: string,
   detail?: string,
 ): void {
@@ -133,7 +133,7 @@ export function recordOutboxSendStart(store: Store, row: OutboxRow, now: string)
 export function finishOutboxSendOperation(
   store: Store,
   row: OutboxRow,
-  phase: 'completed' | 'failed',
+  phase: 'completed' | 'failed' | 'unknown_outcome',
   now: string,
   detail?: string,
 ): void {
@@ -156,23 +156,26 @@ export function finalizeUncertainExternalEffects(
   store: Store,
   now: string,
 ): { unknownOps: number; unknownOutbox: number; approvalsQueued: number } {
-  let unknownOps = 0
-  for (const op of store.listDocs<ExternalOperationRecord>(EXTERNAL_OP_KIND)) {
-    if (op.phase !== 'started') continue
-    putExternalOp(store, { ...op, phase: 'unknown_outcome', updatedAt: now })
-    unknownOps += 1
-  }
-  const unknownOutbox = store.markSendingOutboxUnknownOutcome()
-  const tickets = new Set<string>()
-  for (const op of store.listDocs<ExternalOperationRecord>(EXTERNAL_OP_KIND)) {
-    if (op.phase === 'unknown_outcome') tickets.add(op.ticketId)
-  }
-  for (const row of store.listOutbox('unknown_outcome')) tickets.add(row.ticketId)
-  let approvalsQueued = 0
-  for (const ticketId of tickets) {
-    if (queueUnknownOutcomeApproval(store, ticketId, now)) approvalsQueued += 1
-  }
-  return { unknownOps, unknownOutbox, approvalsQueued }
+  return store.atomic(() => {
+    const unknownOutbox = store.markSendingOutboxUnknownOutcome()
+    const liveSends = new Set(store.listOutbox('sending').map(row => `outbox_${row.id}`))
+    let unknownOps = 0
+    for (const op of store.listDocs<ExternalOperationRecord>(EXTERNAL_OP_KIND)) {
+      if (op.phase !== 'started' || (op.kind === 'outbox_send' && liveSends.has(op.id))) continue
+      putExternalOp(store, { ...op, phase: 'unknown_outcome', updatedAt: now })
+      unknownOps += 1
+    }
+    const tickets = new Set<string>()
+    for (const op of store.listDocs<ExternalOperationRecord>(EXTERNAL_OP_KIND)) {
+      if (op.phase === 'unknown_outcome') tickets.add(op.ticketId)
+    }
+    for (const row of store.listOutbox('unknown_outcome')) tickets.add(row.ticketId)
+    let approvalsQueued = 0
+    for (const ticketId of tickets) {
+      if (queueUnknownOutcomeApproval(store, ticketId, now)) approvalsQueued += 1
+    }
+    return { unknownOps, unknownOutbox, approvalsQueued }
+  })
 }
 
 function queueUnknownOutcomeApproval(store: Store, ticketId: string, now: string): boolean {

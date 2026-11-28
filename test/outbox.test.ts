@@ -651,3 +651,130 @@ describe('durable outbox', () => {
     store.close()
   })
 })
+
+it('keeps a successful provider send out of the retry queue when local completion fails', async () => {
+  const store = tempStore()
+  try {
+    store.enqueueOutbox(row())
+    let sends = 0
+    const outbox = new Outbox(store, [{
+      channel: 'github',
+      send: async () => { sends += 1; return { externalId: 'posted-1' } },
+    }])
+    store.markReplySent = () => { throw new Error('injected reply update failure') }
+    await expect(outbox.flush()).rejects.toThrow('injected reply update failure')
+    expect(store.listOutbox('sent')).toHaveLength(0)
+    expect(store.listOutbox('unknown_outcome')).toMatchObject([{ externalId: 'posted-1' }])
+    await outbox.flush()
+    expect(sends).toBe(1)
+  } finally {
+    store.close()
+  }
+})
+
+it('keeps a live sender claim and its operation when another process opens the store', async () => {
+  const sender = tempStore()
+  const observer = new Store(path.dirname(sender.path))
+  try {
+    sender.enqueueOutbox(row())
+    let entered!: () => void
+    const enteredSend = new Promise<void>(resolve => { entered = resolve })
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => { release = resolve })
+    const outbox = new Outbox(sender, [{
+      channel: 'github',
+      send: async () => { entered(); await waiting; return { externalId: 'posted-1' } },
+    }])
+    const sending = outbox.flush()
+    try {
+      await enteredSend
+      const summary = finalizeUncertainExternalEffects(observer, new Date().toISOString())
+      expect(summary).toMatchObject({ unknownOps: 0, unknownOutbox: 0 })
+      expect(observer.listOutbox('sending')).toHaveLength(1)
+      expect(observer.getDoc<ExternalOperationRecord>(EXTERNAL_OP_KIND, 'outbox_outbox_1')?.phase).toBe('started')
+    } finally {
+      release()
+      await sending
+    }
+    expect(observer.listOutbox('sent')).toHaveLength(1)
+  } finally {
+    observer.close()
+    sender.close()
+  }
+})
+
+it('keeps a partially accepted delivery uncertain when progress cannot be written', async () => {
+  const store = tempStore()
+  try {
+    store.enqueueOutbox(row())
+    let sends = 0
+    const outbox = new Outbox(store, [{
+      channel: 'github',
+      send: async () => { throw new Error('unexpected send without progress') },
+      sendWithProgress: async (_row, progress) => {
+        sends += 1
+        progress({}, 'accepted-chunk')
+        return { externalId: 'accepted-chunk' }
+      },
+    }])
+    store.updateSendingOutboxProgress = () => { throw new Error('progress write failed') }
+    await expect(outbox.flush()).rejects.toThrow('progress write failed')
+    expect(store.listOutbox('unknown_outcome')).toMatchObject([{ externalId: 'accepted-chunk' }])
+    await outbox.flush()
+    expect(sends).toBe(1)
+  } finally {
+    store.close()
+  }
+})
+
+it('leaves a different channel pending for its own dispatcher', async () => {
+  const store = tempStore()
+  try {
+    store.enqueueOutbox(row({ id: 'imessage', channel: 'imessage' }))
+    store.enqueueOutbox(row({ id: 'feishu', channel: 'im' }))
+    const imessage = new Outbox(store, [{
+      channel: 'imessage', send: async () => ({ externalId: 'posted-imessage' }),
+    }], { channels: ['imessage'] })
+    const feishu = new Outbox(store, [{
+      channel: 'im', send: async () => ({ externalId: 'posted-feishu' }),
+    }], { channels: ['im'] })
+    await imessage.flush()
+    expect(store.listOutbox('pending').map(item => item.id)).toEqual(['feishu'])
+    await feishu.flush()
+    expect(store.listOutbox('sent').map(item => item.id).sort()).toEqual(['feishu', 'imessage'])
+  } finally {
+    store.close()
+  }
+})
+
+it('only enqueues one notification for a replayed wake fact and recipient', () => {
+  const store = tempStore()
+  try {
+    const replies = new Replies({
+      repo: store,
+      now: () => new Date().toISOString(),
+      log: () => undefined,
+      metrics: { increment: () => undefined } as unknown as Host['metrics'],
+      scope: { admit: () => ({ listened: true, reason: 'test' }) },
+    })
+    const notification = ticket({
+      channels: [{ source: 'github', thread: 'issue:7', address: { repo: 'LofiSu/x', issue: '7', proactive: '1' } }],
+    })
+    replies.send(notification, '   ', 'result')
+    expect(store.listOutbox()).toHaveLength(0)
+    const enqueue = store.enqueueOutbox.bind(store)
+    store.enqueueOutbox = () => { throw new Error('injected outbox error') }
+    expect(() => replies.send(notification, 'Release check failed.', 'result')).toThrow('injected outbox error')
+    store.enqueueOutbox = enqueue
+    replies.send(notification, 'Release check failed.', 'result')
+    replies.send({ ...notification, id: 'replayed-ticket' }, 'The release check failed.', 'result')
+    replies.send({ ...notification, originTriggerId: 'new-fact' }, 'Release check failed.', 'result')
+
+    const messages = store.listOutbox('pending')
+    expect(messages).toHaveLength(2)
+    expect(messages[0]?.idempotencyKey).toMatch(/^wake_[a-f0-9]{64}_0$/)
+    expect(messages[0]?.idempotencyKey).not.toBe(messages[1]?.idempotencyKey)
+  } finally {
+    store.close()
+  }
+})

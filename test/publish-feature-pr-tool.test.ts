@@ -416,6 +416,32 @@ describe('publish_feature_pr tool', () => {
     expect(publisher.publish).not.toHaveBeenCalled()
   })
 
+  it('resumes only the matching deferred publish admitted before publisher entry', async () => {
+    runtime = freshRuntime({ allowMockModel: true })
+    const ticketId = 'ticket-deferred-admitted'
+    seedTicket(runtime, ticketId)
+    const { approval } = runtime.engine.requestApproval(ticketId, {
+      action: `publish_feature_pr ${JSON.stringify(binding)}`,
+      publish: binding,
+      deferredPublish: { toolName: 'publish_feature_pr', requestCallId: 'deferred-call', sessionId: 'w1' },
+    })
+    runtime.engine.decideApproval(ticketId, approval.id, 'approved')
+    expect(runtime.store.admitPublishApprovalOnce({ ticketId, approvalId: approval.id, binding })).toBe(true)
+    const pub = {
+      prepare: vi.fn(async () => binding),
+      publish: vi.fn(async () => ({ url: 'x', number: 1, branch: binding.branch, remote: binding.repo })),
+    }
+    const tools = registry(runtime, pub as unknown as FeaturePrPublisher)
+    const call = { id: 'deferred-call', name: 'publish_feature_pr', args: {
+      approvalId: approval.id, title: binding.title, body: binding.body, branch: binding.branch,
+    } }
+    const session = { sessionId: 'w1', role: 'worker' as const, ticketId }
+    await expect(tools.invoke(call, session)).rejects.toThrow('owned by the approval worker')
+    await expect(tools.invoke(call, { ...session, deferredApprovalId: approval.id })).resolves.toMatchObject({ number: 1 })
+    await expect(tools.invoke(call, { ...session, deferredApprovalId: approval.id })).rejects.toThrow('not awaiting publisher entry')
+    expect(pub.publish).toHaveBeenCalledOnce()
+  })
+
   it('leaves an unconfirmed publisher boundary when result persistence fails', async () => {
     runtime = freshRuntime({ allowMockModel: true })
     seedTicket(runtime, 'ticket-confirmation-write-fails')

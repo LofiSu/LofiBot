@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
-import type { ApprovalRequest, Collaboration, Guidance, Ticket } from '../shared/types.ts'
+import type { ApprovalRequest, Collaboration, DeferredPublishCall, Guidance, Ticket } from '../shared/types.ts'
 import type { Host } from './host.ts'
 
 export interface PauseInput {
@@ -44,6 +44,7 @@ export interface RequestApprovalInput {
   action: string
   reason?: string
   publish?: ApprovalRequest['publish']
+  deferredPublish?: DeferredPublishCall
   /** Session id that asked. Derived from the assignment when omitted. */
   requestedBy?: string
 }
@@ -88,6 +89,10 @@ export const MAX_APPROVAL_NOTE_CHARS = 300
 export function approvalActionId(action: string): string {
   const digest = createHash('sha256').update(action, 'utf8').digest('hex')
   return `act_${digest.slice(0, 16)}`
+}
+
+export function deferredPublishArgsDigest(binding: NonNullable<ApprovalRequest['publish']>): string {
+  return createHash('sha256').update(JSON.stringify(binding)).digest('hex')
 }
 
 /**
@@ -229,6 +234,7 @@ export class Collaborations {
     if (action.length > MAX_APPROVAL_ACTION_CHARS) {
       throw new UserError(`approval action is longer than ${MAX_APPROVAL_ACTION_CHARS} characters`)
     }
+    if (input.deferredPublish && !input.publish) throw new UserError('deferred publishing needs a bound publish action')
     const reason = sanitizeApprovalText(input.reason ?? '').slice(0, MAX_APPROVAL_REASON_CHARS)
     const approval: ApprovalRequest = {
       id: this.host.repo.nextId('appr'),
@@ -237,6 +243,9 @@ export class Collaborations {
       actionId: approvalActionId(action),
       ...(reason ? { reason } : {}),
       ...(input.publish ? { publish: structuredClone(input.publish) } : {}),
+      ...(input.deferredPublish && input.publish ? {
+        deferredPublish: { ...input.deferredPublish, argsDigest: deferredPublishArgsDigest(input.publish) },
+      } : {}),
       requestedBy: input.requestedBy
         || ticket.assignments.at(-1)?.workerSessionId
         || 'worker',

@@ -498,14 +498,33 @@ decision (see `docs/LOCAL_AGENTS.md`).
 
 ## M10 — watchdog
 
-`routines.ts` reads owner-defined `routines.json` and due-checks it on the
-Daemon tick: first sight arms, a long gap fires once, and `lastRunAt` is
-persisted in `routine` documents. The trigger enters `Runtime.ingest`, so it
-passes the same admission, filter, and rules as a message.
+`routines.ts` reads owner-defined `routines.json` and checks UTC and interval
+plans on the Daemon pulse. The first check arms the plan, and a long gap fires
+at most one slot. On `lofibot serve`, the SQLite timer row and the due event's
+inbox insertion commit together. Existing `routine` documents supply initial
+progress for plans that have yet to migrate. The inbox worker runs the
+standard rules-only ingress for these events.
+
+A resident Worker can use `schedule_follow_up` to set one future check on
+its current routed ticket. At the requested time the Daemon queues a ticket
+event, and the inbox worker returns it to that ticket's Worker session.
+A held ticket keeps its scheduled check, and closing the ticket cancels
+pending checks. Follow-up instructions use the existing Worker tool and
+approval boundaries when the session resumes.
+
+CLI chat, desktop chat, and emitted IM/GitHub test events also persist before
+processing. Foreground commands can claim their own event while the owner
+inbox is idle. If an owner run is active, they leave the event queued for
+the resident worker.
+
+Inbox claims retain the event IDs for each run. Jobs created during a run
+are linked in the same SQLite transaction as their job row. When an
+interrupted event is retried, the worker schedules any linked unfinished
+job under its existing ID. A job attached to an ended ticket is stopped.
 
 `src/connectors/wake.ts` uses that same Daemon pulse for connector/event wake.
 It owns no timer: the first round backfills the connector index, later rounds
-may hand at most one concrete event to `Runtime.ingest`, and quiet hours come
+may hand at most one concrete event to the resident inbox, and quiet hours come
 from the existing `proactive.json` window. The target must be an already-admitted
 private thread; DROP_SELF, actor/group allowlists, min-interval, and daily caps
 are applied before fire. A connector wake is a one-turn Router envelope, never

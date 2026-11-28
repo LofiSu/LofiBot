@@ -63,8 +63,8 @@ export class Engine {
     this.host.repo.atomic(() => this.tickets.stop(ticketId, reason, 'router'))
   }
 
-  evaluateDue(threadKey?: string): Decision[] {
-    return this.host.repo.atomic(() => this.evals.evaluateDue(threadKey))
+  evaluateDue(threadKey?: string, claimedIds?: ReadonlySet<string>): Decision[] {
+    return this.host.repo.atomic(() => this.evals.evaluateDue(threadKey, claimedIds))
   }
 
   /** Commit a Router assessment against precisely the queued trigger snapshot. */

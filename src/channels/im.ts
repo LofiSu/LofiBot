@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Trigger } from '../shared/types.ts'
 
 export function imTrigger(input: {
@@ -9,7 +10,7 @@ export function imTrigger(input: {
   at?: string
 }): Trigger {
   return {
-    id: input.id ?? `trg_im_${Date.now().toString(36)}`,
+    id: input.id ?? `trg_im_${randomUUID()}`,
     source: 'im',
     threads: [{ source: 'im', id: input.thread }],
     actor: { source: 'im', id: input.actor ?? 'alex' },

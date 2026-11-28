@@ -10,7 +10,7 @@ import {
   type WorkerPorts,
   type WorkerReport,
 } from '../shared/ports.ts'
-import type { PublishApprovalBinding, ReceiveResult, Trigger } from '../shared/types.ts'
+import type { DeferredPublishCall, PublishApprovalBinding, ReceiveResult, Trigger } from '../shared/types.ts'
 import type { Engine } from './engine.ts'
 
 /**
@@ -50,12 +50,14 @@ export function bindRolePorts(engine: Engine): RolePorts {
       action: string
       reason?: string
       publish?: PublishApprovalBinding
+      deferredPublish?: DeferredPublishCall
     }) => {
       const { approval } = engine.requestApproval(ticketId, {
         action: input.action,
         ...(input.reason ? { reason: input.reason } : {}),
         ...(input.publish ? { publish: input.publish } : {}),
-        requestedBy: '',
+        ...(input.deferredPublish ? { deferredPublish: input.deferredPublish } : {}),
+        requestedBy: input.deferredPublish?.sessionId ?? '',
       })
       return { approvalId: approval.id, actionId: approval.actionId, status: 'pending' as const }
     },

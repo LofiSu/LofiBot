@@ -11,6 +11,7 @@ import { chatTurn } from '../src/cli/desktop-chat.ts'
 import { MockModel } from '../src/harness/model.ts'
 import { Runtime } from '../src/runtime.ts'
 import { threadKey, type Thread, type Ticket } from '../src/shared/types.ts'
+import { Store } from '../src/store/sqlite.ts'
 
 describe('desktop chat bridge', () => {
   it('only delivers replies written after a turn starts on an existing ticket', async () => {
@@ -29,7 +30,7 @@ describe('desktop chat bridge', () => {
       }
       runtime.store.putDoc('ticket', ticketId, ticket)
       persistReply('prior_reply', 'Prior reply')
-      vi.spyOn(runtime, 'ingest').mockImplementation(trigger => {
+      vi.spyOn(runtime, 'submitInboxTrigger').mockImplementation(async trigger => {
         runtime.store.putDoc('ticket', ticketId, { ...ticket, inputs: [{ triggerId: trigger.id }] })
         persistReply('current_reply', 'Current reply')
         return 'stored'
@@ -219,4 +220,29 @@ describe('desktop chat bridge', () => {
       fs.rmSync(home, { recursive: true, force: true })
     }
   })
+})
+
+it('queues CLI chat beside a live owner run without writing a startup recovery boundary', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-chat-owner-'))
+  const store = new Store(home)
+  try {
+    const now = Date.now()
+    store.appendInboxEvent({
+      inboxId: 'owner', source: 'fixture', sourceEventId: 'live', payload: '{}', readyAt: now,
+    })
+    const active = store.claimInboxRun('owner', now, 1)!
+    const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'chat', 'Check the release'], {
+      env: { ...process.env, LOFIBOT_HOME: home, LOFIBOT_API_BASE: '', LOFIBOT_API_KEY: '', LOFIBOT_PROVIDER: '' },
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('Message queued in the owner inbox.')
+    expect(store.listDocs('recovery')).toEqual([])
+    expect(store.alwaysOnStatus()).toMatchObject({ activeRuns: 1, queued: 1 })
+    expect(store.finishInboxRun(active.id, Date.now())).toBe(true)
+  } finally {
+    store.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
 })
