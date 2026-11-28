@@ -1,0 +1,211 @@
+import AppKit
+import ApplicationServices
+import Foundation
+import ScreenCaptureKit
+
+struct DesktopError: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
+struct Target: Codable, Equatable {
+    let path: [Int]
+    let role: String
+    let label: String
+    let identifier: String
+}
+
+struct Request: Decodable {
+    let action: String
+    let pid: Int32?
+    let windowTitle: String?
+    let windowNumber: UInt32?
+    let target: Target?
+    let text: String?
+}
+
+func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+    return value
+}
+
+func describe(_ element: AXUIElement, path: [Int]) -> Target {
+    let role = attribute(element, kAXRoleAttribute) as? String ?? ""
+    let labelFields = role == kAXStaticTextRole
+        ? [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]
+        : [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
+    let label = labelFields
+        .compactMap { attribute(element, $0) as? String }.first { !$0.isEmpty } ?? ""
+    return Target(path: path, role: role, label: String(label.prefix(300)),
+                  identifier: String((attribute(element, kAXIdentifierAttribute) as? String ?? "").prefix(300)))
+}
+
+func children(_ element: AXUIElement) -> [AXUIElement] {
+    var values: CFArray?
+    guard AXUIElementCopyAttributeValues(element, kAXChildrenAttribute as CFString, 0, 80, &values) == .success else {
+        return []
+    }
+    return values as? [AXUIElement] ?? []
+}
+
+func windowNumber(_ window: AXUIElement, pid: Int32) -> UInt32? {
+    guard let position = attribute(window, kAXPositionAttribute),
+          let size = attribute(window, kAXSizeAttribute),
+          CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else {
+        return nil
+    }
+    var point = CGPoint.zero
+    var dimensions = CGSize.zero
+    guard AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &point),
+          AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &dimensions),
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                   kCGNullWindowID) as? [[String: Any]] else {
+        return nil
+    }
+    let bounds = CGRect(origin: point, size: dimensions)
+    let matches = windows.compactMap { info -> UInt32? in
+        guard info[kCGWindowOwnerPID as String] as? Int32 == pid,
+              info[kCGWindowLayer as String] as? Int == 0,
+              let dictionary = info[kCGWindowBounds as String] as? [String: Any],
+              CGRect(dictionaryRepresentation: dictionary as CFDictionary) == bounds else { return nil }
+        return info[kCGWindowNumber as String] as? UInt32
+    }
+    return matches.count == 1 ? matches.first : nil
+}
+
+func run() async throws -> [String: Any] {
+    let args = CommandLine.arguments
+    guard args.count == 3, args[2].hasPrefix("/") else {
+        throw DesktopError("expected a configured bundle ID and absolute application path")
+    }
+    let bundle = args[1]
+    let url = URL(fileURLWithPath: args[2]).resolvingSymlinksInPath().standardizedFileURL
+    guard Bundle(url: url)?.bundleIdentifier == bundle else {
+        throw DesktopError("configured application path and bundle ID do not match")
+    }
+    let request = try JSONDecoder().decode(Request.self, from: FileHandle.standardInput.readDataToEndOfFile())
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter {
+        $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == url.path
+    }
+    if request.action == "open" {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+        guard app.bundleIdentifier == bundle,
+              app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == url.path else {
+            throw DesktopError("opened application identity did not match")
+        }
+        return ["opened": true, "pid": app.processIdentifier, "accessibilityTrusted": AXIsProcessTrusted()]
+    }
+
+    guard AXIsProcessTrusted() else {
+        throw DesktopError("macOS Accessibility permission is required for the desktop tool host")
+    }
+    guard running.count == 1, let app = running.first else {
+        throw DesktopError("expected one running instance of the configured application")
+    }
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(root, 1)
+    if request.action == "inspect" {
+        AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+    guard let rawWindow = attribute(root, kAXFocusedWindowAttribute),
+          CFGetTypeID(rawWindow) == AXUIElementGetTypeID() else {
+        throw DesktopError("configured application has no accessible focused window")
+    }
+    let window = unsafeBitCast(rawWindow, to: AXUIElement.self)
+    let windowTitle = String((attribute(window, kAXTitleAttribute) as? String ?? "").prefix(300))
+    let number = windowNumber(window, pid: app.processIdentifier)
+    if request.action == "capture" {
+        guard #available(macOS 14, *), CGPreflightScreenCaptureAccess() else {
+            throw DesktopError("window capture requires macOS 14 and Screen Recording permission")
+        }
+        let shareable = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let matches = shareable.windows.filter {
+            $0.owningApplication?.processID == app.processIdentifier && $0.windowID == number
+        }
+        guard number != nil, matches.count == 1, let matched = matches.first,
+              matched.frame.width > 0, matched.frame.height > 0 else {
+            throw DesktopError("could not identify a unique on-screen window for capture")
+        }
+        let config = SCStreamConfiguration()
+        let scale = min(1, 1024 / max(matched.frame.width, matched.frame.height))
+        config.width = max(1, Int(matched.frame.width * scale))
+        config.height = max(1, Int(matched.frame.height * scale))
+        config.showsCursor = false
+        let filter = SCContentFilter(desktopIndependentWindow: matched)
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        guard let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.70]),
+              jpeg.count <= 1_000_000 else {
+            throw DesktopError("window capture could not be encoded within the size limit")
+        }
+        return ["image": jpeg.base64EncodedString()]
+    }
+    if request.action == "inspect" {
+        let roles: Set<String> = [kAXButtonRole, kAXTextFieldRole, kAXTextAreaRole, kAXStaticTextRole,
+                                  kAXCheckBoxRole, kAXRadioButtonRole, kAXPopUpButtonRole, "AXLink"]
+        var scanned = 0
+        var controls: [Target] = []
+        func visit(_ element: AXUIElement, path: [Int]) {
+            guard scanned < 220, controls.count < 80, path.count <= 12 else { return }
+            scanned += 1
+            let target = describe(element, path: path)
+            if roles.contains(target.role) { controls.append(target) }
+            for (index, child) in children(element).enumerated() {
+                visit(child, path: path + [index])
+            }
+        }
+        visit(window, path: [])
+        let encoded = try JSONEncoder().encode(controls)
+        return ["pid": app.processIdentifier, "windowTitle": windowTitle,
+                "windowNumber": number.map { $0 as Any } ?? NSNull(),
+                "controls": try JSONSerialization.jsonObject(with: encoded)]
+    }
+
+    guard request.pid == app.processIdentifier, request.windowTitle == windowTitle,
+          let number, request.windowNumber == number,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier, let target = request.target, !target.path.isEmpty else {
+        throw DesktopError("inspect the current application window again before acting")
+    }
+    var element = window
+    for index in target.path {
+        let items = children(element)
+        guard items.indices.contains(index) else { throw DesktopError("control moved; inspect again") }
+        element = items[index]
+    }
+    guard describe(element, path: target.path) == target else { throw DesktopError("control changed; inspect again") }
+    guard let current = attribute(root, kAXFocusedWindowAttribute), CFEqual(current, window),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+        throw DesktopError("application focus changed; inspect again")
+    }
+    let result: AXError
+    switch request.action {
+    case "press":
+        guard [kAXButtonRole, "AXLink", kAXCheckBoxRole, kAXRadioButtonRole, kAXPopUpButtonRole].contains(target.role) else {
+            throw DesktopError("control is not a supported press target")
+        }
+        result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+    case "set_text":
+        let protected = attribute(element, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole
+        guard [kAXTextFieldRole, kAXTextAreaRole].contains(target.role), !protected,
+              let text = request.text, text.utf8.count <= 8000 else {
+            throw DesktopError("expected editable non-secure text and at most 8000 UTF-8 bytes")
+        }
+        result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
+    default:
+        throw DesktopError("unsupported desktop action")
+    }
+    guard result == .success else { throw DesktopError("macOS Accessibility action failed (\(result.rawValue))") }
+    return ["applied": true]
+}
+
+do {
+    let result = try await run()
+    let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    FileHandle.standardOutput.write(data)
+} catch {
+    FileHandle.standardError.write(Data("\(error)\n".utf8))
+    exit(1)
+}
