@@ -470,6 +470,37 @@ export function runtimeRedactor(secrets: {
   return (text: string) => redactKnownSecrets(text, explicit, discovered)
 }
 
+function configuredRedactor(
+  env: NodeJS.ProcessEnv,
+  mcpConfigs: readonly McpServerConfig[],
+  browser: BrowserErrandConfig | undefined,
+  connectorSecrets: readonly string[],
+  vault: FillVault | undefined,
+): (text: string) => string {
+  return runtimeRedactor({
+    discovered: [...secretValues(env), ...mcpConfigs.flatMap(config => secretValues(config.env))],
+    explicit: [...browserDriverSecretValues(browser, env), ...connectorSecrets, ...(vault?.redactionValues() ?? [])],
+  })
+}
+
+/** Read owner configuration for durable ingress without starting a Runtime. */
+export function configuredIngressRedactor(home: string, env: NodeJS.ProcessEnv): (text: string) => string {
+  try {
+    const credentials = resolveGoogleCredentials(loadConnectorConfig(home, env), home, env)
+    const vault = loadFillVault(fillVaultPath(home, env))
+    if (vault.reason && vault.reason !== 'missing' && vault.reason !== 'no-fill-entries') {
+      throw new UserError('could not read local vault for inbox redaction')
+    }
+    return configuredRedactor(
+      env, mcpServersFromConfig(undefined, env).configs, loadBrowserErrands(home, env),
+      credentials ? [credentials.clientId, credentials.clientSecret, credentials.refreshToken] : [],
+      vault.vault,
+    )
+  } catch {
+    throw new UserError('could not load redaction configuration for local inbox')
+  }
+}
+
 /** Load a file-backed vault only when strict worker reads can hide its source. */
 export function loadRuntimeFillVault(
   filePath: string,
@@ -690,19 +721,11 @@ export class Runtime {
     // values join the discovered redaction list before anything logs or persists.
     // Browser driver, connector, and fill-vault credentials are explicit so
     // even short values are redacted; environment secret names are discovered.
-    const browserSecrets = browserDriverSecretValues(browserConfig, baseEnv).filter(secret => secret.length > 0)
-    const connectorSecrets = googleCredentials
-      ? [googleCredentials.clientId, googleCredentials.clientSecret, googleCredentials.refreshToken]
-      : []
-    const vaultSecrets = (fillVault?.redactionValues() ?? []).filter(secret => secret.length > 0)
-    const secrets = [...new Set([
-      ...secretValues(baseEnv),
-      ...mcpConfig.configs.flatMap(config => secretValues(config.env)),
-    ])].sort((a, b) => b.length - a.length)
-    const redact = runtimeRedactor({
-      discovered: secrets,
-      explicit: [...browserSecrets, ...connectorSecrets, ...vaultSecrets],
-    })
+    const redact = configuredRedactor(
+      baseEnv, mcpConfig.configs, browserConfig,
+      googleCredentials ? [googleCredentials.clientId, googleCredentials.clientSecret, googleCredentials.refreshToken] : [],
+      fillVault,
+    )
     const log = new RedactingLogger(redact)
     if (mcpConfig.error) log.info(`[mcp] LOFIBOT_MCP_SERVERS ignored: ${mcpConfig.error}`)
     const model = opts.model ?? createModelFromEnv(baseEnv)

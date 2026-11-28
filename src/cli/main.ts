@@ -1,3 +1,4 @@
+import { runInboxCommand } from './inbox.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
@@ -188,6 +189,9 @@ function help(): void {
                             # --network checks token only; --check-chat implies it and reads chat metadata + one history item;
                             # send capability remains unverified
   pnpm lofibot chat "fix the login timeout"
+  pnpm lofibot inbox submit <request-key> < task.txt  # durable local acceptance
+  pnpm lofibot inbox show <event-id>                  # metadata only
+                            # submitted work stays queued until a consumer is available
   pnpm lofibot gateway [--port 4319] [--host 127.0.0.1]  # local OpenAI-compatible model gateway
   pnpm lofibot setup [--write] [--url http://host:port/v1]  # discover local LLMs, write gateway.config.json
   pnpm lofibot ui [--host 127.0.0.1] [--port <n>] [--token <token>]
@@ -536,6 +540,10 @@ async function main(): Promise<void> {
     // Legacy local fixture flow. `pnpm demo` is the real-channel acceptance runner.
     await runDemo(home)
     console.log('demo:local ok (fixture baseline; use pnpm demo for real channels)')
+    return
+  }
+  if (cmd === 'inbox') {
+    runInboxCommand(home, process.argv.slice(3))
     return
   }
   if (cmd === 'init') {
