@@ -13,6 +13,12 @@ const TO_HOST_OTHER = 'fixture-inbound-secret-from-observer-003'
 const servers: Server[] = []
 const runtimes: Runtime[] = []
 
+function trackedRuntime(...args: Parameters<typeof freshRuntime>): ReturnType<typeof freshRuntime> {
+  const runtime = freshRuntime(...args)
+  runtimes.push(runtime)
+  return runtime
+}
+
 afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => {
     server.close(() => resolve())
@@ -39,9 +45,8 @@ async function endpoint() {
 
 it('correlates authenticated Agent tasks and replies durably without creating a Worker', async () => {
   const [hostEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint()])
-  const hostRuntime = freshRuntime({ instanceId: HOST })
-  const workerRuntime = freshRuntime({ instanceId: WORKER })
-  runtimes.push(hostRuntime, workerRuntime)
+  const hostRuntime = trackedRuntime({ instanceId: HOST })
+  const workerRuntime = trackedRuntime({ instanceId: WORKER })
   const hostPeers = [
     { id: WORKER, url: workerEndpoint.url, outboundSecret: TO_WORKER, inboundSecret: TO_HOST, allowGenericA2A: true },
     { id: OTHER, inboundSecret: TO_HOST_OTHER },
@@ -86,8 +91,7 @@ it('correlates authenticated Agent tasks and replies durably without creating a 
   } })).status).toBe('failed')
   expect(worker.listAttempts()).toMatchObject([{ eventCount: 2, lastAnswer: answer }])
   await shutdown(workerRuntime)
-  const restartedWorker = freshRuntime({ home: workerRuntime.home, instanceId: WORKER })
-  runtimes.push(restartedWorker)
+  const restartedWorker = trackedRuntime({ home: workerRuntime.home, instanceId: WORKER })
   worker = restartedWorker.agentCollaboration(workerPeers)
   workerEndpoint.holder.handler = worker.handler
   expect(worker.listAttempts()).toMatchObject([{ eventCount: 2, lastAnswer: answer }])
@@ -107,8 +111,7 @@ it('correlates authenticated Agent tasks and replies durably without creating a 
   expect(host.listAttempts()).toMatchObject([{ eventCount: 2, lastEvent: needsInput }])
 
   await shutdown(hostRuntime)
-  const restarted = freshRuntime({ home: hostRuntime.home, instanceId: HOST })
-  runtimes.push(restarted)
+  const restarted = trackedRuntime({ home: hostRuntime.home, instanceId: HOST })
   const reopened = restarted.agentCollaboration(hostPeers)
   hostEndpoint.holder.handler = reopened.handler
   expect(reopened.listAttempts()).toMatchObject([{ eventCount: 2, lastEvent: needsInput }])
@@ -132,8 +135,7 @@ it('correlates authenticated Agent tasks and replies durably without creating a 
 })
 
 it('rejects a secret shared by two peer identities, including across directions', () => {
-  const host = freshRuntime({ instanceId: HOST })
-  runtimes.push(host)
+  const host = trackedRuntime({ instanceId: HOST })
   expect(() => host.agentCollaboration([
     { id: WORKER, url: 'http://127.0.0.1:9174/a2a', outboundSecret: TO_WORKER },
     { id: OTHER, inboundSecret: TO_WORKER },
@@ -145,10 +147,9 @@ it('scopes attempts and event deduplication to a local instance in a shared stor
   const TO_NEIGHBOR = 'fixture-inbound-secret-for-neighbor-004'
   const NEIGHBOR_TO_WORKER = 'fixture-outbound-secret-to-specialist-005'
   const [hostEndpoint, neighborEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint(), endpoint()])
-  const hostRuntime = freshRuntime({ instanceId: HOST })
-  const neighborRuntime = freshRuntime({ instanceId: NEIGHBOR, home: hostRuntime.home })
-  const workerRuntime = freshRuntime({ instanceId: WORKER })
-  runtimes.push(hostRuntime, neighborRuntime, workerRuntime)
+  const hostRuntime = trackedRuntime({ instanceId: HOST })
+  const neighborRuntime = trackedRuntime({ instanceId: NEIGHBOR, home: hostRuntime.home })
+  const workerRuntime = trackedRuntime({ instanceId: WORKER })
   const host = hostRuntime.agentCollaboration([
     { id: WORKER, url: workerEndpoint.url, outboundSecret: TO_WORKER, inboundSecret: TO_HOST },
   ])
@@ -189,9 +190,8 @@ it('scopes attempts and event deduplication to a local instance in a shared stor
 
 it('bounds attempts per local instance and signed peer without deleting history', async () => {
   const [receiverEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint()])
-  const runtime = freshRuntime({ instanceId: HOST })
-  const peerRuntime = freshRuntime({ instanceId: WORKER })
-  runtimes.push(runtime, peerRuntime)
+  const runtime = trackedRuntime({ instanceId: HOST })
+  const peerRuntime = trackedRuntime({ instanceId: WORKER })
   const service = runtime.agentCollaboration([
     { id: WORKER, inboundSecret: TO_HOST, acceptTaskMessages: true, url: workerEndpoint.url, outboundSecret: TO_WORKER },
     { id: OTHER, inboundSecret: TO_HOST_OTHER, acceptTaskMessages: true },
@@ -222,9 +222,8 @@ it('bounds attempts per local instance and signed peer without deleting history'
 
 it('keeps the event cap across task generations and permits a matching receipt retry', async () => {
   const [hostEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint()])
-  const hostRuntime = freshRuntime({ instanceId: HOST })
-  const workerRuntime = freshRuntime({ instanceId: WORKER })
-  runtimes.push(hostRuntime, workerRuntime)
+  const hostRuntime = trackedRuntime({ instanceId: HOST })
+  const workerRuntime = trackedRuntime({ instanceId: WORKER })
   const host = hostRuntime.agentCollaboration([
     { id: WORKER, url: workerEndpoint.url, outboundSecret: TO_WORKER, inboundSecret: TO_HOST },
   ])
@@ -260,8 +259,7 @@ it('keeps the event cap across task generations and permits a matching receipt r
 
 it('correlates typed acknowledgments and normalizes the echoed body to the local message', async () => {
   const remote = await endpoint()
-  const runtime = freshRuntime({ instanceId: HOST })
-  runtimes.push(runtime)
+  const runtime = trackedRuntime({ instanceId: HOST })
   const host = runtime.agentCollaboration([{ id: WORKER, url: remote.url, outboundSecret: TO_WORKER }])
   const task = { attemptId: 'receipt', generation: 1, messageId: 'request-1', objective: 'Public objective' }
   let override: Record<string, unknown> = { messageId: 'unrelated' }
@@ -293,9 +291,8 @@ it('correlates typed acknowledgments and normalizes the echoed body to the local
 
 it('negotiates an allowed task-local profile before reporting execution', async () => {
   const [hostEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint()])
-  const hostRuntime = freshRuntime({ instanceId: HOST })
-  const workerRuntime = freshRuntime({ instanceId: WORKER })
-  runtimes.push(hostRuntime, workerRuntime)
+  const hostRuntime = trackedRuntime({ instanceId: HOST })
+  const workerRuntime = trackedRuntime({ instanceId: WORKER })
   const host = hostRuntime.agentCollaboration([
     { id: WORKER, url: workerEndpoint.url, outboundSecret: TO_WORKER, inboundSecret: TO_HOST },
   ])
@@ -359,12 +356,11 @@ it('negotiates an allowed task-local profile before reporting execution', async 
 
 it('delivers signed artifact metadata with immutable provenance and preserves the final event slot', async () => {
   const [hostEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint()])
-  const hostRuntime = freshRuntime({ instanceId: HOST })
+  const hostRuntime = trackedRuntime({ instanceId: HOST })
   const labelSecret = 'fixture-private-label-content'
-  const workerRuntime = freshRuntime({
+  const workerRuntime = trackedRuntime({
     instanceId: WORKER, env: { ...process.env, LOFIBOT_ARTIFACT_TOKEN: labelSecret },
   })
-  runtimes.push(hostRuntime, workerRuntime)
   const hostPeers = [
     { id: WORKER, url: workerEndpoint.url, outboundSecret: TO_WORKER, inboundSecret: TO_HOST },
     { id: OTHER, inboundSecret: TO_HOST_OTHER },
@@ -434,8 +430,7 @@ it('delivers signed artifact metadata with immutable provenance and preserves th
 
   const home = hostRuntime.home
   await shutdown(hostRuntime)
-  const reopened = freshRuntime({ home, instanceId: HOST })
-  runtimes.push(reopened)
+  const reopened = trackedRuntime({ home, instanceId: HOST })
   const restarted = reopened.agentCollaboration(hostPeers)
   hostEndpoint.holder.handler = restarted.handler
   expect(restarted.listAttempts()[0]?.artifacts).toHaveLength(13)
