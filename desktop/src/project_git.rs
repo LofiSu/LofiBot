@@ -1,0 +1,321 @@
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
+const TIME_LIMIT: Duration = Duration::from_secs(5);
+
+pub(crate) struct ProjectGit {
+    root: PathBuf,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct GitChange {
+    pub(crate) path: PathBuf,
+    pub(crate) staged: Option<u8>,
+    pub(crate) unstaged: Option<u8>,
+    pub(crate) untracked: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DiffSide {
+    Staged,
+    Unstaged,
+}
+
+impl ProjectGit {
+    pub(crate) fn open(root: &Path) -> io::Result<Self> {
+        let project = Self { root: root.to_owned() };
+        project.check_root()?;
+        Ok(project)
+    }
+
+    pub(crate) fn status(&self) -> io::Result<Vec<GitChange>> {
+        self.check_root()?;
+        let overrides = self.filter_overrides()?;
+        let output = self.run(
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all", "--no-renames"],
+            &[],
+            &overrides,
+            false,
+        )?;
+        parse_status(&output)
+    }
+
+    pub(crate) fn diff(&self, relative: &Path, side: DiffSide) -> io::Result<Vec<u8>> {
+        self.check_root()?;
+        let path = self.checked_path(relative)?;
+        let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--ignore-submodules=all"];
+        if matches!(side, DiffSide::Staged) {
+            args.push("--cached");
+        }
+        args.push("--");
+        // Git can apply clean filters when comparing working tree content.
+        // Neutralize configured drivers for this read-only inspection.
+        let overrides = self.filter_overrides()?;
+        self.run(&args, &[path], &overrides, false)
+    }
+
+    fn check_root(&self) -> io::Result<()> {
+        if !self.root.is_absolute() || fs::canonicalize(&self.root)? != self.root {
+            return Err(invalid("Expected a canonical Git project root"));
+        }
+        let top = self.run(&["rev-parse", "--show-toplevel"], &[], &[], false)?;
+        let top = top.strip_suffix(b"\n").ok_or_else(|| invalid("Invalid Git project root"))?;
+        if fs::canonicalize(PathBuf::from(os_string(top)?))? != self.root {
+            return Err(invalid("Select the Git checkout root"));
+        }
+        Ok(())
+    }
+
+    fn checked_path<'a>(&self, path: &'a Path) -> io::Result<&'a OsStr> {
+        if path.as_os_str().is_empty() {
+            return Err(invalid("Expected a project-relative file path"));
+        }
+        let mut absolute = self.root.clone();
+        let mut components = path.components().peekable();
+        while let Some(component) = components.next() {
+            let Component::Normal(name) = component else {
+                return Err(invalid("Expected a project-relative file path"));
+            };
+            if name.eq_ignore_ascii_case(".git") {
+                return Err(invalid("Git metadata cannot be previewed"));
+            }
+            absolute.push(name);
+            match fs::symlink_metadata(&absolute) {
+                Ok(info) if if components.peek().is_some() { info.is_dir() } else { info.is_file() } => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+                _ => return Err(invalid("Diff requires a regular file with no symlink components")),
+            }
+        }
+        Ok(path.as_os_str())
+    }
+
+    fn filter_overrides(&self) -> io::Result<Vec<String>> {
+        let keys = self.run(
+            &["config", "--null", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process|required)$"],
+            &[],
+            &[],
+            true,
+        )?;
+        keys.split(|&byte| byte == 0).filter(|key| !key.is_empty()).map(|key| {
+            let key = std::str::from_utf8(key).map_err(|_| invalid("Unsupported Git filter key"))?;
+            if key.contains('=') {
+                return Err(invalid("Unsupported Git filter key"));
+            }
+            let value = if key.ends_with(".required") { "false" } else { "" };
+            Ok(format!("{key}={value}"))
+        }).collect()
+    }
+
+    fn run(&self, args: &[&str], paths: &[&OsStr], overrides: &[String], allow_no_match: bool) -> io::Result<Vec<u8>> {
+        let mut command = Command::new(if cfg!(target_os = "macos") { "/usr/bin/git" } else { "git" });
+        command.env_clear();
+        for name in ["PATH", "SYSTEMROOT"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        command.current_dir(&self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .args(["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false"]);
+        for item in overrides {
+            command.args(["-c", item]);
+        }
+        command.args(args).args(paths).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
+
+        let mut child = command.spawn()?;
+        let pipe = child.stdout.take().expect("piped Git output");
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = pipe.take((OUTPUT_LIMIT + 1) as u64).read_to_end(&mut bytes);
+            let _ = send.send(read.map(|_| bytes));
+        });
+        let deadline = Instant::now() + TIME_LIMIT;
+        let output = match receive.recv_timeout(TIME_LIMIT) {
+            Ok(Ok(bytes)) if bytes.len() <= OUTPUT_LIMIT => bytes,
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match result {
+                    Ok(Ok(_)) => io::Error::other("Git output exceeds the preview limit"),
+                    Ok(Err(error)) => error,
+                    Err(_) => io::Error::new(io::ErrorKind::TimedOut, "Git command timed out"),
+                });
+            }
+        };
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() || allow_no_match && status.code() == Some(1) => {
+                    return Ok(output);
+                }
+                Ok(Some(_)) => return Err(io::Error::other("Could not inspect the selected Git checkout")),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                result => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(result.err().unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Git command timed out")));
+                }
+            }
+        }
+    }
+}
+
+fn parse_status(output: &[u8]) -> io::Result<Vec<GitChange>> {
+    if !output.is_empty() && !output.ends_with(&[0]) {
+        return Err(invalid("Incomplete Git status record"));
+    }
+    output.split(|&byte| byte == 0).filter(|record| !record.is_empty()).map(|record| {
+        let [staged, unstaged, b' ', path @ ..] = record else {
+            return Err(invalid("Invalid Git status record"));
+        };
+        if path.is_empty() || [*staged, *unstaged].iter().any(|code| !b" MADTUC?!".contains(code)) {
+            return Err(invalid("Invalid Git status record"));
+        }
+        let untracked = [*staged, *unstaged] == *b"??";
+        Ok(GitChange {
+            path: PathBuf::from(os_string(path)?),
+            staged: (!untracked && *staged != b' ').then_some(*staged),
+            unstaged: (!untracked && *unstaged != b' ').then_some(*unstaged),
+            untracked,
+        })
+    }).collect()
+}
+
+#[cfg(unix)]
+fn os_string(bytes: &[u8]) -> io::Result<OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    Ok(OsString::from_vec(bytes.to_vec()))
+}
+
+#[cfg(not(unix))]
+fn os_string(bytes: &[u8]) -> io::Result<OsString> {
+    std::str::from_utf8(bytes).map(OsString::from).map_err(|_| invalid("Invalid UTF-8 Git path"))
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let root = std::env::temp_dir().join(format!("lofibot-project-git-{}-{stamp}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let fixture = Self(root.canonicalize().unwrap());
+            fixture.git(&["init", "-q"]);
+            fixture.git(&["config", "user.name", "Fixture"]);
+            fixture.git(&["config", "user.email", "fixture@example.test"]);
+            fixture.git(&["config", "commit.gpgsign", "false"]);
+            fixture
+        }
+
+        fn git(&self, args: &[&str]) {
+            let status = Command::new("git").current_dir(&self.0).args(args).status().unwrap();
+            assert!(status.success(), "{args:?}");
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn separates_staged_unstaged_and_untracked_without_writing_the_index() {
+        let repo = Fixture::new();
+        let tracked = "literal [*].txt";
+        fs::write(repo.0.join(tracked), "original\n").unwrap();
+        repo.git(&["--literal-pathspecs", "add", "--", tracked]);
+        repo.git(&["commit", "-qm", "initial"]);
+        fs::write(repo.0.join(tracked), "staged\n").unwrap();
+        repo.git(&["--literal-pathspecs", "add", "--", tracked]);
+        fs::write(repo.0.join(tracked), "unstaged\n").unwrap();
+        fs::write(repo.0.join("new file.txt"), "untracked\n").unwrap();
+        let index = fs::read(repo.0.join(".git/index")).unwrap();
+        let git = ProjectGit::open(&repo.0).unwrap();
+
+        assert_eq!(git.status().unwrap(), [
+            GitChange { path: tracked.into(), staged: Some(b'M'), unstaged: Some(b'M'), untracked: false },
+            GitChange { path: "new file.txt".into(), staged: None, unstaged: None, untracked: true },
+        ]);
+        let staged = String::from_utf8(git.diff(Path::new(tracked), DiffSide::Staged).unwrap()).unwrap();
+        let unstaged = String::from_utf8(git.diff(Path::new(tracked), DiffSide::Unstaged).unwrap()).unwrap();
+        assert!(staged.contains("-original\n+staged"));
+        assert!(unstaged.contains("-staged\n+unstaged"));
+        assert_eq!(fs::read(repo.0.join(".git/index")).unwrap(), index);
+    }
+
+    #[test]
+    fn refuses_patches_larger_than_the_output_limit() {
+        let repo = Fixture::new();
+        let path = Path::new("large.txt");
+        fs::write(repo.0.join(path), "a".repeat(OUTPUT_LIMIT) + "\n").unwrap();
+        repo.git(&["add", "large.txt"]);
+        let git = ProjectGit::open(&repo.0).unwrap();
+        let error = git.diff(path, DiffSide::Staged).unwrap_err();
+        assert_eq!(error.to_string(), "Git output exceeds the preview limit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_non_utf8_and_whitespace_in_git_paths() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let changes = parse_status(b"?? foo\n\xff \0 D gone\tfile\0").unwrap();
+        assert_eq!(changes[0].path.as_os_str().as_bytes(), b"foo\n\xff ");
+        assert_eq!(changes[1].path.as_os_str().as_bytes(), b"gone\tfile");
+        assert_eq!(changes[1].unstaged, Some(b'D'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_nested_roots_traversal_and_symlinks() {
+        let repo = Fixture::new();
+        fs::create_dir(repo.0.join("nested")).unwrap();
+        assert!(ProjectGit::open(&repo.0.join("nested")).is_err());
+        let git = ProjectGit::open(&repo.0).unwrap();
+        std::os::unix::fs::symlink("nested", repo.0.join("link")).unwrap();
+        for path in ["../file", ".git/config", "link/file", "/etc/passwd"] {
+            assert!(git.diff(Path::new(path), DiffSide::Unstaged).is_err(), "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disables_repository_configured_filters_and_external_diff_programs() {
+        let repo = Fixture::new();
+        fs::write(repo.0.join("file.txt"), "initial\n").unwrap();
+        repo.git(&["add", "file.txt"]);
+        repo.git(&["commit", "-qm", "initial"]);
+        fs::write(repo.0.join(".gitattributes"), "*.txt filter=fixture diff=fixture\n").unwrap();
+        fs::write(repo.0.join("file.txt"), "changed\n").unwrap();
+        repo.git(&["config", "filter.fixture.clean", "touch marker; cat"]);
+        repo.git(&["config", "filter.fixture.required", "true"]);
+        repo.git(&["config", "diff.fixture.command", "touch marker"]);
+        repo.git(&["config", "diff.fixture.textconv", "touch marker"]);
+        let git = ProjectGit::open(&repo.0).unwrap();
+        git.status().unwrap();
+        let diff = git.diff(Path::new("file.txt"), DiffSide::Unstaged).unwrap();
+        assert!(diff.windows(8).any(|part| part == b"+changed"));
+        assert!(!repo.0.join("marker").exists());
+    }
+}
