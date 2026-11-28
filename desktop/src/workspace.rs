@@ -231,6 +231,32 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     for (index, turn) in chat.turns.iter().enumerate() {
         let mut messages = col().key(format!("turn-{index}")).w_full().gap(8.0)
             .child(bubble(&turn.prompt, true, theme));
+        if !turn.reply.is_empty() || !turn.progress.is_empty() {
+            let heading = if turn.progress.is_empty() {
+                row().w_full().h(36.0).center_y().gap(8.0)
+                    .child(main_avatar(chat, 24.0))
+                    .child(text("LofiBot").font(type_::BODY).color(theme.text))
+            } else {
+                let action = if turn.expanded { "Hide turn details" } else { "Show turn details" };
+                row().key(format!("turn-details-{index}"))
+                    .role("button").label(action).focusable(true)
+                    .w_full().h(36.0).center_y().gap(8.0).hover(tone("#f5f5f5"))
+                    .child(main_avatar(chat, 24.0))
+                    .child(text("LofiBot").font(type_::BODY).color(theme.text))
+                    .child(text(action).font(type_::LABEL).color(theme.text_secondary))
+                    .on_press(move |chat: &mut Chat| {
+                        if let Some(turn) = chat.turns.get_mut(index) {
+                            turn.expanded = !turn.expanded;
+                        }
+                    })
+            };
+            messages = messages.child(heading).child(el().w_full().h(1.0).fill(tone("#e3e3e3")));
+        }
+        if turn.expanded {
+            for item in &turn.progress {
+                messages = messages.child(text(item.clone()).font(type_::LABEL).color(theme.text_secondary));
+            }
+        }
         if !turn.reply.is_empty() {
             messages = messages.child(bubble(&turn.reply, false, theme));
         }

@@ -15,6 +15,7 @@ struct Turn {
     reply: String,
     failed: bool,
     progress: Vec<String>,
+    expanded: bool,
 }
 
 struct Chat {
@@ -82,6 +83,7 @@ impl Chat {
         self.draft = TextEdit::new("Summarize the tasks");
         self.turns.push(Turn {
             prompt: "你好！请展示一个代码例子。".into(),
+            progress: vec!["Prepared a Rust example".into()],
             reply: "可以。这里是一个简单的 Rust 例子。\n\n```rust\nfn main() {\n    println!(\"Hello from Rune!\");\n}\n```".into(),
             ..Turn::default()
         });

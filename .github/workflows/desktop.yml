@@ -2,7 +2,7 @@ name: Native desktop
 
 on:
   push:
-    branches: [codex/native-light-workspace]
+    branches: [codex/native-conversation-details]
   pull_request:
     branches: [main]
     paths:
@@ -34,6 +34,10 @@ jobs:
           cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --snap /tmp/lofibot.png --tree /tmp/lofibot.json
           cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --script desktop/scripts/chat-smoke.json --at 0.5 --tree /tmp/lofibot-chat.json
           grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json
+          printf '[{"t":0.1,"type":"click","key":"turn-details-0"}]' > /tmp/turn-smoke.json
+          cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --script /tmp/turn-smoke.json --at 0.5 --tree /tmp/lofibot-turn.json
+          grep -F 'Prepared a Rust example' /tmp/lofibot-turn.json
+          if grep -F 'Prepared a Rust example' /tmp/lofibot.json; then exit 1; fi
       - uses: actions/upload-artifact@v4
         with:
           name: lofibot-native-workspace
@@ -41,3 +45,4 @@ jobs:
             /tmp/lofibot.png
             /tmp/lofibot.json
             /tmp/lofibot-chat.json
+            /tmp/lofibot-turn.json
