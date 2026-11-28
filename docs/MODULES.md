@@ -384,6 +384,13 @@ without automatic eviction. Matching retries still succeed at capacity.
 The task submitter can call
 `sendAnswer(peerId, { attemptId, generation, messageId, inReplyTo, message })`
 with the exact message ID of the pending `needs_input` event in `inReplyTo`.
+
+For a signed question on a confirmed Main Agent dispatch, Always On records
+the question's identity under the original owner Ticket. Inspect it locally
+with `lofibot agents question <ticket> <peer> <attempt> <generation> <message>`.
+A direct reply, later peer event, superseded generation, or changed grant can
+make the question stale. The command reports status and identity only.
+
 The peer can inspect the latest durable answer in `listAttempts()`.
 The service accepts one answer per input request. Identical retries within
 the same generation preserve the stored answer. Fresh answers to stale or

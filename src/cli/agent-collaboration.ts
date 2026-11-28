@@ -14,11 +14,13 @@ import {
   type AgentEventMessage,
   type AgentTaskMessage,
 } from '../channels/agent-collaboration.ts'
+import { loadAgentDelegations } from '../harness/agent-delegation.ts'
+import { inspectAgentPeerQuestion, observeAgentPeerQuestions } from '../harness/agent-peer-questions.ts'
 import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { Store } from '../store/sqlite.ts'
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
-const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | attach <peer> <attempt> <generation> <ticket-id> | artifact-import <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-read <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-register <peer> <attempt> <generation> <artifact-id> | artifact-fetch <peer> <attempt> <generation> <ticket-id> <artifact-id> | listen <port> [--serve-artifacts]'
+const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | attach <peer> <attempt> <generation> <ticket-id> | artifact-import <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-read <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-register <peer> <attempt> <generation> <artifact-id> | artifact-fetch <peer> <attempt> <generation> <ticket-id> <artifact-id> | question <ticket> <peer> <attempt> <generation> <message> | listen <port> [--serve-artifacts]'
 
 const MESSAGE_FIELDS = {
   submit: ['objective', 'allowedProfiles'],
@@ -43,10 +45,11 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   const listen = action === 'listen' && (args.length === 2 || serveArtifacts)
   const registerArtifact = action === 'artifact-register' && args.length === 5
   const fetchArtifact = action === 'artifact-fetch' && args.length === 6
+  const question = action === 'question' && args.length === 6
   const attach = action === 'attach' && args.length === 5
   const artifactBody = args.length === 6 && (action === 'artifact-import' || action === 'artifact-read')
   const send = args.length === 3 && (action === 'submit' || action === 'answer' || action === 'event') ? action : undefined
-  if (!inspect && !list && !listen && !send && !attach && !artifactBody && !registerArtifact && !fetchArtifact) throw new Error(USAGE)
+  if (!inspect && !list && !listen && !send && !attach && !question && !artifactBody && !registerArtifact && !fetchArtifact) throw new Error(USAGE)
   const references = readAgentPeers(home)
   if (inspect) {
     console.log(JSON.stringify(references.map(peer => ({
@@ -65,6 +68,19 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
     const ids = new Set(references.map(peer => peer.id))
     try {
       console.log(JSON.stringify(listAgentCollaborationAttempts(store, instanceId, peer => ids.has(peer)).slice(-limit)))
+    } finally {
+      store.close()
+    }
+    return
+  }
+
+  const readAgentPolicy = () => loadAgentDelegations(home, env)
+  if (question) {
+    const store = Store.openReadOnly(home)
+    try {
+      console.log(JSON.stringify(inspectAgentPeerQuestion(store, {
+        instanceId, peerId: file!, attemptId: args[3]!, generation: boundedNumber(args[4]!, 1, 4), messageId: args[5]!,
+      }, target!, readAgentPolicy)))
     } finally {
       store.close()
     }
@@ -121,7 +137,8 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   }
   const store = new Store(home)
   try {
-    const service = new AgentCollaboration(store, instanceId, new A2ARouter(), peers, text => redactSecrets(text, knownSecrets))
+    const service = new AgentCollaboration(store, instanceId, new A2ARouter(), peers, text => redactSecrets(text, knownSecrets),
+      observeAgentPeerQuestions(store, readAgentPolicy))
     if (port !== undefined) {
       const artifacts = serveArtifacts
         ? createAgentArtifactHandler(store, instanceId, readPeers)

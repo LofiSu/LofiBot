@@ -59,6 +59,7 @@ import {
 } from './env/browser-errands.ts'
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
+import { deliverAgentPeerQuestion, observeAgentPeerQuestions, PEER_QUESTION_SOURCE } from './harness/agent-peer-questions.ts'
 import { loadAgentDelegations, MainAgentDelegation } from './harness/agent-delegation.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
 import { loadRoutines, nextRoutineDue, normalizeRoutines, RoutineScheduler, type RoutineSchedulerOptions, type RoutineSpec } from './harness/routines.ts'
@@ -545,6 +546,7 @@ export class Runtime {
   /** Classifier used by `ingestAsync`; absent in rules mode. */
   readonly slowPathPolicy?: PolicyClassifier
 
+  private readonly readAgentPolicy: () => ReturnType<typeof loadAgentDelegations>
   private readonly redact: (text: string) => string
   private readonly batchWindowMs: number
   private readonly admission: AdmissionRules
@@ -617,6 +619,7 @@ export class Runtime {
     a2aRouter: A2ARouter
     slowPathMode: SlowPathMode
     slowPathPolicy?: PolicyClassifier
+    readAgentPolicy: () => ReturnType<typeof loadAgentDelegations>
     redact: (text: string) => string
     batchWindowMs: number
     admission: AdmissionRules
@@ -655,6 +658,7 @@ export class Runtime {
     this.a2aRouter = parts.a2aRouter
     this.slowPathMode = parts.slowPathMode
     this.slowPathPolicy = parts.slowPathPolicy
+    this.readAgentPolicy = parts.readAgentPolicy
     this.redact = parts.redact
     this.batchWindowMs = parts.batchWindowMs
     this.admission = parts.admission
@@ -2312,6 +2316,7 @@ export class Runtime {
       a2aRouter,
       slowPathMode: slowPath.mode,
       ...(slowPath.classifier ? { slowPathPolicy: slowPath.classifier } : {}),
+      readAgentPolicy: () => loadAgentDelegations(opts.home, baseEnv),
       redact,
       batchWindowMs: opts.batchWindowMs ?? 0,
       admission,
@@ -3284,6 +3289,10 @@ export class Runtime {
       const deferred: number[] = []
       for (const event of run.events) {
         try {
+          if (event.source === PEER_QUESTION_SOURCE) {
+            deliverAgentPeerQuestion(this.store, this.instanceId, this.readAgentPolicy, event)
+            continue
+          }
           if (event.source === 'approval-decision') {
             const approval = JSON.parse(event.payload) as {
               version: number; ticketId: string; approvalId: string; actionId: string; decision: ApprovalDecision
@@ -3606,7 +3615,8 @@ export class Runtime {
 
   /** Create the opt-in signed Agent correspondence handler for an embedding host. */
   agentCollaboration(peers: readonly AgentCollaborationPeer[]): AgentCollaboration {
-    return new AgentCollaboration(this.store, this.instanceId, this.a2aRouter, peers, this.redact)
+    return new AgentCollaboration(this.store, this.instanceId, this.a2aRouter, peers, this.redact,
+      observeAgentPeerQuestions(this.store, this.readAgentPolicy, () => this.wakeInbox()))
   }
 
   /** T49 read-model event. A panel subscribes to the bus; it never holds a Session. */

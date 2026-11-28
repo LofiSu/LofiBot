@@ -161,6 +161,13 @@ export function isAgentCollaborationBody(body: unknown): boolean {
  * A task is durable correspondence for the operator. It never enters Agent ingress
  * or creates a Ticket, Assignment, worktree, or remote execution.
  */
+export interface AgentPeerQuestion extends AgentMessageIdentity {
+  instanceId: string
+  peerId: string
+  authenticatedSecret: A2ASecret
+}
+export type AgentPeerQuestionObserver = (scope: AgentPeerQuestion) => void
+
 export class AgentCollaboration {
   readonly handler: A2AHttpHandler
   private readonly peers = new Map<string, ConfiguredPeer>()
@@ -171,6 +178,7 @@ export class AgentCollaboration {
     genericRouter: Pick<A2ARouter, 'send'>,
     peers: readonly AgentCollaborationPeer[],
     private readonly redact: (text: string) => string,
+    private readonly observeQuestion?: AgentPeerQuestionObserver,
   ) {
     if (!IDENTIFIER.test(instanceId)) throw new Error('invalid Agent collaboration instance id')
     const secretOwners = new Map<string, string>()
@@ -296,7 +304,7 @@ export class AgentCollaboration {
     } else if (body.kind === 'answer') {
       this.recordAnswer('incoming', envelope.from, body)
     } else {
-      this.recordEvent('outgoing', envelope.from, body)
+      this.recordEvent('outgoing', envelope.from, body, peer.inboundSecret)
     }
     return {
       envelope: { from: envelope.from, to: envelope.to, body },
@@ -362,11 +370,16 @@ export class AgentCollaboration {
     })
   }
 
-  private recordEvent(direction: Direction, peerId: string, event: AgentEventMessage): void {
+  private recordEvent(direction: Direction, peerId: string, event: AgentEventMessage, authenticatedSecret?: A2ASecret): void {
     const { attemptId, generation, messageId, kind } = event
     const profile = kind === 'accepted' ? event.profile : undefined
     const key = JSON.stringify([this.instanceId, direction, peerId, attemptId])
     const eventKey = JSON.stringify([this.instanceId, direction, peerId, attemptId, generation, messageId])
+    const observe = () => {
+      if (direction === 'outgoing' && kind === 'needs_input' && authenticatedSecret !== undefined) {
+        this.observeQuestion?.({ instanceId: this.instanceId, peerId, attemptId, generation, messageId, authenticatedSecret })
+      }
+    }
     this.store.atomic(() => {
       this.store.nextId('agent_collaboration_transaction')
       const attempt = this.store.getDoc<AgentCollaborationAttempt>(ATTEMPT_KIND, key)
@@ -375,7 +388,7 @@ export class AgentCollaboration {
       }
       const previous = this.store.getDoc<AgentEventMessage>(EVENT_KIND, eventKey)
       if (previous) {
-        if (sameEvent(previous, event)) return
+        if (sameEvent(previous, event)) { observe(); return }
         throw new Error('Agent collaboration event id conflicts with a recorded event')
       }
       if (isTerminal(attempt.lastEvent?.kind)) throw new Error('Agent collaboration attempt no longer accepts events')
@@ -421,6 +434,7 @@ export class AgentCollaboration {
         lastEvent: cleanEvent,
         ...(profile ? { selectedProfile: { ...profile, assurance: 'peer_declared' } } : {}),
       })
+      observe()
     })
   }
 }

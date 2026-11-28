@@ -9,6 +9,7 @@ import { importAgentArtifactBody } from '../src/channels/agent-artifact-bodies.t
 import { AGENT_ARTIFACT_PATH, createAgentArtifactHandler } from '../src/channels/agent-artifact-transport.ts'
 import { AgentCollaboration } from '../src/channels/agent-collaboration.ts'
 import { A2ARouter } from '../src/channels/a2a.ts'
+import { runAgentCollaborationCommand } from '../src/cli/agent-collaboration.ts'
 import { MockModel, type CompletionRequest } from '../src/harness/model.ts'
 import { Runtime } from '../src/runtime.ts'
 import type { Ticket, Trigger } from '../src/shared/types.ts'
@@ -199,6 +200,52 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   expect(model.results.join('\n')).toContain(artifact.sha256)
   expect(model.results.join('\n')).not.toContain(body.toString())
   expect(artifactRequests).toBe(2)
+  const question = { ...identity, messageId: 'question-1', kind: 'needs_input' as const, message: 'Question content must not enter Inbox or owner output' }
+  const saveQuestion = runtime.store.putDoc.bind(runtime.store)
+  runtime.store.putDoc = (kind, id, value) => {
+    if (kind === 'agent_peer_question') throw new Error('injected question persistence failure')
+    saveQuestion(kind, id, value)
+  }
+  expect((await peer.sendEvent('owner', question)).status).toBe('failed')
+  expect(runtime.store.listDocs('agent_peer_question')).toEqual([])
+  expect(runtime.store.getDoc('agent_collaboration_event',
+    JSON.stringify(['owner', 'outgoing', 'peer', link.attemptId, 1, question.messageId]))).toBeUndefined()
+  runtime.store.putDoc = saveQuestion
+  expect((await peer.sendEvent('owner', question)).status).toBe('delivered')
+  expect((await peer.sendEvent('owner', question)).status).toBe('delivered')
+  await expect(peer.sendEvent('owner', { ...question, message: 'Same ID, different text' })).rejects.toThrow(/conflicts/)
+  const questionKey = {
+    source: 'agent-peer-question',
+    sourceEventId: JSON.stringify(['owner', 'peer', link.attemptId, 1, question.messageId]),
+  }
+  const args = ['question', ticket.id, 'peer', link.attemptId, '1', question.messageId]
+  const inspect = async (fields = args) => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await runAgentCollaborationCommand(home, fields, { ...opts.env, LOFIBOT_INSTANCE_ID: 'owner' })
+      const response = String(log.mock.calls[0]?.[0])
+      expect(response).not.toContain(question.message)
+      return JSON.parse(response)
+    } finally { log.mockRestore() }
+  }
+  expect(await inspect()).toMatchObject({ status: 'queued', ticketId: ticket.id, messageId: question.messageId })
+  expect(await inspect(['question', 'other-ticket', ...args.slice(2)])).toEqual({ status: 'unavailable' })
+  const readTriggers = () => runtime.store.listDocs('trigger')
+  const beforeTriggers = readTriggers()
+  const active = runtime.store.claimInboxRun('owner', Date.now(), 16)
+  expect(active?.events).toHaveLength(1)
+  expect(active?.events[0]).toMatchObject(questionKey)
+  expect(active?.events[0]?.payload).not.toContain(question.message)
+  if (!active) throw new Error('missing question Inbox run')
+  expect(runtime.store.retryInboxRun(active.id, Date.now(), Date.now())).toBe(true)
+  const complete = vi.spyOn(model, 'complete')
+  try {
+    runtime.start({ inbox: true, assessPending: false })
+    await runtime.drainInbox()
+    expect(complete).not.toHaveBeenCalled()
+  } finally { complete.mockRestore() }
+  expect(await inspect()).toMatchObject({ status: 'pending' })
+  expect(readTriggers()).toEqual(beforeTriggers)
   model.fetchArgs = undefined
   writePeer(otherEndpoint)
   await runtime.harness.conversationTurn(ticket, trigger)
@@ -208,6 +255,7 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   const grantPath = path.join(home, 'agent-delegations.json')
   const grantFile = fs.readFileSync(grantPath)
   fs.rmSync(grantPath)
+  expect(await inspect()).toEqual({ status: 'stale' })
   await runtime.harness.conversationTurn(ticket, trigger)
   expect(model.results.at(-1)).toMatch(/grant or destination changed/)
   expect(linksBeforeRequests).toEqual([[link]])
@@ -219,6 +267,7 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
     ...later, messageId: 'owner-task-2', objective: 'A different owner task', allowedProfiles: [profile],
   }, ticket.id)
   expect((await sendLater()).status).toBe('delivered')
+  expect(await inspect()).toEqual({ status: 'stale' })
   expect((await peer.sendEvent('owner', { ...later, messageId: 'accept2', kind: 'accepted', message: 'Ready', profile })).status).toBe('delivered')
   const laterArtifact = { ...artifact, id: 'report-2' }
   expect((await peer.sendEvent('owner', { ...later, messageId: 'artifact2', kind: 'artifact', artifact: laterArtifact })).status).toBe('delivered')
