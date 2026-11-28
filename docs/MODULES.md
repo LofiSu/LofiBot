@@ -342,7 +342,8 @@ Call `submit(peerId, { attemptId, generation, messageId, objective })` to send
 an explicit task objective. At the receiving end, it appears in
 `listAttempts()` only when the peer has `acceptTaskMessages`. An operator
 can use `sendEvent` to report progress, request input, or record a terminal
-outcome. Replies must match the signed peer, attempt, and current generation.
+outcome. Replies must match the local instance, signed peer, attempt, and
+current generation. Instances sharing a state directory see their own attempts.
 Stable message IDs make matching retries idempotent across restarts. A
 conflicting body or late event for a closed generation is rejected. A higher
 generation replaces the current view while completed events remain in storage.
@@ -350,8 +351,10 @@ generation replaces the current view while completed events remain in storage.
 This API stores correspondence. It does not start work, create a Ticket,
 or attach workspace data, credentials, or personal context. The runtime
 redactor runs before transmission and storage. Submit only material
-authorized for the destination. Delivery acknowledges durable message
-receipt. An operator still controls execution and any shared task context.
+authorized for the destination. Outbound calls store local state before making
+the request. Local state alone cannot prove delivery. A delivered result reports
+the receiving handler’s acknowledgment of message receipt. An operator still
+controls execution and any shared task context.
 
 ## M9 — env
 

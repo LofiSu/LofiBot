@@ -107,3 +107,50 @@ it('rejects a secret shared by two peer identities, including across directions'
     { id: OTHER, inboundSecret: TO_WORKER },
   ])).toThrow(/unique per peer/)
 })
+
+it('scopes attempts and event deduplication to a local instance in a shared store', async () => {
+  const NEIGHBOR = 'neighbor'
+  const TO_NEIGHBOR = 'fixture-inbound-secret-for-neighbor-004'
+  const NEIGHBOR_TO_WORKER = 'fixture-outbound-secret-to-specialist-005'
+  const [hostEndpoint, neighborEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint(), endpoint()])
+  const hostRuntime = freshRuntime({ instanceId: HOST })
+  const neighborRuntime = freshRuntime({ instanceId: NEIGHBOR, home: hostRuntime.home })
+  const workerRuntime = freshRuntime({ instanceId: WORKER })
+  runtimes.push(hostRuntime, neighborRuntime, workerRuntime)
+  const host = hostRuntime.agentCollaboration([
+    { id: WORKER, url: workerEndpoint.url, outboundSecret: TO_WORKER, inboundSecret: TO_HOST },
+  ])
+  const neighbor = neighborRuntime.agentCollaboration([
+    { id: WORKER, url: workerEndpoint.url, outboundSecret: NEIGHBOR_TO_WORKER, inboundSecret: TO_NEIGHBOR },
+  ])
+  const worker = workerRuntime.agentCollaboration([
+    { id: HOST, inboundSecret: TO_WORKER, acceptTaskMessages: true },
+    { id: NEIGHBOR, inboundSecret: NEIGHBOR_TO_WORKER, acceptTaskMessages: true },
+  ])
+  hostEndpoint.holder.handler = host.handler
+  neighborEndpoint.holder.handler = neighbor.handler
+  workerEndpoint.holder.handler = worker.handler
+
+  const task = { attemptId: 'shared-id', generation: 1, messageId: 'shared-task', objective: 'Host objective' }
+  expect((await host.submit(WORKER, task)).status).toBe('delivered')
+  expect(neighbor.listAttempts()).toEqual([])
+  hostRuntime.store.putDoc('agent_collaboration_attempt', JSON.stringify(['outgoing', WORKER, 'unscoped']), {
+    ...task, attemptId: 'unscoped', peerId: WORKER, direction: 'outgoing', eventCount: 0,
+  })
+  expect(host.listAttempts()).toMatchObject([{ attemptId: task.attemptId, objective: task.objective }])
+
+  const hostReply = new A2AHttpTransport({ url: hostEndpoint.url, peerId: WORKER, secret: TO_HOST })
+  const neighborReply = new A2AHttpTransport({ url: neighborEndpoint.url, peerId: WORKER, secret: TO_NEIGHBOR })
+  const progress = {
+    protocol: 'lofibot.agent', version: 1, kind: 'progress',
+    attemptId: task.attemptId, generation: task.generation, messageId: 'shared-event', message: 'Host progress',
+  }
+  expect((await neighborReply.send({ from: WORKER, to: NEIGHBOR, body: progress })).status).toBe('failed')
+  expect((await hostReply.send({ from: WORKER, to: HOST, body: { ...progress, attemptId: 'unscoped' } })).status).toBe('failed')
+  expect((await neighbor.submit(WORKER, { ...task, objective: 'Neighbor objective' })).status).toBe('delivered')
+  expect((await hostReply.send({ from: WORKER, to: HOST, body: progress })).status).toBe('delivered')
+  expect((await neighborReply.send({ from: WORKER, to: NEIGHBOR, body: { ...progress, message: 'Neighbor progress' } })).status)
+    .toBe('delivered')
+  expect(host.listAttempts()).toMatchObject([{ objective: task.objective, eventCount: 1, lastEvent: { message: 'Host progress' } }])
+  expect(neighbor.listAttempts()).toMatchObject([{ objective: 'Neighbor objective', eventCount: 1, lastEvent: { message: 'Neighbor progress' } }])
+})

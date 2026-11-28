@@ -44,6 +44,7 @@ export interface AgentCollaborationPeer {
 }
 
 export interface AgentCollaborationAttempt extends AgentTaskMessage {
+  instanceId: string
   peerId: string
   direction: Direction
   eventCount: number
@@ -125,7 +126,7 @@ export class AgentCollaboration {
 
   listAttempts(): AgentCollaborationAttempt[] {
     return this.store.listDocs<AgentCollaborationAttempt>(ATTEMPT_KIND)
-      .filter(attempt => this.peers.has(attempt.peerId))
+      .filter(attempt => attempt.instanceId === this.instanceId && this.peers.has(attempt.peerId))
   }
 
   async submit(peerId: string, task: AgentTaskMessage): Promise<A2ADelivery> {
@@ -173,7 +174,7 @@ export class AgentCollaboration {
 
   private recordTask(direction: Direction, peerId: string, task: AgentTaskMessage): void {
     const { attemptId, generation, messageId, objective } = task
-    const key = JSON.stringify([direction, peerId, attemptId])
+    const key = JSON.stringify([this.instanceId, direction, peerId, attemptId])
     this.store.atomic(() => {
       // Write before looking at the current generation to avoid SQLite's
       // deferred read snapshot upgrading after a different store commits.
@@ -184,14 +185,16 @@ export class AgentCollaboration {
           && objective === current.objective) return
         throw new Error('Agent collaboration task is stale or conflicts with a recorded task')
       }
-      this.store.putDoc(ATTEMPT_KIND, key, { direction, peerId, attemptId, generation, messageId, objective, eventCount: 0 })
+      this.store.putDoc(ATTEMPT_KIND, key, {
+        instanceId: this.instanceId, direction, peerId, attemptId, generation, messageId, objective, eventCount: 0,
+      } satisfies AgentCollaborationAttempt)
     })
   }
 
   private recordEvent(direction: Direction, peerId: string, event: AgentEventMessage): void {
     const { attemptId, generation, messageId, kind, message } = event
-    const key = JSON.stringify([direction, peerId, attemptId])
-    const eventKey = JSON.stringify([direction, peerId, attemptId, generation, messageId])
+    const key = JSON.stringify([this.instanceId, direction, peerId, attemptId])
+    const eventKey = JSON.stringify([this.instanceId, direction, peerId, attemptId, generation, messageId])
     this.store.atomic(() => {
       this.store.nextId('agent_collaboration_transaction')
       const attempt = this.store.getDoc<AgentCollaborationAttempt>(ATTEMPT_KIND, key)
