@@ -361,3 +361,19 @@ it('keeps an inspectable recovery point for an automatically published Dream', a
   await new AutoDream(store, memory, () => model, redact, () => {}).tick(now + 60_000)
   expect(memory.index(session)).toBeUndefined()
 })
+
+it('fences a running automatic proposal after edits restore identical note contents', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  let settle: ((result: { text: string }) => void) | undefined
+  const model = stub(() => new Promise(resolve => { settle = resolve }))
+  const run = new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(settle).toBeDefined()
+  const path = '/memories/intervening.md'
+  memory.execute(session, { command: 'create', path, file_text: 'Intervening write' })
+  memory.execute(session, { command: 'delete', path })
+  settle!({ text: '{"page":"Use the release checklist.","evidence_ids":[1]}' })
+  await run
+  expect(memory.index(session)).toBeUndefined()
+  expect(memory.listDrafts(session)).toEqual([])
+})

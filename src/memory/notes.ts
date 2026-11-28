@@ -65,6 +65,10 @@ export class MemoryNotes {
     return [pointer, index && indexPrefix(this.redact(index.text))].filter(Boolean).join('\n')
   }
 
+  revision(scope: string): string | undefined {
+    return this.loadDocument(scopeId(scope)).revision
+  }
+
   readConsolidated(scope: string): string | undefined {
     return this.load(scopeId(scope)).find(file => file.path === CONSOLIDATED_MEMORY_PATH)?.text
   }

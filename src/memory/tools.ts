@@ -155,6 +155,10 @@ export class SessionMemory {
     return this.readConsolidated(workerThreadScope([threadKey]))?.slice(0, 2_000)
   }
 
+  revision(scope: string): string | undefined {
+    return this.notes.revision(scope)
+  }
+
   readConsolidated(scope: string): string | undefined {
     const text = this.notes.readConsolidated(scope)
     return text === undefined ? undefined : this.redact(text)
