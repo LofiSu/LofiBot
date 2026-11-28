@@ -1,6 +1,7 @@
 import type { MemoryImage } from '../memory/image.ts'
 import { withSessionRole } from '../core/session-role.ts'
 import { redactRecord } from '../env/sanitize.ts'
+import { UserError } from '../shared/errors.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { formatRefs, triggerRef } from '../memory/graph.ts'
 import { readObjectFor, SPILL_PAGE } from '../memory/acl.ts'
@@ -621,12 +622,25 @@ export class Harness {
         if (!this.opts.store.isOpen) return
         const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
         const evidence = humanEvidence(this.opts.store, trigger)
-        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node, evidence !== undefined), evidence)
+        const reportPending = trigger?.addressed === 'direct' && evidence !== undefined && !ticket.speculative
+          ? () => this.workerReportPending(ticket.id, assignment.id)
+          : undefined
+        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node, evidence !== undefined), evidence, [], undefined, reportPending)
       },
     ).finally(() => {
       this.activeWorkers.delete(ticket.id)
       this.pump()
     })
+  }
+
+  private workerReportPending(ticketId: string, assignmentId: string): boolean {
+    if (!this.opts.store.isOpen || this.pauseReason(ticketId)) return false
+    const ticket = this.opts.store.getDoc<Ticket>('ticket', ticketId)
+    const assignment = ticket?.assignments.at(-1)
+    return !!ticket && !ticket.ended && !ticket.speculative
+      && assignment?.id === assignmentId && assignment.state === 'running' && !assignment.report
+      && !this.opts.store.listJobs().some(job => job.ticketId === ticketId
+        && (job.status === 'running' || (assignment.startedAt !== undefined && job.createdAt >= assignment.startedAt)))
   }
 
   private taskBrief(ticket: Ticket, fallback = ticket.brief, handle = ticket.spillId): string {
@@ -1084,7 +1098,7 @@ export class Harness {
 
   private async run(
     sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
-    pendingEvidence: string[] = [], journalPrompt?: string,
+    pendingEvidence: string[] = [], journalPrompt?: string, reportPending?: () => boolean,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     // A resident Router owns one stable creation time; a ticket turn must not
@@ -1116,6 +1130,7 @@ export class Harness {
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
         pause: () => this.pauseReason(ticketId, prompt),
+        reportPending,
       })
     } finally {
       if (this.opts.store.isOpen) {
@@ -1147,6 +1162,7 @@ export async function runTurn(input: {
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
   maxSteps?: number
+  reportPending?: () => boolean
   /** Return a reason to stop this turn before the next model call or tool call. */
   pause?: () => string | undefined
 }): Promise<void> {
@@ -1168,6 +1184,7 @@ async function runTurnBody(input: {
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
   maxSteps?: number
+  reportPending?: () => boolean
   pause?: () => string | undefined
 }): Promise<void> {
   const label = input.session.role === 'router'
@@ -1206,6 +1223,21 @@ async function runTurnBody(input: {
   })
   const tools = await input.tools.specsFor(input.session.role, input.session.id)
   const maxSteps = input.maxSteps ?? 10
+  const reportingTool = tools.find(tool => tool.name === 'report_to_router')
+  const mayRecoverReport = () => input.session.role === 'worker' && reportingTool !== undefined
+    && input.reportPending?.() === true
+  let recoveringReport = false
+  const failUnreported = async (reason: string): Promise<void> => {
+    if (!mayRecoverReport()) return
+    try {
+      await input.tools.invoke({
+        id: 'host_unreported_turn', name: 'report_to_router',
+        args: { kind: 'failed', text: reason, deliver: true },
+      }, { sessionId: input.session.id, role: 'worker', ticketId: input.session.ticketId })
+    } catch (error) {
+      input.log(`[harness] worker report recovery failed session=${input.session.id}: ${redact(error instanceof Error ? error.message : String(error))}`)
+    }
+  }
   const imageReads = new Map<ModelMessage, () => MemoryImage | undefined>()
   for (let step = 0; step < maxSteps; step += 1) {
     const paused = input.pause?.()
@@ -1218,8 +1250,8 @@ async function runTurnBody(input: {
     }
     input.log(`[harness] async-react step=${step} session=${input.session.id} role=${input.session.role}`)
     const started = performance.now()
-    // A model/transport failure ends this turn cleanly. The assignment stays
-    // running, which is exactly the signal the Watchdog detects (T43).
+    // A model failure ends the turn. Report it when this turn still owns the
+    // active assignment; other paths retain their normal Watchdog recovery.
     let out: Awaited<ReturnType<Model['complete']>>
     try {
       input.metrics.increment('model.call')
@@ -1228,12 +1260,16 @@ async function runTurnBody(input: {
         return image ? { ...message, toolImage: image } : message
       }) : messages
       imageReads.clear()
-      out = await input.model.complete({ role: input.session.role, messages: outbound, tools })
+      out = await input.model.complete({
+        role: input.session.role, messages: outbound,
+        tools: recoveringReport && reportingTool ? [reportingTool] : tools,
+      })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       input.log(`[harness] model error session=${input.session.id} role=${input.session.role} error=${message}`)
       input.metrics.increment('model.error')
       input.journal.append(input.session.id, { kind: 'error', content: `model error: ${message}` })
+      await failUnreported('The model failed before reporting an outcome. The result is unverified. Check any effects before retrying.')
       return
     }
     input.metrics.observeModelLatency(performance.now() - started)
@@ -1244,7 +1280,16 @@ async function runTurnBody(input: {
     }))
     messages.push({ role: 'assistant', content: text, toolCalls: calls })
     input.journal.append(input.session.id, { role: 'assistant', kind: 'message', content: text, toolCalls: calls })
-    if (calls.length === 0) break
+    if (calls.length === 0) {
+      if (!recoveringReport && text.trim() && step + 1 < maxSteps && mayRecoverReport()) {
+        recoveringReport = true
+        const content = 'Send the answer you already wrote through report_to_router. Do not perform or repeat any other action. Report unverified or incomplete work honestly.'
+        messages.push({ role: 'user', content })
+        input.journal.append(input.session.id, { role: 'user', kind: 'message', content, evidenceText: null })
+        continue
+      }
+      break
+    }
     for (let index = 0; index < calls.length; index += 1) {
       const toolCall = calls[index]!
       const pausedBeforeTool = input.pause?.()
@@ -1280,6 +1325,9 @@ async function runTurnBody(input: {
       let verification: VerificationRecord | undefined
       let readImage: (() => MemoryImage | undefined) | undefined
       try {
+        if (recoveringReport && (toolCall.name !== 'report_to_router' || !mayRecoverReport())) {
+          throw new UserError('only the pending report is allowed during report recovery')
+        }
         const result = await input.tools.invoke(toolCall, {
           sessionId: input.session.id,
           role: input.session.role,
@@ -1303,7 +1351,9 @@ async function runTurnBody(input: {
       })
       if (verification) input.journal.append(input.session.id, { ...verification })
     }
+    if (recoveringReport) break
   }
+  await failUnreported('The Worker stopped without reporting an outcome. The result is unverified.')
 }
 
 /** Bound the replayed transcript. The full journal stays on disk. */
