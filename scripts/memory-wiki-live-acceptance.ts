@@ -1,14 +1,30 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { requireLiveModelFromEnv } from '../src/harness/model.ts'
+import { requireLiveModelFromEnv, type Model } from '../src/harness/model.ts'
 import { AutoDream } from '../src/memory/auto-dream.ts'
 import { CONSOLIDATED_MEMORY_PATH } from '../src/memory/notes.ts'
 import { SessionMemory } from '../src/memory/tools.ts'
 import { Store } from '../src/store/sqlite.ts'
 
 // Explicit live acceptance: node --import tsx scripts/memory-wiki-live-acceptance.ts
-const model = requireLiveModelFromEnv()
+const provider = requireLiveModelFromEnv()
+const diagnostics = process.argv.includes('--details')
+const model: Model = diagnostics ? {
+  name: provider.name,
+  classify: trigger => provider.classify(trigger),
+  async complete(request) {
+    try {
+      const completion = await provider.complete(request)
+      console.error(JSON.stringify({ proposal: completion.text?.slice(0, 4_000) }))
+      return completion
+    } catch (error) {
+      const status = error instanceof Error ? /^Http\w+ (\d{3})\b/.exec(error.message)?.[1] : undefined
+      console.error(JSON.stringify({ providerError: status ? `HTTP ${status}` : 'provider or transport error' }))
+      throw error
+    }
+  },
+} : provider
 const home = mkdtempSync(path.join(os.tmpdir(), 'lofibot-wiki-live-'))
 const store = new Store(home)
 const session = { sessionId: 'router:thread:wiki-live', role: 'router' as const }

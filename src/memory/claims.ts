@@ -82,10 +82,13 @@ export function reviseClaims(
 
 /** Keep explicit historical asides out of the current value, while retaining their evidence IDs. */
 function currentClaimText(text: string, previous: string | undefined): string {
-  const retirement = /(?:,\s+(?:and\s+)?|[.;]\s+)(?:treat|mark|consider)\s+([A-Z0-9]+(?:-[A-Z0-9]+)+)\s+as\s+(?:retired|obsolete|superseded|deprecated|historical)[.!]?$/i.exec(text)
-  if (!retirement || !previous?.includes(retirement[1]!)) return text
+  const retirement = /(?:[,.;]\s+)(?:and\s+)?(?:(?:treat|mark|consider)\s+([a-z0-9]+(?:-[a-z0-9]+)+)\s+as\s+(?:retired|obsolete|superseded|deprecated|historical)|(?:do not|never)\s+use\s+([a-z0-9]+(?:-[a-z0-9]+)+))[.!]?$/i.exec(text)
+  const identifier = retirement?.[1] ?? retirement?.[2]
+  if (!retirement || !identifier || !previous?.includes(identifier)) return text
   const active = text.slice(0, retirement.index).trimEnd()
-  return active ? active + '.' : text
+  const identifiers = active.match(/\b[A-Z0-9]+(?:-[A-Z0-9]+)+\b/g) ?? []
+  // A standalone prohibition remains a useful rule. Remove an aside only when the replacement is explicit.
+  return !active.includes(identifier) && identifiers.some(value => value !== identifier) ? active + '.' : text
 }
 
 function historicalIds(ids: number[], currentIds: number[]): number[] {

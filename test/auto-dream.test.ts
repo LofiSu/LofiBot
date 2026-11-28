@@ -637,13 +637,16 @@ it('validates structured claims when a model uses the observed changes wrapper',
     .toContain('**package-manager**: Use pnpm. (Evidence rows: 1)')
 })
 
-it('keeps retired identifiers in provenance instead of repeating them in the current claim', async () => {
+it.each([
+  ', and treat CHECKPOINT-V1 as retired.',
+  '; do not use CHECKPOINT-V1.',
+])('keeps retired identifiers in provenance instead of repeating them in the current claim (%s)', async trailing => {
   const { store, memory } = fixture()
   append(store, 'The restart replay contract is CHECKPOINT-V1.')
   const model = stub(async request => {
     const evidence = receivedEvidence(request.messages[1]!.content)
     const text = evidence.id === 1 ? 'The restart replay contract is CHECKPOINT-V1.'
-      : 'Use the CHECKPOINT-V2 contract for replay, and treat CHECKPOINT-V1 as retired.'
+      : 'Use the CHECKPOINT-V2 contract for replay' + trailing
     return { text: JSON.stringify({ claims: [{ key: 'replay', text, evidence_ids: [evidence.id] }] }) }
   })
   const auto = new AutoDream(store, memory, () => model, redact, () => {})
@@ -654,4 +657,26 @@ it('keeps retired identifiers in provenance instead of repeating them in the cur
   expect(memory.readConsolidated(scope)).toContain('Use the CHECKPOINT-V2 contract for replay.')
   expect(memory.readConsolidated(scope)).not.toContain('CHECKPOINT-V1')
   expect(memory.readConsolidatedClaims(scope)?.claims[0]?.supersededIds).toEqual([1])
+})
+
+it('publishes a Wiki from valid claim citations and preserves the owner index when promotion is also proposed', async () => {
+  const { store, memory } = fixture()
+  append(store, 'Build uses pnpm. Link the Build and Release topics.')
+  memory.execute(session, { command: 'create', path: '/memories/MEMORY.md', file_text: 'Owner navigation' })
+  const build = '/memories/wiki/build.md'
+  const release = '/memories/wiki/release.md'
+  const model = stub(async () => ({ text: JSON.stringify({
+    claims: [{ key: 'build', text: 'Build uses pnpm.', evidence_ids: [1] }],
+    edits: [{ path: '/memories/MEMORY.md', text: 'Do not replace the owner index' }],
+    wiki: {
+      pages: [{ path: build, text: 'See [Release](' + release + ').' },
+        { path: release, text: 'See [Build](' + build + ').' }],
+      promote: [build, release],
+    },
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.index(session)).toContain('Owner navigation')
+  expect(memory.index(session)).not.toContain('Do not replace')
+  expect(memory.index(session)).toContain(build)
+  expect(memory.execute(session, { command: 'view', path: release })).toContain('Evidence rows: 1')
 })

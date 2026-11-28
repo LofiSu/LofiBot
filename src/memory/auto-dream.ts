@@ -285,7 +285,8 @@ export class AutoDream {
           + 'Optional wiki gives {pages:[{path,text}],remove:[path],promote:[path]}. '
           + 'Create or update up to six focused /memories/wiki/*.md pages and link them using [label](/memories/wiki/topic.md). '
           + 'To merge a duplicate, update the surviving page and every inbound link, then remove the duplicate. '
-          + 'When promote is supplied, list the complete set of up to twelve current topic links worth loading every session. '
+          + 'When promote is supplied, list up to twelve topic links worth loading each session. Do not also edit MEMORY.md. '
+          + 'Supply root evidence_ids for Wiki proposals, or cite their evidence in the accompanying claims. '
           + 'Only replace or remove an existing topic if its entire text was supplied. '
           + 'Never modify unrelated notes. Preserve existing index promotions by omitting promote when no change is needed.' },
         { role: 'user', content: JSON.stringify({
@@ -331,8 +332,9 @@ export class AutoDream {
     }
     const legacyPage = typeof proposed.page === 'string' ? withoutEvidenceFooter(proposed.page) : undefined
     if (legacyPage === '') throw new Error('Consolidation page requires content')
-    const edits = this.parseEdits(work, proposed.edits)
     const wiki = parseWiki(proposed.wiki)
+    const edits = this.parseEdits(work, proposed.edits)
+      .filter(edit => !wiki?.promote || edit.path !== '/memories/MEMORY.md')
     if (wiki && (wiki.remove.some(path => !supplied.has(path))
       || wiki.pages.some(page => topics.some(note => note.path === page.path) && !supplied.has(page.path))
       || wiki.pages.some(page => edits.some(edit => edit.path === page.path)))) {
@@ -340,7 +342,9 @@ export class AutoDream {
     }
     if (legacyPage === undefined && !edits.length && !wiki) return { page: claimPage, edits, claims }
 
-    const ids = this.citedIds(work, proposed.evidence_ids)
+    const claimIds = claims?.claims.flatMap(claim => [...claim.evidenceIds, ...claim.supersededIds]) ?? []
+    const batchClaimIds = [...new Set(claimIds.filter(id => availableIds.has(id)))]
+    const ids = this.citedIds(work, proposed.evidence_ids ?? batchClaimIds)
     const annotate = (content: string): string => this.redact(`${content}\n\nEvidence rows: ${ids}\n`)
     const annotatedEdits = edits.map(edit => ({ ...edit, text: annotate(edit.text) }))
     if (annotatedEdits.some(edit => edit.text.length > 1_200)) throw new Error('Annotated note exceeds the edit limit')
