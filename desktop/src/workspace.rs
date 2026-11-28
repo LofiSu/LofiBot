@@ -240,7 +240,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
 }
 
 fn approval_panel(chat: &Chat, theme: Theme) -> El {
-    let available = !chat.busy && !chat.checking_model && chat.approvals.pending.is_none();
+    let available = !chat.approvals.unavailable && !chat.busy && !chat.checking_model && chat.approvals.pending.is_none();
     let mut panel = col().key("approval-panel").w_full().gap(8.0)
         .child(text("Approvals").font(type_::LABEL).color(theme.text_secondary));
     if let Some(notice) = &chat.approvals.notice {

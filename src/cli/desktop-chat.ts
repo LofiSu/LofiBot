@@ -11,6 +11,8 @@ import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
 
+const DESKTOP_PROTOCOL_VERSION = '1'
+
 type EventType = 'model' | 'status' | 'delta' | 'reply' | 'error'
 
 function emit(type: EventType | 'history' | 'catalog', text: unknown): void {
@@ -181,6 +183,11 @@ export async function runDesktopChat(home: string): Promise<void> {
     }, 1_000).unref()
     : undefined
   try {
+    const protocol = process.env.LOFIBOT_DESKTOP_PROTOCOL
+    if (protocol !== undefined && protocol !== DESKTOP_PROTOCOL_VERSION) {
+      emit('error', 'Unsupported desktop bridge protocol. Update the LofiBot client and backend together.')
+      return
+    }
     let selection: ReturnType<typeof resolveDesktopModel>
     try {
       selection = resolveDesktopModel()
@@ -213,6 +220,15 @@ export async function runDesktopChat(home: string): Promise<void> {
     })
     const history = readDesktopHistory(runtime.store, session)
     const conversations = listDesktopConversations(runtime.store, conversation)
+    if (protocol !== undefined) {
+      emitFrame({
+        type: 'hello',
+        text: {
+          version: Number(DESKTOP_PROTOCOL_VERSION),
+          capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace'],
+        },
+      })
+    }
     emit('model', selection.label)
     emit('history', history)
     emit('catalog', conversations)

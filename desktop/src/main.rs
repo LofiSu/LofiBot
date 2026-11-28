@@ -22,6 +22,7 @@ struct Turn {
 
 #[derive(Default)]
 struct Approvals {
+    unavailable: bool,
     entries: Vec<Approval>,
     continuations: Vec<ApprovalContinuation>,
     poll_request: Option<String>,
@@ -180,7 +181,7 @@ impl Chat {
         &mut self,
         make_request: impl FnOnce(String) -> ApprovalRequest,
     ) {
-        if self.fixture || self.busy || self.checking_model || self.approvals.pending.is_some() {
+        if self.fixture || self.busy || self.checking_model || self.approvals.unavailable || self.approvals.pending.is_some() {
             return;
         }
         self.next_approval_request = self.next_approval_request.wrapping_add(1);
@@ -203,6 +204,7 @@ impl Chat {
         if self.fixture
             || self.busy
             || self.model.is_none()
+            || self.approvals.unavailable
             || self.approvals.pending.is_some()
             || self.approvals.poll_request.is_some()
             || !self.approvals.continuations.iter().any(|item| item.state.needs_refresh())
@@ -308,6 +310,13 @@ impl Chat {
 
     fn apply(&mut self, event: Event) {
         let event = match event {
+            Event::Hello(hello) => {
+                self.approvals.unavailable = !hello.supports("approvals");
+                if self.approvals.unavailable {
+                    self.approvals.notice = Some("This Agent bridge does not support desktop approvals.".into());
+                }
+                return;
+            }
             Event::History(entries) => {
                 self.history.get_or_insert(entries);
                 return;
@@ -352,7 +361,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) => unreachable!(),
+            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) => unreachable!(),
             Event::Delta(body) => turn.reply.push_str(&body),
             Event::Status(status) => {
                 if status.starts_with("Needs approval") {

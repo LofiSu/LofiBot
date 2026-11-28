@@ -409,3 +409,34 @@ it.each([false, true])('seeds the selected Git checkout even when another runtim
     fs.rmSync(temp, { recursive: true, force: true })
   }
 }, 55_000)
+
+it('negotiates the desktop protocol and rejects an unknown version before creating state', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-protocol-'))
+  try {
+    const home = path.join(temp, 'state')
+    const run = (version: string) => spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+      encoding: 'utf8',
+      input: '',
+      env: {
+        PATH: process.env.PATH, LOFIBOT_HOME: home, LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
+        LOFIBOT_DESKTOP_PROTOCOL: version,
+      },
+      timeout: 15_000,
+    })
+    const rejected = run('2')
+    expect(rejected.status, rejected.stderr).toBe(0)
+    expect(JSON.parse(rejected.stdout.trim())).toMatchObject({ type: 'error' })
+    expect(fs.existsSync(path.join(home, 'lofibot.db'))).toBe(false)
+
+    const current = run('1')
+    expect(current.status, current.stderr).toBe(0)
+    const frames = current.stdout.trim().split('\n').map(line => JSON.parse(line))
+    expect(frames.map(frame => frame.type)).toEqual(['hello', 'model', 'history', 'catalog', 'status'])
+    expect(frames[0]).toEqual({
+      type: 'hello',
+      text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace'] },
+    })
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+})
