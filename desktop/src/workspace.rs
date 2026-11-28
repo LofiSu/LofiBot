@@ -1,4 +1,4 @@
-use super::Chat;
+use super::{Chat, bridge::{ContinuationDecision, ContinuationState, Decision}};
 use rune::tok::{self, Theme, type_};
 use rune::{Color, Cx, El, Image, ImageCache, ImageFilter, ScrollSpec, SurfaceFit, Waker, col, el, row, text, text_input};
 
@@ -103,7 +103,7 @@ fn state_avatar(chat: &Chat, state: BotState, size: f32) -> El {
 }
 
 fn control(
-    key: &'static str,
+    key: impl Into<String>,
     title: &'static str,
     theme: Theme,
     active: bool,
@@ -172,6 +172,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
 }
 
 fn conversation(chat: &Chat, theme: Theme) -> El {
+    let waiting = chat.busy || chat.approvals.pending.is_some();
     let transcript = session_view::read_only(
         chat,
         session_view::palette::pal(true),
@@ -203,8 +204,85 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .child(row().w_full().h(46.0).center_y().gap(5.0).px(5.0)
                 .radius(19.0).fill(tone("#202020")).border(1.0, tone("#343434"))
                 .child(input)
-                .child(control("send", if chat.busy { "Working…" } else { "Send" },
-                    theme, !chat.busy && !chat.checking_model, Chat::send))))
+                .child(control("send", if waiting { "Working…" } else { "Send" },
+                    theme, !waiting && !chat.checking_model, Chat::send))))
+}
+
+fn approval_panel(chat: &Chat, theme: Theme) -> El {
+    let available = !chat.busy && !chat.checking_model && chat.approvals.pending.is_none();
+    let mut panel = col().key("approval-panel").w_full().gap(8.0)
+        .child(text("Approvals").font(type_::LABEL).color(theme.text_secondary));
+    if let Some(notice) = &chat.approvals.notice {
+        panel = panel.child(text(notice.clone()).font(type_::LABEL).color(theme.text).w_full());
+    }
+    if chat.approvals.pending.is_some() {
+        panel = panel.child(text("Updating approvals…").font(type_::LABEL).color(theme.text_secondary));
+    } else if chat.approvals.loaded && chat.approvals.entries.is_empty() {
+        panel = panel.child(text("No pending approvals").font(type_::LABEL).color(theme.text_secondary));
+    }
+    if available {
+        panel = panel.child(control("refresh-approvals", "Refresh", theme, false, Chat::refresh_approvals));
+    }
+    for approval in &chat.approvals.entries {
+        let mut card = col().key(format!("approval-{}", approval.approval_id))
+            .w_full().gap(6.0).padding(9.0).radius(9.0).fill(tone("#202020"))
+            .child(text(approval.task_title.clone()).font(type_::BODY).color(theme.text).w_full())
+            .child(text(approval.requested_at.clone()).font(type_::LABEL).color(theme.text_secondary).w_full())
+            .child(text(approval.question.clone()).font(type_::BODY).color(theme.text).w_full());
+        if approval.action != approval.question {
+            card = card.child(text(approval.action.clone()).font(type_::LABEL).color(theme.text_secondary).w_full());
+        }
+        if approval.paused {
+            card = card.child(text("Resume this task before deciding.").font(type_::LABEL).color(theme.text_secondary));
+        } else if available {
+            let mut can_approve = true;
+            if let Some(note) = chat.approvals.notes.get(&approval.note_key()) {
+                let note_key = approval.note_key();
+                can_approve = !note.text.trim().is_empty() && note.text.trim().encode_utf16().count() <= 300;
+                card = card.child(text_input(note, type_::BODY)
+                    .key(format!("approval-note-{}", approval.approval_id))
+                    .label("Clarification")
+                    .placeholder("Clarification (up to 300 characters)", theme.text_secondary)
+                    .w_full().h(38.0)
+                    .on_edit(move |chat: &mut Chat| chat.approvals.notes.entry(note_key.clone()).or_insert_with(|| rune::TextEdit::new(""))));
+            }
+            let mut actions = row().gap(8.0);
+            for (decision, label) in [(Decision::Approved, "Approve"), (Decision::Denied, "Deny")] {
+                if decision == Decision::Approved && !can_approve {
+                    continue;
+                }
+                let task_id = approval.task_id.clone();
+                let approval_id = approval.approval_id.clone();
+                let action_id = approval.action_id.clone();
+                actions = actions.child(control(
+                    format!("{label}-{approval_id}"),
+                    label, theme, false,
+                    move |chat| chat.decide_approval(&task_id, &approval_id, &action_id, decision),
+                ));
+            }
+            card = card.child(actions);
+        }
+        panel = panel.child(card);
+    }
+    for item in &chat.approvals.continuations {
+        let decision = match item.decision {
+            ContinuationDecision::Approved => "Approved",
+            ContinuationDecision::Denied => "Denied",
+            ContinuationDecision::Dismissed => "Dismissed",
+        };
+        let status = match item.state {
+            ContinuationState::Queued => "Continuation queued",
+            ContinuationState::Retrying => "Continuation awaiting retry",
+            ContinuationState::Running => "Continuation running",
+            ContinuationState::Completed => "Approval processing finished",
+            ContinuationState::Failed => "Approval processing failed",
+        };
+        panel = panel.child(col().key(format!("continued-{}-{}", item.task_id, item.approval_id))
+            .w_full().gap(6.0).padding(9.0).radius(9.0).fill(tone("#202020"))
+            .child(text(format!("{decision} · {}", item.task_id)).font(type_::BODY).color(theme.text).w_full())
+            .child(text(status).font(type_::LABEL).color(theme.text_secondary).w_full()));
+    }
+    panel
 }
 
 fn inspector(chat: &Chat, theme: Theme) -> El {
@@ -225,7 +303,8 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 .child(state_avatar(chat, chat.state, 31.0))
                 .child(text(chat.state.label()).font(type_::BODY).color(theme.text)))
             .child(text(chat.model.as_deref().unwrap_or("No active model"))
-                .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full()),
+                .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full())
+            .children((!chat.fixture).then(|| approval_panel(chat, theme))),
         InspectorTab::Activity => {
             let mut body = col().w_full().gap(7.0);
             for status in chat.turns.iter().flat_map(|turn| &turn.progress) {
