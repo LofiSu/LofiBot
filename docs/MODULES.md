@@ -382,6 +382,23 @@ available. Historical declarations remain visible after a restart or a new
 generation. The digest describes bytes according to the reporting party.
 The protocol handles metadata only and includes no URLs or file contents.
 
+For a declared artifact received from a configured Agent peer, the owner can
+import independently obtained bytes and read them again through the CLI.
+
+```bash
+lofibot agents artifact-import <peer> <attempt> <generation> <ticket-id> <artifact-id> < report.bin
+lofibot agents artifact-read <peer> <attempt> <generation> <ticket-id> <artifact-id> > verified-report.bin
+```
+
+Both commands require an exact Ticket link and the current outbound attempt
+generation. Import accepts up to 8 MiB and commits only after the bytes match
+the signed size and SHA-256. Importing the same verified bytes again returns
+the existing receipt. Read verifies the stored chunks before emitting bytes.
+Artifact bodies stay in the owner's local Store. The CLI accepts bytes only
+through explicit redirection and leaves downloaded files and external actions
+under operator control.
+
+
 This API stores correspondence. It does not start work, create a Ticket,
 or attach workspace data, credentials, or personal context. The runtime
 redactor runs before transmission and storage. Submit only material

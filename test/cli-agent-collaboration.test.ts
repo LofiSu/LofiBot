@@ -1,4 +1,5 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -114,7 +115,12 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
   const input = { ...base, messageId: 'input-1', kind: 'needs_input', message: 'What time range?' }
   expect(JSON.parse((await send(peerDir, 'peer', 'event', 'owner', input)).stdout).status).toBe('delivered')
 
-  const artifact = { id: 'report-1', label: 'Research summary', mediaType: 'text/plain', sizeBytes: 24, sha256: 'a'.repeat(64) }
+  const report = Buffer.alloc(64 * 1024 + 17, 0xab)
+  report.write('delivered artifact content')
+  const artifact = {
+    id: 'report-1', label: 'Research summary', mediaType: 'application/octet-stream', sizeBytes: report.length,
+    sha256: createHash('sha256').update(report).digest('hex'),
+  }
   const artifactEvent = { ...base, messageId: 'artifact-1', kind: 'artifact', artifact }
   await expect(send(peerDir, 'peer', 'event', 'owner', {
     ...artifactEvent, artifact: { ...artifact, url: 'https://example.invalid/report' },
@@ -147,7 +153,59 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
       expect(store.listDocs('trigger')).toEqual([])
     } finally { store.close() }
   }
-}, 30_000)
+
+  const ticketId = 'ticket_body'
+  const identifiers = ['peer', task.attemptId, '1', ticketId, artifact.id]
+  function body(action: 'artifact-import' | 'artifact-read', fields = identifiers, input?: Buffer, instanceId = 'owner') {
+    return spawnSync(process.execPath, args(action, ...fields), {
+      env: env(dir, instanceId), input, timeout: 10_000, maxBuffer: 256 * 1024,
+    })
+  }
+  const raw = new Store(dir)
+  try {
+    raw.putDoc('ticket', ticketId, { id: ticketId, assignments: [], inputs: [], channels: [] })
+  } finally { raw.close() }
+
+  const unlinked = body('artifact-import', identifiers, report)
+  expect(unlinked.status).toBe(1)
+  expect(String(unlinked.stderr)).toContain('Ticket link')
+  await exec(process.execPath, args('attach', 'peer', task.attemptId, '1', ticketId), { env: env(dir) })
+  expect(body('artifact-read').stdout).toHaveLength(0)
+  expect(body('artifact-import', [...identifiers.slice(0, -1), '../outside'], report).status).toBe(1)
+  expect(body('artifact-import', identifiers, report, 'other-instance').status).toBe(1)
+  expect(body('artifact-import', ['another-peer', ...identifiers.slice(1)], report).status).toBe(1)
+  expect(body('artifact-import', identifiers, report.subarray(0, report.length - 1)).status).toBe(1)
+  expect(body('artifact-import', identifiers, Buffer.concat([report, Buffer.from([0])])).status).toBe(1)
+  expect(body('artifact-import', identifiers, Buffer.alloc(report.length)).status).toBe(1)
+  expect(body('artifact-read').stdout).toHaveLength(0)
+  const imported = body('artifact-import', identifiers, report)
+  expect(imported.status, String(imported.stderr)).toBe(0)
+  expect(JSON.parse(String(imported.stdout))).toMatchObject({ status: 'stored', sizeBytes: report.length, sha256: artifact.sha256 })
+  expect(String(imported.stdout) + String(imported.stderr)).not.toContain('delivered artifact content')
+  expect(JSON.parse(String(body('artifact-import', identifiers, report).stdout))).toMatchObject({ status: 'duplicate' })
+  const retrieved = body('artifact-read')
+  expect(retrieved.status, String(retrieved.stderr)).toBe(0)
+  expect(retrieved.stdout.equals(report)).toBe(true)
+
+  const tamper = new Store(dir)
+  try {
+    const id = tamper.listDocIdsByPrefix('agent_artifact_body_chunk', '')[0]!
+    const original = tamper.getDoc('agent_artifact_body_chunk', id)
+    tamper.putDoc('agent_artifact_body_chunk', id, { bytes: Buffer.alloc(64 * 1024).toString('base64') })
+    const invalid = body('artifact-read')
+    expect(invalid.status).toBe(1)
+    expect(invalid.stdout).toHaveLength(0)
+    tamper.putDoc('agent_artifact_body_chunk', id, original)
+  } finally { tamper.close() }
+
+  expect((await send(dir, 'owner', 'submit', 'peer', {
+    ...task, generation: 2, messageId: 'task-2', allowedProfiles: [profile],
+  })).stdout).toContain('"status":"delivered"')
+  const stale = body('artifact-read')
+  expect(stale.status).toBe(1)
+  expect(stale.stdout).toHaveLength(0)
+  expect(String(stale.stderr)).toContain('attempt generation')
+}, 45_000)
 
 it('preserves local agents and fails closed for unsafe peer config', async () => {
   const dir = home()

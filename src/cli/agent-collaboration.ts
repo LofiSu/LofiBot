@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import { createServer } from 'node:http'
 import path from 'node:path'
+import { importAgentArtifactBody, readAgentArtifactBody } from '../channels/agent-artifact-bodies.ts'
 import { exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
 import { A2ARouter, type A2ADelivery } from '../channels/a2a.ts'
 import {
@@ -15,7 +16,7 @@ import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { Store } from '../store/sqlite.ts'
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
-const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | attach <peer> <attempt> <generation> <ticket-id> | listen <port>'
+const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | attach <peer> <attempt> <generation> <ticket-id> | artifact-import <peer> <attempt> <generation> <ticket-id> <artifact-id> | artifact-read <peer> <attempt> <generation> <ticket-id> <artifact-id> | listen <port>'
 
 const MESSAGE_FIELDS = {
   submit: ['objective', 'allowedProfiles'],
@@ -38,8 +39,9 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   const list = action === 'list' && args.length <= 2
   const listen = action === 'listen' && args.length === 2
   const attach = action === 'attach' && args.length === 5
+  const artifactBody = args.length === 6 && (action === 'artifact-import' || action === 'artifact-read')
   const send = args.length === 3 && (action === 'submit' || action === 'answer' || action === 'event') ? action : undefined
-  if (!inspect && !list && !listen && !send && !attach) throw new Error(USAGE)
+  if (!inspect && !list && !listen && !send && !attach && !artifactBody) throw new Error(USAGE)
   const references = readAgentPeers(home)
   if (inspect) {
     console.log(JSON.stringify(references.map(peer => ({
@@ -73,6 +75,27 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
     try {
       linkAgentCollaborationToTicket(store, instanceId, target!, file!, generation, args[4]!)
       console.log(JSON.stringify({ peerId: target, attemptId: file, generation, ticketId: args[4] }))
+    } finally {
+      store.close()
+    }
+    return
+  }
+
+  if (artifactBody) {
+    if (!references.some(peer => peer.id === target && peer.inboundSecretEnv && peer.outboundSecretEnv)) {
+      throw new Error('Agent artifact peer needs explicit inbound and outbound configuration')
+    }
+    const scope = {
+      instanceId, peerId: target!, attemptId: file!, generation: boundedNumber(args[3]!, 1, 4),
+      ticketId: args[4]!, artifactId: args[5]!,
+    }
+    const importing = action === 'artifact-import'
+    if (importing && process.stdin.isTTY) throw new Error('redirect the independently acquired artifact file to stdin')
+    if (!importing && process.stdout.isTTY) throw new Error('redirect artifact bytes to a file or pipe')
+    const store = importing ? new Store(home) : Store.openReadOnly(home)
+    try {
+      if (importing) console.log(JSON.stringify(await importAgentArtifactBody(store, scope, process.stdin)))
+      else await readAgentArtifactBody(store, scope, process.stdout)
     } finally {
       store.close()
     }
