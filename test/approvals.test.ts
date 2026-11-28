@@ -16,7 +16,7 @@ import { bindRolePorts } from '../src/core/role-ports.ts'
 import { LocalEnv } from '../src/env/local-env.ts'
 import { ToolRegistry } from '../src/harness/tools.ts'
 import { SessionJournal, workerSessionId } from '../src/harness/session.ts'
-import type { CompletionRequest } from '../src/harness/model.ts'
+import { HttpAnthropic, HttpOpenAI, type CompletionRequest, type ModelMessage } from '../src/harness/model.ts'
 import { Metrics } from '../src/metrics/metrics.ts'
 import type { Ticket } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
@@ -1076,6 +1076,78 @@ it('retains the exact clarification receipt when recovery retries the decision e
   expect(resume).toHaveBeenCalledTimes(1)
   expect(putDoc.mock.calls.some(([kind]) => kind === 'deferred_tool_result')).toBe(false)
   expect(reopened.store.getDoc('deferred_tool_result', receiptId)).toEqual(receipt)
+})
+
+it('replays a clarification whose approval committed before its tool result on both provider transports', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const model = new ScriptedModel(() => ({ text: 'Done' }))
+  const first = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(first)
+  const ticketId = 'ticket_1'
+  const sessionId = workerSessionId(ticketId)
+  first.store.putDoc('ticket', ticketId, fabricate())
+  const question = {
+    id: 'question-1', name: 'request_approval',
+    args: { action: 'Which project should I summarize?', clarification: true },
+  }
+  const calls = [
+    { id: 'first', name: 'read_object', args: {} },
+    question,
+    { ...question, id: 'wrong-question' },
+    { id: 'other-tool', name: 'bash', args: {} },
+  ]
+  const dir = path.join(home, 'sessions')
+  const journal = new SessionJournal(dir, first.store, () => {})
+  journal.append(sessionId, { role: 'user', content: 'Summarize a project.' })
+  journal.append(sessionId, { role: 'assistant', content: '', toolCalls: calls })
+  journal.append(sessionId, { role: 'tool', name: 'read_object', toolCallId: 'first', content: 'prior result' })
+  const result = await first['tools'].invoke(question, { role: 'worker', sessionId, ticketId }) as { approvalId: string }
+  // The worker stopped after committing the approval and before recording its result.
+  await first.finish()
+
+  const reopened = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(reopened)
+  reopened.harness.resume = async () => {}
+  await reopened.decideApproval(ticketId, result.approvalId, 'approved', 'LofiBot')
+  const resolution = { approvalId: result.approvalId, outcome: 'answered', answer: 'LofiBot' }
+  reopened.store.putDoc('deferred_tool_session', sessionId, {
+    'question-1': resolution, 'wrong-question': resolution, 'other-tool': resolution,
+  })
+  const history = new SessionJournal(dir, reopened.store, () => {}).history(sessionId)
+  const messages = history.filter(entry => entry.role) as ModelMessage[]
+  expect(messages.map(entry => [entry.role, entry.toolCallId])).toEqual([
+    ['user', undefined], ['assistant', undefined], ['tool', 'first'], ['tool', 'question-1'],
+  ])
+  const recovered = messages.at(-1)!.content
+  expect(JSON.parse(recovered)).toMatchObject({
+    approvalId: result.approvalId, deferredOutcome: 'answered', answer: 'LofiBot',
+  })
+  expect(reopened.store.listMessages(sessionId).map(row => JSON.parse(row.body).toolCallId)).not.toContain('question-1')
+
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }))
+    .mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'ok' }] }))
+  vi.stubGlobal('fetch', fetch)
+  try {
+    const request = { messages, tools: [] }
+    await new HttpOpenAI('https://example.test', 'fixture', 'fixture').complete(request)
+    await new HttpAnthropic('https://example.test', 'fixture', 'fixture').complete(request)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+  const openAI = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))
+  const anthropic = JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))
+  expect(openAI.messages[1].tool_calls.map((call: { id: string }) => call.id)).toEqual(['first', 'question-1'])
+  expect(openAI.messages.slice(2)).toEqual([
+    { role: 'tool', tool_call_id: 'first', content: 'prior result' },
+    { role: 'tool', tool_call_id: 'question-1', content: recovered },
+  ])
+  expect(anthropic.messages[1].content.map((call: { id: string }) => call.id)).toEqual(['first', 'question-1'])
+  expect(anthropic.messages[2].content).toEqual([
+    { type: 'tool_result', tool_use_id: 'first', content: 'prior result' },
+    { type: 'tool_result', tool_use_id: 'question-1', content: recovered },
+  ])
 })
 
 it('continues unrelated inbox work during an approval hold and resumes it once after reopen', async () => {

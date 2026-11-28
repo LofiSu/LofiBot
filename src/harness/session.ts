@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { ToolCall } from './model.ts'
 import type { Store } from '../store/sqlite.ts'
-import type { Ticket } from '../shared/types.ts'
+import type { DeferredClarificationCall, Ticket } from '../shared/types.ts'
 
 export interface JournalEntry {
   role?: string
@@ -134,7 +134,81 @@ export class SessionJournal {
         // A torn line is not a turn.
       }
     }
+    if (resolved) this.restoreMissingClarifications(sessionId, entries, resolved)
     return entries
+  }
+
+  private restoreMissingClarifications(
+    sessionId: string,
+    entries: JournalEntry[],
+    resolved: Record<string, DeferredToolResolution>,
+  ): void {
+    if (!sessionId.startsWith('worker_')) return
+    const ticket = this.store.getDoc<Ticket>('ticket', sessionId.slice('worker_'.length))
+    if (!ticket?.collab?.approvals?.length || workerSessionId(ticket.id) !== sessionId) return
+
+    // Provider call IDs must identify exactly one original call in this journal.
+    const occurrences = new Map<string, number>()
+    for (const entry of entries) {
+      if (entry.role !== 'assistant' || !Array.isArray(entry.toolCalls)) continue
+      for (const call of entry.toolCalls) {
+        if (typeof call?.id === 'string') occurrences.set(call.id, (occurrences.get(call.id) ?? 0) + 1)
+      }
+    }
+
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const assistant = entries[i]!
+      const calls = assistant.toolCalls
+      if (assistant.role !== 'assistant' || !Array.isArray(calls) || !calls.length) continue
+      let end = i + 1
+      while (end < entries.length && entries[end]!.role !== 'assistant' && entries[end]!.role !== 'user') end++
+      const batch = entries.slice(i + 1, end)
+      const results = new Map<string, JournalEntry>()
+      for (const entry of batch) {
+        if (entry.role === 'tool' && entry.toolCallId && !results.has(entry.toolCallId)) {
+          results.set(entry.toolCallId, entry)
+        }
+      }
+      let restored = false
+      for (const call of calls) {
+        if (call?.name !== 'request_approval' || occurrences.get(call.id) !== 1 || results.has(call.id)
+          || call.args?.clarification !== true || call.args.publish != null || call.args.resume_publish === true
+          || typeof call.args.action !== 'string' || !Object.hasOwn(resolved, call.id)) continue
+        const resolution = resolved[call.id]
+        if (!resolution) continue
+        const approval = ticket.collab.approvals.find(item => item.id === resolution.approvalId)
+        const binding = approval?.deferredClarification
+        if (!approval || approval.publish || approval.deferredPublish || binding?.toolName !== call.name
+          || binding.sessionId !== sessionId || binding.requestCallId !== call.id
+          || approval.action !== call.args.action.replace(/\s+/g, ' ').trim()) continue
+        const receipt = this.store.getDoc<DeferredToolResolution & DeferredClarificationCall>(
+          'deferred_tool_result', JSON.stringify([ticket.id, approval.id]),
+        )
+        if (!receipt || receipt.toolName !== call.name || receipt.sessionId !== sessionId
+          || receipt.requestCallId !== call.id || receipt.approvalId !== approval.id
+          || receipt.outcome !== resolution.outcome || receipt.answer !== resolution.answer) continue
+        results.set(call.id, {
+          role: 'tool', kind: 'tool', name: call.name, toolCallId: call.id,
+          content: JSON.stringify({
+            approvalId: approval.id,
+            actionId: approval.actionId,
+            status: 'pending',
+            deferredOutcome: receipt.outcome,
+            ...(receipt.answer !== undefined ? { answer: receipt.answer } : {}),
+          }),
+        })
+        restored = true
+      }
+      if (!restored) continue
+
+      // A crash can also leave later calls without results. Replay only the
+      // calls this batch can prove, in the assistant's original order.
+      const replayableCalls = calls.filter(call => call && results.get(call.id)?.name === call.name)
+      entries[i] = { ...assistant, toolCalls: replayableCalls }
+      entries.splice(i + 1, batch.length,
+        ...replayableCalls.map(call => results.get(call.id)!),
+        ...batch.filter(entry => entry.role !== 'tool'))
+    }
   }
 
   private lines(sessionId: string): string[] {
