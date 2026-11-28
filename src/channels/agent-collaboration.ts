@@ -6,6 +6,7 @@ import type { A2ADelivery, A2AEnvelope, A2ARouter } from './a2a.ts'
 const PROTOCOL = 'lofibot.agent'
 const ATTEMPT_KIND = 'agent_collaboration_attempt'
 const EVENT_KIND = 'agent_collaboration_event'
+const ANSWER_KIND = 'agent_collaboration_answer'
 const MAX_TEXT_BYTES = 4_000
 const MAX_ATTEMPTS_PER_DIRECTION = 32
 const MAX_GENERATION = 4
@@ -32,8 +33,13 @@ export interface AgentEventMessage extends AgentMessageIdentity {
   message: string
 }
 
+export interface AgentAnswerMessage extends AgentMessageIdentity {
+  inReplyTo: string
+  message: string
+}
+
 type AgentWire = { protocol: typeof PROTOCOL; version: 1 }
-  & ((AgentTaskMessage & { kind: 'task' }) | AgentEventMessage)
+  & ((AgentTaskMessage & { kind: 'task' }) | (AgentAnswerMessage & { kind: 'answer' }) | AgentEventMessage)
 
 export interface AgentCollaborationPeer {
   id: string
@@ -52,6 +58,7 @@ export interface AgentCollaborationAttempt extends AgentTaskMessage {
   direction: Direction
   eventCount: number
   lastEvent?: AgentEventMessage
+  lastAnswer?: AgentAnswerMessage
 }
 
 interface ConfiguredPeer {
@@ -143,8 +150,16 @@ export class AgentCollaboration {
   async sendEvent(peerId: string, event: AgentEventMessage): Promise<A2ADelivery> {
     const transport = this.transportFor(peerId)
     const body = parseWire({ ...event, version: 1, protocol: PROTOCOL }, this.redact)
-    if (body.kind === 'task') throw new Error('invalid Agent event message')
+    if (body.kind === 'task' || body.kind === 'answer') throw new Error('invalid Agent event message')
     this.recordEvent('incoming', peerId, body)
+    return this.sendWire(transport, peerId, body)
+  }
+
+  async sendAnswer(peerId: string, answer: AgentAnswerMessage): Promise<A2ADelivery> {
+    const transport = this.transportFor(peerId)
+    const body = parseWire({ ...answer, version: 1, protocol: PROTOCOL, kind: 'answer' }, this.redact)
+    if (body.kind !== 'answer') throw new Error('invalid Agent answer message')
+    this.recordAnswer('outgoing', peerId, body)
     return this.sendWire(transport, peerId, body)
   }
 
@@ -180,6 +195,8 @@ export class AgentCollaboration {
     if (body.kind === 'task') {
       if (!peer.acceptTaskMessages) throw new Error('Agent collaboration peer cannot submit task messages')
       this.recordTask('incoming', envelope.from, body)
+    } else if (body.kind === 'answer') {
+      this.recordAnswer('incoming', envelope.from, body)
     } else {
       this.recordEvent('outgoing', envelope.from, body)
     }
@@ -212,6 +229,35 @@ export class AgentCollaboration {
       this.store.putDoc(ATTEMPT_KIND, key, {
         instanceId: this.instanceId, direction, peerId, attemptId, generation, messageId, objective, eventCount: 0,
       } satisfies AgentCollaborationAttempt)
+    })
+  }
+
+  private recordAnswer(direction: Direction, peerId: string, answer: AgentAnswerMessage): void {
+    const { attemptId, generation, messageId, inReplyTo, message } = answer
+    const key = JSON.stringify([this.instanceId, direction, peerId, attemptId])
+    const answerKey = JSON.stringify([this.instanceId, direction, peerId, attemptId, generation, messageId])
+    this.store.atomic(() => {
+      this.store.nextId('agent_collaboration_transaction')
+      const attempt = this.store.getDoc<AgentCollaborationAttempt>(ATTEMPT_KIND, key)
+      if (!attempt || generation !== attempt.generation) {
+        throw new Error('Agent collaboration answer has no matching peer and attempt generation')
+      }
+      const previous = this.store.getDoc<AgentAnswerMessage>(ANSWER_KIND, answerKey)
+      if (previous) {
+        if (previous.inReplyTo === inReplyTo && previous.message === message) return
+        throw new Error('Agent collaboration answer id conflicts with a recorded answer')
+      }
+      if (attempt.lastEvent?.kind !== 'needs_input' || attempt.lastEvent.messageId !== inReplyTo) {
+        throw new Error('Agent collaboration answer does not match a pending input request')
+      }
+      if (attempt.lastAnswer?.inReplyTo === inReplyTo) {
+        throw new Error('Agent collaboration input request has already been answered')
+      }
+      // A request has one answer. Only a fresh bounded needs_input event can
+      // open another request, and answers do not spend the event budget.
+      const cleanAnswer = { attemptId, generation, messageId, inReplyTo, message }
+      this.store.putDoc(ANSWER_KIND, answerKey, cleanAnswer)
+      this.store.putDoc(ATTEMPT_KIND, key, { ...attempt, lastAnswer: cleanAnswer })
     })
   }
 
@@ -254,6 +300,7 @@ function matchesReceipt(sent: AgentWire, value: unknown): boolean {
     return response.protocol === sent.protocol && response.version === sent.version
       && response.kind === sent.kind && response.attemptId === sent.attemptId
       && response.generation === sent.generation && response.messageId === sent.messageId
+      && (sent.kind !== 'answer' || (response.kind === 'answer' && response.inReplyTo === sent.inReplyTo))
   } catch {
     return false
   }
@@ -269,6 +316,7 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
   const { kind, attemptId, generation, messageId } = record
   const textKey = kind === 'task' ? 'objective' : 'message'
   const keys = ['protocol', 'version', 'kind', 'attemptId', 'generation', 'messageId', textKey]
+  if (kind === 'answer') keys.push('inReplyTo')
   if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1 || generation > MAX_GENERATION) {
     throw new Error('invalid Agent collaboration generation')
   }
@@ -285,6 +333,13 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
   if (!text || Buffer.byteLength(text) > MAX_TEXT_BYTES) throw new Error('invalid Agent collaboration message text')
   const base = { protocol: PROTOCOL, version: 1, attemptId, generation, messageId } as const
   if (kind === 'task') return { ...base, kind, objective: text }
+  if (kind === 'answer') {
+    const { inReplyTo } = record
+    if (typeof inReplyTo !== 'string' || !IDENTIFIER.test(inReplyTo)) {
+      throw new Error('invalid Agent answer input request id')
+    }
+    return { ...base, kind, inReplyTo, message: text }
+  }
   if (isEventKind(kind)) return { ...base, kind, message: text }
   throw new Error('invalid Agent collaboration event kind')
 }

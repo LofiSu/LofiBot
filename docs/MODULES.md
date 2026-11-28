@@ -353,6 +353,15 @@ lifetime. Every generation has up to 15 nonterminal events and a reserved
 terminal event. Capacity errors reject new records and preserve history
 without automatic eviction. Matching retries still succeed at capacity.
 
+The task submitter can call
+`sendAnswer(peerId, { attemptId, generation, messageId, inReplyTo, message })`
+with the exact message ID of the pending `needs_input` event in `inReplyTo`.
+The peer can inspect the latest durable answer in `listAttempts()`.
+The service accepts one answer per input request. Identical retries within
+the same generation preserve the stored answer. Fresh answers to stale or
+terminal attempts are rejected. Answers use a separate record budget bounded
+by the input requests and leave the terminal event slot available.
+
 This API stores correspondence. It does not start work, create a Ticket,
 or attach workspace data, credentials, or personal context. The runtime
 redactor runs before transmission and storage. Submit only material
