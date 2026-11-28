@@ -320,6 +320,8 @@ function assertShardOwner(
   }
 }
 
+const WORKER_REPORT_KINDS = ['progress', 'ready', 'failed', 'dropped', 'blocked', 'waiting']
+
 /** Main Agent tools close over Route-level ports. That is the only session allowed to speak. */
 function mainAgentTools(
   ports: RolePortFor<'router'>,
@@ -689,7 +691,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         ticketId: { type: 'string' },
         text: { type: 'string' },
         deliver: { type: 'boolean' },
-        kind: { type: 'string', enum: ['progress', 'ready', 'failed', 'dropped', 'blocked', 'waiting'] },
+        kind: { type: 'string', enum: WORKER_REPORT_KINDS },
       }),
       roles: ['worker'],
       run: guard('worker', 'report_to_router', async (args, ctx) => {
@@ -704,7 +706,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         const deliver = args.deliver === true
         const text = String(args.text ?? '').replace(/\n/g, ' ')
         const kind = String(args.kind ?? (deliver ? 'ready' : 'progress'))
-        if (!['progress', 'ready', 'failed', 'dropped', 'blocked', 'waiting'].includes(kind)) {
+        if (!WORKER_REPORT_KINDS.includes(kind)) {
           throw new UserError('report kind must be progress, ready, failed, dropped, blocked, or waiting')
         }
         if (store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)?.state === 'ended') {

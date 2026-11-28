@@ -637,7 +637,8 @@ export class Harness {
     const ticket = this.opts.store.getDoc<Ticket>('ticket', ticketId)
     const assignment = ticket?.assignments.at(-1)
     return !!ticket && !ticket.ended && !ticket.speculative
-      && assignment?.id === assignmentId && assignment.state === 'running' && !assignment.report
+      && assignment?.id === assignmentId && assignment.state === 'running'
+      && (!assignment.report || !TERMINAL_REPORT_KINDS.has(assignment.report.kind))
       && !this.opts.store.listJobs().some(job => job.ticketId === ticketId
         && (job.status === 'running' || (assignment.startedAt !== undefined && job.createdAt >= assignment.startedAt)))
   }
