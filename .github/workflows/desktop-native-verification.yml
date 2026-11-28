@@ -1,0 +1,20 @@
+name: Desktop native verification
+on:
+  push:
+    branches: [codex/desktop-native-verification]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install upstream Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Test native desktop crate
+        run: cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml
+      - name: Build native desktop binary
+        run: cargo +1.99.1 build --locked --manifest-path desktop/Cargo.toml
