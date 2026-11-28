@@ -132,7 +132,7 @@ describe('desktop chat bridge', () => {
       await once(model, 'listening')
       const address = model.address()
       if (!address || typeof address === 'string') throw new Error('Model fixture has no port')
-      const run = async (conversation: string, text: string): Promise<void> => {
+      const run = async (conversation: string, text: string): Promise<unknown> => {
         const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
           env: {
             PATH: process.env.PATH, NODE_NO_WARNINGS: '1', LOFIBOT_HOME: home,
@@ -152,10 +152,16 @@ describe('desktop chat bridge', () => {
         const events = stdout.trim().split('\n').map(line => JSON.parse(line))
         expect(events[0]).toEqual({ type: 'model', text: 'desktop-fixture-model' })
         expect(stdout, stderr).toContain('"type":"reply"')
+        expect(events[1]?.type).toBe('history')
+        return events[1]?.text
       }
-      await run('local', 'Please investigate and remember the desktop inbox.')
-      await run('local', 'Please investigate the desktop inbox again.')
-      await run('new-chat', 'Please investigate this isolated desktop inbox.')
+      const firstPrompt = 'Please investigate and remember the desktop inbox.\n' + 'Keep this multiline input.\n'.repeat(8).trimEnd()
+      expect(await run('local', firstPrompt)).toEqual([])
+      expect(await run('local', 'Please investigate the desktop inbox again.')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: 'user', text: firstPrompt }),
+        expect.objectContaining({ role: 'assistant', text: 'Recorded.' }),
+      ]))
+      expect(await run('new-chat', 'Please investigate this isolated desktop inbox.')).toEqual([])
       const observed = (phrase: string): string | undefined =>
         [...indexes].find(([prompt]) => prompt.includes(phrase))?.[1]
       expect(observed('desktop inbox again')).toContain(learned)
@@ -217,8 +223,9 @@ describe('desktop chat bridge', () => {
       })
       expect(result.status, result.stderr).toBe(0)
       const events: { type: string; text: string }[] = result.stdout.trim().split('\n').map(line => JSON.parse(line))
-      expect(events.slice(0, 2)).toEqual([
+      expect(events.slice(0, 3)).toEqual([
         { type: 'model', text: 'Offline fixture' },
+        { type: 'history', text: [] },
         { type: 'status', text: 'Ready' },
       ])
       expect(events.filter(event => event.type === 'error')).toHaveLength(1)
