@@ -89,7 +89,7 @@ impl GitBrowser {
                 ChangeView::Staged | ChangeView::Unstaged => ProjectGit::open_cancellable(&root, &approved, cancelled).and_then(|git| {
                     let side = if side == ChangeView::Staged { DiffSide::Staged } else { DiffSide::Unstaged };
                     git.diff(&path, side).map(|bytes| match String::from_utf8(bytes) {
-                        Ok(text) => PreparedPreview::patch(text),
+                        Ok(text) => PreparedPreview::patch(&path, text),
                         Err(_) => PreparedPreview::Raw(Preview::Binary),
                     })
                 }),

@@ -29,20 +29,31 @@ impl PreparedPreview {
         }
     }
 
-    pub(crate) fn patch(patch: String) -> Self {
+    pub(crate) fn patch(path: &Path, patch: String) -> Self {
+        if patch.contains('\r') {
+            return Self::Raw(Preview::Text(patch));
+        }
         let mut files = parse(&patch);
+        // Rune's parser shrinks a truncated hunk to the lines it could read.
+        // Compare with the original header to keep incomplete patches visible as raw text.
+        let mut headers = patch.lines().filter(|line| line.starts_with("@@"));
         if files.len() != 1
             || files[0].binary
             || files[0].hunks.is_empty()
             || files[0].hunks.iter().any(|hunk| {
                 hunk.lines.is_empty()
-                    || hunk.lines.iter().filter(|line| line.old.is_some()).count() != hunk.old_count as usize
-                    || hunk.lines.iter().filter(|line| line.new.is_some()).count() != hunk.new_count as usize
+                    || headers.next().and_then(hunk_counts) != Some((hunk.old_count, hunk.new_count))
             })
+            || headers.next().is_some()
         {
             return Self::Raw(Preview::Text(patch));
         }
-        Self::Diff(Box::new(DiffDocState::inline_prepared(files.remove(0))))
+        let mut file = files.remove(0);
+        let path = path.to_string_lossy();
+        for name in [&mut file.old_path, &mut file.new_path].into_iter().flatten() {
+            *name = path.to_string();
+        }
+        Self::Diff(Box::new(DiffDocState::inline_prepared(file)))
     }
 
     pub(crate) fn mount(self, path: &Path) -> InspectionPreview {
@@ -56,6 +67,20 @@ impl PreparedPreview {
             Self::Raw(preview) => InspectionPreview::Raw(preview),
         }
     }
+}
+
+fn hunk_counts(header: &str) -> Option<(u32, u32)> {
+    let mut fields = header.strip_prefix("@@ ")?.split_ascii_whitespace();
+    let count = |field: &str, sign| {
+        let range = field.strip_prefix(sign)?;
+        match range.split_once(',') {
+            Some((_, size)) => size.parse().ok(),
+            None => Some(1),
+        }
+    };
+    let old = count(fields.next()?, '-')?;
+    let new = count(fields.next()?, '+')?;
+    (fields.next()? == "@@").then_some((old, new))
 }
 
 pub(crate) enum InspectionPreview {
@@ -198,9 +223,11 @@ mod tests {
     #[test]
     fn models_unified_hunks_and_retains_non_textual_patches() {
         let text = "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -9 +9 @@\n-old\n+new\n";
-        let preview = PreparedPreview::patch(text.into()).mount(Path::new("main.rs"));
+        let path = Path::new("main.rs ");
+        let preview = PreparedPreview::patch(path, text.into()).mount(path);
         let InspectionPreview::Diff(doc) = preview else { panic!("expected diff viewer") };
         assert_eq!(doc.mode(), rune_kit::diff::DiffMode::Unified);
+        assert_eq!(doc.files()[0].new_path.as_deref(), Some("main.rs "));
         assert_eq!(doc.files()[0].hunks[0].lines[0].old, Some(9));
         assert_eq!(doc.files()[0].hunks[0].lines[1].new, Some(9));
         assert_eq!(doc.files()[0].hunks[0].lines[1].text, "new");
@@ -208,10 +235,11 @@ mod tests {
         for patch in [
             "diff --git a/main.rs b/main.rs\nold mode 100644\nnew mode 100755\n",
             "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n",
+            "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-old\r\n+old\n",
             "diff --cc main.rs\n@@@ -4 -4 +4 @@@\n",
             "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n",
         ] {
-            assert!(matches!(PreparedPreview::patch(patch.into()), PreparedPreview::Raw(Preview::Text(raw)) if raw == patch));
+            assert!(matches!(PreparedPreview::patch(path, patch.into()), PreparedPreview::Raw(Preview::Text(raw)) if raw == patch));
         }
     }
 }
