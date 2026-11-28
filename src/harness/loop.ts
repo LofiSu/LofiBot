@@ -743,6 +743,12 @@ export class Harness {
       lines.push('The human resumed this paused task. Keep the acknowledgement short; leave the work to the Worker.')
       return lines.join('\n')
     }
+    const workerEvidence = (): string[] => pending.flatMap(input => {
+      if (input.human !== true || !input.text || scheduledTrigger(input.triggerId)) return []
+      const trigger = input.triggerId
+        ? this.opts.store.getDoc<Trigger>('trigger', input.triggerId) : undefined
+      return [humanEvidence(this.opts.store, trigger) ?? input.text]
+    })
     const guarded = (session: string, role: 'router' | 'worker', build: (guidance: string[]) => string): Promise<void> => {
       const held = this.pauseReason(ticket.id)
       if (held) {
@@ -750,15 +756,7 @@ export class Harness {
         return Promise.resolve()
       }
       const guidance = this.opts.takeGuidance?.(ticket.id, role) ?? []
-      const evidence = [...guidance]
-      if (role === 'worker') {
-        for (const input of pending) {
-          if (input.human !== true || !input.text || scheduledTrigger(input.triggerId)) continue
-          const trigger = input.triggerId
-            ? this.opts.store.getDoc<Trigger>('trigger', input.triggerId) : undefined
-          evidence.push(humanEvidence(this.opts.store, trigger) ?? input.text)
-        }
-      }
+      const evidence = role === 'worker' ? guidance.concat(workerEvidence()) : guidance
       const combinedEvidence = evidence.join('\n')
       // Preserve the single evidence row for an ordinary resume. Large
       // backlogs need separate rows so journal readers can retrieve each input.
@@ -788,6 +786,16 @@ export class Harness {
           ? this.opts.store.getDoc<Ticket>('ticket', ticket.id)
           : undefined
         if (!latest || latest.ended) return
+        if (resumeThroughMesh || resumeRemoteInProgress) {
+          // Mesh dispatch does not go through the local RESUME model turn.
+          const evidence = workerEvidence()
+          if (evidence.length && !this.opts.store.getSessionIdentity(sessionId)) {
+            const at = new Date().toISOString()
+            this.opts.store.upsertSession({ id: sessionId, role: 'worker', ticketId: ticket.id,
+              status: 'idle', heartbeat: at, createdAt: at })
+          }
+          this.appendEvidence(sessionId, evidence)
+        }
         if (resumeThroughMesh) {
           // A concurrent pump may have placed the Assignment while the Router
           // ran. Never start a second Worker turn for an Assignment the mesh
@@ -1020,6 +1028,14 @@ export class Harness {
     return next
   }
 
+  private appendEvidence(sessionId: string, evidence: string[]): void {
+    for (const text of evidence) {
+      this.opts.journal.append(sessionId, {
+        role: 'user', kind: 'evidence', evidenceText: this.opts.redact(text.slice(0, MAX_SPILLED_EVIDENCE_CHARS)),
+      })
+    }
+  }
+
   private async run(
     sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
     pendingEvidence: string[] = [],
@@ -1038,11 +1054,7 @@ export class Harness {
       createdAt,
     })
     try {
-      for (const text of pendingEvidence) {
-        this.opts.journal.append(sessionId, {
-          role: 'user', kind: 'evidence', evidenceText: this.opts.redact(text.slice(0, MAX_SPILLED_EVIDENCE_CHARS)),
-        })
-      }
+      this.appendEvidence(sessionId, pendingEvidence)
       await runTurn({
         model: this.modelFor(role),
         tools: this.opts.tools,

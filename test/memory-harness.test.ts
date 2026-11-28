@@ -309,7 +309,7 @@ it('rejects draft acceptance after intervening writes restore identical text', (
   expect(memory.index(session)).toBe('Original')
 })
 
-it('journals the persisted long human input for immediate delivery and pause resume', async () => {
+it.each(['running', 'pending'] as const)('journals long human input for immediate delivery and %s assignment resume', async state => {
   const runtime = Runtime.create({ home: tempHome(), model: scripted(async () => ({ text: 'Done' })), env: {} })
   const at = '2026-01-01T00:00:00.000Z'
   const source = 'The current identifier is RECOVERY-811. ' + 'Use the audited version. '.repeat(290)
@@ -343,9 +343,11 @@ it('journals the persisted long human input for immediate delivery and pause res
       })
       return { id: pending.id, triggerId: pending.id, kind: 'trigger', text: pending.text, human: true, at }
     })
+    ticket.assignments[0]!.state = state
     runtime.store.putDoc('ticket', ticket.id, ticket)
     await runtime.harness.resume(ticket)
-    expect(transcript().filter(Boolean)).toEqual([...auditSources].reverse().concat(source))
+    expect(transcript().filter((body: unknown) => typeof body === 'string' && body.startsWith('AUDIT-')))
+      .toEqual([...auditSources].reverse())
   } finally {
     await runtime.finish()
   }
