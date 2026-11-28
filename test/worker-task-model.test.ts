@@ -67,7 +67,7 @@ it('uses the selected model for a real CLI Worker task and blocks a changed sele
       LOFIBOT_API_MODEL: 'default-model',
       LOFIBOT_ROUTER_MODEL: 'router-default',
       LOFIBOT_WORKER_MODEL: 'worker-default',
-      LOFIBOT_WORKER_MODEL_PROFILES: '{"review":"worker-review"}',
+      LOFIBOT_WORKER_MODEL_PROFILES: '{"review":"worker-review","fast":"worker-fast"}',
       LOFIBOT_API_TIMEOUT_MS: '2000',
     }
     const rejected = await cli(home, env, ['chat', '--worker-model', 'not-allowed', 'fix the build'])
@@ -80,15 +80,34 @@ it('uses the selected model for a real CLI Worker task and blocks a changed sele
     expect(remote.stderr).toContain('incompatible with required remote capabilities')
     expect(requests).toEqual([])
 
+    const shared = await cli(home, env, ['chat', 'fix the shared timeout'])
+    expect(shared.code, shared.stderr).toBe(0)
+    requests.length = 0
     const selected = await cli(home, env, ['chat', '--worker-model', 'review', 'fix the login timeout'])
     expect(selected.code, selected.stderr).toBe(0)
     expect(requests.map(request => request.model)).toContain('router-default')
     expect(requests.map(request => request.model)).toContain('worker-review')
-    expect(requests.filter(request => request.messages.at(-1)?.content.startsWith('TASK\n'))
+    expect(requests.filter(request => request.messages.at(-1)?.content.startsWith('TASK\n')
+      && request.messages.at(-1)?.content.includes('fix the login timeout'))
       .map(request => request.model)).toEqual(['worker-review'])
 
+    const second = await cli(home, env, ['chat', '--worker-model=fast', 'fix the reports timeout'])
+    expect(second.code, second.stderr).toBe(0)
+    expect(requests.filter(request => request.messages.at(-1)?.content.startsWith('TASK\n')
+      && request.messages.at(-1)?.content.includes('fix the reports timeout'))
+      .map(request => request.model)).toEqual(['worker-fast'])
+
     let read = Store.openReadOnly(home)
-    const original = read.listDocs<Ticket>('ticket').find(ticket => ticket.workerModel?.profile === 'review')
+    const tickets = read.listDocs<Ticket>('ticket')
+    const original = tickets.find(ticket => ticket.workerModel?.profile === 'review')
+    const fast = tickets.find(ticket => ticket.workerModel?.profile === 'fast')
+    const unprofiled = tickets.find(ticket => ticket.brief === 'fix the shared timeout')
+    expect(unprofiled?.threadKeys).toEqual(['cli:local'])
+    expect(unprofiled?.workerModel).toBeUndefined()
+    expect(original?.threadKeys).toEqual([expect.stringMatching(/^cli:task-/)])
+    expect(fast?.threadKeys).toEqual([expect.stringMatching(/^cli:task-/)])
+    expect(fast?.threadKeys).not.toEqual(original?.threadKeys)
+    expect(fast?.workerModel).toEqual(workerModelProfilesFromEnv(env).get('fast')?.selection)
     read.close()
     expect(original?.workerModel).toEqual(workerModelProfilesFromEnv(env).get('review')?.selection)
     expect(original?.brief).toBe('fix the login timeout')

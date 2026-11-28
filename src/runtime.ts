@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type {
@@ -3058,7 +3059,10 @@ export class Runtime {
     }
     const choice = this.workerProfiles.get(profile)
     if (!choice) throw new UserError('unknown Worker model profile')
-    const trigger = cliTrigger({ text: this.redact(text) })
+    // A pinned task needs its own origin. The ordinary CLI thread can already
+    // contain work, which must keep its original Worker selection.
+    const taskId = randomUUID()
+    const trigger = cliTrigger({ id: `trg_cli_${taskId}`, text: this.redact(text), thread: `task-${taskId}` })
     const duplicate = this.duplicate(trigger)
     if (duplicate) return duplicate
     return this.commitIngress(trigger, filterTrigger(trigger, this.model, this.admission), choice.selection)
