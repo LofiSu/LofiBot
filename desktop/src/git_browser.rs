@@ -1,5 +1,7 @@
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use rune::Waker;
@@ -40,7 +42,7 @@ enum Reply {
 pub(crate) struct GitBrowser {
     root: PathBuf,
     waker: Waker,
-    pending: Option<Receiver<Reply>>,
+    pending: Option<(Receiver<Reply>, Arc<AtomicBool>)>,
     pub(crate) changes: Vec<GitChange>,
     pub(crate) shown: usize,
     pub(crate) preview: Option<ChangePreview>,
@@ -67,7 +69,7 @@ impl GitBrowser {
     }
 
     pub(crate) fn refresh(&mut self) {
-        if self.load(|root| Reply::Status(ProjectGit::open(&root).and_then(|git| git.status()))) {
+        if self.load(|root, cancelled| Reply::Status(ProjectGit::open_cancellable(&root, cancelled).and_then(|git| git.status()))) {
             self.preview = None;
         }
     }
@@ -77,10 +79,10 @@ impl GitBrowser {
     }
 
     pub(crate) fn show(&mut self, path: PathBuf, side: ChangeView) {
-        if self.load(move |root| {
+        if self.load(move |root, cancelled| {
             let contents = match side {
                 ChangeView::Untracked => ProjectFiles::open(&root).and_then(|files| files.preview(&path)),
-                ChangeView::Staged | ChangeView::Unstaged => ProjectGit::open(&root).and_then(|git| {
+                ChangeView::Staged | ChangeView::Unstaged => ProjectGit::open_cancellable(&root, cancelled).and_then(|git| {
                     let side = if side == ChangeView::Staged { DiffSide::Staged } else { DiffSide::Unstaged };
                     git.diff(&path, side).map(|bytes| match String::from_utf8(bytes) {
                         Ok(text) => Preview::Text(text),
@@ -94,7 +96,7 @@ impl GitBrowser {
         }
     }
 
-    fn load(&mut self, command: impl FnOnce(PathBuf) -> Reply + Send + 'static) -> bool {
+    fn load(&mut self, command: impl FnOnce(PathBuf, Arc<AtomicBool>) -> Reply + Send + 'static) -> bool {
         if self.loading() {
             return false;
         }
@@ -102,13 +104,15 @@ impl GitBrowser {
         let (send, receive) = mpsc::channel();
         let root = self.root.clone();
         let waker = self.waker.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
         match rune::task::spawn("lofibot-project-git", move || {
-            if send.send(command(root)).is_ok() {
+            if send.send(command(root, worker_cancelled)).is_ok() {
                 waker();
             }
         }) {
             Ok(()) => {
-                self.pending = Some(receive);
+                self.pending = Some((receive, cancelled));
                 true
             }
             Err(error) => {
@@ -119,7 +123,7 @@ impl GitBrowser {
     }
 
     pub(crate) fn poll(&mut self) -> bool {
-        let Some(pending) = &self.pending else {
+        let Some((pending, _)) = &self.pending else {
             return false;
         };
         let reply = match pending.try_recv() {
@@ -138,5 +142,14 @@ impl GitBrowser {
             None => self.error = Some("Project Git worker disconnected.".into()),
         }
         true
+    }
+}
+
+
+impl Drop for GitBrowser {
+    fn drop(&mut self) {
+        if let Some((_, cancelled)) = &self.pending {
+            cancelled.store(true, Ordering::Relaxed);
+        }
     }
 }

@@ -3,7 +3,8 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
@@ -12,6 +13,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(5);
 pub(crate) struct ProjectGit {
     root: PathBuf,
     git_binary: PathBuf,
+    cancelled: Arc<AtomicBool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,8 +31,14 @@ pub(crate) enum DiffSide {
 }
 
 impl ProjectGit {
+    #[cfg(test)]
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
-        let project = Self { root: root.to_owned(), git_binary: resolve_git()? };
+        Self::open_cancellable(root, Arc::default())
+    }
+
+    pub(crate) fn open_cancellable(root: &Path, cancelled: Arc<AtomicBool>) -> io::Result<Self> {
+        let git_binary = resolve_git(&cancelled)?;
+        let project = Self { root: root.to_owned(), git_binary, cancelled };
         project.check_root()?;
         Ok(project)
     }
@@ -142,11 +150,11 @@ impl ProjectGit {
             command.args(["-c", item]);
         }
         command.args(args).args(paths);
-        bounded_output(command, allow_no_match)
+        bounded_output(command, allow_no_match, &self.cancelled)
     }
 }
 
-fn resolve_git() -> io::Result<PathBuf> {
+fn resolve_git(cancelled: &AtomicBool) -> io::Result<PathBuf> {
     if !cfg!(target_os = "macos") {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "Read-only Git inspection requires macOS confinement."));
     }
@@ -154,7 +162,7 @@ fn resolve_git() -> io::Result<PathBuf> {
     // launch the developer tools resolver, which is disallowed inside confinement.
     let mut command = Command::new("/usr/bin/xcrun");
     command.env_clear().current_dir("/").args(["--find", "git"]);
-    let found = bounded_output(command, false)?;
+    let found = bounded_output(command, false, cancelled)?;
     let found = found.strip_suffix(b"\n").ok_or_else(|| invalid("Could not locate Apple Git"))?;
     let binary = fs::canonicalize(PathBuf::from(os_string(found)?))?;
     if !binary.is_absolute() {
@@ -163,43 +171,59 @@ fn resolve_git() -> io::Result<PathBuf> {
     Ok(binary)
 }
 
-fn bounded_output(mut command: Command, allow_no_match: bool) -> io::Result<Vec<u8>> {
+fn bounded_output(mut command: Command, allow_no_match: bool, cancelled: &AtomicBool) -> io::Result<Vec<u8>> {
+    let deadline = Instant::now() + TIME_LIMIT;
+    let check_active = || {
+        if cancelled.load(Ordering::Relaxed) {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "Git inspection cancelled"))
+        } else if Instant::now() >= deadline {
+            Err(io::Error::new(io::ErrorKind::TimedOut, "Git command timed out"))
+        } else {
+            Ok(())
+        }
+    };
+    check_active()?;
     command.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
     let mut child = command.spawn()?;
     let pipe = child.stdout.take().expect("piped Git output");
     let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || {
+    let reader = std::thread::Builder::new().spawn(move || {
         let mut bytes = Vec::new();
         let read = pipe.take((OUTPUT_LIMIT + 1) as u64).read_to_end(&mut bytes);
         let _ = send.send(read.map(|_| bytes));
     });
-    let deadline = Instant::now() + TIME_LIMIT;
-    let output = match receive.recv_timeout(TIME_LIMIT) {
-        Ok(Ok(bytes)) if bytes.len() <= OUTPUT_LIMIT => bytes,
-        result => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(match result {
-                Ok(Ok(_)) => io::Error::other("Git output exceeds the preview limit"),
-                Ok(Err(error)) => error,
-                Err(_) => io::Error::new(io::ErrorKind::TimedOut, "Git command timed out"),
-            });
-        }
-    };
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() || allow_no_match && status.code() == Some(1) => {
-                return Ok(output);
+    let result = (|| {
+        reader?;
+        let interval = Duration::from_millis(10);
+        let output = loop {
+            check_active()?;
+            match receive.recv_timeout(interval) {
+                Ok(output) => break output?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("Git output reader disconnected"));
+                }
             }
-            Ok(Some(_)) => return Err(io::Error::other("Could not inspect the selected Git checkout")),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            result => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(result.err().unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Git command timed out")));
+        };
+        if output.len() > OUTPUT_LIMIT {
+            return Err(io::Error::other("Git output exceeds the preview limit"));
+        }
+        loop {
+            check_active()?;
+            match child.try_wait()? {
+                Some(status) if status.success() || allow_no_match && status.code() == Some(1) => {
+                    return Ok(output);
+                }
+                Some(_) => return Err(io::Error::other("Could not inspect the selected Git checkout")),
+                None => std::thread::sleep(interval),
             }
         }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
+    result
 }
 
 fn parse_status(output: &[u8]) -> io::Result<Vec<GitChange>> {
@@ -271,6 +295,23 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test]
+    fn cancels_a_child_waiting_to_produce_output() {
+        let cancelled = AtomicBool::new(false);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                cancelled.store(true, Ordering::Relaxed);
+            });
+            let mut command = Command::new("/bin/sleep");
+            command.arg("10");
+            let result = bounded_output(command, false, &cancelled);
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        });
+        assert!(start.elapsed() < TIME_LIMIT);
+    }
+
     #[test]
     fn separates_staged_unstaged_and_untracked_without_writing_the_index() {
         let repo = Fixture::new();
