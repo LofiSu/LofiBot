@@ -188,6 +188,10 @@ function canReply(store: Store, scope: Input, ticketId: string, preparedAnswerId
     && isPendingQuestion(store, scope, ticketId, preparedAnswerId))
 }
 
+function allowsReplyTls(endpoint: string): boolean {
+  return new URL(endpoint).protocol !== 'https:' || process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0'
+}
+
 /** This local owner action has at-most-one egress attempt. The signed answer and
  * unconfirmed receipt commit together before the transport is called. */
 export async function replyToAgentPeerQuestion(
@@ -210,6 +214,7 @@ export async function replyToAgentPeerQuestion(
     }
     const prior = store.getDoc<AnswerReceipt>(ANSWER_KIND, id)
     if (prior) return { answer: prior }
+    if (!allowsReplyTls(proof.endpoint)) throw new UserError('Agent reply HTTPS requires certificate verification')
     if (!canReply(store, scope, ticketId)) throw new UserError('authorized pending Agent question is unavailable')
     const answerId = 'owner-answer-' + createHash('sha256').update(JSON.stringify([ticketId, id])).digest('hex')
     const service = new AgentCollaboration(store, scope.instanceId, new A2ARouter(), config.peers,
@@ -224,7 +229,7 @@ export async function replyToAgentPeerQuestion(
   })
   if (!dispatch) return answer
   const current = currentProof(store, scope, ticketId, readPolicy)
-  if (!current?.delivered || current.credentialBinding !== boundCredential
+  if (!current?.delivered || current.credentialBinding !== boundCredential || !allowsReplyTls(current.endpoint)
     || findTicket(store, scope) !== ticketId || !canReply(store, scope, ticketId, answer.answerId)) return answer
   let delivered: boolean
   try { delivered = (await dispatch()).status === 'delivered' } catch { return answer }
