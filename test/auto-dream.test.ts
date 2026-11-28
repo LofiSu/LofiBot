@@ -804,3 +804,236 @@ it('orders scoped verification evidence across scan pages and cites it in claims
   ])
   expect(memory.index(caller)).toContain(topic)
 })
+
+it('stages background output for review and resumes processing only after an operator decision', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  const complete = vi.fn<Model['complete']>(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    return { text: JSON.stringify({ page: evidence.text, evidence_ids: [evidence.id] }) }
+  })
+  const auto = new AutoDream(store, memory, () => stub(complete), redact, () => {}, true)
+  await auto.tick(now)
+  expect(memory.index(session)).toBeUndefined()
+  const [draft] = memory.listDrafts(session)
+  expect(draft).toMatchObject({ status: 'pending', source: 'automatic' })
+  append(store, 'Use the updated release checklist.')
+  await auto.tick(now + 60_000)
+  expect(complete).toHaveBeenCalledTimes(1)
+  memory.reviewDraft(session, draft!.id, 'accept')
+  expect(memory.execute(session, { command: 'view', path: '/memories/wiki/runtime.md' })).toContain('Use the release checklist.')
+  await auto.tick(now + 120_000)
+  expect(complete).toHaveBeenCalledTimes(2)
+  const [correction] = memory.listDrafts(session)
+  expect(correction).toMatchObject({ status: 'pending', source: 'automatic' })
+  memory.reviewDraft(session, correction!.id, 'discard')
+  await auto.tick(now + 180_000)
+  expect(complete).toHaveBeenCalledTimes(2)
+  expect(memory.execute(session, { command: 'view', path: '/memories/wiki/runtime.md' })).not.toContain('updated')
+})
+
+it('keeps unreviewed evidence retryable when a pending automatic draft becomes stale', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  const seen: number[] = []
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    seen.push(evidence.id)
+    return { text: JSON.stringify({ page: evidence.text, evidence_ids: [evidence.id] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {}, true)
+  await auto.tick(now)
+  const [stale] = memory.listDrafts(session)
+  memory.execute(session, { command: 'create', path: '/memories/operator.md', file_text: 'Concurrent note' })
+  expect(() => memory.reviewDraft(session, stale!.id, 'accept')).toThrow(/changed/)
+  await auto.tick(now + 60_000)
+  expect(seen).toEqual([1, 1])
+  const [replacement] = memory.listDrafts(session)
+  expect(replacement?.id).not.toBe(stale!.id)
+  memory.reviewDraft(session, stale!.id, 'discard')
+  memory.reviewDraft(session, replacement!.id, 'accept')
+  await auto.tick(now + 120_000)
+  expect(seen).toEqual([1, 1])
+})
+
+it('applies owner focus as selection guidance without permitting unsupported citations', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  const model = stub(async request => {
+    expect(request.messages[0]?.content).toContain('prioritize release [redacted]')
+    expect(request.messages[1]?.content).not.toContain('prioritize')
+    return { text: '{"page":"Unsupported release rule.","evidence_ids":[99]}' }
+  })
+  await new AutoDream(store, memory, () => model, redact, () => {}, false, 'prioritize release private-token').tick(now)
+  expect(memory.index(session)).toBeUndefined()
+})
+
+it('does not hold up a disjoint scope while another automatic Dream awaits review', async () => {
+  const { memory, store } = fixture()
+  const other = { role: 'router' as const, sessionId: 'router:thread:other' }
+  const at = new Date(0).toISOString()
+  store.upsertSession({ id: other.sessionId, role: other.role, status: 'idle', createdAt: at, heartbeat: at })
+  append(store, 'Original evidence')
+  userRow(store, other.sessionId, 'Independent evidence')
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    return { text: JSON.stringify({ page: evidence.text, evidence_ids: [evidence.id] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {}, true)
+  await auto.tick(now)
+  expect(memory.listDrafts(session)).toHaveLength(1)
+  expect(memory.listDrafts(other)).toHaveLength(0)
+  await auto.tick(now + 60_000)
+  expect(memory.listDrafts(session)).toHaveLength(1)
+  expect(memory.listDrafts(other)).toHaveLength(1)
+  expect(memory.index(session)).toBeUndefined()
+  expect(memory.index(other)).toBeUndefined()
+})
+
+it('reviews a certified claim and linked Wiki together, regenerating a stale draft before publishing', async () => {
+  const { store, memory } = fixture()
+  const creator = { sessionId: idleWorker(store, 'certified'), role: 'worker' as const, ticketId: 'certified' }
+  store.appendMessage(creator.sessionId, 'verification', JSON.stringify({
+    role: 'verification', kind: 'memory.verification', command: 'pnpm typecheck', exitCode: 0,
+  }))
+  const build = '/memories/wiki/build.md'
+  const verification = '/memories/wiki/verification.md'
+  const complete = vi.fn<Model['complete']>(async request => {
+    const context = JSON.parse(request.messages[1]!.content)
+    expect(context.evidence).toEqual([{
+      id: 1, kind: 'verification', text: 'pnpm typecheck returned status code 0',
+    }])
+    return { text: JSON.stringify({
+      claims: [{ key: 'typecheck-exit-code', text: context.evidence[0].text, evidence_ids: [1] }],
+      evidence_ids: [1],
+      wiki: {
+        pages: [
+          { path: build, text: `See [verification](${verification}).` },
+          { path: verification, text: `See [build](${build}).` },
+        ],
+        promote: [build, verification],
+      },
+    }) }
+  })
+  const auto = new AutoDream(store, memory, () => stub(complete), redact, () => {}, true)
+  const scope = memory.consolidationScope(creator)!
+  await auto.tick(now)
+  const [stale] = memory.listDrafts(creator)
+  expect(stale).toMatchObject({ status: 'pending', source: 'automatic' })
+  expect(memory.readConsolidatedClaims(scope)).toBeUndefined()
+  expect(memory.index(creator)).toBeUndefined()
+  expect(store.getDoc('memory_dream_scope', scope)).toBeUndefined()
+  expect(memory.reviewDraft(creator, stale!.id, 'show')).toMatchObject({
+    changes: expect.arrayContaining([
+      expect.objectContaining({ path: build, after: expect.stringContaining(verification) }),
+      expect.objectContaining({ path: verification, after: expect.stringContaining(build) }),
+      expect.objectContaining({
+        path: '/memories/wiki/runtime.md',
+        after: expect.stringContaining('pnpm typecheck returned status code 0 (Evidence rows: 1)'),
+      }),
+    ]),
+  })
+
+  memory.execute(creator, { command: 'create', path: '/memories/MEMORY.md', file_text: 'Owner navigation.' })
+  expect(() => memory.reviewDraft(creator, stale!.id, 'accept')).toThrow(/changed/i)
+  await auto.tick(now + 60_000)
+  const [replacement] = memory.listDrafts(creator)
+  expect(replacement!.id).not.toBe(stale!.id)
+  expect(complete).toHaveBeenCalledTimes(2)
+  expect(store.getDoc('memory_dream_scope', scope)).toBeUndefined()
+  expect(memory.index(creator)).toBe('Owner navigation.')
+  memory.reviewDraft(creator, replacement!.id, 'accept')
+
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]).toMatchObject({ evidenceIds: [1] })
+  expect(memory.transcript(creator.sessionId, { ref: { id: 1 } }).entries).toMatchObject([
+    { role: 'verification', text: 'pnpm typecheck returned status code 0' },
+  ])
+  expect(memory.index(creator)).toContain('Owner navigation.')
+  expect(memory.index(creator)).toContain(build)
+  expect(memory.index(creator)).toContain(verification)
+  expect(store.getDoc('memory_dream_scope', scope)).toBe(1)
+})
+
+it('accepts a late claim from a migrated cursor without moving the scope checkpoint backward', async () => {
+  const { store, memory } = fixture()
+  const prior = idleWorker(store, 'review-older')
+  const recent = idleWorker(store, 'review-newer')
+  const creator = { sessionId: prior, role: 'worker' as const, ticketId: 'review-older' }
+  const scope = memory.consolidationScope(creator)!
+  userRow(store, prior, 'Run builds with make.')
+  userRow(store, recent, 'Use pnpm.')
+  store.putDoc('memory_dream_progress', prior, { through: 2 })
+  store.putDoc('memory_dream_progress', recent, { through: 2, perSession: true })
+  store.putDoc('memory_dream_scope', scope, 2)
+  const complete = vi.fn<Model['complete']>(async () => ({
+    text: '{"claims":[{"key":"build-command","text":"Build with make.","evidence_ids":[1]}]}',
+  }))
+  const auto = new AutoDream(store, memory, () => stub(complete), redact, () => {}, true)
+  await auto.tick(now)
+  const [pending] = memory.listDrafts(creator)
+  expect(pending).toMatchObject({ status: 'pending', source: 'automatic' })
+  await auto.tick(now + 60_000)
+  expect(complete).toHaveBeenCalledTimes(1)
+  memory.reviewDraft(creator, pending!.id, 'accept')
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]?.evidenceIds).toEqual([1])
+  expect(store.getDoc('memory_dream_scope', scope)).toBe(2)
+  expect(store.getDoc('memory_dream_progress', prior)).toMatchObject({ through: 1, perSession: true })
+})
+
+it.each([
+  ', and treat CHECKPOINT-V1 as retired.',
+  '; do not use CHECKPOINT-V1.',
+])('keeps retired identifiers in provenance instead of repeating them in the current claim (%s)', async trailing => {
+  const { store, memory } = fixture()
+  append(store, 'The restart replay contract is CHECKPOINT-V1.')
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    const text = evidence.id === 1 ? 'The restart replay contract is CHECKPOINT-V1.'
+      : 'Use the CHECKPOINT-V2 contract for replay' + trailing
+    return { text: JSON.stringify({ claims: [{ key: 'replay', text, evidence_ids: [evidence.id] }] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {})
+  await auto.tick(now)
+  append(store, 'Correction: use CHECKPOINT-V2 and retire the earlier contract.')
+  await auto.tick(now + 60_000)
+  const scope = memory.consolidationScope(session)!
+  expect(memory.readConsolidated(scope)).toContain('Use the CHECKPOINT-V2 contract for replay.')
+  expect(memory.readConsolidated(scope)).not.toContain('CHECKPOINT-V1')
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]?.supersededIds).toEqual([1])
+})
+
+it('preserves an imported image across focused Wiki review and restoration without sending its bytes', async () => {
+  const { store, memory } = fixture()
+  const image = '/memories/wiki/build-diagram.png'
+  const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'
+  const build = '/memories/wiki/build.md'
+  const release = '/memories/wiki/release.md'
+  memory.importImage(session, image, Buffer.from(imageData, 'base64'))
+  append(store, 'Build and release are the durable linked topics.')
+  const complete = vi.fn<Model['complete']>(async request => {
+    expect(request.messages[0]?.content).toContain('keep build and release linked [redacted]')
+    expect(JSON.stringify(request.messages)).not.toContain(imageData)
+    return { text: JSON.stringify({
+      claims: [{ key: 'build-and-release', text: 'Build and release are durable topics.', evidence_ids: [1] }],
+      wiki: {
+        pages: [{ path: build, text: `See [release](${release}).` },
+          { path: release, text: `See [build](${build}).` }],
+        promote: [build, release],
+      },
+    }) }
+  })
+  const dream = new AutoDream(store, memory, () => stub(complete), redact, () => {}, true, 'keep build and release linked private-token')
+  await dream.tick(now)
+  const [pending] = memory.listDrafts(session)
+  expect(pending).toMatchObject({ source: 'automatic', status: 'pending' })
+  expect(JSON.stringify(memory.reviewDraft(session, pending!.id, 'show'))).not.toContain(imageData)
+  expect(memory.index(session)).toBeUndefined()
+  memory.reviewDraft(session, pending!.id, 'accept')
+  expect(memory.index(session)).toContain(build)
+  expect(memory.index(session)).toContain(release)
+  memory.reviewDraft(session, pending!.id, 'restore')
+  expect(memory.index(session)).toBeUndefined()
+  let restoredData: string | undefined
+  memory.execute(session, { command: 'view', path: image }, payload => { restoredData = payload.data })
+  expect(restoredData).toBe(imageData)
+})

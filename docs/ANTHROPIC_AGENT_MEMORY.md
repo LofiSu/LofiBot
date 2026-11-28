@@ -46,7 +46,9 @@ Claude API 为原生工具追加提示，要求开始时检查记忆目录并在
 
 将 `LOFIBOT_PROVIDER` 设为 `anthropic-native`，并提供 `ANTHROPIC_API_KEY`。可用 `ANTHROPIC_MODEL` 选择 Claude 模型，用 `ANTHROPIC_BASE_URL` 覆盖 Messages 地址。常用的 `LOFIBOT_API_KEY`、`LOFIBOT_API_MODEL` 和 `LOFIBOT_API_BASE` 优先于对应的 Anthropic 设置。已配置的本地 Gateway 仍有优先权。现有 `anthropic` 和 `claude` provider 名称继续使用 OpenAI 兼容传输。
 
-原生传输向 Claude 注册 `memory_20250818`，并由同一套本地作用域规则执行 Claude 发来的文本记忆操作。手动 Dreaming 需要额外的证据编号，因此仍注册自定义工具。〔协议〕[Claude Memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)
+原生传输向 Claude 注册 `memory_20250818`，并由同一套本地作用域规则执行记忆操作。手动 Dreaming 需要额外的证据编号，因此仍注册自定义工具。〔协议〕[Claude Memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)
+
+可通过 `lofibot memory import-image --session <id> --file <local-file> --path /memories/example.png` 将本机 PNG 或 JPEG 加入指定作用域。图片限 128 KiB，最长边限 4096 像素。宿主校验容器结构及尺寸，图片解码由模型服务处理。Claude 原生传输只在首次回传且重新核验作用域后发送原始图片，每次请求的图片总量限 512 KiB。后续会话上下文、日志和文本传输使用图片描述。应只导入获准提供给所配置模型的素材。
 
 ## 4. lofibot 的映射
 
@@ -171,3 +173,13 @@ node --import tsx scripts/memory-live-acceptance.ts 1 4
 ## 可回查的验证结果
 
 Worker 在非隔离工作区执行内置 shell 工具中的 `pnpm typecheck`、`pnpm lint` 或 `pnpm test` 时，Harness 在原始工具日志之外记录一条结构化证据，只保存标准命令和执行环境返回的状态码。工具输出、参数和非标准命令不会进入记忆检索。跨会话读取仍由双方当前及历史线程授权约束。Dreaming 可引用这些记录，出处只证明该次运行的状态码。
+
+## 后台审阅和整理重点
+
+设置 `LOFIBOT_AUTO_DREAM_REVIEW=1` 时，后台仍会自动整理，但先保存待审阅产物。使用 `memory drafts` 查看，再执行 `memory draft --action accept` 或 `discard`。线上笔记在接受前保持原样。同一个作用域有可接受的后台草稿时会等待审阅，其他作用域继续运行。
+
+后台可用 `LOFIBOT_AUTO_DREAM_FOCUS` 指定需要优先维护的知识，例如「优先整理发布与回滚决策」。手动整理可用 `--focus`。焦点只影响取舍，仍需用作用域内证据支撑每次写入。
+
+## 官方 Claude 端点验收
+
+官方端点验收通过 `node --import tsx scripts/memory-anthropic-live-acceptance.ts` 显式运行。它需要 `LOFIBOT_PROVIDER=anthropic-native` 和已配置的 Claude API 密钥，只访问 `https://api.anthropic.com`，且使用临时记忆与一张合成 PNG。结果分别报告原生工具注册、文本写入、图片响应被服务接受、日志是否含图片字节。离线回归仍使用本地 HTTP 夹具。

@@ -1,10 +1,11 @@
+import type { MemoryImage } from '../memory/image.ts'
 import { withSessionRole } from '../core/session-role.ts'
 import { redactRecord } from '../env/sanitize.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { formatRefs } from '../memory/graph.ts'
 import type { VerificationRecord } from '../memory/verification.ts'
 import type { Assignment, Role, Ticket, Trigger } from '../shared/types.ts'
-import type { Model, ModelMessage } from './model.ts'
+import { HttpAnthropic, type Model, type ModelMessage } from './model.ts'
 import type { SkillInfo } from '../env/skills.ts'
 import { systemPrompt, type PromptFiles } from './prompts.ts'
 import type { LocalAgentInfo } from '../env/local-agents.ts'
@@ -1102,6 +1103,7 @@ async function runTurnBody(input: {
   })
   const tools = await input.tools.specsFor(input.session.role, input.session.id)
   const maxSteps = input.maxSteps ?? 10
+  const imageReads = new Map<ModelMessage, () => MemoryImage | undefined>()
   for (let step = 0; step < maxSteps; step += 1) {
     const paused = input.pause?.()
     if (paused) {
@@ -1118,7 +1120,12 @@ async function runTurnBody(input: {
     let out: Awaited<ReturnType<Model['complete']>>
     try {
       input.metrics.increment('model.call')
-      out = await input.model.complete({ role: input.session.role, messages, tools })
+      const outbound = imageReads.size ? messages.map(message => {
+        const image = imageReads.get(message)?.()
+        return image ? { ...message, toolImage: image } : message
+      }) : messages
+      imageReads.clear()
+      out = await input.model.complete({ role: input.session.role, messages: outbound, tools })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       input.log(`[harness] model error session=${input.session.id} role=${input.session.role} error=${message}`)
@@ -1171,18 +1178,22 @@ async function runTurnBody(input: {
       }
       let content: string
       let verification: VerificationRecord | undefined
+      let readImage: (() => MemoryImage | undefined) | undefined
       try {
         const result = await input.tools.invoke(toolCall, {
           sessionId: input.session.id,
           role: input.session.role,
           ticketId: input.session.ticketId,
           captureVerification: record => { verification = record },
-        })
+        }, input.model instanceof HttpAnthropic && imageReads.size < 4 ? read => { readImage = read } : undefined)
         content = redact(JSON.stringify(result))
       } catch (error) {
+        readImage = undefined
         content = redact(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
       }
-      messages.push({ role: 'tool', name: toolCall.name, toolCallId: toolCall.id, content })
+      const message: ModelMessage = { role: 'tool', name: toolCall.name, toolCallId: toolCall.id, content }
+      messages.push(message)
+      if (readImage) imageReads.set(message, readImage)
       input.journal.append(input.session.id, {
         role: 'tool',
         name: toolCall.name,
