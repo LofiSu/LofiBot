@@ -339,7 +339,7 @@ impl Bridge {
         match request {
             Request::History(request) => {
                 self.write_request(request)?;
-                let response: HistoryResponse = self.read_reply(emit)?;
+                let response: HistoryResponse = self.read_event()?;
                 let HistoryRequest::Page { request_id, .. } = request;
                 if response.request_id() != request_id {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected history response"));
