@@ -1095,15 +1095,14 @@ function localAgentTools(
         try {
           result = await registry.run(agent, task, ctx.sessionId)
         } catch (error) {
-          finishDelegateOperation(store, op.id, 'failed', now, error instanceof Error ? error.message : String(error))
+          finishDelegateOperation(store, op.id, new Date().toISOString(), { error: 'execution_error' })
           throw error
         }
-        finishDelegateOperation(
-          store,
-          op.id,
-          result.code === 0 ? 'completed' : 'failed',
-          now,
-        )
+        finishDelegateOperation(store, op.id, new Date().toISOString(), {
+          exitCode: result.code,
+          timedOut: result.timedOut,
+          truncated: result.truncated,
+        })
         log(
           `[local-agent] agent=${agent} session=${ctx.sessionId} code=${result.code}`
           + ` timedOut=${result.timedOut} truncated=${result.truncated}`,

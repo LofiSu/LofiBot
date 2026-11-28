@@ -5,6 +5,7 @@ import {
   blocksRestartRecovery,
   EXTERNAL_OP_KIND,
   finalizeUncertainExternalEffects,
+  finishDelegateOperation,
   finishOutboxSendOperation,
   isUnknownOutcomeApproval,
   recordOutboxSendStart,
@@ -42,7 +43,7 @@ describe('external-effects lifecycle', () => {
         createdAt: at,
       }
       store.putDoc('ticket', ticket.id, ticket)
-      beginDelegateOperation({
+      const operation = beginDelegateOperation({
         store,
         ticketId: ticket.id,
         assignmentId: 'asg_1',
@@ -59,8 +60,12 @@ describe('external-effects lifecycle', () => {
       const approval = saved.collab!.approvals![0]!
       expect(approval.status).toBe('pending')
       expect(approval.actionId).toBe(approvalActionId(approval.action))
-      const ops = store.listDocs<ExternalOperationRecord>(EXTERNAL_OP_KIND)
-      expect(ops[0]?.phase).toBe('unknown_outcome')
+      finishDelegateOperation(store, operation.id, now, {
+        exitCode: 0, timedOut: false, truncated: false,
+      })
+      const op = store.getDoc<ExternalOperationRecord>(EXTERNAL_OP_KIND, operation.id)
+      expect(op).toMatchObject({ agentId: 'a', phase: 'unknown_outcome' })
+      expect(op?.outcome).toBeUndefined()
       expect(blocksRestartRecovery(saved, store)).toBe(true)
     } finally {
       store.close()

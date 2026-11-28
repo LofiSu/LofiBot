@@ -315,6 +315,42 @@ describe('local agent tools', () => {
     expect(result.agent).toBe('echo')
     expect(result.code).toBe(0)
     expect(JSON.parse(result.stdout).args).toEqual(['echo', 'do the thing'])
+    const records = runtime.store.listDocs('external_op')
+    expect(records).toEqual([
+      expect.objectContaining({
+        kind: 'delegate_agent',
+        agentId: 'echo',
+        ticketId: 'ticket_9',
+        phase: 'completed',
+        outcome: { exitCode: 0, timedOut: false, truncated: false },
+      }),
+    ])
+    expect(JSON.stringify(records)).not.toContain('do the thing')
+  })
+
+  it('persists a safe failure category without recording invocation text', async () => {
+    const runtime = Runtime.create({
+      home: tempHome(),
+      model: scriptedModel,
+      jobDelayMs: 0,
+      watchdogIntervalMs: 60_000,
+      localAgents: [echoAgent()],
+    })
+    runtimes.push(runtime)
+    putTicket(runtime, 'ticket_failure')
+    await expect(toolsFor(runtime).invoke(
+      { id: 'invalid', name: 'delegate_agent', args: { agent: 'echo', task: '--private-content' } },
+      { sessionId: 'worker_ticket_failure', role: 'worker', ticketId: 'ticket_failure' },
+    )).rejects.toThrow(/must not start with/)
+    const records = runtime.store.listDocs('external_op')
+    expect(records).toEqual([expect.objectContaining({
+      agentId: 'echo',
+      assignmentId: 'asg_default',
+      phase: 'failed',
+      outcome: { error: 'execution_error' },
+    })])
+    expect(JSON.stringify(records)).not.toContain('private-content')
+    expect(JSON.stringify(records)).not.toContain('must not start with')
   })
 
   it('refuses delegation without an active, non-speculative ticket', async () => {
