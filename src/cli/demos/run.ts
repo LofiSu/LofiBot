@@ -48,7 +48,7 @@ function selected(): Scenario[] {
 async function main(): Promise<void> {
   if (flag('help')) {
     console.log('pnpm demo [--only parallel,spill,watchdog] [--keep]')
-    console.log('Real channels only: GitHub issues + comments through gh api, live Magpie/DeepSeek model.')
+    console.log('Real channels only: GitHub issues + comments through gh api, live model.')
     process.exit(0)
   }
   rejectLegacyConfig(process.env)

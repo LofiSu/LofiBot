@@ -1,5 +1,6 @@
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
+import { verificationText } from './verification.ts'
 
 const MAX_ENTRIES = 12
 const DEFAULT_ENTRIES = 6
@@ -16,7 +17,7 @@ export interface MemoryEvidenceRef {
 
 interface TranscriptEvidence {
   id: number
-  role: 'user' | 'assistant'
+  role: 'user' | 'assistant' | 'verification'
   at: string
   text: string
   truncated?: true
@@ -38,6 +39,7 @@ function evidenceText(body: string | null, role: TranscriptEvidence['role'], aut
   if (body === null) return undefined
   try {
     const message = JSON.parse(body) as Record<string, unknown> | null
+    if (role === 'verification') return verificationText(message)
     if (message?.kind !== 'message' || message.role !== role) return undefined
     if (role === 'user' && Object.hasOwn(message, 'evidenceText')) {
       return typeof message.evidenceText === 'string' && (!authoredOnly || !RESERVED_EVIDENCE_PREFIX.test(message.evidenceText))
@@ -92,7 +94,7 @@ function evidencePage(
   for (const row of rows.slice(0, MAX_CANDIDATES)) {
     if (entries.length === limit) break
     const role = row.role
-    if (role === 'user' || (!authoredOnly && role === 'assistant')) {
+    if (role === 'user' || role === 'verification' || (!authoredOnly && role === 'assistant')) {
       const raw = evidenceText(row.body, role, authoredOnly)
       const text = raw === undefined ? undefined : redact(raw)
       if (text?.trim() && (query === undefined || text.toLowerCase().includes(query))) {
@@ -172,17 +174,24 @@ export function readScopedMemoryTranscript(
   )
 }
 
-/** Only user evidence contributes to unattended writes. Scan in journal order. */
+export interface PendingMemoryEvidence {
+  id: number
+  text: string
+  kind?: 'verification'
+}
+
+/** Scan user-authored evidence and host-recorded verification outcomes in journal order. */
 export function readPendingMemoryEvidence(
   store: Store, sessionId: string, after: number, redact: (text: string) => string,
-): { through: number; entries: { id: number; text: string }[] } {
+): { through: number; entries: PendingMemoryEvidence[] } {
   const rows = store.listTranscriptAfter(sessionId, after, 8)
   return {
     through: rows.at(-1)?.id ?? after,
     entries: rows.flatMap(row => {
-      const text = evidenceText(row.body, 'user')
+      const role = row.role === 'verification' ? 'verification' : 'user'
+      const text = evidenceText(row.body, role)
       return text?.trim() && !RESERVED_EVIDENCE_PREFIX.test(text)
-        ? [{ id: row.id, text: redact(text).slice(0, MAX_ENTRY_CHARS) }]
+        ? [{ id: row.id, text: redact(text).slice(0, MAX_ENTRY_CHARS), ...(role === 'verification' ? { kind: role } : {}) }]
         : []
     }),
   }

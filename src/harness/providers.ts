@@ -6,8 +6,8 @@
  * are set and `LOFIBOT_PROVIDER` is unset.
  *
  * Native transport requires `LOFIBOT_PROVIDER=anthropic-native`. For other
- * providers, `LOFIBOT_API_BASE` + `LOFIBOT_API_KEY` win over every preset. With
- * that pair and no model name, the model stays `deepseek-chat`.
+ * providers, a direct base URL and key take precedence over built-in presets
+ * and require an explicit model ID.
  * Provider-specific overrides (`OPENAI_BASE_URL`, `DEEPSEEK_API_BASE`,
  * `OPENROUTER_MODEL`, ...) are honored for both selected and auto-detected
  * presets, below the generic `LOFIBOT_*` variables.
@@ -123,8 +123,6 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   },
 ]
 
-const EXPLICIT_MODEL_FALLBACK = 'deepseek-chat'
-
 function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const raw = env[name]
   if (typeof raw !== 'string') return undefined
@@ -196,11 +194,15 @@ export function resolveLiveApi(env: NodeJS.ProcessEnv = process.env): LiveApi | 
   }
 
   if (base && key) {
+    const model = readEnv(env, 'LOFIBOT_API_MODEL') ?? readEnv(env, 'LOFIBOT_MODEL')
+    if (!model) {
+      throw new Error('Set LOFIBOT_API_MODEL to the model ID for this endpoint; refusing MockModel.')
+    }
     return {
       provider: 'custom',
       base,
       apiKey: key,
-      model: modelName(env, EXPLICIT_MODEL_FALLBACK),
+      model,
     }
   }
   if (base && !key) {
@@ -211,7 +213,7 @@ export function resolveLiveApi(env: NodeJS.ProcessEnv = process.env): LiveApi | 
   }
   if (providerName) {
     if (providerName === 'custom') {
-      throw new Error('LOFIBOT_PROVIDER=custom needs LOFIBOT_API_BASE and LOFIBOT_API_KEY; refusing MockModel.')
+      throw new Error('LOFIBOT_PROVIDER=custom needs LOFIBOT_API_BASE, LOFIBOT_API_KEY and LOFIBOT_API_MODEL; refusing MockModel.')
     }
     const preset = findPreset(providerName)
     if (!preset) {

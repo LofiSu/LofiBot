@@ -133,19 +133,28 @@ it('cannot let older evidence overwrite a correction in a shared Worker scope', 
   }
   worker('old', 'running')
   worker('recent', 'idle')
-  store.appendMessage(oldId, 'user', JSON.stringify({ role: 'user', kind: 'message', evidenceText: 'Use npm.' }))
+  store.appendMessage(oldId, 'user', JSON.stringify({ role: 'user', kind: 'message', evidenceText: 'Use npm. Build with make build.' }))
   store.appendMessage(recentId, 'user', JSON.stringify({ role: 'user', kind: 'message', evidenceText: 'Correction: use pnpm.' }))
-  const complete = vi.fn<Model['complete']>(async () => ({
-    text: '{"page":"Use pnpm.","evidence_ids":[2]}',
-  }))
+  const complete = vi.fn<Model['complete']>(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    return { text: JSON.stringify({ claims: [
+      { key: 'package-manager', text: evidence.id === 2 ? 'Use pnpm.' : 'Use npm.', evidence_ids: [evidence.id] },
+      ...(evidence.id === 1 ? [{ key: 'build-command', text: 'Use make build.', evidence_ids: [1] }] : []),
+    ] }) }
+  })
   const background = new AutoDream(store, memory, () => stub(complete), redact, () => {})
   await background.tick(now)
   worker('old', 'idle')
   await background.tick(now + 60_000)
-  expect(complete).toHaveBeenCalledTimes(1)
-  expect(memory.execute({ sessionId: recentId, role: 'worker', ticketId: 'recent' }, {
+  expect(complete).toHaveBeenCalledTimes(2)
+  const page = memory.execute({ sessionId: recentId, role: 'worker', ticketId: 'recent' }, {
     command: 'view', path: '/memories/wiki/runtime.md',
-  })).toContain('Use pnpm.')
+  })
+  expect(page).toContain('Use pnpm. (Evidence rows: 2; Earlier evidence rows: 1)')
+  expect(page).toContain('Use make build. (Evidence rows: 1)')
+  expect(page).not.toContain('Use npm.')
+  await background.tick(now + 120_000)
+  expect(complete).toHaveBeenCalledTimes(2)
   const ticket = store.getDoc<Ticket>('ticket', 'recent')!
   expect(memory.recallForDestination(ticket, { source: 'cli', thread: 'local' })).toContain('Use pnpm.')
   expect(memory.recallForDestination(ticket, { source: 'im', thread: 'local' })).toBeUndefined()
@@ -439,4 +448,359 @@ it('fences a running automatic proposal after edits restore identical note conte
   await run
   expect(memory.index(session)).toBeUndefined()
   expect(memory.listDrafts(session)).toEqual([])
+})
+
+it('creates linked Wiki topics and promotes their links without discarding a hand-written index', async () => {
+  const { store, memory } = fixture()
+  const first = '/memories/wiki/build.md'
+  const second = '/memories/wiki/release.md'
+  const index = '/memories/MEMORY.md'
+  memory.execute(session, { command: 'create', path: index, file_text: 'Owner navigation' })
+  append(store, 'Build with pnpm and release from the signed tag.')
+  const model = stub(async () => ({ text: JSON.stringify({
+    evidence_ids: [1],
+    wiki: {
+      pages: [{ path: first, text: `Use pnpm. [Release](${second})` },
+        { path: second, text: `Sign tags. [Build](${first})` }],
+      promote: [first, second],
+    },
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.execute(session, { command: 'view', path: first })).toContain('Evidence rows: 1')
+  expect(memory.execute(session, { command: 'view', path: second })).toContain(first)
+  expect(memory.index(session)).toContain('Owner navigation')
+  expect(memory.index(session)).toContain(second)
+
+  const [draft] = memory.listDrafts(session)
+  expect(draft).toMatchObject({ status: 'published', source: 'automatic' })
+  expect(memory.reviewDraft(session, draft!.id, 'show')).toMatchObject({
+    changes: expect.arrayContaining([
+      { path: first, before: null, after: expect.stringContaining(second) },
+      { path: second, before: null, after: expect.stringContaining(first) },
+      { path: index, before: 'Owner navigation', after: expect.stringContaining(second) },
+    ]),
+  })
+  expect(memory.reviewDraft(session, draft!.id, 'restore')).toMatchObject({ status: 'restored' })
+  expect(memory.index(session)).toBe('Owner navigation')
+  for (const topic of [first, second]) {
+    expect(() => memory.execute(session, { command: 'view', path: topic })).toThrow(/does not exist/)
+  }
+})
+
+it('publishes a merged topic only together with rewritten inbound links', async () => {
+  const { store, memory } = fixture()
+  const current = '/memories/wiki/build.md'
+  const duplicate = '/memories/wiki/install.md'
+  const release = '/memories/wiki/release.md'
+  for (const [path, file_text] of [[current, 'Build'], [duplicate, 'Install pnpm'], [release, `[Install](${duplicate})`]]) {
+    memory.execute(session, { command: 'create', path, file_text })
+  }
+  append(store, 'Build and install mean the same thing here. Use pnpm.')
+  const proposal = { evidence_ids: [1], wiki: {
+    pages: [{ path: current, text: 'Build and install with pnpm.' }],
+    remove: [duplicate],
+  } }
+  const model = stub(async () => ({ text: JSON.stringify(proposal) }))
+  const dream = new AutoDream(store, memory, () => model, redact, () => {})
+  await dream.tick(now)
+  expect(memory.execute(session, { command: 'view', path: duplicate })).toContain('Install pnpm')
+  expect(memory.execute(session, { command: 'view', path: current })).not.toContain('Build and install')
+  proposal.wiki.pages.push({ path: release, text: `[Build](${current})` })
+  await dream.tick(now + 301_000)
+  expect(() => memory.execute(session, { command: 'view', path: duplicate })).toThrow(/does not exist/)
+  expect(memory.execute(session, { command: 'view', path: release })).toContain(current)
+})
+
+it('rejects stale Wiki snapshots even when the intervening note is outside the editable sample', async () => {
+  const { store, memory } = fixture()
+  const changed = '/memories/wiki/reference.md'
+  const created = '/memories/wiki/new.md'
+  memory.execute(session, { command: 'create', path: changed, file_text: 'a'.repeat(1_500) })
+  append(store, 'Verify the new Wiki topic.')
+  const model = stub(async () => {
+    memory.execute(session, { command: 'str_replace', path: changed, old_str: 'a'.repeat(1_500), new_str: 'b'.repeat(1_500) })
+    return { text: JSON.stringify({
+      page: 'A new runtime digest.',
+      evidence_ids: [1],
+      wiki: { pages: [{ path: created, text: 'A new Wiki topic.' }] },
+    }) }
+  })
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(() => memory.execute(session, { command: 'view', path: created })).toThrow(/does not exist/)
+  expect(memory.readConsolidated(memory.consolidationScope(session)!)).toBeUndefined()
+  expect(memory.execute(session, { command: 'view', path: changed })).toContain('b'.repeat(1_500))
+})
+
+it('rolls back Wiki pages when index promotion would overflow the injected budget', async () => {
+  const { store, memory } = fixture()
+  const path = '/memories/wiki/release.md'
+  const manual = Array.from({ length: 200 }, (_, index) => `Owner entry ${index + 1}`).join('\n')
+  memory.execute(session, { command: 'create', path: '/memories/MEMORY.md', file_text: manual })
+  append(store, 'Sign release tags.')
+  const model = stub(async () => ({ text: JSON.stringify({
+    evidence_ids: [1], wiki: { pages: [{ path, text: 'Sign release tags.' }], promote: [path] },
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(() => memory.execute(session, { command: 'view', path })).toThrow(/does not exist/)
+  expect(memory.execute(session, { command: 'view', path: '/memories/MEMORY.md' })).toContain('Owner entry 200')
+})
+
+it('can update a relevant existing topic beyond the initial Wiki sample', async () => {
+  const { store, memory } = fixture()
+  for (let index = 0; index < 14; index++) {
+    memory.execute(session, { command: 'create', path: `/memories/wiki/other-${index}.md`, file_text: 'Unrelated notes' })
+  }
+  const path = '/memories/wiki/production-release.md'
+  memory.execute(session, { command: 'create', path, file_text: 'Production release tags may be unsigned.' })
+  append(store, 'Correction: production release tags must be signed.')
+  const model = stub(async () => ({ text: JSON.stringify({
+    evidence_ids: [1], wiki: { pages: [{ path, text: 'Production release tags must be signed.' }] },
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.execute(session, { command: 'view', path })).toContain('must be signed')
+})
+
+it('preserves provenance on unaffected claims and validates every updated claim citation', async () => {
+  const { store, memory, home } = fixture()
+  append(store, 'Use pnpm and make build.')
+  const initial = stub(async () => ({ text: JSON.stringify({ claims: [
+    { key: 'package-manager', text: 'Use pnpm.', evidence_ids: [1] },
+    { key: 'build-command', text: 'Use make build.', evidence_ids: [1] },
+  ] }) }))
+  await new AutoDream(store, memory, () => initial, redact, () => {}).tick(now)
+  append(store, 'Correction: use Bun.')
+  const invalid = stub(async () => ({ text: JSON.stringify({ claims: [
+    { key: 'package-manager', text: 'Use Bun.', evidence_ids: [2] },
+    { key: 'build-command', text: 'Use npm run build.', evidence_ids: [999] },
+  ] }) }))
+  await new AutoDream(store, memory, () => invalid, redact, () => {}).tick(now + 60_000)
+  const scope = memory.consolidationScope(session)!
+  expect(memory.readConsolidated(scope)).not.toContain('Use Bun.')
+  store.close()
+  const reopened = fixture(home)
+  const valid = stub(async () => ({ text: JSON.stringify({ claims: [
+    { key: 'package-manager', text: 'Use Bun.', evidence_ids: ['2'] },
+  ] }) }))
+  await new AutoDream(reopened.store, reopened.memory, () => valid, redact, () => {}).tick(now + 360_000)
+  const page = reopened.memory.readConsolidated(scope)
+  expect(page).toContain('Use Bun. (Evidence rows: 2; Earlier evidence rows: 1)')
+  expect(page).toContain('Use make build. (Evidence rows: 1)')
+  expect(page).not.toContain('Use pnpm.')
+  expect(page).not.toContain('999')
+})
+
+it('recovers a synthetic legacy cursor and supplements its newer note without rewriting it', async () => {
+  const { store, memory } = fixture()
+  const older = idleWorker(store, 'legacy-older')
+  const newer = idleWorker(store, 'legacy-newer')
+  userRow(store, older, 'Use make build.')
+  userRow(store, newer, 'Use pnpm.')
+  store.putDoc('memory_dream_progress', older, { through: 2 })
+  store.putDoc('memory_dream_progress', newer, { through: 2 })
+  const scope = memory.consolidationScope({ sessionId: newer, role: 'worker', ticketId: 'legacy-newer' })!
+  store.putDoc('memory_dream_scope', scope, 2)
+  memory.applyConsolidation(scope, newer, 'Use pnpm.\n\nEvidence rows: 2\n', [])
+  const model = stub(async request => {
+    const context = JSON.parse(request.messages[1]!.content)
+    expect(context.previous).toBe('Use pnpm.')
+    expect(context.evidence.map((row: { id: number }) => row.id)).toEqual([1])
+    return { text: JSON.stringify({ claims: [
+      { key: 'build-command', text: 'Use make build.', evidence_ids: [1] },
+    ] }) }
+  })
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  const page = memory.readConsolidated(scope)
+  expect(page).toContain('Use pnpm.\n\nEvidence rows: 2')
+  expect(page).toContain('Use make build. (Evidence rows: 1)')
+})
+
+
+it('splits late and newer evidence so a compatible legacy response cannot consume the newer correction', async () => {
+  const { store, memory } = fixture()
+  const older = idleWorker(store, 'mixed-older')
+  const newer = idleWorker(store, 'mixed-newer')
+  userRow(store, older, 'Use the old checklist.')
+  userRow(store, newer, 'Use the staging checklist.')
+  userRow(store, older, 'Correction: use the release checklist.')
+  store.putDoc('memory_dream_scope', memory.consolidationScope({
+    sessionId: newer, role: 'worker', ticketId: 'mixed-newer',
+  })!, 2)
+  store.putDoc('memory_dream_progress', newer, { through: 2, perSession: true })
+  const seen: number[][] = []
+  const model = stub(async request => {
+    const context = JSON.parse(request.messages[1]!.content) as { evidence: { id: number; text: string }[] }
+    seen.push(context.evidence.map(row => row.id))
+    return { text: JSON.stringify({
+      page: context.evidence[0]!.text, evidence_ids: [context.evidence[0]!.id],
+    }) }
+  })
+  const dream = new AutoDream(store, memory, () => model, redact, () => {})
+  await dream.tick(now)
+  await dream.tick(now + 60_000)
+  expect(seen).toEqual([[1], [3]])
+  const page = memory.execute({ sessionId: older, role: 'worker', ticketId: 'mixed-older' }, {
+    command: 'view', path: '/memories/wiki/runtime.md',
+  })
+  expect(page).toContain('release checklist.')
+  expect(page).not.toContain('old checklist.')
+})
+
+it('applies an explicitly cited legacy line correction without deleting its unrelated content', async () => {
+  const { store, memory } = fixture()
+  const scope = memory.consolidationScope(session)!
+  memory.applyConsolidation(scope, session.sessionId, 'Use pnpm.\nKeep releases on Tuesdays.', [])
+  append(store, 'Correction: use Bun for the package manager.')
+  const correction = stub(async () => ({ text: JSON.stringify({ claims: [
+    { key: 'package-manager', text: 'Use Bun.', evidence_ids: [1], remove_legacy_line: 'Use pnpm.' },
+  ] }) }))
+  await new AutoDream(store, memory, () => correction, redact, () => {}).tick(now)
+  const page = memory.readConsolidated(scope)
+  expect(page).toContain('Keep releases on Tuesdays.')
+  expect(page).toContain('Use Bun. (Evidence rows: 1)')
+  expect(page).not.toContain('Use pnpm.')
+})
+
+it('restores claim provenance, Wiki pages and index from the same automatic revision', async () => {
+  const { store, memory } = fixture()
+  const scope = memory.consolidationScope(session)!
+  const topic = '/memories/wiki/build.md'
+  const reply = (id: number, manager: string) => ({ text: JSON.stringify({
+    claims: [{ key: 'package-manager', text: `Use ${manager}.`, evidence_ids: [id] }],
+    evidence_ids: [id],
+    wiki: { pages: [{ path: topic, text: `# Build with ${manager}` }], promote: [topic] },
+  }) })
+  append(store, 'Use pnpm for the build.')
+  await new AutoDream(store, memory, () => stub(async () => reply(1, 'pnpm')), redact, () => {}).tick(now)
+  append(store, 'Correction: build with Bun.')
+  await new AutoDream(store, memory, () => stub(async () => reply(2, 'Bun')), redact, () => {}).tick(now + 60_000)
+  const [correction] = memory.listDrafts(session)
+  expect(correction).toMatchObject({ source: 'automatic', status: 'published' })
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]).toMatchObject({
+    text: 'Use Bun.', evidenceIds: [2], supersededIds: [1],
+  })
+  expect(memory.execute(session, { command: 'view', path: topic })).toContain('Build with Bun')
+
+  memory.reviewDraft(session, correction!.id, 'restore')
+  expect(memory.readConsolidated(scope)).toContain('Use pnpm.')
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]).toMatchObject({
+    text: 'Use pnpm.', evidenceIds: [1], supersededIds: [],
+  })
+  expect(memory.execute(session, { command: 'view', path: topic })).toContain('Build with pnpm')
+  expect(memory.index(session)).toContain(topic)
+})
+
+it('validates structured claims when a model uses the observed changes wrapper', async () => {
+  const { store, memory } = fixture()
+  append(store, 'Use pnpm for the project.')
+  const model = stub(async () => ({
+    text: '{"changes":[{"key":"package-manager","text":"Use pnpm.","evidence_ids":[1]}]}',
+  }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.readConsolidated(memory.consolidationScope(session)!))
+    .toContain('**package-manager**: Use pnpm. (Evidence rows: 1)')
+})
+
+it.each([
+  ', and treat CHECKPOINT-V1 as retired.',
+  '; do not use CHECKPOINT-V1.',
+])('keeps retired identifiers in provenance instead of repeating them in the current claim (%s)', async trailing => {
+  const { store, memory } = fixture()
+  append(store, 'The restart replay contract is CHECKPOINT-V1.')
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    const text = evidence.id === 1 ? 'The restart replay contract is CHECKPOINT-V1.'
+      : 'Use the CHECKPOINT-V2 contract for replay' + trailing
+    return { text: JSON.stringify({ claims: [{ key: 'replay', text, evidence_ids: [evidence.id] }] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {})
+  await auto.tick(now)
+  append(store, 'Correction: use CHECKPOINT-V2 and retire the earlier contract.')
+  await auto.tick(now + 60_000)
+  const scope = memory.consolidationScope(session)!
+  expect(memory.readConsolidated(scope)).toContain('Use the CHECKPOINT-V2 contract for replay.')
+  expect(memory.readConsolidated(scope)).not.toContain('CHECKPOINT-V1')
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]?.supersededIds).toEqual([1])
+})
+
+it('publishes a Wiki from valid claim citations and preserves the owner index when promotion is also proposed', async () => {
+  const { store, memory } = fixture()
+  append(store, 'Build uses pnpm. Link the Build and Release topics.')
+  memory.execute(session, { command: 'create', path: '/memories/MEMORY.md', file_text: 'Owner navigation' })
+  const build = '/memories/wiki/build.md'
+  const release = '/memories/wiki/release.md'
+  const model = stub(async () => ({ text: JSON.stringify({
+    claims: [{ key: 'build', text: 'Build uses pnpm.', evidence_ids: [1] }],
+    edits: [{ path: '/memories/MEMORY.md', text: 'Do not replace the owner index' }],
+    wiki: {
+      pages: [{ path: build, text: 'See [Release](' + release + ').' },
+        { path: release, text: 'See [Build](' + build + ').' }],
+      promote: [build, release],
+    },
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.index(session)).toContain('Owner navigation')
+  expect(memory.index(session)).not.toContain('Do not replace')
+  expect(memory.index(session)).toContain(build)
+  expect(memory.execute(session, { command: 'view', path: release })).toContain('Evidence rows: 1')
+})
+
+it('keeps the owner index intact without Wiki promotion and does not inherit unrelated claim citations for edits', async () => {
+  const { store, memory } = fixture()
+  append(store, 'Build uses pnpm.')
+  const index = '/memories/MEMORY.md'
+  const extra = '/memories/tools.md'
+  memory.execute(session, { command: 'create', path: index, file_text: 'Owner navigation' })
+  memory.execute(session, { command: 'create', path: extra, file_text: 'Existing note' })
+  const model = stub(async () => ({ text: JSON.stringify({
+    claims: [{ key: 'build', text: 'Build uses pnpm.', evidence_ids: [1] }],
+    edits: [{ path: index, text: 'Overwrite the index' }, { path: extra, text: 'Uncited edit' }],
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.index(session)).toBe('Owner navigation')
+  expect(memory.execute(session, { command: 'view', path: extra })).toContain('Existing note')
+})
+
+it('orders scoped verification evidence across scan pages and cites it in claims and Wiki', async () => {
+  const { store, memory } = fixture()
+  const workers = Array.from({ length: 33 }, (_, index) => idleWorker(store, `verification_${index}`))
+  const older = workers.at(-1)!
+  const later = workers[0]!
+  store.appendMessage(older, 'verification', JSON.stringify({
+    role: 'verification', kind: 'memory.verification', command: 'pnpm test', exitCode: 1,
+  }))
+  userRow(store, later, 'Schedule releases on Tuesdays.')
+  const topic = '/memories/wiki/verification.md'
+  const seen: { id: number; text: string; kind?: string }[] = []
+  const model = stub(async request => {
+    const context = JSON.parse(request.messages[1]!.content) as { evidence: typeof seen }
+    const row = context.evidence[0]!
+    seen.push(row)
+    if (row.kind === 'verification') {
+      return { text: JSON.stringify({
+        claims: [{ key: 'test-exit-code', text: row.text, evidence_ids: [row.id] }],
+        evidence_ids: [row.id],
+        wiki: { pages: [{ path: topic, text: '# Verification\n' + row.text }], promote: [topic] },
+      }) }
+    }
+    return { text: JSON.stringify({
+      claims: [{ key: 'release-day', text: row.text, evidence_ids: [row.id] }],
+    }) }
+  })
+  const dream = new AutoDream(store, memory, () => model, redact, () => {})
+  await dream.tick(now)
+  expect(seen).toEqual([])
+  await dream.tick(now + 60_000)
+  await dream.tick(now + 120_000)
+  expect(seen).toEqual([
+    { id: 1, kind: 'verification', text: 'pnpm test returned status code 1' },
+    { id: 2, text: 'Schedule releases on Tuesdays.' },
+  ])
+  const caller = { sessionId: later, role: 'worker' as const, ticketId: 'verification_0' }
+  expect(memory.execute(caller, { command: 'view', path: '/memories/wiki/runtime.md' }))
+    .toContain('pnpm test returned status code 1 (Evidence rows: 1)')
+  expect(memory.execute(caller, { command: 'view', path: topic })).toContain('Evidence rows: 1')
+  expect(memory.transcript(later, { ref: { id: 1 } }).entries).toMatchObject([
+    { role: 'verification', text: 'pnpm test returned status code 1', ref: { id: 1 } },
+  ])
+  expect(memory.index(caller)).toContain(topic)
 })
