@@ -153,6 +153,10 @@ describe('desktop chat bridge', () => {
         expect(events[0]).toEqual({ type: 'model', text: 'desktop-fixture-model' })
         expect(stdout, stderr).toContain('"type":"reply"')
         expect(events[1]?.type).toBe('history')
+        expect(events[2]).toEqual({
+          type: 'catalog',
+          text: expect.arrayContaining([expect.objectContaining({ id: conversation })]),
+        })
         return events[1]?.text
       }
       const firstPrompt = 'Please investigate and remember the desktop inbox.\n' + 'Keep this multiline input.\n'.repeat(8).trimEnd()
@@ -223,9 +227,10 @@ describe('desktop chat bridge', () => {
       })
       expect(result.status, result.stderr).toBe(0)
       const events: { type: string; text: string }[] = result.stdout.trim().split('\n').map(line => JSON.parse(line))
-      expect(events.slice(0, 3)).toEqual([
+      expect(events.slice(0, 4)).toEqual([
         { type: 'model', text: 'Offline fixture' },
         { type: 'history', text: [] },
+        { type: 'catalog', text: [{ id: 'local', title: 'New conversation', lastAt: null }] },
         { type: 'status', text: 'Ready' },
       ])
       expect(events.filter(event => event.type === 'error')).toHaveLength(1)

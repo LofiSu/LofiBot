@@ -2,14 +2,14 @@ import { Console } from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
-import { readDesktopHistory } from './desktop-history.ts'
+import { listDesktopConversations, readDesktopHistory, validDesktopConversationId } from './desktop-history.ts'
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { Runtime } from '../runtime.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
 
 type EventType = 'model' | 'status' | 'delta' | 'reply' | 'error'
 
-function emit(type: EventType, text: string): void {
+function emit(type: EventType | 'history' | 'catalog', text: unknown): void {
   if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type, text }) + '\n')
 }
 
@@ -170,7 +170,7 @@ export async function runDesktopChat(home: string): Promise<void> {
       watchdogIntervalMs: 60_000,
     })
     const conversation = process.env.LOFIBOT_DESKTOP_CONVERSATION ?? 'local'
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(conversation)) {
+    if (!validDesktopConversationId(conversation)) {
       throw new Error('Invalid desktop conversation ID.')
     }
     const session = 'desktop-' + conversation
@@ -180,8 +180,10 @@ export async function runDesktopChat(home: string): Promise<void> {
       if (line === '{"shutdown":true}') close()
     })
     const history = readDesktopHistory(runtime.store, session)
+    const conversations = listDesktopConversations(runtime.store, conversation)
     emit('model', selection.label)
-    if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type: 'history', text: history }) + '\n')
+    emit('history', history)
+    emit('catalog', conversations)
     emit('status', 'Ready')
     for await (const line of input) {
       if (closing) break

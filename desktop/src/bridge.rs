@@ -12,11 +12,18 @@ use serde::Deserialize;
 pub enum Event {
     Model(String),
     History(Vec<HistoryEntry>),
+    Catalog(Vec<Conversation>),
     ConnectionError(String),
     Delta(String),
     Reply(String),
     Status(String),
     Error(String),
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Conversation {
+    pub id: String,
+    pub title: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,11 +73,11 @@ impl Shutdown {
 struct Bridge {
     child: Child,
     shutdown: Shutdown,
-    output: BufReader<ChildStdout>,
+    output: Option<BufReader<ChildStdout>>,
 }
 
 impl Bridge {
-    fn start(shutdown: Shutdown) -> io::Result<Self> {
+    fn start(shutdown: Shutdown, conversation: &str) -> io::Result<Self> {
         if shutdown.0.requested.load(Ordering::SeqCst) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -88,8 +95,6 @@ impl Bridge {
             },
             Command::new,
         );
-        let conversation = std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION")
-            .unwrap_or_else(|| "local".into());
         let mut child = command
             .arg("desktop-bridge")
             .env("LOFIBOT_DESKTOP_CONVERSATION", conversation)
@@ -109,7 +114,7 @@ impl Bridge {
         Ok(Self {
             child,
             shutdown,
-            output,
+            output: Some(output),
         })
     }
 
@@ -137,7 +142,7 @@ impl Bridge {
     }
     fn read_event(&mut self) -> io::Result<Event> {
         let mut line = String::new();
-        if self.output.read_line(&mut line)? == 0 {
+        if self.output.as_mut().expect("bridge stdout").read_line(&mut line)? == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "Agent bridge exited",
@@ -146,13 +151,20 @@ impl Bridge {
         Ok(serde_json::from_str(&line)?)
     }
 
-    fn open(shutdown: Shutdown, emit: &impl Fn(Event)) -> Option<Self> {
+    fn open(shutdown: Shutdown, conversation: &str, emit: &impl Fn(Event)) -> Option<Self> {
         let result = (|| {
-            let mut bridge = Self::start(shutdown)?;
+            let mut bridge = Self::start(shutdown, conversation)?;
             match bridge.read_event()? {
-                Event::Model(label) => match (bridge.read_event()?, bridge.read_event()?) {
-                    (Event::History(entries), Event::Status(status)) if status == "Ready" => {
+                Event::Model(label) => match (
+                    bridge.read_event()?,
+                    bridge.read_event()?,
+                    bridge.read_event()?,
+                ) {
+                    (Event::History(entries), Event::Catalog(conversations), Event::Status(status))
+                        if status == "Ready" =>
+                    {
                         emit(Event::History(entries));
+                        emit(Event::Catalog(conversations));
                         emit(Event::Model(label));
                         Ok(Some(bridge))
                     }
@@ -186,8 +198,21 @@ impl Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.shutdown.close_input();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+        // Drop stdout so an old process cannot block on a full output pipe
+        // after the UI has switched away.
+        self.output.take();
+        let grace = if self.shutdown.0.requested.load(Ordering::SeqCst) {
+            let model_timeout_ms = std::env::var("LOFIBOT_API_TIMEOUT_MS")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|&value| value > 0)
+                .unwrap_or(60_000);
+            std::time::Duration::from_millis(model_timeout_ms.saturating_mul(2).saturating_add(30_000))
+        } else {
+            std::time::Duration::from_secs(1)
+        };
+        let started = std::time::Instant::now();
+        while matches!(self.child.try_wait(), Ok(None)) && started.elapsed() < grace {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let _ = self.child.kill();
@@ -195,7 +220,7 @@ impl Drop for Bridge {
     }
 }
 
-pub fn connect(waker: Waker) -> (Sender<String>, Receiver<Event>, Shutdown) {
+pub fn connect(waker: Waker, conversation: String) -> (Sender<String>, Receiver<Event>, Shutdown) {
     let (requests, pending) = channel::<String>();
     let (events, replies) = channel();
     let shutdown = Shutdown::default();
@@ -206,10 +231,10 @@ pub fn connect(waker: Waker) -> (Sender<String>, Receiver<Event>, Shutdown) {
                 waker();
             }
         };
-        let mut bridge = Bridge::open(worker_shutdown.clone(), &emit);
+        let mut bridge = Bridge::open(worker_shutdown.clone(), &conversation, &emit);
         for text in pending {
             if bridge.is_none() {
-                bridge = Bridge::open(worker_shutdown.clone(), &emit);
+                bridge = Bridge::open(worker_shutdown.clone(), &conversation, &emit);
             }
             let Some(active) = bridge.as_mut() else {
                 continue;
@@ -237,7 +262,30 @@ mod tests {
         shutdown.request();
         drop(input);
         assert!(
-            matches!(Bridge::start(shutdown), Err(error) if error.kind() == io::ErrorKind::Interrupted)
+            matches!(Bridge::start(shutdown, "local"), Err(error) if error.kind() == io::ErrorKind::Interrupted)
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn retiring_a_conversation_allows_slow_child_shutdown() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let marker = std::env::temp_dir().join(format!("lofibot-bridge-exit-{}-{stamp}", std::process::id()));
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 1.2 && : > \"$1\"", "lofibot-test"])
+            .arg(&marker)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = Some(BufReader::new(child.stdout.take().unwrap()));
+        let shutdown = Shutdown::default();
+        shutdown.request();
+        drop(Bridge { child, shutdown, output });
+        assert!(marker.is_file());
+        std::fs::remove_file(marker).unwrap();
+    }
+
 }

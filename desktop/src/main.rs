@@ -5,7 +5,7 @@ mod sound;
 
 use std::sync::mpsc::{Receiver, Sender};
 
-use bridge::{Event, HistoryEntry, HistoryRole};
+use bridge::{Conversation, Event, HistoryEntry, HistoryRole};
 use rune::tok::{self, Theme, motion, type_};
 use rune::{App, AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
@@ -21,6 +21,9 @@ struct Chat {
     draft: TextEdit,
     turns: Vec<Turn>,
     history: Option<Vec<HistoryEntry>>,
+    conversations: Vec<Conversation>,
+    conversation: String,
+    waker: Option<rune::Waker>,
     status: String,
     model: Option<String>,
     connection_error: Option<String>,
@@ -39,6 +42,9 @@ impl Default for Chat {
             draft: TextEdit::new(""),
             turns: Vec::new(),
             history: None,
+            conversations: Vec::new(),
+            conversation: std::env::var("LOFIBOT_DESKTOP_CONVERSATION").unwrap_or_else(|_| "local".into()),
+            waker: None,
             status: "Checking model…".into(),
             model: None,
             connection_error: None,
@@ -95,6 +101,10 @@ impl Chat {
 
     fn apply(&mut self, event: Event) {
         let event = match event {
+            Event::Catalog(conversations) => {
+                self.conversations = conversations;
+                return;
+            }
             Event::History(entries) => {
                 self.history.get_or_insert(entries);
                 return;
@@ -124,7 +134,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Model(_) | Event::History(_) | Event::ConnectionError(_) => unreachable!(),
+            Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) => unreachable!(),
             Event::Delta(body) => turn.reply.push_str(&body),
             Event::Status(status) => {
                 if self.audio && !self.fixture && status.starts_with("Needs approval") {
@@ -156,6 +166,35 @@ impl Chat {
                 }
             }
         }
+    }
+
+    fn connect_conversation(&mut self, conversation: String) {
+        let Some(waker) = self.waker.clone() else { return };
+        self.requests.take();
+        self.events.take();
+        self.shutdown.request();
+        self.conversation = conversation;
+        self.turns.clear();
+        self.history = None;
+        self.model = None;
+        self.connection_error = None;
+        self.checking_model = true;
+        self.status = "Checking model…".into();
+        let (requests, events, shutdown) = bridge::connect(waker, self.conversation.clone());
+        self.requests = Some(requests);
+        self.events = Some(events);
+        self.shutdown = shutdown;
+    }
+
+    fn switch_conversation(&mut self, id: &str) {
+        if self.busy || self.checking_model || id == self.conversation {
+            return;
+        }
+        if !self.draft.text.trim().is_empty() {
+            self.status = "Send or clear the draft before switching conversations.".into();
+            return;
+        }
+        self.connect_conversation(id.to_owned());
     }
 
     fn close(&mut self, _: &mut Tx) {
@@ -239,6 +278,30 @@ fn reply_blocks(reply: &str, theme: Theme) -> El {
         }
     }
     blocks
+}
+
+fn conversation_sidebar(chat: &Chat, theme: Theme) -> El {
+    let mut list = col().gap(6.0).w_full();
+    for entry in &chat.conversations {
+        let id = entry.id.clone();
+        let selected = id == chat.conversation;
+        list = list.child(
+            el().key(format!("conversation-{id}"))
+                .role("button")
+                .label(entry.title.clone())
+                .focusable(true)
+                .w_full()
+                .padding(10.0)
+                .radius(8.0)
+                .fill(if selected { theme.text.alpha(0.14) } else { theme.card })
+                .hover(theme.text.alpha(0.18))
+                .child(text(entry.title.clone()).font(type_::LABEL).color(theme.text).w_full())
+                .on_press(move |chat: &mut Chat| chat.switch_conversation(&id)),
+        );
+    }
+    col().w(176.0).h_full().padding(12.0).gap(10.0).fill(theme.card).radius(10.0)
+        .child(text("Conversations").font(type_::LABEL).color(theme.text_secondary))
+        .child(list.grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }))
 }
 
 fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
@@ -361,11 +424,12 @@ fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
                 )),
         )
         .child(
-            transcript
-                .grow(1.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec::stick_bottom()),
+            row().w_full().grow(1.0).shrink().min_h(0.0).gap(12.0)
+                .child(conversation_sidebar(chat, theme))
+                .child(
+                    transcript.grow(1.0).shrink().min_w(0.0).min_h(0.0)
+                        .scroll(ScrollSpec::stick_bottom()),
+                ),
         )
         .child(
             text(chat.connection_error.as_ref().unwrap_or(&chat.status).clone())
@@ -402,10 +466,8 @@ fn main() {
         scenes: &[("example", Chat::fixture)],
         setup: Some(|chat, waker| {
             if !chat.fixture {
-                let (requests, events, shutdown) = bridge::connect(waker);
-                chat.requests = Some(requests);
-                chat.events = Some(events);
-                chat.shutdown = shutdown;
+                chat.waker = Some(waker);
+                chat.connect_conversation(chat.conversation.clone());
             }
         }),
         poll: Some(Chat::poll),
