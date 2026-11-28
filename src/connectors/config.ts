@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
@@ -99,6 +100,15 @@ export interface GoogleCredentials {
   clientId: string
   clientSecret: string
   refreshToken: string
+}
+
+/** A credential generation, independent of access-token refreshes.
+ * Changing any configured OAuth credential requires a new successful sync.
+ */
+export function googleCredentialBinding(credentials: GoogleCredentials): string {
+  return createHmac('sha256', credentials.refreshToken)
+    .update(JSON.stringify(['lofibot.google-context.v1', credentials.clientId, credentials.clientSecret]))
+    .digest('hex')
 }
 
 const TOP_KEYS = new Set(['enabled', 'google', 'poll', 'index', 'wake'])

@@ -12,6 +12,8 @@ import { filterTrigger, ruleClassify } from '../src/ingress/filter.ts'
 import { admissionRulesFromEnv } from '../src/runtime.ts'
 import {
   CONNECTOR_TRIGGER_PREFIX,
+  CONNECTOR_WAKE_STATE_ID,
+  CONNECTOR_WAKE_STATE_KIND,
   ConnectorWakeScheduler,
   connectorTrigger,
   isConnectorWakeTicket,
@@ -21,7 +23,7 @@ import {
 import { normalizeConnectorConfig } from '../src/connectors/config.ts'
 import { ConnectorIndex } from '../src/connectors/index-store.ts'
 import { GoogleInvalidPageTokenError, type GoogleWorkspaceApi } from '../src/connectors/google.ts'
-import type { ConnectorDraft } from '../src/connectors/types.ts'
+import { connectorRecordId, type ConnectorDraft } from '../src/connectors/types.ts'
 import type { Disposition, Ticket, Trigger } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
 
@@ -101,6 +103,8 @@ function scheduler(input: {
   quiet?: { quietStart: string; quietEnd: string; timezone: string }
   now?: () => number
   env?: NodeJS.ProcessEnv
+  credentialBinding?: string
+  beforeFire?: () => void
 }): { runner: ConnectorWakeScheduler; fired: Trigger[]; lines: string[] } {
   const fired: Trigger[] = []
   const lines: string[] = []
@@ -128,6 +132,7 @@ function scheduler(input: {
     config,
     index: input.index,
     api: input.api,
+    ...(input.credentialBinding ? { credentialBinding: input.credentialBinding } : {}),
     proactive: normalizeProactiveConfig({
       quietStart: '23:00',
       quietEnd: '08:00',
@@ -137,6 +142,7 @@ function scheduler(input: {
     ...(input.admission ? { admission: input.admission } : {}),
     ...(input.env ? { env: input.env } : {}),
     fire: trigger => {
+      input.beforeFire?.()
       fired.push(trigger)
       input.store.putDoc('trigger', trigger.id, trigger)
       input.store.putDoc('disposition', trigger.id, {
@@ -232,6 +238,119 @@ function fakeApi(records: readonly ConnectorDraft[], failures: readonly string[]
 }
 
 describe('connector wake scheduler', () => {
+  it('keeps pending wakes and pagination in the credential generation that observed them', async () => {
+    const { store, index } = setup()
+    seedOwnerThread(store)
+    const legacy = pendingWake(index, T0, 'legacy')
+    store.putDoc(CONNECTOR_WAKE_STATE_KIND, CONNECTOR_WAKE_STATE_ID, {
+      pending: [legacy], wakes: [], notified: [], pageTokens: { gmail: 'legacy-page' },
+    })
+    const config = { google: { services: ['gmail'] }, wake: { services: ['gmail'] } }
+    const oldRecords = [draft({ updatedAt: new Date(T0 - MIN).toISOString() })]
+    const old = scheduler({
+      store, index, config, credentialBinding: 'old-generation', api: fakeApi(oldRecords),
+      beforeFire: () => { throw new Error('leave the old wake pending') },
+    })
+    expect(await old.runner.poll(T0)).toMatchObject({ action: 'backfill' })
+    oldRecords[0]!.updatedAt = new Date(T0 + MIN).toISOString()
+    expect(await old.runner.poll(T0 + 16 * MIN)).toMatchObject({ action: 'wake' })
+    const oldState = loadConnectorWakeState(store, 'old-generation')
+    expect(oldState.pending).toHaveLength(1)
+    expect(oldState.cursors?.gmail).toBe(new Date(T0 + 16 * MIN).toISOString())
+
+    const start = T0 + 17 * MIN
+    const historical = draft({ updatedAt: new Date(start - MIN).toISOString() })
+    const fetchedTokens: (string | undefined)[] = []
+    const currentRecords = [historical]
+    const currentApi: GoogleWorkspaceApi = {
+      fetch: async () => currentRecords,
+      fetchPage: async (_service, query) => {
+        fetchedTokens.push(query.pageToken)
+        return {
+          drafts: currentRecords,
+          ...(fetchedTokens.length === 1 ? { nextPageToken: 'new-page' } : {}),
+        }
+      },
+    }
+    const makeCurrent = () => scheduler({
+      store, index, config, credentialBinding: 'new-generation', api: currentApi,
+    })
+    const current = makeCurrent()
+    expect(await current.runner.poll(start)).toMatchObject({ action: 'backfill' })
+    expect(current.fired).toEqual([])
+    expect(fetchedTokens).toEqual([undefined])
+    expect(loadConnectorWakeState(store, 'new-generation').pageTokens?.gmail).toBe('new-page')
+
+    const restarted = makeCurrent()
+    expect(await restarted.runner.poll(start + 16 * MIN)).toMatchObject({ action: 'backfill' })
+    expect(fetchedTokens).toEqual([undefined, 'new-page'])
+    expect(loadConnectorWakeState(store, 'new-generation').backfillCutoffs?.gmail)
+      .toBe(new Date(start).toISOString())
+    expect(await restarted.runner.poll(start + 32 * MIN)).toMatchObject({ action: 'silent' })
+    expect(restarted.fired).toEqual([])
+    expect(loadConnectorWakeState(store, 'old-generation').pending).toEqual(oldState.pending)
+    expect(loadConnectorWakeState(store).pending).toEqual([legacy])
+
+    currentRecords[0] = { ...historical, updatedAt: new Date(start + MIN).toISOString() }
+    const revision = index.upsert(currentRecords).records[0]!
+    const oldTrigger = connectorTrigger(revision, {
+      channel: { source: 'cli', thread: 'local' },
+      actor: { source: 'cli', id: 'you' },
+    }, start + MIN, 'old-generation')
+    store.putDoc('trigger', oldTrigger.id, oldTrigger)
+    expect(await restarted.runner.poll(start + 48 * MIN)).toMatchObject({ action: 'wake' })
+    expect(restarted.fired).toHaveLength(1)
+    expect(restarted.fired[0]?.id).not.toBe(oldTrigger.id)
+    expect(restarted.fired[0]?.id).not.toContain('new-generation')
+    expect(await restarted.runner.poll(start + 64 * MIN)).toMatchObject({ action: 'silent' })
+    expect(restarted.fired).toHaveLength(1)
+  })
+
+  it('does not retro-notify an overlapping historical record absent from bounded deduplication', async () => {
+    const { store, index } = setup()
+    seedOwnerThread(store)
+    const old = draft({ updatedAt: new Date(T0 - MIN).toISOString(), wake: false })
+    const records = [old]
+    const { runner, fired } = scheduler({
+      store, index, credentialBinding: 'generation', api: fakeApi(records),
+    })
+    expect(await runner.poll(T0)).toMatchObject({ action: 'backfill' })
+    expect(loadConnectorWakeState(store, 'generation').notified).toEqual([])
+    records[0] = { ...old, wake: true }
+    expect(await runner.poll(T0 + 16 * MIN)).toMatchObject({ action: 'silent' })
+    expect(fired).toEqual([])
+  })
+
+  it('wakes an unchanged Calendar revision when its start enters the post-backfill window', async () => {
+    const { store, index } = setup()
+    seedOwnerThread(store)
+    const revision = new Date(T0 - MIN).toISOString()
+    const alreadyImminent = draft({
+      service: 'calendar', kind: 'event', externalId: 'initial',
+      updatedAt: revision, occurredAt: new Date(T0 + 24 * MIN).toISOString(), wake: true,
+    })
+    const upcoming = draft({
+      service: 'calendar', kind: 'event', externalId: 'upcoming',
+      updatedAt: revision, occurredAt: new Date(T0 + 58 * MIN).toISOString(), wake: false,
+    })
+    const records = [alreadyImminent, upcoming]
+    const { runner, fired } = scheduler({
+      store, index, credentialBinding: 'generation', api: fakeApi(records),
+      config: { wake: { calendarLookaheadMinutes: 30 } },
+    })
+    expect((await runner.poll(T0)).action).toBe('backfill')
+    expect(fired).toHaveLength(0)
+
+    // The old imminent event is still in the wake window but stays silent.
+    expect((await runner.poll(T0 + 16 * MIN)).action).toBe('silent')
+    records[1] = { ...upcoming, wake: true }
+    expect((await runner.poll(T0 + 32 * MIN)).action).toBe('wake')
+    expect(fired).toHaveLength(1)
+    expect(fired[0]?.text).toContain('recordId=' + connectorRecordId('calendar', 'upcoming'))
+    expect((await runner.poll(T0 + 48 * MIN)).action).toBe('silent')
+    expect(fired).toHaveLength(1)
+  })
+
   it('backfills the index first, then wakes once for a useful record', async () => {
     const { store, index } = setup()
     seedOwnerThread(store)

@@ -3,8 +3,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { CONNECTORS_FILE } from '../src/connectors/config.ts'
+import { CONNECTORS_FILE, googleCredentialBinding, loadConnectorConfig } from '../src/connectors/config.ts'
 import { ConnectorIndex } from '../src/connectors/index-store.ts'
+import { CONNECTOR_WAKE_STATE_ID, CONNECTOR_WAKE_STATE_KIND, ConnectorWakeScheduler } from '../src/connectors/wake.ts'
+import { normalizeProactiveConfig } from '../src/harness/proactive.ts'
 import { Store } from '../src/store/sqlite.ts'
 
 const dirs: string[] = []
@@ -53,6 +55,44 @@ describe('lofibot connectors', () => {
     expect(summary.services).toHaveLength(7)
     expect(summary.stats.count).toBe(0)
     expect(summary.wake.enabled).toBe(false)
+  })
+
+  it('reports wake status only for the configured credential generation', async () => {
+    const home = tempHome()
+    const credentials = { clientId: 'fixture-id', clientSecret: 'fixture-secret', refreshToken: 'fixture-token' }
+    const credentialsFile = path.join(home, 'credentials.json')
+    fs.writeFileSync(credentialsFile, JSON.stringify(credentials))
+    fs.writeFileSync(path.join(home, CONNECTORS_FILE), JSON.stringify({
+      enabled: true, google: { services: ['gmail'], credentialsFile },
+    }))
+    const at = Date.parse('2026-11-05T10:00:00.000Z')
+    const store = new Store(home)
+    try {
+      store.putDoc(CONNECTOR_WAKE_STATE_KIND, CONNECTOR_WAKE_STATE_ID, {
+        lastCheckAt: at - 30_000, wakes: [], notified: [],
+      })
+      const runner = new ConnectorWakeScheduler({
+        now: () => at,
+        store,
+        config: loadConnectorConfig(home),
+        index: new ConnectorIndex(store, { redact: text => text }),
+        api: { fetch: async () => [] },
+        credentialBinding: googleCredentialBinding(credentials),
+        proactive: normalizeProactiveConfig({}),
+        fire: () => { throw new Error('initial sync should be silent') },
+      })
+      await runner.poll()
+    } finally {
+      store.close()
+    }
+
+    const current = runCli(home, ['connectors', 'status', '--json'])
+    expect(current.status, current.stderr).toBe(0)
+    expect(JSON.parse(current.stdout).wakeState.lastCheckAt).toBe(new Date(at).toISOString())
+    fs.writeFileSync(credentialsFile, JSON.stringify({ ...credentials, refreshToken: 'other-account-token' }))
+    const rotated = runCli(home, ['connectors', 'status', '--json'])
+    expect(rotated.status, rotated.stderr).toBe(0)
+    expect(JSON.parse(rotated.stdout).wakeState.lastCheckAt).toBeUndefined()
   })
 
   it('fails loudly for a malformed connectors.json', () => {
