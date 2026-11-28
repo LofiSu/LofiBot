@@ -3,6 +3,11 @@ import type { Store } from '../store/sqlite.ts'
 
 const KIND = 'benny_report'
 
+export interface BennyClassification {
+  kind: 'defect' | 'performance' | 'request' | 'feedback' | 'reroute'
+  summary: string
+}
+
 export interface BennyOrigin {
   workspace: string
   channel: string
@@ -16,6 +21,7 @@ export interface BennyReport {
   project: string
   origin: BennyOrigin
   text?: string
+  classification?: BennyClassification
   followUps?: Array<{ message: string; text: string }>
   reproductionRequested: boolean
 }
@@ -23,12 +29,17 @@ export interface BennyReport {
 export type BennyScope = Pick<BennyReport, 'owner' | 'project' | 'origin'>
 
 export class BennyReports {
-  constructor(private readonly store: Store, private readonly authorize: (scope: Readonly<BennyScope>) => boolean) {}
+  constructor(
+    private readonly store: Store,
+    private readonly authorize: (scope: Readonly<BennyScope>) => boolean,
+    private readonly onReceived?: (id: string) => void,
+  ) {}
 
   receive(scope: BennyScope, text: string): BennyReport | undefined {
     if (!validText(text, 16_000)) return
     return this.update(scope, report => {
       if (report.text !== undefined && report.text !== text) return
+      this.onReceived?.(report.id)
       return { ...report, text }
     })
   }
@@ -42,6 +53,26 @@ export class BennyReports {
       if (previous) return previous.text === text ? report : undefined
       if (followUps.length >= 16) return
       return { ...report, followUps: [...followUps, { message, text }] }
+    })
+  }
+
+  findForClassification(id: string): BennyReport | undefined {
+    if (!/^[a-f0-9]{64}$/.test(id)) return
+    const report = this.store.getDoc<BennyReport>(KIND, id)
+    if (report?.text && validScope(report) && reportId(report) === id && this.authorize(report)) return report
+  }
+
+  reportForClassification(scope: BennyScope): BennyReport | undefined {
+    if (!validScope(scope) || !this.authorize(scope)) return
+    const report = this.findForClassification(reportId(scope))
+    if (report?.project === scope.project && report.origin.thread === scope.origin.thread) return report
+  }
+
+  classify(scope: BennyScope, classification: BennyClassification): BennyReport | undefined {
+    if (!validText(classification.summary, 1_000)) return
+    return this.update(scope, report => {
+      if (!report.text) return
+      return report.classification ? report : { ...report, classification }
     })
   }
 

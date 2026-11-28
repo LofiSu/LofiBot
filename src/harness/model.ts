@@ -231,6 +231,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     private readonly timeoutMs = 60_000,
     /** Hard bound for the opt-in Slow Path call; the classifier adds its own race. */
     policyTimeoutMs = DEFAULT_POLICY_TIMEOUT_MS,
+    private readonly rejectRedirects = false,
   ) {
     this.policyTimeoutMs = policyTimeoutMs
   }
@@ -282,6 +283,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     const timeout = AbortSignal.timeout(this.timeoutMs)
     const response = await fetch(url, {
       method: 'POST',
+      redirect: this.rejectRedirects ? 'error' : 'follow',
       signal: request.signal ? AbortSignal.any([timeout, request.signal]) : timeout,
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
@@ -519,9 +521,13 @@ export class HttpAnthropic implements Model, SemanticPolicy {
   }
 }
 
-function createLiveModel(live: LiveApi, env: NodeJS.ProcessEnv): HttpAnthropic | HttpOpenAI {
-  const Client = live.protocol === 'anthropic-messages' ? HttpAnthropic : HttpOpenAI
-  return new Client(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+export function createLiveModel(
+  live: LiveApi, env: NodeJS.ProcessEnv, options?: { rejectRedirects?: boolean },
+): HttpAnthropic | HttpOpenAI {
+  const timeout = timeoutFromEnv(env)
+  return live.protocol === 'anthropic-messages'
+    ? new HttpAnthropic(live.base, live.apiKey, live.model, timeout)
+    : new HttpOpenAI(live.base, live.apiKey, live.model, timeout, undefined, options?.rejectRedirects)
 }
 
 function timeoutFromEnv(env: NodeJS.ProcessEnv): number {

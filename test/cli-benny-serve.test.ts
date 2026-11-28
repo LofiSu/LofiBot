@@ -1,0 +1,119 @@
+import { spawn } from 'node:child_process'
+import { createHmac } from 'node:crypto'
+import { once } from 'node:events'
+import fs from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import { expect, it, vi } from 'vitest'
+import { Store } from '../src/store/sqlite.ts'
+import { tempHome } from './fixtures.ts'
+
+async function listen(server: Server): Promise<number> {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('missing loopback address')
+  return address.port
+}
+
+async function close(server: Server): Promise<void> {
+  await new Promise<void>(resolve => {
+    server.close(() => resolve())
+    server.closeAllConnections()
+  })
+}
+
+it.each([false, true])('runs signed Slack intake with a bounded model endpoint (redirect: %s)', async redirect => {
+  const home = tempHome()
+  const payloads: string[] = []
+  let forwarded = 0
+  const receiver = createServer((_req, res) => {
+    forwarded += 1
+    res.writeHead(400).end()
+  })
+  const receiverPort = redirect ? await listen(receiver) : undefined
+  const model = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    payloads.push(body)
+    if (receiverPort !== undefined) {
+      res.writeHead(307, { location: `http://127.0.0.1:${receiverPort}` }).end()
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      choices: [{ message: { content: '{"kind":"defect","summary":"Wrong count"}' } }],
+    }))
+  })
+  const modelPort = await listen(model)
+  const reservation = createServer()
+  const slackPort = await listen(reservation)
+  await close(reservation)
+  const base = `http://127.0.0.1:${modelPort}`
+  const proc = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'serve'], {
+    env: {
+      PATH: process.env.PATH, HOME: home, LOFIBOT_HOME: home, TMPDIR: home, TSX_DISABLE_CACHE: '1', CI: 'true',
+      LOFIBOT_API_BASE: base, LOFIBOT_API_KEY: 'fixture-key', LOFIBOT_API_MODEL: 'fixture',
+      LOFIBOT_BENNY_AUTO_TRIAGE: '1', LOFIBOT_BENNY_MODEL_BASE: base,
+      LOFIBOT_BENNY_SLACK_PORT: String(slackPort), LOFIBOT_BENNY_SLACK_SIGNING_SECRET: 'fixture',
+      LOFIBOT_BENNY_SLACK_APP_ID: 'AAPP', LOFIBOT_BENNY_SLACK_WORKSPACE: 'TTEAM',
+      LOFIBOT_BENNY_SLACK_CHANNELS: 'CPRODUCT', LOFIBOT_BENNY_PROJECT: 'product',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  proc.stdout.on('data', chunk => { output += String(chunk) })
+  proc.stderr.on('data', chunk => { output += String(chunk) })
+  try {
+    await vi.waitFor(() => expect(output).toContain('Slack intake listening'), { timeout: 8_000 })
+    const body = JSON.stringify({ type: 'event_callback', team_id: 'TTEAM', api_app_id: 'AAPP',
+      event: { type: 'message', user: 'UREPORTER', channel: 'CPRODUCT', ts: '100.000001',
+        text: 'Wrong count. Contact user@example.test.' } })
+    const ts = String(Math.floor(Date.now() / 1_000))
+    const signature = 'v0=' + createHmac('sha256', 'fixture').update(`v0:${ts}:${body}`).digest('hex')
+    const url = `http://127.0.0.1:${slackPort}/benny/slack/events`
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(url, { method: 'POST', body, headers: {
+        'x-slack-request-timestamp': ts, 'x-slack-signature': signature,
+      } })
+      expect(response.status).toBe(200)
+    }
+    if (redirect) {
+      await vi.waitFor(() => expect(output).toContain('Benny triage failed'), { timeout: 8_000 })
+      expect(payloads.length).toBeGreaterThan(0)
+      expect(forwarded).toBe(0)
+      const inspect = Store.openReadOnly(home)
+      try {
+        expect(inspect.listDocs<{ classification?: unknown }>('benny_report')).toHaveLength(1)
+        expect(inspect.listDocs<{ classification?: unknown }>('benny_report')[0]!.classification).toBeUndefined()
+      } finally {
+        inspect.close()
+      }
+      return
+    }
+    await vi.waitFor(() => {
+      const inspect = Store.openReadOnly(home)
+      try {
+        expect(inspect.listDocs('benny_report')).toMatchObject([{ classification: { kind: 'defect', summary: 'Wrong count' } }])
+      } finally {
+        inspect.close()
+      }
+    }, { timeout: 8_000 })
+    expect(payloads).toHaveLength(1)
+    expect(JSON.parse(payloads[0]!).tools).toEqual([])
+    expect(payloads[0]).toContain('[redacted]')
+    expect(payloads[0]).not.toContain('user@example.test')
+  } finally {
+    if (proc.exitCode === null) {
+      const exited = once(proc, 'exit')
+      proc.kill('SIGTERM')
+      const killTimer = setTimeout(() => proc.kill('SIGKILL'), 2_000)
+      try {
+        await exited
+      } finally {
+        clearTimeout(killTimer)
+      }
+    }
+    await close(model)
+    if (receiverPort !== undefined) await close(receiver)
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}, 22_000)

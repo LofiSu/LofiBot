@@ -53,3 +53,15 @@ messages from the configured workspace, app, and channels are recorded
 in local SQLite. Repeated deliveries and follow-ups share the report ID
 of the original Slack thread. The listener logs that ID without the
 message text.
+
+To classify incoming reports through the durable owner Inbox, set
+`LOFIBOT_BENNY_AUTO_TRIAGE=1` and `LOFIBOT_BENNY_MODEL_BASE` to the
+resolved direct provider base for your configured model. Only the
+redacted root report is sent to that endpoint. Benny rejects HTTP
+redirects and supplies no model tools. The Inbox keeps the original
+model and Slack routing across retries. If that configuration changes,
+restore it to continue processing the original queued requests.
+
+Run `lofibot benny triage <reportId>` to classify an existing report
+under the current Slack and model configuration or read its saved
+classification. A saved classification can be read without a model.
