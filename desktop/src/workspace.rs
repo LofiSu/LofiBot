@@ -133,11 +133,12 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         }
         let id = session.id.clone();
         let active = id == chat.conversation;
-        roster = roster.child(el().key(format!("conversation-{id}"))
-            .w_full().padding(9.0).radius(8.0)
+        roster = roster.child(row().key(format!("conversation-{id}"))
+            .w_full().min_h(48.0).center_y().gap(9.0).padding(6.0).radius(10.0)
             .fill(if active { tone("#e1e1e1") } else { tone("#f3f3f3") })
             .focusable(!chat.busy).role("button").label(session.title.clone())
-            .child(text(session.title.clone()).font(type_::LABEL).color(theme.text).w_full())
+            .child(main_avatar(chat, 32.0))
+            .child(text(session.title.clone()).font(type_::BODY).color(theme.text).shrink().min_w(0.0))
             .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
     }
     if !chat.fixture && !chat.busy {
