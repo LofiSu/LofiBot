@@ -42,7 +42,5 @@ exclude:
   - .jekyll-cache
   - ARCHITECTURE_REVIEW.zh.md
   - CODE_REVIEW_METHOD.md
-  - LIVE_CODE_REVIEW_2026-11-01.md
-  - PLAN_SOLIDITY_OPUS.md
   - REAL_CHANNELS.md
   - REVIEW.md
