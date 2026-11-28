@@ -38,3 +38,74 @@ View progress with `lofibot receipt <ticketId>`. A repair without an
 implementation adapter waits after baseline verification. An interrupted
 implementation with an unknown result waits for reconciliation, since another
 implementation attempt could duplicate its effect.
+
+## Plan shipping an ordered pull-request stack
+
+```sh
+lofibot workflow shipping-plan shipping.json
+```
+
+Provide a reviewed, owner-controlled UTF-8 JSON file up to 128 KiB. List up to
+64 pull requests from bottom to top. Set `dependsOn` to the immediately
+preceding PR number, or `null` on the bottom entry. Capture full commit IDs
+for main and for each head and base. The plan uses same-repository branches.
+For example:
+
+```json
+{
+  "version": 1,
+  "repository": "owner/project",
+  "target": { "ref": "refs/heads/main", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "pullRequests": [
+    {
+      "number": 42,
+      "dependsOn": null,
+      "state": "open",
+      "draft": false,
+      "author": "developer",
+      "head": {
+        "repository": "owner/project",
+        "ref": "refs/heads/feature",
+        "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "base": {
+        "repository": "owner/project",
+        "ref": "refs/heads/main",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "ci": {
+        "result": "pass",
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "evidence": ["ci:313"]
+      },
+      "verification": {
+        "kind": "actual-user-path",
+        "verifier": "reviewer",
+        "verdict": "pass-with-notes",
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "evidence": ["cli-acceptance:313"],
+        "notes": "The result is correct. One informational warning remains."
+      }
+    }
+  ]
+}
+```
+
+Record CI as `pass`, `fail`, or `pending`. The user-path verdict must come
+from a verifier other than the author and identify the artifact that records
+what the verifier exercised, with at least one evidence ID distinct from CI. Use `pass`, `pass-with-notes`, or `fail`.
+Both checks must cover the exact current head and base. Record unavailable
+evidence as `null`. A changed head or base requires fresh evidence.
+
+The plan classifies the contiguous verified run, shows its ceiling, and
+stops at the first gap. Only the bottom remaining PR can appear as
+`nextCandidate`, and its base must be the pinned main commit. A declared
+merged prefix must have landed on main. After any merge, capture the updated
+main commit, retargeted base, and fresh evidence before planning again.
+
+The JSON output is scoped to `owner-manifest`. The command classifies
+evidence supplied by the owner. It performs no live forge observation,
+acceptance run, merge, PR edit, or message delivery. Review current forge
+state and the referenced artifacts before acting on the plan. [Upstream shipping playbook](https://github.com/cursor/plugins/blob/b7b93c36be9bcc36a74db438e0fd385d660bc559/pstack/skills/poteto-mode/playbooks/shipping.md)
