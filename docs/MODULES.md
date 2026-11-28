@@ -425,7 +425,9 @@ For Main Agent–delegated attempts, the receiving owner can also set
 The Main Agent can then use `fetch_agent_artifact` during an active human
 Ticket turn with the exact owner delegation grant. The tool accepts the peer,
 attempt and artifact IDs. It resolves the Ticket, generation, and endpoint
-from trusted state. Changes to the Ticket, grant, or peer credentials are
+from trusted state. The tool may fetch only the generation dispatched under
+that grant. A later generation requires its own authorization even when it
+shares the Ticket. Changes to the Ticket, grant, or peer credentials are
 checked again before storing the body. The tool returns the verification
 status, size, and digest. The owner can retrieve the bytes using
 `agents artifact-read`.

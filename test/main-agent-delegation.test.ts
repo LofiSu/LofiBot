@@ -123,7 +123,7 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   expect(() => Runtime.create(opts)).toThrow(/expected endpoint/)
   writePeer(endpoint)
   runtime = Runtime.create(opts)
-  ownerChannel = runtime.agentCollaboration([{ id: 'peer', inboundSecret: SIGNING }])
+  ownerChannel = runtime.agentCollaboration([{ id: 'peer', inboundSecret: SIGNING, outboundSecret: SIGNING, url: endpoint }])
   cleanups.push(() => runtime.finish())
   const at = '2026-11-29T00:00:00.000Z'
   const trigger: Trigger = {
@@ -205,11 +205,41 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   expect(model.results.at(-1)).toMatch(/expected endpoint/)
   expect(linksBeforeRequests).toEqual([[link]])
   writePeer(endpoint)
-  fs.rmSync(path.join(home, 'agent-delegations.json'))
+  const grantPath = path.join(home, 'agent-delegations.json')
+  const grantFile = fs.readFileSync(grantPath)
+  fs.rmSync(grantPath)
   await runtime.harness.conversationTurn(ticket, trigger)
   expect(model.results.at(-1)).toMatch(/grant or destination changed/)
   expect(linksBeforeRequests).toEqual([[link]])
   expect(peerStore.listDocs('ticket')).toEqual([])
+
+  fs.writeFileSync(grantPath, grantFile)
+  const later = { attemptId: link.attemptId, generation: 2 }
+  const sendLater = ownerChannel.prepareSubmission('peer', {
+    ...later, messageId: 'owner-task-2', objective: 'A different owner task', allowedProfiles: [profile],
+  }, ticket.id)
+  expect((await sendLater()).status).toBe('delivered')
+  expect((await peer.sendEvent('owner', { ...later, messageId: 'accept2', kind: 'accepted', message: 'Ready', profile })).status).toBe('delivered')
+  const laterArtifact = { ...artifact, id: 'report-2' }
+  expect((await peer.sendEvent('owner', { ...later, messageId: 'artifact2', kind: 'artifact', artifact: laterArtifact })).status).toBe('delivered')
+  await importAgentArtifactBody(peerStore, { ...later, instanceId: 'peer', peerId: 'owner', artifactId: laterArtifact.id }, Readable.from([body]))
+  expect(runtime.store.listReceiptAgentCollaborations(ticket.id, 'owner')).toMatchObject([
+    { generation: 1, state: 'superseded' }, { generation: 2, state: 'accepted' },
+  ])
+  model.fetchArgs = { peerId: 'peer', attemptId: link.attemptId, artifactId: laterArtifact.id }
+  const savedBodies = runtime.store.listDocs('agent_artifact_body')
+  const claimKey = JSON.stringify(['owner', ticket.id, 'peer'])
+  const persisted = runtime.store.getDoc<Record<string, unknown>>('main_agent_delegation', claimKey)
+  expect(persisted).toMatchObject({ attemptId: link.attemptId, generation: 1, status: 'delivered' })
+  if (!persisted) throw new Error('missing Main Agent claim')
+  const { generation: _generation, ...legacy } = persisted
+  for (const record of [persisted, legacy]) {
+    runtime.store.putDoc('main_agent_delegation', claimKey, record)
+    await runtime.harness.conversationTurn(ticket, trigger)
+    expect(model.results.at(-1)).toMatch(/current Agent artifact attempt generation is unavailable/)
+  }
+  expect(artifactRequests).toBe(2)
+  expect(runtime.store.listDocs('agent_artifact_body')).toEqual(savedBodies)
 })
 
 

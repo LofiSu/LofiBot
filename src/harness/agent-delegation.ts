@@ -5,7 +5,6 @@ import {
   AgentCollaboration,
   parseAgentExecutionProfiles,
   type AgentCollaborationPeer,
-  type AgentCollaborationAttempt,
   type AgentExecutionProfile,
 } from '../channels/agent-collaboration.ts'
 import { assertCurrentArtifactPeer, fetchAgentArtifactBody } from '../channels/agent-artifact-transport.ts'
@@ -80,10 +79,14 @@ function grantBinding(grant: AgentDelegationGrant, peer: AgentCollaborationPeer)
   ])).digest('hex')
 }
 
+const CLAIM_GENERATION = 1
+
 type DispatchStatus = 'delivery_unconfirmed' | 'delivered'
 
 interface DispatchClaim {
   attemptId: string
+  /** Claims from before artifact fetch always dispatched generation one. */
+  generation?: typeof CLAIM_GENERATION
   binding: string
   status: DispatchStatus
 }
@@ -125,17 +128,15 @@ export class MainAgentDelegation {
         throw new UserError('owner Agent artifact grant or destination changed')
       }
       const claim = this.store.getDoc<DispatchClaim>('main_agent_delegation', JSON.stringify([this.instanceId, ticketId, peerId]))
-      if (!claim || claim.attemptId !== attemptId || claim.binding !== binding || claim.status !== 'delivered') {
+      if (!claim || claim.attemptId !== attemptId || claim.binding !== binding || claim.status !== 'delivered'
+        || (claim.generation !== undefined && claim.generation !== CLAIM_GENERATION)) {
         throw new UserError('Agent artifact fetch requires the delivered attempt for this Ticket')
       }
       return [activePeer]
     }
     assertCurrentArtifactPeer(peer, lookup)
-    const attemptKey = JSON.stringify([this.instanceId, 'outgoing', peerId, attemptId])
-    const attempt = this.store.getDoc<AgentCollaborationAttempt>('agent_collaboration_attempt', attemptKey)
-    if (!attempt) throw new UserError('Agent artifact attempt is unavailable')
     const { status, sizeBytes, sha256 } = await fetchAgentArtifactBody(this.store, {
-      instanceId: this.instanceId, peerId, ticketId, attemptId, generation: attempt.generation, artifactId,
+      instanceId: this.instanceId, peerId, ticketId, attemptId, generation: CLAIM_GENERATION, artifactId,
     }, peer, lookup)
     return { status, sizeBytes, sha256 }
   }
@@ -166,10 +167,12 @@ export class MainAgentDelegation {
         if (prior.binding !== binding) throw new UserError('owner public Agent grant or destination changed for this attempt')
         return { claim: prior }
       }
-      const claim: DispatchClaim = { attemptId: randomUUID(), binding, status: 'delivery_unconfirmed' }
+      const claim: DispatchClaim = {
+        attemptId: randomUUID(), generation: CLAIM_GENERATION, binding, status: 'delivery_unconfirmed',
+      }
       const dispatch = this.service.prepareSubmission(peerId, {
         attemptId: claim.attemptId,
-        generation: 1,
+        generation: CLAIM_GENERATION,
         messageId: 'task',
         objective: grant.objective,
         allowedProfiles: grant.allowedProfiles,
@@ -177,7 +180,7 @@ export class MainAgentDelegation {
       this.store.putDoc('main_agent_delegation', key, claim)
       return { claim, dispatch }
     })
-    const receipt = { ticketId, peerId, attemptId: claim.attemptId, generation: 1 }
+    const receipt = { ticketId, peerId, attemptId: claim.attemptId, generation: CLAIM_GENERATION }
     if (!dispatch) return { ...receipt, status: claim.status }
     const delivery = await dispatch()
     if (delivery.status !== 'delivered') return { ...receipt, status: claim.status }
