@@ -422,7 +422,8 @@ and `cancelled` carry a `message`. For a negotiated task, its `accepted`
 event must include the selected `profile`.
 
 An `artifact` event carries `artifact: { id, label, mediaType, sizeBytes,
-sha256 }` after the peer selects a profile. The caller computes the byte
+sha256 }`. If the task offers execution profiles, the peer must select one
+before declaring artifacts. The caller computes the byte
 count and SHA-256 digest over the original file. The event records a
 declaration and leaves pending questions open. URLs, file paths, and
 inline bytes are outside the message schema. The receiving instance lists
@@ -440,8 +441,9 @@ For an already recorded outbound collaboration, the local owner can run
 its lifecycle in `lofibot receipt <ticket-id>`. The command uses an exact
 Ticket ID and an explicitly configured peer. The association is immutable
 per attempt generation. Receipts only display scoped metadata, distinguish
-locally recorded attempts from peer events, and mark a newer generation as
-superseded. Attachment does not send a message, disclose an objective or
+locally recorded attempts from peer events, and mark the linked generation
+as superseded when a newer generation exists. The link stays on its original
+generation. Attachment does not send a message, disclose an objective or
 response body, change the Ticket's state, or start an Agent.
 
 To let the Main Agent send a preauthorized public task, create
