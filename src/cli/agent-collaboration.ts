@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import { createServer } from 'node:http'
 import path from 'node:path'
-import { exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
+import { AGENT_CONTEXT_HTTP_PATH, createAgentContextHandler, pullAgentCachedContext } from '../channels/agent-context-http.ts'
+import type { A2AHttpHandler } from '../channels/a2a-http.ts'
+import { assertUniqueAgentPeerSecrets, exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
 import { A2ARouter, type A2ADelivery } from '../channels/a2a.ts'
 import {
   AgentCollaboration,
@@ -15,7 +17,7 @@ import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { Store } from '../store/sqlite.ts'
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
-const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | attach <peer> <attempt> <generation> <ticket-id> | listen <port>'
+const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.json> | answer <peer> <answer.json> | event <peer> <event.json> | attach <peer> <attempt> <generation> <ticket-id> | listen <port> [--allow-cached-context] | pull-context <peer> <ticket> <attempt> <generation> <grant> <item>@<revision>'
 
 const MESSAGE_FIELDS = {
   submit: ['objective', 'allowedProfiles'],
@@ -36,10 +38,12 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   if (action === '--help' && args.length === 1) { console.log(USAGE); return }
   const inspect = action === 'peers' && args.length === 1
   const list = action === 'list' && args.length <= 2
-  const listen = action === 'listen' && args.length === 2
+  const allowCachedContext = action === 'listen' && args.length === 3 && file === '--allow-cached-context'
+  const listen = action === 'listen' && (args.length === 2 || allowCachedContext)
+  const pull = action === 'pull-context' && args.length === 7
   const attach = action === 'attach' && args.length === 5
   const send = args.length === 3 && (action === 'submit' || action === 'answer' || action === 'event') ? action : undefined
-  if (!inspect && !list && !listen && !send && !attach) throw new Error(USAGE)
+  if (!inspect && !list && !listen && !send && !attach && !pull) throw new Error(USAGE)
   const references = readAgentPeers(home)
   if (inspect) {
     console.log(JSON.stringify(references.map(peer => ({
@@ -80,6 +84,23 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   }
 
   const peers = resolveAgentPeers(references, env)
+  if (pull) {
+    assertUniqueAgentPeerSecrets(peers)
+    const peer = peers.find(peer => peer.id === target)
+    if (!peer?.url || !peer.outboundSecret) throw new Error('destination is not an explicitly configured outbound Agent peer')
+    const [,, ticketId, attemptId, rawGeneration, grantId, rawRef] = args as [string, string, string, string, string, string, string]
+    const ref = /^([a-f0-9]{64})@([1-9]\d*)$/.exec(rawRef)
+    if (!ref) throw new Error(USAGE)
+    const result = await pullAgentCachedContext({
+      configuredUrl: peer.url, secret: peer.outboundSecret,
+      request: {
+        peerId: instanceId, ticketId, attemptId, generation: boundedNumber(rawGeneration, 1, 4), grantId,
+        ref: { itemId: ref[1]!, revision: boundedNumber(ref[2]!, 1, Number.MAX_SAFE_INTEGER) },
+      },
+    })
+    console.log(JSON.stringify(result))
+    return
+  }
   const knownSecrets = [
     ...secretValues(env),
     ...peers.flatMap(peer => [peer.inboundSecret, peer.outboundSecret])
@@ -94,7 +115,10 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   try {
     const service = new AgentCollaboration(store, instanceId, new A2ARouter(), peers, text => redactSecrets(text, knownSecrets))
     if (port !== undefined) {
-      await listenOnLoopback(service, port)
+      const context = allowCachedContext ? createAgentContextHandler({
+        store, home, ownerId: instanceId, env, redact: text => redactSecrets(text, knownSecrets),
+      }) : undefined
+      await listenOnLoopback(service, port, context)
       return
     }
     if (!send) throw new Error(USAGE)
@@ -119,8 +143,11 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   }
 }
 
-async function listenOnLoopback(service: AgentCollaboration, port: number): Promise<void> {
-  const server = createServer((request, response) => { void service.handler(request, response) })
+async function listenOnLoopback(service: AgentCollaboration, port: number, context?: A2AHttpHandler): Promise<void> {
+  const server = createServer({ headersTimeout: 5_000, requestTimeout: 30_000, connectionsCheckingInterval: 1_000 }, (request, response) => {
+    const handler = request.url === AGENT_CONTEXT_HTTP_PATH && context ? context : service.handler
+    void handler(request, response)
+  })
   const stop = (): void => {
     server.close()
     server.closeAllConnections()

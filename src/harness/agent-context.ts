@@ -1,6 +1,7 @@
 import { A2AAuthError, verifyA2ARequest, type A2ABodyBytes, type A2AHeaderBag, type A2AReplayCache } from '../channels/a2a-auth.ts'
-import { exactAgentObject } from '../channels/agent-peer-config.ts'
+import { assertUniqueAgentPeerSecrets, exactAgentObject, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
 import { googleCredentialBinding, loadConnectorConfig, resolveGoogleCredentials } from '../connectors/config.ts'
+import { redactKnownSecrets } from '../env/sanitize.ts'
 import { PersonalContext, type ContextRef } from '../memory/personal-context.ts'
 import { UserError } from '../shared/errors.ts'
 import type { Ticket } from '../shared/types.ts'
@@ -17,11 +18,11 @@ export interface AgentContextRequest {
 }
 
 const maxExcerptBytes = 4_096
-const maxRequestBytes = 2_048
+export const AGENT_CONTEXT_MAX_REQUEST_BYTES = 2_048
 const identity = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 export const AGENT_CACHED_CONTEXT_PROTOCOL = 'lofibot.agent-cached-context.v1'
 
-function parseRequest(body: A2ABodyBytes): AgentContextRequest | undefined {
+export function parseAgentCachedContextRequest(body: A2ABodyBytes): AgentContextRequest | undefined {
   const error = 'invalid Agent cached context request'
   try {
     const value: unknown = JSON.parse(typeof body === 'string' ? body : new TextDecoder('utf-8', { fatal: true }).decode(body))
@@ -35,9 +36,8 @@ function parseRequest(body: A2ABodyBytes): AgentContextRequest | undefined {
       || typeof itemId !== 'string' || !/^[a-f0-9]{64}$/.test(itemId)
       || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return undefined
     return { ticketId, peerId, attemptId, generation, grantId, ref: { itemId, revision } }
-  } catch (error) {
-    if (error instanceof UserError || error instanceof SyntaxError || error instanceof TypeError) return undefined
-    throw error
+  } catch {
+    return undefined
   }
 }
 
@@ -77,17 +77,30 @@ export function resolveAgentCachedContext(input: {
 }): { ref: ContextRef; text: string; truncated: boolean } | undefined {
   const { store, home, ownerId, headers, replayCache, env = process.env, now, redact } = input
   const submitted = input.body
-  if ((typeof submitted === 'string' ? Buffer.byteLength(submitted) : submitted.byteLength) > maxRequestBytes) return undefined
+  if ((typeof submitted === 'string' ? Buffer.byteLength(submitted) : submitted.byteLength) > AGENT_CONTEXT_MAX_REQUEST_BYTES) return undefined
   const body = typeof submitted === 'string' ? submitted : Buffer.from(submitted)
-  const request = parseRequest(body)
+  const request = parseAgentCachedContextRequest(body)
   if (!request) return undefined
   const { ticketId, peerId, attemptId, generation, ref } = request
   return store.readSnapshot(() => {
     try {
       const policy = loadAgentDelegations(home, env)
+      if (!policy) return undefined
+      let allPeers: ReturnType<typeof resolveAgentPeers>
+      try {
+        allPeers = resolveAgentPeers(readAgentPeers(home), env)
+        assertUniqueAgentPeerSecrets(allPeers)
+      } catch {
+        return undefined
+      }
+      const current = allPeers.find(peer => peer.id === peerId)
+      const selected = policy.peers.find(peer => peer.id === peerId)
+      const currentSecret = current?.inboundSecret
+      if (!currentSecret || currentSecret !== selected?.inboundSecret
+        || current.url !== selected.url || current.outboundSecret !== selected.outboundSecret) return undefined
       const verified = verifyA2ARequest({
         headers, body, replayCache,
-        resolveSecret: id => id === peerId ? policy?.peers.find(peer => peer.id === id)?.inboundSecret : undefined,
+        resolveSecret: id => id === peerId ? currentSecret : undefined,
       })
       if (verified.peerId !== peerId) return undefined
       requireLiveAgentContextLink(store, ownerId, request)
@@ -101,7 +114,10 @@ export function resolveAgentCachedContext(input: {
       const context = new PersonalContext(store, redact, (owner, source, sourceBinding) =>
         owner === ownerId && allowedSources.has(source) && sourceBinding === connectorBinding, now)
       const excerpt = context.readAgentCachedExport(ownerId, request, binding)
-      const safe = redact(excerpt.text)
+      const authSecrets = allPeers.flatMap(peer => [peer.inboundSecret, peer.outboundSecret])
+        .filter((secret): secret is string => typeof secret === 'string')
+      const safe = redactKnownSecrets(redact(excerpt.text),
+        [...authSecrets, credentials.clientSecret, credentials.refreshToken], [])
       let text = ''
       let bytes = 0
       for (const character of safe) {

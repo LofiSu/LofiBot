@@ -2,6 +2,7 @@ import type { Ticket } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { isA2ASecret, type A2ASecret } from './a2a-auth.ts'
 import { A2A_HTTP_PATH, A2AHttpTransport, createA2AHttpHandler, type A2AHttpHandler } from './a2a-http.ts'
+import { assertUniqueAgentPeerSecrets } from './agent-peer-config.ts'
 import type { A2ADelivery, A2AEnvelope, A2ARouter } from './a2a.ts'
 
 const PROTOCOL = 'lofibot.agent'
@@ -169,7 +170,6 @@ export class AgentCollaboration {
     private readonly redact: (text: string) => string,
   ) {
     if (!IDENTIFIER.test(instanceId)) throw new Error('invalid Agent collaboration instance id')
-    const secretOwners = new Map<string, string>()
     for (const peer of peers) {
       if (!IDENTIFIER.test(peer.id) || peer.id === instanceId || this.peers.has(peer.id)) {
         throw new Error('invalid or duplicate Agent collaboration peer id')
@@ -188,13 +188,6 @@ export class AgentCollaboration {
       if (peer.inboundSecret === undefined && !transport) {
         throw new Error('Agent collaboration peer needs an inbound or outbound credential')
       }
-      for (const secret of [peer.inboundSecret, peer.outboundSecret]) {
-        if (secret === undefined) continue
-        const key = Buffer.from(secret).toString('hex')
-        const owner = secretOwners.get(key)
-        if (owner && owner !== peer.id) throw new Error('Agent collaboration secrets must be unique per peer')
-        secretOwners.set(key, peer.id)
-      }
       this.peers.set(peer.id, {
         allowGenericA2A: peer.allowGenericA2A === true,
         acceptTaskMessages: peer.acceptTaskMessages === true,
@@ -202,6 +195,7 @@ export class AgentCollaboration {
         ...(transport ? { transport } : {}),
       })
     }
+    assertUniqueAgentPeerSecrets(peers)
     this.handler = createA2AHttpHandler({
       resolveSecret: id => this.peers.get(id)?.inboundSecret,
       router: { send: envelope => {

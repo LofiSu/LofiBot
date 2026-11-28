@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, it } from 'vitest'
+import { AGENT_CONTEXT_HTTP_PATH } from '../src/channels/agent-context-http.ts'
 import { Store } from '../src/store/sqlite.ts'
 
 const exec = promisify(execFile)
@@ -51,8 +52,8 @@ function listenerUrl(child: ChildProcess): Promise<string> {
   })
 }
 
-function startListener(dir: string, instanceId: string): Promise<string> {
-  const child = spawn(process.execPath, args('listen', '0'), { env: env(dir, instanceId) })
+function startListener(dir: string, instanceId: string, ...options: string[]): Promise<string> {
+  const child = spawn(process.execPath, args('listen', '0', ...options), { env: env(dir, instanceId) })
   cleanups.push(() => new Promise<void>(resolve => {
     if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) { resolve(); return }
     child.once('exit', () => resolve())
@@ -77,6 +78,20 @@ function send<Message extends { messageId: string }>(
   const file = writeJson(dir, `${message.messageId}.json`, message)
   return exec(process.execPath, args(action, peer, file), { env: env(dir, instanceId) })
 }
+
+it('mounts cached context only with the explicit owner listener option', async () => {
+  const dir = home()
+  writeJson(dir, 'agent-peers.json', { peers: [{ id: 'peer', inboundSecretEnv: 'COLLAB_INBOUND' }] })
+  for (const enabled of [false, true]) {
+    const url = await startListener(dir, 'owner', ...(enabled ? ['--allow-cached-context'] : []))
+    const response = await fetch(new URL(AGENT_CONTEXT_HTTP_PATH, url), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    })
+    expect(response.status).toBe(enabled ? 403 : 404)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    await response.body?.cancel()
+  }
+})
 
 it('negotiates, answers and completes over a signed loopback between owner CLI processes', async () => {
   const dir = home()

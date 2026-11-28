@@ -240,7 +240,7 @@ function help(): void {
   pnpm lofibot prompt [--role router|worker|watchdog] [--layers] [--json]
                             # the layered system prompt and where each layer comes from
   pnpm lofibot agents [--json]  # local specialist agents configured for delegation
-  pnpm lofibot agents peers|list|submit|answer|event|listen  # owner-operated signed Agent correspondence
+  pnpm lofibot agents peers|list|submit|answer|event|listen|pull-context  # owner-operated signed Agent correspondence
   pnpm lofibot skills [--json]  # owner-authored playbooks the agent can load
   pnpm lofibot routines [--json]  # owner-defined recurring work and its channel
   pnpm lofibot evolution run|approve|rollback|status  # offline deliver-gate strategy evolution (fixture dataset)

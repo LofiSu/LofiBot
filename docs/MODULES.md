@@ -258,8 +258,18 @@ the grant lifetime. This choice authorizes cached data independently of the
 original Google resource's live access controls. Current connector credentials,
 service configuration and local revocations still apply. Existing grants and
 grants created without the flag provide no cached export permission. The owner
-CLI records this permission locally. The local resolver verifies the signed
-request bytes and the current outbound attempt. Peer transport remains pending.
+CLI records this permission locally. To expose the separate signed endpoint,
+run `lofibot agents listen <port> --allow-cached-context` on the owner
+instance. This listener binds to numeric loopback. A remote connection
+requires an owner-managed HTTPS frontend to the listener.
+
+The receiver can explicitly request an excerpt with
+`lofibot agents pull-context <owner-peer> <ticket> <attempt> <generation>
+<grant> <item>@<revision>`. It uses the configured owner peer endpoint and
+key and prints the excerpt as JSON to standard output. Keep the command's
+output private. The endpoint verifies the signed request, checks the live
+outbound attempt and applies current revocations on each pull. Its responses
+use `Cache-Control: no-store`.
 
 Direct-chat Router sessions and Workers can use the `memory` tool to manage
 text notes in a virtual `/memories` directory backed by SQLite. Router scopes

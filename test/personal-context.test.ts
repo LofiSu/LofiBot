@@ -3,7 +3,9 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { AGENT_CONTEXT_HTTP_PATH, createAgentContextHandler, pullAgentCachedContext } from '../src/channels/agent-context-http.ts'
+import { runAgentCollaborationCommand } from '../src/cli/agent-collaboration.ts'
 import { AgentCollaboration } from '../src/channels/agent-collaboration.ts'
 import { signA2ARequest } from '../src/channels/a2a-auth.ts'
 import { AGENT_CACHED_CONTEXT_PROTOCOL, resolveAgentCachedContext, type AgentContextRequest } from '../src/harness/agent-context.ts'
@@ -217,7 +219,14 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
   const receiving = new AgentCollaboration(receivingStore, peerId, new A2ARouter(), [
     { id: ownerId, inboundSecret: outward, acceptTaskMessages: true },
   ], redact)
-  const server = createServer((request, response) => { void receiving.handler(request, response) })
+  let verificationTime: string | undefined
+  const contextHandler = createAgentContextHandler({
+    store, home, ownerId, env, redact, now: () => verificationTime ?? new Date().toISOString(),
+  })
+  const server = createServer((request, response) => {
+    const handler = request.url === AGENT_CONTEXT_HTTP_PATH ? contextHandler : receiving.handler
+    void handler(request, response)
+  })
   try {
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
@@ -333,6 +342,58 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
     expect(JSON.stringify(cached)).not.toContain(contextText)
     const cachedRequest = { ...request, grantId: cached.grantId }
     expect(pull(cachedRequest)).toEqual({ ref, text: `Private context\n${contextText}`, truncated: false })
+    const pullHttp = () => pullAgentCachedContext({ configuredUrl: endpoint, secret: inward, request: cachedRequest })
+    expect(await pullHttp()).toEqual({ text: `Private context\n${contextText}`, truncated: false })
+    verificationTime = cached.expiresAt
+    await expect(pullHttp()).rejects.toThrow('cached context unavailable')
+    verificationTime = undefined
+    const signedHttp = signPull(cachedRequest)
+    const requestHttp = (body: string, headers: Record<string, string>, path = AGENT_CONTEXT_HTTP_PATH) =>
+      fetch(new URL(path, endpoint), { method: 'POST', body, headers: { ...headers, 'content-type': 'application/json' } })
+    const http = await requestHttp(signedHttp.body, signedHttp.headers)
+    expect(http.status).toBe(200)
+    expect(http.headers.get('cache-control')).toBe('no-store')
+    expect(http.headers.get('x-content-type-options')).toBe('nosniff')
+    await http.body?.cancel()
+    const replay = await requestHttp(signedHttp.body, signedHttp.headers)
+    expect(replay.status).toBe(403)
+    expect(await replay.text()).not.toContain(contextText)
+    const query = await requestHttp(signedHttp.body, signedHttp.headers, AGENT_CONTEXT_HTTP_PATH + '?wrong=true')
+    expect(query.status).toBe(404)
+    await query.body?.cancel()
+    const oversized = await requestHttp(' '.repeat(2_049), signPull(cachedRequest).headers)
+    expect(oversized.status).toBe(413)
+    await oversized.body?.cancel()
+
+    const receiverHome = tempHome()
+    fs.writeFileSync(path.join(receiverHome, 'agent-peers.json'), JSON.stringify({ peers: [{
+      id: ownerId, url: endpoint, outboundSecretEnv: 'CONTEXT_GRANT_INWARD',
+    }] }))
+    const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    try {
+      await runAgentCollaborationCommand(receiverHome, [
+        'pull-context', ownerId, ticketId, sent.attemptId, '1', cached.grantId, refArg,
+      ], { ...env, LOFIBOT_INSTANCE_ID: peerId })
+      expect(stdout).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ text: `Private context\n${contextText}`, truncated: false }))
+    } finally {
+      stdout.mockRestore()
+    }
+
+    const configPath = path.join(home, 'agent-peers.json')
+    const unambiguousPolicy = fs.readFileSync(configPath, 'utf8')
+    const ambiguousPolicy = JSON.parse(unambiguousPolicy)
+    ambiguousPolicy.peers.push({ id: 'ungranted-peer', inboundSecretEnv: 'CONTEXT_GRANT_INWARD' })
+    fs.writeFileSync(configPath, JSON.stringify(ambiguousPolicy))
+    expect(pull(cachedRequest)).toBeUndefined()
+    await expect(pullHttp()).rejects.toThrow('cached context unavailable')
+    fs.writeFileSync(configPath, unambiguousPolicy)
+    for (const body of ['null', JSON.stringify({ protocol: AGENT_CACHED_CONTEXT_PROTOCOL, ...cachedRequest, extra: 'field' })]) {
+      const { headers } = signA2ARequest({ peerId, secret: inward, body })
+      expect(resolveAgentCachedContext({ store, ownerId, home, body, headers, env, redact })).toBeUndefined()
+      const denied = await requestHttp(body, headers)
+      expect(denied.status).toBe(403)
+      await denied.body?.cancel()
+    }
     const signed = signPull(cachedRequest)
     expect(resolveAgentCachedContext({ store, ownerId, home, env, redact, ...signed, body: signed.body + ' ' })).toBeUndefined()
     expect(resolveAgentCachedContext({ store, ownerId, home, env, redact, ...signed })?.ref).toEqual(ref)
@@ -355,6 +416,7 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
     store.putDoc('ticket', ticketId, ticket)
     cli(['revoke-grant', cached.grantId])
     expect(pull(cachedRequest)).toBeUndefined()
+    await expect(pullHttp()).rejects.toThrow('cached context unavailable')
 
     const larger = new ConnectorIndex(store, { redact, credentialBinding: googleCredentialBinding(firstCredentials) })
       .upsert([{
