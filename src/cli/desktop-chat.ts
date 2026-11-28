@@ -143,7 +143,7 @@ function desktopWorkspaceSource(): string | undefined {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 3_000,
-    }).trimEnd()
+    }).replace(/\r?\n$/, '')
     if (root === project && realpathSync(top) === root) return root
   } catch {
     // Report a stable configuration error without emitting subprocess output.

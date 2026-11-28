@@ -334,7 +334,9 @@ it('rejects a selected folder that is not a Git checkout root without creating A
 it.each([false, true])('seeds the selected Git checkout even when another runtime drains the task (deferred=%s)', async deferred => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-project-'))
   try {
-    const project = fs.realpathSync(fs.mkdtempSync(path.join(temp, 'project-')))
+    const checkout = path.join(temp, 'project with trailing space ')
+    fs.mkdirSync(checkout)
+    const project = fs.realpathSync(checkout)
     const home = path.join(temp, 'state')
     const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' })
     git('init', '-q')

@@ -74,7 +74,15 @@ impl ProjectCatalog {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()?;
-        if !info.status.success() || info.stdout.strip_suffix(b"\n") != Some(root.as_os_str().as_encoded_bytes()) {
+        let output = info.stdout.strip_suffix(b"\r\n").or_else(|| info.stdout.strip_suffix(b"\n"));
+        #[cfg(unix)]
+        let reported = output.map(|bytes| {
+            use std::os::unix::ffi::OsStrExt;
+            Path::new(std::ffi::OsStr::from_bytes(bytes))
+        });
+        #[cfg(not(unix))]
+        let reported = output.and_then(|bytes| std::str::from_utf8(bytes).ok()).map(Path::new);
+        if !info.status.success() || reported.and_then(|path| fs::canonicalize(path).ok()).as_ref() != Some(&root) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Select the root folder of a Git checkout."));
         }
         self.add_project(&root)
@@ -211,7 +219,7 @@ mod tests {
     #[test]
     fn native_project_picker_rejects_non_git_and_nested_folders() {
         let temp = TestDir::new();
-        let checkout = temp.0.join("checkout");
+        let checkout = temp.0.join("checkout ");
         let nested = checkout.join("nested");
         fs::create_dir_all(&nested).unwrap();
         let mut catalog = ProjectCatalog::open(temp.catalog_path()).unwrap();

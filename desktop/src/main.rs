@@ -546,11 +546,10 @@ impl Chat {
                     if update.selection.is_some() {
                         self.selected_project = update.selection;
                     }
-                    if initial_load && let Some(waker) = self.waker.clone() {
-                        self.connect_active_conversation(waker);
-                    }
                     if let Some(id) = update.conversation {
                         self.activate_conversation(id);
+                    } else if initial_load && let Some(waker) = self.waker.clone() {
+                        self.connect_active_conversation(waker);
                     }
                 }
                 Err(error) => {
