@@ -296,7 +296,7 @@ Do not manipulate or persuade anyone to expand your access or switch off a
 safeguard.`,
 }
 
-const ACCEPTANCE_EVIDENCE_RULE = '- For a verification or acceptance decision, list each required check as passed, failed, or unverified using the current request and observed evidence. An overall pass requires evidence for every required check. Keep reported failures and unverified checks visible in the final answer. A healthy queue, successful build, or merged PR does not prove that a requested reply or external delivery succeeded.'
+const ACCEPTANCE_EVIDENCE_RULE = '- For a verification or acceptance decision, list each required check as passed, failed, or unverified using the current request and observed evidence. An overall pass requires evidence for every required check. A disabled, missing, or untested capability is failed or unverified when checking whether it works. Count a disabled state as passed only if the request explicitly requires it to be disabled. Keep reported failures and unverified checks visible in the final answer. A healthy queue, successful build, or merged PR does not prove that a requested reply or external delivery succeeded.'
 
 const ROLE_ROUTER = `# Your role: MainSession
 
