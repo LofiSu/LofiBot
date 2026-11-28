@@ -1,4 +1,5 @@
 import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
+import type { MemoryImage } from '../memory/image.ts'
 import { APPROVAL_ANSWERS } from '../core/approval-card.ts'
 import { approvalActionId, pendingApproval } from '../core/collab.ts'
 import {
@@ -155,12 +156,22 @@ export class ToolRegistry {
     return specs
   }
 
-  async invoke(call: ToolCall, session: ToolSession): Promise<unknown> {
+  async invoke(call: ToolCall, session: ToolSession, captureImage?: (read: () => MemoryImage | undefined) => void): Promise<unknown> {
     if (call.name === memorySpec.name || call.name === transcriptSpec.name) {
       const memory = this.memoryFor(session.role, session.sessionId)
       if (!memory) throw new UserError(`tool ${call.name} is not available to ${session.role} in this session`)
       const result = call.name === memorySpec.name
-        ? memory.execute(session, call.args)
+        ? memory.execute(session, call.args, captureImage && (initial => captureImage(() => {
+          let authorized: MemoryImage | undefined
+          try {
+            memory.execute(session, call.args, current => {
+              if (current.mediaType === initial.mediaType && current.data === initial.data) authorized = current
+            })
+          } catch {
+            // The image may have been removed or its scope revoked since the tool call.
+          }
+          return authorized
+        })))
         : memory.transcript(session.sessionId, call.args)
       return redactUnknown(result, this.redact)
     }

@@ -462,7 +462,7 @@ it('creates linked Wiki topics and promotes their links without discarding a han
     wiki: {
       pages: [{ path: first, text: `Use pnpm. [Release](${second})` },
         { path: second, text: `Sign tags. [Build](${first})` }],
-      promote: [first, second],
+      promote: [first, `[Release](${second})`],
     },
   }) }))
   await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
@@ -1000,4 +1000,40 @@ it.each([
   expect(memory.readConsolidated(scope)).toContain('Use the CHECKPOINT-V2 contract for replay.')
   expect(memory.readConsolidated(scope)).not.toContain('CHECKPOINT-V1')
   expect(memory.readConsolidatedClaims(scope)?.claims[0]?.supersededIds).toEqual([1])
+})
+
+it('preserves an imported image across focused Wiki review and restoration without sending its bytes', async () => {
+  const { store, memory } = fixture()
+  const image = '/memories/wiki/build-diagram.png'
+  const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'
+  const build = '/memories/wiki/build.md'
+  const release = '/memories/wiki/release.md'
+  memory.importImage(session, image, Buffer.from(imageData, 'base64'))
+  append(store, 'Build and release are the durable linked topics.')
+  const complete = vi.fn<Model['complete']>(async request => {
+    expect(request.messages[0]?.content).toContain('keep build and release linked [redacted]')
+    expect(JSON.stringify(request.messages)).not.toContain(imageData)
+    return { text: JSON.stringify({
+      claims: [{ key: 'build-and-release', text: 'Build and release are durable topics.', evidence_ids: [1] }],
+      wiki: {
+        pages: [{ path: build, text: `See [release](${release}).` },
+          { path: release, text: `See [build](${build}).` }],
+        promote: [build, release],
+      },
+    }) }
+  })
+  const dream = new AutoDream(store, memory, () => stub(complete), redact, () => {}, true, 'keep build and release linked private-token')
+  await dream.tick(now)
+  const [pending] = memory.listDrafts(session)
+  expect(pending).toMatchObject({ source: 'automatic', status: 'pending' })
+  expect(JSON.stringify(memory.reviewDraft(session, pending!.id, 'show'))).not.toContain(imageData)
+  expect(memory.index(session)).toBeUndefined()
+  memory.reviewDraft(session, pending!.id, 'accept')
+  expect(memory.index(session)).toContain(build)
+  expect(memory.index(session)).toContain(release)
+  memory.reviewDraft(session, pending!.id, 'restore')
+  expect(memory.index(session)).toBeUndefined()
+  let restoredData: string | undefined
+  memory.execute(session, { command: 'view', path: image }, payload => { restoredData = payload.data })
+  expect(restoredData).toBe(imageData)
 })

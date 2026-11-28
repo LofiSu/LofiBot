@@ -1,5 +1,6 @@
 import type { ConsolidatedClaims } from './claims.ts'
 import type { DreamCheckpoint } from './progress.ts'
+import type { MemoryImage } from './image.ts'
 import type { ToolSpec } from '../harness/model.ts'
 import { workerSessionId } from '../harness/session.ts'
 import { UserError } from '../shared/errors.ts'
@@ -76,9 +77,10 @@ export class SessionMemory {
     this.notes = new MemoryNotes(store, redact)
   }
 
-  execute(session: MemorySession, args: Record<string, unknown>): string {
+  execute(session: MemorySession, args: Record<string, unknown>, captureImage?: (image: MemoryImage) => void): string {
     if (args.command === 'view') {
-      return this.notes.execute(this.noteScope(session, this.workerTicket(session)), args)
+      const view = () => this.notes.execute(this.noteScope(session, this.workerTicket(session)), args, captureImage)
+      return captureImage ? this.store.readSnapshot(view) : view()
     }
     const outcome = this.store.atomic(() => {
       const ticket = this.workerTicket(session)
@@ -88,6 +90,14 @@ export class SessionMemory {
       return this.notes.executeWithFeedback(this.noteScope(session, ticket), args)
     })
     return memoryNoteResult(outcome)
+  }
+
+  importImage(session: MemorySession, path: unknown, data: Buffer): string {
+    return this.store.atomic(() => {
+      const scope = this.consolidationScope(session)
+      if (!scope) throw new UserError('This session cannot import memory images')
+      return this.notes.importImage(scope, path, data)
+    })
   }
 
   beginDraft(session: MemorySession) {
