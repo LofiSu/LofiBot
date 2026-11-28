@@ -51,12 +51,65 @@ impl Approval {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalContinuation {
+    pub task_id: String,
+    pub approval_id: String,
+    pub decision: ContinuationDecision,
+    pub state: ContinuationState,
+    pub replies: Vec<ContinuationReply>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContinuationDecision {
+    Approved,
+    Denied,
+    Dismissed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ContinuationState {
+    Queued,
+    Retrying,
+    Running,
+    Completed,
+    Failed,
+}
+
+impl ContinuationState {
+    pub fn needs_refresh(self) -> bool {
+        matches!(self, Self::Queued | Self::Retrying | Self::Running)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinuationReply {
+    pub id: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum ApprovalResponse {
     #[serde(rename = "approvals.snapshot")]
-    Snapshot { request_id: String, approvals: Vec<Approval> },
+    Snapshot {
+        request_id: String,
+        approvals: Vec<Approval>,
+        #[serde(default)]
+        continuations: Vec<ApprovalContinuation>,
+    },
     #[serde(rename = "approval.decided")]
-    Decided { request_id: String, approvals: Vec<Approval>, resume_failed: bool },
+    Decided {
+        request_id: String,
+        approvals: Vec<Approval>,
+        resume_failed: bool,
+        #[serde(default)]
+        continuations: Vec<ApprovalContinuation>,
+    },
     #[serde(rename = "request.error")]
     Error { request_id: String, message: String },
 }
@@ -370,6 +423,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn approval_wire_parses_continuation_status_and_persisted_reply() {
+        let value = serde_json::json!({
+            "type": "approvals.snapshot",
+            "requestId": "continued",
+            "approvals": [],
+            "continuations": [{
+                "taskId": "task",
+                "approvalId": "approval",
+                "decision": "dismissed",
+                "state": "retrying",
+                "replies": [{"id": "reply", "text": "Saved result", "createdAt": "2026-11-29T10:00:00Z"}]
+            }]
+        });
+        let response: ApprovalResponse = serde_json::from_value(value).unwrap();
+        assert!(matches!(response, ApprovalResponse::Snapshot { continuations, .. }
+            if continuations[0].state == ContinuationState::Retrying
+                && matches!(continuations[0].decision, ContinuationDecision::Dismissed)
+                && continuations[0].replies[0].id == "reply"));
+    }
+
+    #[test]
     fn approval_wire_preserves_structured_request_and_reply() {
         let request = ApprovalRequest::Decide {
             request_id: "3".into(),
@@ -401,7 +475,7 @@ mod tests {
         })).unwrap();
         assert!(matches!(
             response,
-            ApprovalResponse::Decided { request_id, approvals, resume_failed: true }
+            ApprovalResponse::Decided { request_id, approvals, resume_failed: true, .. }
                 if request_id == "3" && approvals.is_empty()
         ));
     }
@@ -452,6 +526,10 @@ mod tests {
         assert!(matches!(next(), Event::History(entries) if entries.is_empty()));
         assert!(matches!(next(), Event::Catalog(entries) if entries.iter().any(|entry| entry.id == "smoke")));
         assert!(matches!(next(), Event::Model(label) if label == "Offline fixture"));
+
+        requests.send(Request::Approval(ApprovalRequest::List { request_id: "smoke-list".into() })).unwrap();
+        assert!(matches!(next(), Event::Approval(ApprovalResponse::Snapshot { request_id, approvals, .. })
+            if request_id == "smoke-list" && approvals.is_empty()));
 
         let prompt = "Please investigate and write a note";
         requests.send(prompt.into()).unwrap();

@@ -8,7 +8,7 @@ mod workspace;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 
-use bridge::{Approval, ApprovalRequest, ApprovalResponse, Decision, Event, HistoryEntry, Request};
+use bridge::{Approval, ApprovalContinuation, ApprovalRequest, ApprovalResponse, Decision, Event, HistoryEntry, Request};
 use rune::{App, AppSpec, TextEdit, Tx, Waker};
 
 #[derive(Default)]
@@ -22,6 +22,9 @@ struct Turn {
 #[derive(Default)]
 struct Approvals {
     entries: Vec<Approval>,
+    continuations: Vec<ApprovalContinuation>,
+    poll_request: Option<String>,
+    next_poll: Option<f64>,
     pending: Option<String>,
     loaded: bool,
     notice: Option<String>,
@@ -104,7 +107,12 @@ impl Chat {
     }
 
     fn sync_timeline(&mut self) {
-        self.timeline.rebuild(self.history.as_deref().unwrap_or_default(), &self.turns, self.busy);
+        self.timeline.rebuild(
+            self.history.as_deref().unwrap_or_default(),
+            &self.turns,
+            self.busy,
+            &self.approvals.continuations,
+        );
     }
 
     fn send(&mut self) {
@@ -158,6 +166,32 @@ impl Chat {
         self.send_approval_request(|request_id| ApprovalRequest::List { request_id });
     }
 
+    fn poll_approvals(&mut self, now: f64, tx: &mut Tx) {
+        if self.fixture
+            || self.busy
+            || self.model.is_none()
+            || self.approvals.pending.is_some()
+            || self.approvals.poll_request.is_some()
+            || !self.approvals.continuations.iter().any(|item| item.state.needs_refresh())
+        {
+            self.approvals.next_poll = None;
+            return;
+        }
+        let due = *self.approvals.next_poll.get_or_insert(now + 1.0);
+        if now < due {
+            tx.wake_at(due);
+            return;
+        }
+        self.approvals.next_poll = None;
+        self.next_approval_request = self.next_approval_request.wrapping_add(1);
+        let id = self.next_approval_request.to_string();
+        if self.requests.as_ref().is_some_and(|sender| {
+            sender.send(Request::Approval(ApprovalRequest::List { request_id: id.clone() })).is_ok()
+        }) {
+            self.approvals.poll_request = Some(id);
+        }
+    }
+
     fn decide_approval(&mut self, task_id: &str, approval_id: &str, action_id: &str, decision: Decision) {
         let Some(item) = self.approvals.entries.iter().find(|item| {
             item.task_id == task_id && item.approval_id == approval_id && item.action_id == action_id && !item.paused
@@ -178,18 +212,24 @@ impl Chat {
     }
 
     fn apply_approval(&mut self, response: ApprovalResponse) {
-        if self.approvals.pending.as_deref() != Some(response.request_id()) {
+        let background = self.approvals.poll_request.as_deref() == Some(response.request_id());
+        if background {
+            self.approvals.poll_request = None;
+        } else if self.approvals.pending.as_deref() == Some(response.request_id()) {
+            self.approvals.pending = None;
+        } else {
             return;
         }
-        self.approvals.pending = None;
         match response {
-            ApprovalResponse::Snapshot { approvals, .. } => {
+            ApprovalResponse::Snapshot { approvals, continuations, .. } => {
                 self.approvals.loaded = true;
                 self.approvals.entries = approvals;
+                self.approvals.continuations = continuations;
             }
-            ApprovalResponse::Decided { approvals, resume_failed, .. } => {
+            ApprovalResponse::Decided { approvals, resume_failed, continuations, .. } => {
                 self.approvals.loaded = true;
                 self.approvals.entries = approvals;
+                self.approvals.continuations = continuations;
                 self.approvals.notice = Some(if resume_failed {
                     "Decision saved. The Agent could not resume the task.".into()
                 } else {
@@ -197,6 +237,9 @@ impl Chat {
                 });
             }
             ApprovalResponse::Error { message, .. } => {
+                if background {
+                    return;
+                }
                 self.approvals.entries.clear();
                 self.approvals.loaded = false;
                 self.approvals.notice = Some(message);
@@ -212,6 +255,9 @@ impl Chat {
             if approval.requires_note {
                 self.approvals.notes.entry(approval.note_key()).or_insert_with(|| TextEdit::new(""));
             }
+        }
+        if self.busy {
+            return;
         }
         if self.approvals.entries.is_empty() && self.state == workspace::BotState::Waiting {
             self.status = "Ready".into();
@@ -255,6 +301,7 @@ impl Chat {
                 }
                 self.approvals.entries.clear();
                 self.approvals.loaded = false;
+                self.approvals.poll_request = None;
                 if !self.busy {
                     self.status = "Model unavailable".into();
                     return;
@@ -366,6 +413,7 @@ impl Chat {
         if changed {
             self.sync_timeline();
         }
+        self.poll_approvals(now, tx);
         self.timeline.clock = now;
         changed | session_view::poll(self, now, tx)
     }
@@ -417,6 +465,55 @@ mod tests {
     }
 
     #[test]
+    fn continuation_poll_allows_chat_and_stops_on_terminal_snapshot() {
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut chat = Chat::default();
+        chat.requests = Some(send);
+        chat.apply(Event::Model("Example model".into()));
+        receive.try_recv().unwrap();
+        let continuation = |state| ApprovalContinuation {
+            task_id: "test-task".into(),
+            approval_id: "test-approval".into(),
+            decision: bridge::ContinuationDecision::Approved,
+            state,
+            replies: vec![],
+        };
+        chat.apply(Event::Approval(ApprovalResponse::Snapshot {
+            request_id: "1".into(),
+            approvals: vec![],
+            continuations: vec![continuation(bridge::ContinuationState::Queued)],
+        }));
+        let tx = &mut Tx::default();
+        chat.poll(0.0, tx);
+        assert!(receive.try_recv().is_err());
+        chat.poll(1.0, tx);
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Request::Approval(ApprovalRequest::List { request_id }) if request_id == "2"
+        ));
+        chat.draft = TextEdit::new("Start another request");
+        chat.send();
+        assert!(matches!(receive.try_recv().unwrap(), Request::Chat(_)));
+        assert!(chat.busy);
+        chat.apply(Event::Approval(ApprovalResponse::Snapshot {
+            request_id: "2".into(),
+            approvals: vec![],
+            continuations: vec![continuation(bridge::ContinuationState::Completed)],
+        }));
+        assert_eq!(chat.state, workspace::BotState::Working);
+        chat.apply(Event::Reply("New response".into()));
+        assert!(matches!(receive.try_recv().unwrap(), Request::Approval(_)));
+        chat.apply(Event::Approval(ApprovalResponse::Snapshot {
+            request_id: "3".into(),
+            approvals: vec![],
+            continuations: vec![continuation(bridge::ContinuationState::Completed)],
+        }));
+        chat.poll(5.0, tx);
+        chat.poll(6.0, tx);
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
     fn approval_decision_matches_the_displayed_action_and_blocks_duplicate_requests() {
         let (send, receive) = std::sync::mpsc::channel();
         let mut chat = Chat::default();
@@ -428,6 +525,7 @@ mod tests {
         ));
         chat.apply(Event::Approval(ApprovalResponse::Snapshot {
             request_id: "1".into(),
+            continuations: vec![],
             approvals: vec![Approval {
                 task_id: "task".into(),
                 approval_id: "approval".into(),
@@ -457,6 +555,7 @@ mod tests {
         chat.apply(Event::Approval(ApprovalResponse::Decided {
             request_id: "1".into(),
             approvals: vec![],
+            continuations: vec![],
             resume_failed: false,
         }));
         assert_eq!(chat.approvals.entries.len(), 1);
@@ -465,6 +564,7 @@ mod tests {
         chat.apply(Event::Approval(ApprovalResponse::Decided {
             request_id: "2".into(),
             approvals: vec![],
+            continuations: vec![],
             resume_failed: true,
         }));
         assert!(chat.approvals.entries.is_empty());

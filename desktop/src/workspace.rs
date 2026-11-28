@@ -1,4 +1,4 @@
-use super::{Chat, bridge::Decision};
+use super::{Chat, bridge::{ContinuationDecision, ContinuationState, Decision}};
 use rune::tok::{self, Theme, type_};
 use rune::{Color, Cx, El, Image, ImageCache, ImageFilter, ScrollSpec, SurfaceFit, Waker, col, el, row, text, text_input};
 
@@ -263,6 +263,24 @@ fn approval_panel(chat: &Chat, theme: Theme) -> El {
             card = card.child(actions);
         }
         panel = panel.child(card);
+    }
+    for item in &chat.approvals.continuations {
+        let decision = match item.decision {
+            ContinuationDecision::Approved => "Approved",
+            ContinuationDecision::Denied => "Denied",
+            ContinuationDecision::Dismissed => "Dismissed",
+        };
+        let status = match item.state {
+            ContinuationState::Queued => "Continuation queued",
+            ContinuationState::Retrying => "Continuation awaiting retry",
+            ContinuationState::Running => "Continuation running",
+            ContinuationState::Completed => "Approval processing finished",
+            ContinuationState::Failed => "Approval processing failed",
+        };
+        panel = panel.child(col().key(format!("continued-{}-{}", item.task_id, item.approval_id))
+            .w_full().gap(6.0).padding(9.0).radius(9.0).fill(tone("#202020"))
+            .child(text(format!("{decision} · {}", item.task_id)).font(type_::BODY).color(theme.text).w_full())
+            .child(text(status).font(type_::LABEL).color(theme.text_secondary).w_full()));
     }
     panel
 }
