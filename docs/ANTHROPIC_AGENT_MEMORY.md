@@ -174,6 +174,12 @@ node --import tsx scripts/memory-live-acceptance.ts 1 4
 
 Worker 在非隔离工作区执行内置 shell 工具中的 `pnpm typecheck`、`pnpm lint` 或 `pnpm test` 时，Harness 在原始工具日志之外记录一条结构化证据，只保存标准命令和执行环境返回的状态码。工具输出、参数和非标准命令不会进入记忆检索。跨会话读取仍由双方当前及历史线程授权约束。Dreaming 可引用这些记录，出处只证明该次运行的状态码。
 
+## 后台审阅和整理重点
+
 设置 `LOFIBOT_AUTO_DREAM_REVIEW=1` 时，后台仍会自动整理，但先保存待审阅产物。使用 `memory drafts` 查看，再执行 `memory draft --action accept` 或 `discard`。线上笔记在接受前保持原样。同一个作用域有可接受的后台草稿时会等待审阅，其他作用域继续运行。
 
 后台可用 `LOFIBOT_AUTO_DREAM_FOCUS` 指定需要优先维护的知识，例如「优先整理发布与回滚决策」。手动整理可用 `--focus`。焦点只影响取舍，仍需用作用域内证据支撑每次写入。
+
+## 官方 Claude 端点验收
+
+官方端点验收通过 `node --import tsx scripts/memory-anthropic-live-acceptance.ts` 显式运行。它需要 `LOFIBOT_PROVIDER=anthropic-native` 和已配置的 Claude API 密钥，只访问 `https://api.anthropic.com`，且使用临时记忆与一张合成 PNG。结果分别报告原生工具注册、文本写入、图片响应被服务接受、日志是否含图片字节。离线回归仍使用本地 HTTP 夹具。
