@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { Console } from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
@@ -5,8 +7,11 @@ import { cliTrigger } from '../channels/cli.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
 import { listDesktopConversations, readDesktopHistory, validDesktopConversationId } from './desktop-history.ts'
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
+import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
+
+const DESKTOP_PROTOCOL_VERSION = '1'
 
 type EventType = 'model' | 'status' | 'delta' | 'reply' | 'error'
 
@@ -31,12 +36,13 @@ export async function chatTurn(
   session: string,
   text: string,
   emit: (type: EventType, text: string) => void,
+  workspaceRoot?: string,
 ): Promise<void> {
   const trigger = cliTrigger({ id: 'trg_desktop_' + randomUUID(), text })
   const thread = { source: 'cli', id: session }
   const key = threadKey(thread)
   trigger.threads = [thread]
-  trigger.channel = { source: 'cli', thread: session, address: { desktop: '1' } }
+  trigger.channel = { source: 'cli', thread: session, address: { desktop: '1', ...(workspaceRoot ? { workspaceRoot } : {}) } }
 
   const ids = new Set<string>()
   // Ingress can append to an existing ticket. Its prior replies belong to earlier turns.
@@ -124,6 +130,27 @@ function resolveDesktopModel(): { model: Model; label: string } {
   return { model, label }
 }
 
+function desktopWorkspaceSource(): string | undefined {
+  const project = process.env.LOFIBOT_DESKTOP_PROJECT_ROOT
+  if (project === undefined) return undefined
+  if (requiredMeshCapabilities(process.env).length) {
+    throw new Error('Local desktop projects cannot run with required remote worker capabilities.')
+  }
+  try {
+    const root = realpathSync(project)
+    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3_000,
+    }).replace(/\r?\n$/, '')
+    if (root === project && realpathSync(top) === root) return root
+  } catch {
+    // Report a stable configuration error without emitting subprocess output.
+  }
+  throw new Error('The desktop project must be an accessible Git repository root.')
+}
+
 /** Private NDJSON transport owned by the desktop child process. */
 export async function runDesktopChat(home: string): Promise<void> {
   const originalConsole = globalThis.console
@@ -156,11 +183,23 @@ export async function runDesktopChat(home: string): Promise<void> {
     }, 1_000).unref()
     : undefined
   try {
+    const protocol = process.env.LOFIBOT_DESKTOP_PROTOCOL
+    if (protocol !== undefined && protocol !== DESKTOP_PROTOCOL_VERSION) {
+      emit('error', 'Unsupported desktop bridge protocol. Update the LofiBot client and backend together.')
+      return
+    }
     let selection: ReturnType<typeof resolveDesktopModel>
     try {
       selection = resolveDesktopModel()
     } catch {
       emit('error', 'No usable desktop model configuration. Run lofibot setup or configure a model provider, then reopen LofiBot.')
+      return
+    }
+    let workspaceSourceRepo: string | undefined
+    try {
+      workspaceSourceRepo = desktopWorkspaceSource()
+    } catch (error) {
+      emit('error', error instanceof Error ? error.message : 'Desktop project unavailable.')
       return
     }
     runtime = Runtime.create({
@@ -181,6 +220,15 @@ export async function runDesktopChat(home: string): Promise<void> {
     })
     const history = readDesktopHistory(runtime.store, session)
     const conversations = listDesktopConversations(runtime.store, conversation)
+    if (protocol !== undefined) {
+      emitFrame({
+        type: 'hello',
+        text: {
+          version: Number(DESKTOP_PROTOCOL_VERSION),
+          capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace'],
+        },
+      })
+    }
     emit('model', selection.label)
     emit('history', history)
     emit('catalog', conversations)
@@ -203,7 +251,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         await chatTurn(runtime, session, requestText(request), (type, text) => {
           if (type === 'reply') emit('catalog', listDesktopConversations(store, conversation))
           emit(type, text)
-        })
+        }, workspaceSourceRepo)
       } catch (error) {
         emit('error', error instanceof Error ? error.message : 'Chat failed.')
       }

@@ -1,5 +1,6 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", content = "text", rename_all = "lowercase")]
 pub enum Event {
+    Hello(ProtocolHello),
     Model(String),
     History(Vec<HistoryEntry>),
     Catalog(Vec<Conversation>),
@@ -21,6 +23,32 @@ pub enum Event {
     Error(String),
     #[serde(skip)]
     Approval(ApprovalResponse),
+}
+
+const DESKTOP_PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Debug, Deserialize)]
+pub struct ProtocolHello {
+    version: u32,
+    capabilities: Vec<String>,
+}
+
+impl ProtocolHello {
+    pub fn supports(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|name| name == capability)
+    }
+
+    fn validate(&self, project: bool) -> io::Result<()> {
+        if self.version != DESKTOP_PROTOCOL_VERSION
+            || !["chat", "history", "catalog"].iter().all(|name| self.supports(name))
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Incompatible desktop bridge protocol"));
+        }
+        if project && !self.supports("project.workspace") {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Agent bridge does not support project workspaces"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -202,8 +230,21 @@ struct Bridge {
     output: Option<BufReader<ChildStdout>>,
 }
 
+pub(crate) fn agent_home() -> io::Result<PathBuf> {
+    let overridden_cli = std::env::var_os("LOFIBOT_DESKTOP_CLI").is_some();
+    let cwd = if overridden_cli {
+        std::env::current_dir()?
+    } else {
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+    };
+    Ok(match std::env::var_os("LOFIBOT_HOME") {
+        Some(home) => cwd.join(home),
+        None => cwd.join(".lofibot"),
+    })
+}
+
 impl Bridge {
-    fn start(shutdown: Shutdown, conversation: &OsStr) -> io::Result<Self> {
+    fn start(shutdown: Shutdown, conversation: &OsStr, project: Option<&Path>) -> io::Result<Self> {
         if shutdown.0.requested.load(Ordering::SeqCst) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -221,9 +262,16 @@ impl Bridge {
             },
             Command::new,
         );
+        if let Some(project) = project {
+            command.env("LOFIBOT_DESKTOP_PROJECT_ROOT", project);
+        } else {
+            command.env_remove("LOFIBOT_DESKTOP_PROJECT_ROOT");
+        }
         let mut child = command
             .arg("desktop-bridge")
+            .env("LOFIBOT_HOME", agent_home()?)
             .env("LOFIBOT_DESKTOP_CONVERSATION", conversation)
+            .env("LOFIBOT_DESKTOP_PROTOCOL", DESKTOP_PROTOCOL_VERSION.to_string())
             .env(
                 "LOFIBOT_DESKTOP_PARENT_PID",
                 std::process::id().to_string(),
@@ -302,37 +350,49 @@ impl Bridge {
         Ok(serde_json::from_str(&line)?)
     }
 
-    fn open(shutdown: Shutdown, conversation: &OsStr, emit: &impl Fn(Event)) -> Option<Self> {
+    fn open(shutdown: Shutdown, conversation: &OsStr, project: Option<&Path>, emit: &impl Fn(Event)) -> Option<Self> {
         let result = (|| {
-            let mut bridge = Self::start(shutdown, conversation)?;
-            match bridge.read_event()? {
-                Event::Model(label) => match (
-                    bridge.read_event()?,
-                    bridge.read_event()?,
-                    bridge.read_event()?,
-                ) {
-                    (Event::History(entries), Event::Catalog(catalog), Event::Status(status))
-                        if status == "Ready" =>
-                    {
-                        emit(Event::History(entries));
-                        emit(Event::Catalog(catalog));
-                        emit(Event::Model(label));
-                        Ok(Some(bridge))
-                    }
-                    _ => Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Missing desktop history or ready status",
-                    )),
-                },
+            let mut bridge = Self::start(shutdown, conversation, project)?;
+            let (hello, first) = match bridge.read_event()? {
+                Event::Hello(hello) => {
+                    hello.validate(project.is_some())?;
+                    let model = bridge.read_event()?;
+                    (hello, model)
+                }
                 Event::Error(message) => {
                     emit(Event::ConnectionError(message));
-                    Ok(None)
+                    return Ok(None);
                 }
-                _ => Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Missing model status",
-                )),
+                Event::Model(label) if project.is_none() => (
+                    ProtocolHello { version: 0, capabilities: Vec::new() },
+                    Event::Model(label),
+                ),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "Agent bridge does not support protocol negotiation")),
+            };
+            let label = match first {
+                Event::Model(label) => label,
+                Event::Error(message) => {
+                    emit(Event::ConnectionError(message));
+                    return Ok(None);
+                }
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing model status")),
+            };
+            let Event::History(entries) = bridge.read_event()? else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing desktop history"));
+            };
+            let (catalog, status) = match bridge.read_event()? {
+                Event::Catalog(catalog) => (catalog, bridge.read_event()?),
+                status if hello.version == 0 => (Vec::new(), status),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing conversation catalog")),
+            };
+            if !matches!(status, Event::Status(status) if status == "Ready") {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing desktop ready status"));
             }
+            emit(Event::Hello(hello));
+            emit(Event::History(entries));
+            emit(Event::Catalog(catalog));
+            emit(Event::Model(label));
+            Ok(Some(bridge))
         })();
         match result {
             Ok(bridge) => bridge,
@@ -371,22 +431,10 @@ impl Drop for Bridge {
     }
 }
 
-pub fn connect(waker: Waker) -> (Sender<Request>, Receiver<Event>, Shutdown) {
-    let conversation = std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION")
-        .unwrap_or_else(|| "local".into());
-    connect_with_value(waker, conversation)
-}
-
 pub fn connect_conversation(
     waker: Waker,
     conversation: String,
-) -> (Sender<Request>, Receiver<Event>, Shutdown) {
-    connect_with_value(waker, conversation.into())
-}
-
-fn connect_with_value(
-    waker: Waker,
-    conversation: OsString,
+    project: Option<PathBuf>,
 ) -> (Sender<Request>, Receiver<Event>, Shutdown) {
     let (requests, pending) = channel::<Request>();
     let (events, replies) = channel();
@@ -398,10 +446,10 @@ fn connect_with_value(
                 waker();
             }
         };
-        let mut bridge = Bridge::open(worker_shutdown.clone(), &conversation, &emit);
+        let mut bridge = Bridge::open(worker_shutdown.clone(), OsStr::new(&conversation), project.as_deref(), &emit);
         for request in pending {
             if bridge.is_none() {
-                bridge = Bridge::open(worker_shutdown.clone(), &conversation, &emit);
+                bridge = Bridge::open(worker_shutdown.clone(), OsStr::new(&conversation), project.as_deref(), &emit);
             }
             let Some(active) = bridge.as_mut() else {
                 continue;
@@ -421,6 +469,20 @@ fn connect_with_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_turns_require_a_compatible_workspace_capability() {
+        let parse = |value: serde_json::Value| serde_json::from_value::<ProtocolHello>(value).unwrap();
+        let compatible = parse(serde_json::json!({
+            "version": 1, "capabilities": ["chat", "history", "catalog"]
+        }));
+        assert!(compatible.validate(false).is_ok());
+        assert!(compatible.validate(true).is_err());
+        let unknown = parse(serde_json::json!({
+            "version": 2, "capabilities": ["chat", "history", "catalog", "project.workspace"]
+        }));
+        assert!(unknown.validate(true).is_err());
+    }
 
     #[test]
     fn approval_wire_parses_continuation_status_and_persisted_reply() {
@@ -487,7 +549,7 @@ mod tests {
         shutdown.request();
         drop(input);
         assert!(
-            matches!(Bridge::start(shutdown, OsStr::new("local")), Err(error) if error.kind() == io::ErrorKind::Interrupted)
+            matches!(Bridge::start(shutdown, OsStr::new("local"), None), Err(error) if error.kind() == io::ErrorKind::Interrupted)
         );
     }
 
@@ -521,8 +583,9 @@ mod tests {
             Ok("1")
         );
         assert!(std::env::var_os("LOFIBOT_HOME").is_some());
-        let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into());
+        let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into(), None);
         let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        assert!(matches!(next(), Event::Hello(hello) if hello.supports("approvals")));
         assert!(matches!(next(), Event::History(entries) if entries.is_empty()));
         assert!(matches!(next(), Event::Catalog(entries) if entries.iter().any(|entry| entry.id == "smoke")));
         assert!(matches!(next(), Event::Model(label) if label == "Offline fixture"));
