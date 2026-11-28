@@ -107,6 +107,11 @@ describe('Runtime native workflow dispatch', () => {
     expect(next.verification.verify).toHaveBeenCalledExactlyOnceWith(candidate, expect.any(AbortSignal))
     expect(next.implementation.implement).toHaveBeenCalledTimes(1)
     expect(ticket(restarted.runtime).ended?.outcome).toBe('ready')
+    const replies = restarted.runtime.store.listReplies().filter(reply => reply.purpose === 'workflow-result')
+    expect(replies).toHaveLength(1)
+    await restarted.runtime.finish()
+    const reopened = start(undefined, runtime.home).runtime
+    expect(reopened.store.listReplies().filter(reply => reply.purpose === 'workflow-result')).toEqual(replies)
     expect(restarted.worker).not.toHaveBeenCalled()
   })
 
@@ -132,6 +137,25 @@ describe('Runtime native workflow dispatch', () => {
     await runtime.jobsSettled()
     expect(runtime.store.workflows.findByTicket('alex', ticket(runtime).id)?.status).toBe('cancelled')
     expect(config.implementation.implement).not.toHaveBeenCalled()
+  })
+
+  it('cancels by persisted Ticket ID even when the restarted runtime has no workflow profile', async () => {
+    const first = start(configuration()).runtime
+    first.engine.receive(trigger())
+    first.engine.evaluateDue()
+    const original = ticket(first)
+    const run = first.store.workflows.findByTicket('alex', original.id)!
+    const claim = first.store.workflows.claim('alex', run.id, {
+      now: Date.now(), leaseMs: 5_000, executor: 'dead-verifier',
+    })!
+    await first.finish()
+
+    const second = start(undefined, first.home).runtime
+    second.engine.stop(original.id, 'cancel from a runtime without the profile')
+    expect(second.store.workflows.get('alex', run.id)?.status).toBe('cancelled')
+    expect(second.store.workflows.attempts('alex', run.id)).toMatchObject([
+      { status: 'cancelled', attempt: claim.attempt },
+    ])
   })
 
   it('schedules lease recovery at expiry and does not steal unexpired work', async () => {

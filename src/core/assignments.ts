@@ -321,6 +321,7 @@ export class Assignments {
       outcome,
       by: 'executor',
     }
+    this.host.repo.workflows.cancelForTicket(ticket.id, Date.parse(ticket.ended.at))
     this.host.repo.addEvent('ticket.ended', { ticketId: ticket.id, outcome })
   }
 

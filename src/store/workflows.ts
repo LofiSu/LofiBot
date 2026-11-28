@@ -247,11 +247,7 @@ export class WorkflowStore {
       const run = this.find(ownerId, runId)
       if (!run || run.status === 'succeeded' || run.status === 'failed' || run.status === 'cancelled') return false
       if (action === 'cancel') {
-        this.db.prepare(`UPDATE workflow_attempts SET status = 'cancelled', finished_at = ?, reason = 'cancelled'
-          WHERE run_id = ? AND status = 'running'`).run(now, runId)
-        this.db.prepare(`UPDATE workflow_steps SET status = 'cancelled', lease_until = NULL, reason = 'cancelled'
-          WHERE run_id = ? AND status <> 'succeeded'`).run(runId)
-        this.setStatus(runId, 'cancelled', 'cancelled')
+        this.cancel(runId, now)
       } else if (action === 'pause') {
         this.setStatus(runId, 'paused', null)
       } else {
@@ -265,6 +261,38 @@ export class WorkflowStore {
       }
       return true
     })
+  }
+
+  cancelForTicket(ticketId: string, now: number): void {
+    if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return
+    assertTimestamp(now)
+    this.write(() => {
+      const run = this.db.prepare(`SELECT id FROM workflow_runs WHERE ticket_id = ?
+        AND status NOT IN ('succeeded', 'failed', 'cancelled')`).get(ticketId) as { id: string } | undefined
+      if (run) this.cancel(run.id, now)
+    })
+  }
+
+  repairEndedTickets(now: number): void {
+    if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return
+    assertTimestamp(now)
+    this.write(() => {
+      const runs = this.db.prepare(`SELECT run.id FROM workflow_runs run
+        JOIN documents t ON t.kind = 'ticket' AND t.id = run.ticket_id
+        WHERE run.status NOT IN ('succeeded', 'failed', 'cancelled')
+          AND CASE WHEN json_valid(t.payload) THEN json_extract(t.payload, '$.ended') IS NOT NULL ELSE 0 END`)
+        .all() as { id: string }[]
+      for (const run of runs) this.cancel(run.id, now)
+    })
+  }
+
+  private cancel(runId: string, now: number): void {
+    this.db.prepare(`UPDATE workflow_attempts SET status = 'cancelled', finished_at = MAX(started_at, ?), reason = 'cancelled'
+      WHERE run_id = ? AND status = 'running'`).run(now, runId)
+    this.db.prepare(`UPDATE workflow_steps SET status = 'cancelled', lease_until = NULL,
+      reason = CASE WHEN reason = ? THEN reason ELSE 'cancelled' END
+      WHERE run_id = ? AND status <> 'succeeded'`).run(WORKFLOW_RECONCILIATION_REQUIRED, runId)
+    this.setStatus(runId, 'cancelled', 'cancelled')
   }
 
   attempts(ownerId: string, runId: string): WorkflowAttempt[] {

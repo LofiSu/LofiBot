@@ -26,7 +26,7 @@ export interface WorkflowImplementationAdapter {
 interface BugFixWorkflowOptions {
   store: WorkflowStore
   now: () => number
-  authorized(run: WorkflowRun): boolean
+  authorized(run: WorkflowRun, phase: 'claim' | 'finish'): boolean
   verification?: { id: string; verify(commit: string, signal: AbortSignal): Promise<VerificationEvidence> }
   implementation?: { id: string; implement(run: WorkflowRun, claim: WorkflowClaim, signal: AbortSignal): Promise<string> }
   commit?: <T>(work: () => T) => T
@@ -54,17 +54,17 @@ export class BugFixWorkflow {
     const { store, now, authorized, verification, implementation } = this.options
     const run = store.get(ownerId, runId)
     if (!run || run.workflowId !== WORKFLOW_ID || run.workflowVersion !== WORKFLOW_VERSION) return undefined
-    if (stop?.aborted || !authorized(run)) return undefined
+    if (stop?.aborted || !authorized(run, 'claim')) return undefined
     const next = run.steps.find(step => step.status === 'ready' || step.status === 'running')
     if (!next) return run
     const adapter = next.id === 'implement' ? implementation : verification
     const claim = store.claim(ownerId, runId, {
       now: now(), leaseMs, executor: adapter?.id ?? 'workflow-coordinator',
       expectedStepId: next.id, recoverExpired: next.id !== 'implement',
-    }, () => authorized(run))
+    }, () => authorized(run, 'claim'))
     if (!claim) return undefined
 
-    if (stop?.aborted || !authorized(run)) return undefined
+    if (stop?.aborted || !authorized(run, 'claim')) return undefined
     const remainingMs = claim.leaseUntil - now()
     if (remainingMs <= 0) return undefined
     const deadline = AbortSignal.timeout(Math.min(remainingMs, 2_147_483_647))
@@ -77,7 +77,7 @@ export class BugFixWorkflow {
     }
     if (signal.aborted) return undefined
     const write = () => {
-      const saved = store.finish(claim, now(), outcome, () => authorized(run))
+      const saved = store.finish(claim, now(), outcome, () => authorized(run, 'finish'))
       const result = saved ? store.get(ownerId, runId) : undefined
       if (result?.status === 'succeeded') this.options.onSucceeded?.(result)
       return result

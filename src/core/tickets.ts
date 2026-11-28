@@ -166,6 +166,7 @@ export class Tickets {
       }
     }
     ticket.ended = { at: now, outcome: 'stopped', by, silent: wasSpeculative }
+    this.host.repo.workflows.cancelForTicket(ticket.id, Date.parse(now))
     this.host.repo.putDoc('ticket', ticket.id, ticket)
     this.host.repo.addEvent('ticket.ended', { ticketId: ticket.id, outcome: 'stopped', by })
     this.notifyTicket('ended', ticket)

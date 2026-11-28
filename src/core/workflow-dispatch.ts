@@ -43,13 +43,13 @@ export class WorkflowDispatch {
     const { store, config, now } = opts
     this.service = new BugFixWorkflow({
       store: store.workflows, now,
-      authorized: run => this.authorized(run),
+      authorized: (run, phase) => this.authorized(run, phase === 'claim'),
       verification: config.verification,
       implementation: config.implementation && {
         id: config.implementation.id,
         implement: (run, claim, signal) => {
           const ticket = store.getDoc<Ticket>('ticket', run.ticketId)
-          if (!ticket || signal.aborted || !this.authorized(run)) throw new Error('native implementation is not authorized')
+          if (!ticket || signal.aborted || !this.authorized(run, true)) throw new Error('native implementation is not authorized')
           return config.implementation!.implement(run, claim, signal, { ticketId: ticket.id, task: ticket.brief })
         },
       },
@@ -113,8 +113,6 @@ export class WorkflowDispatch {
   ended(ticketId: string): void {
     this.clearTimer(ticketId)
     this.active.get(ticketId)?.abort.abort()
-    const run = this.runForTicket(ticketId)
-    if (run) this.opts.store.workflows.control(run.ownerId, run.id, 'cancel', this.opts.now())
   }
 
   async drain(): Promise<void> {
@@ -198,11 +196,11 @@ export class WorkflowDispatch {
     if (selection) return { origin, selection }
   }
 
-  private authorized(run: Pick<WorkflowRun, 'ownerId' | 'ticketId' | 'targetRevision'>): boolean {
+  private authorized(run: Pick<WorkflowRun, 'ownerId' | 'ticketId' | 'targetRevision'>, claiming = false): boolean {
     if (this.stopping) return false
     const { store, config } = this.opts
     const ticket = store.getDoc<Ticket>('ticket', run.ticketId)
-    if (!ticket || ticket.ended) return false
+    if (!ticket || ticket.ended || (claiming && (ticket.collab?.paused || pendingApproval(ticket)))) return false
     const selected = this.selection(ticket)
     if (!selected || selected.selection.ownerId !== run.ownerId || selected.selection.baseline !== run.targetRevision) return false
     const { origin, selection } = selected

@@ -1847,9 +1847,9 @@ export class Runtime {
       log: line => log.info(line),
       recoverWake: ticketId => late.runtime?.wakeNativeWorkflow(ticketId) ?? Promise.resolve(false),
       complete: ticketId => {
-        engine.report(ticketId, {
-          kind: 'ready', deliver: true, text: 'Native bug-fix verification passed on the candidate commit.',
-        })
+        const text = 'Native bug-fix verification passed on the candidate commit.'
+        const report = engine.report(ticketId, { kind: 'ready', deliver: true, text })
+        if (report.surfaced) withSessionRole('router', () => engine.reply(ticketId, text, 'workflow-result'))
       },
     })
     const host: Host = {
@@ -2760,6 +2760,7 @@ export class Runtime {
     // that our own asynchronous launch has already marked `running`.
     this.recoveryAttempted = true
     const attemptedAt = new Date().toISOString()
+    this.store.workflows.repairEndedTickets(Date.parse(attemptedAt))
     // A keyless process must leave interrupted work untouched. Finalizing
     // uncertain external effects mutates the store (started ops become
     // unknown_outcome, mid-send outbox rows flip, approvals queue), so the
