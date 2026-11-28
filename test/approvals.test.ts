@@ -1130,7 +1130,7 @@ it('replays a clarification whose approval committed before its tool result on b
     .mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'ok' }] }))
   vi.stubGlobal('fetch', fetch)
   try {
-    const request = { messages, tools: [] }
+    const request: CompletionRequest = { role: 'worker', messages, tools: [] }
     await new HttpOpenAI('https://example.test', 'fixture', 'fixture').complete(request)
     await new HttpAnthropic('https://example.test', 'fixture', 'fixture').complete(request)
   } finally {
