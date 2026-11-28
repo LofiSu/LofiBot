@@ -10,9 +10,10 @@ import {
 } from '../ingress/policy.ts'
 import type { Role } from '../shared/types.ts'
 import type { Trigger } from '../shared/types.ts'
-import { resolveLiveApi } from './providers.ts'
+import { resolveLiveApi, type LiveApi } from './providers.ts'
 
 export interface ToolSpec {
+  anthropicType?: 'memory_20250818'
   name: string
   description: string
   parameters: {
@@ -350,6 +351,166 @@ export class HttpOpenAI implements Model, SemanticPolicy {
   }
 }
 
+type AnthropicBlock =
+  | { type: 'text'; text: string }
+  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: true }
+
+function anthropicResult(call: ToolCall, content: string): AnthropicBlock {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(content)
+  } catch {
+    // Older tool output may already be plain text.
+  }
+  if (isRecord(parsed) && Object.keys(parsed).length === 1 && typeof parsed.error === 'string') {
+    return { type: 'tool_result', tool_use_id: call.id, content: parsed.error, is_error: true }
+  }
+  return {
+    type: 'tool_result',
+    tool_use_id: call.id,
+    content: call.name === 'memory' && typeof parsed === 'string' ? parsed : content,
+  }
+}
+
+function anthropicMessages(history: ModelMessage[]) {
+  const messages: { role: 'user' | 'assistant'; content: AnthropicBlock[] }[] = []
+  const systems: string[] = []
+  let pending: ToolCall[] = []
+  const results = new Map<string, string>()
+  const append = (role: 'user' | 'assistant', content: AnthropicBlock[]): void => {
+    if (!content.length) return
+    const last = messages.at(-1)
+    if (last?.role === role) last.content.push(...content)
+    else messages.push({ role, content })
+  }
+  const flushResults = (): void => {
+    append('user', pending.map(call => {
+      const result = results.get(call.id)
+      return result === undefined
+        ? { type: 'tool_result', tool_use_id: call.id, is_error: true, content: 'Tool result unavailable.' }
+        : anthropicResult(call, result)
+    }))
+    pending = []
+    results.clear()
+  }
+
+  for (const message of history) {
+    if (message.role === 'system') {
+      if (message.content) systems.push(message.content)
+      continue
+    }
+    if (message.role === 'tool') {
+      if (message.toolCallId && pending.some(call => call.id === message.toolCallId)
+        && !results.has(message.toolCallId)) {
+        results.set(message.toolCallId, message.content)
+      }
+      continue
+    }
+    flushResults()
+    const blocks: AnthropicBlock[] = message.content ? [{ type: 'text', text: message.content }] : []
+    if (message.role === 'assistant') {
+      pending = message.toolCalls ?? []
+      blocks.push(...pending.map(call => ({
+        type: 'tool_use' as const, id: call.id, name: call.name, input: call.args,
+      })))
+    }
+    append(message.role, blocks)
+  }
+  flushResults()
+  return { system: systems.join('\n\n') || undefined, messages }
+}
+
+/** Native Claude Messages transport. Local tool execution stays in the existing Harness. */
+export class HttpAnthropic implements Model, SemanticPolicy {
+  readonly name = 'HttpAnthropic'
+  private policyTimeoutMs = DEFAULT_POLICY_TIMEOUT_MS
+
+  constructor(
+    private readonly base: string,
+    private readonly apiKey: string,
+    private readonly model: string,
+    private readonly timeoutMs = 60_000,
+  ) {}
+
+  classify(trigger: Trigger): SemanticHit {
+    return ruleClassify(trigger)
+  }
+
+  setPolicyTimeout(timeoutMs: number): void {
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) this.policyTimeoutMs = timeoutMs
+  }
+
+  async classifyPolicy(trigger: Trigger): Promise<SemanticHit> {
+    const result = await this.send({
+      ...anthropicMessages([
+        { role: 'system', content: POLICY_SYSTEM_PROMPT },
+        { role: 'user', content: policyUserContent(trigger) },
+      ]),
+      temperature: 0,
+      max_tokens: 96,
+    }, AbortSignal.timeout(this.policyTimeoutMs))
+    if (!result.text || result.toolCalls?.length) throw new PolicyOutputError()
+    return parsePolicyContent(result.text)
+  }
+
+  async complete(request: CompletionRequest): Promise<Completion> {
+    const timeout = AbortSignal.timeout(this.timeoutMs)
+    const tools = request.tools.map(tool => tool.anthropicType
+      ? { type: tool.anthropicType, name: tool.name }
+      : { name: tool.name, description: tool.description, input_schema: tool.parameters })
+    return this.send({
+      ...anthropicMessages(request.messages),
+      max_tokens: 8192,
+      ...(tools.length ? { tools } : {}),
+    }, request.signal ? AbortSignal.any([timeout, request.signal]) : timeout)
+  }
+
+  private async send(body: Record<string, unknown>, signal: AbortSignal): Promise<Completion> {
+    const base = this.base.replace(/\/+$/, '')
+    const url = base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
+    const response = await fetch(url, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers: {
+        'x-api-key': this.apiKey,
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ model: this.model, ...body }),
+    })
+    if (!response.ok) throw new Error(`HttpAnthropic HTTP ${response.status}`)
+    let payload: unknown
+    try {
+      payload = await response.json()
+    } catch {
+      throw new Error('HttpAnthropic returned invalid JSON')
+    }
+    if (!isRecord(payload) || !Array.isArray(payload.content)) {
+      throw new Error('HttpAnthropic returned an invalid message')
+    }
+
+    const text: string[] = []
+    const toolCalls: ToolCall[] = []
+    for (const block of payload.content as unknown[]) {
+      if (!isRecord(block)) continue
+      if (block.type === 'text' && typeof block.text === 'string') text.push(block.text)
+      if (block.type === 'tool_use' && typeof block.id === 'string' && block.id
+        && typeof block.name === 'string' && block.name && isRecord(block.input)
+        && !toolCalls.some(call => call.id === block.id)) {
+        toolCalls.push({ id: block.id, name: block.name, args: block.input })
+      }
+    }
+    return { text: text.join('\n'), toolCalls }
+  }
+}
+
+function createLiveModel(live: LiveApi, env: NodeJS.ProcessEnv): HttpAnthropic | HttpOpenAI {
+  const Client = live.protocol === 'anthropic-messages' ? HttpAnthropic : HttpOpenAI
+  return new Client(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+}
+
 function timeoutFromEnv(env: NodeJS.ProcessEnv): number {
   const raw = Number(env.LOFIBOT_API_TIMEOUT_MS)
   return Number.isFinite(raw) && raw > 0 ? raw : 60_000
@@ -378,7 +539,7 @@ export function createModelFromEnv(env: NodeJS.ProcessEnv = process.env): Model 
   if (gateway) return new HttpOpenAI(gateway.base, gateway.apiKey, gateway.model, timeoutFromEnv(env))
   const live = resolveLiveApi(env)
   if (!live) return new MockModel()
-  return new HttpOpenAI(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+  return createLiveModel(live, env)
 }
 
 /**
@@ -407,16 +568,16 @@ export function roleModelsFromEnv(
   const models: Partial<Record<Role, Model>> = {}
   for (const role of ['router', 'worker', 'watchdog'] as const) {
     const id = ids[role]
-    if (id) models[role] = new HttpOpenAI(live.base, live.apiKey, id, timeoutFromEnv(env))
+    if (id) models[role] = createLiveModel({ ...live, model: id }, env)
   }
   return models
 }
 
-/** Live HttpOpenAI (or the local gateway), or an error. Never returns MockModel. */
-export function requireLiveModelFromEnv(env: NodeJS.ProcessEnv = process.env): HttpOpenAI {
+/** Live provider or the local gateway. Never returns MockModel. */
+export function requireLiveModelFromEnv(env: NodeJS.ProcessEnv = process.env): HttpAnthropic | HttpOpenAI {
   const gateway = gatewayApiFromEnv(env)
   if (gateway) return new HttpOpenAI(gateway.base, gateway.apiKey, gateway.model, timeoutFromEnv(env))
   const live = resolveLiveApi(env)
   if (!live) throw new Error('No live model configured; refusing MockModel.')
-  return new HttpOpenAI(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+  return createLiveModel(live, env)
 }
