@@ -680,3 +680,19 @@ it('publishes a Wiki from valid claim citations and preserves the owner index wh
   expect(memory.index(session)).toContain(build)
   expect(memory.execute(session, { command: 'view', path: release })).toContain('Evidence rows: 1')
 })
+
+it('keeps the owner index intact without Wiki promotion and does not inherit unrelated claim citations for edits', async () => {
+  const { store, memory } = fixture()
+  append(store, 'Build uses pnpm.')
+  const index = '/memories/MEMORY.md'
+  const extra = '/memories/tools.md'
+  memory.execute(session, { command: 'create', path: index, file_text: 'Owner navigation' })
+  memory.execute(session, { command: 'create', path: extra, file_text: 'Existing note' })
+  const model = stub(async () => ({ text: JSON.stringify({
+    claims: [{ key: 'build', text: 'Build uses pnpm.', evidence_ids: [1] }],
+    edits: [{ path: index, text: 'Overwrite the index' }, { path: extra, text: 'Uncited edit' }],
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.index(session)).toBe('Owner navigation')
+  expect(memory.execute(session, { command: 'view', path: extra })).toContain('Existing note')
+})

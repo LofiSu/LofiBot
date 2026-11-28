@@ -84,11 +84,15 @@ export function reviseClaims(
 function currentClaimText(text: string, previous: string | undefined): string {
   const retirement = /(?:[,.;]\s+)(?:and\s+)?(?:(?:treat|mark|consider)\s+([a-z0-9]+(?:-[a-z0-9]+)+)\s+as\s+(?:retired|obsolete|superseded|deprecated|historical)|(?:do not|never)\s+use\s+([a-z0-9]+(?:-[a-z0-9]+)+))[.!]?$/i.exec(text)
   const identifier = retirement?.[1] ?? retirement?.[2]
-  if (!retirement || !identifier || !previous?.includes(identifier)) return text
+  const tokens = (value: string): string[] => value.match(/\b[A-Z0-9]+(?:-[A-Z0-9]+)+\b/g) ?? []
+  if (!retirement || !identifier || !tokens(previous ?? '').includes(identifier)) return text
   const active = text.slice(0, retirement.index).trimEnd()
-  const identifiers = active.match(/\b[A-Z0-9]+(?:-[A-Z0-9]+)+\b/g) ?? []
+  const family = identifier.slice(0, identifier.lastIndexOf('-') + 1)
+  const activeTokens = tokens(active)
   // A standalone prohibition remains a useful rule. Remove an aside only when the replacement is explicit.
-  return !active.includes(identifier) && identifiers.some(value => value !== identifier) ? active + '.' : text
+  return !activeTokens.includes(identifier)
+    && activeTokens.some(value => value.startsWith(family) && !value.slice(family.length).includes('-'))
+    ? active + '.' : text
 }
 
 function historicalIds(ids: number[], currentIds: number[]): number[] {

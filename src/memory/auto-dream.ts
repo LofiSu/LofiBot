@@ -281,7 +281,7 @@ export class AutoDream {
           + 'You may use the older page and evidence_ids format for a newer batch with no structured claims. '
           + 'Keep the page at most 3000 characters. '
           + 'Optional edits gives up to four {path,text} replacements of supplied notes, at most 1100 characters each. '
-          + 'Only edit a supplied note to resolve an explicit contradiction or update. Preserve its unrelated contents. '
+          + 'Only edit a supplied note to resolve an explicit contradiction or update. Do not edit the owner MEMORY.md. Preserve unrelated contents. '
           + 'Optional wiki gives {pages:[{path,text}],remove:[path],promote:[path]}. '
           + 'Create or update up to six focused /memories/wiki/*.md pages and link them using [label](/memories/wiki/topic.md). '
           + 'To merge a duplicate, update the surviving page and every inbound link, then remove the duplicate. '
@@ -334,7 +334,6 @@ export class AutoDream {
     if (legacyPage === '') throw new Error('Consolidation page requires content')
     const wiki = parseWiki(proposed.wiki)
     const edits = this.parseEdits(work, proposed.edits)
-      .filter(edit => !wiki?.promote || edit.path !== '/memories/MEMORY.md')
     if (wiki && (wiki.remove.some(path => !supplied.has(path))
       || wiki.pages.some(page => topics.some(note => note.path === page.path) && !supplied.has(page.path))
       || wiki.pages.some(page => edits.some(edit => edit.path === page.path)))) {
@@ -344,15 +343,16 @@ export class AutoDream {
 
     const claimIds = claims?.claims.flatMap(claim => [...claim.evidenceIds, ...claim.supersededIds]) ?? []
     const batchClaimIds = [...new Set(claimIds.filter(id => availableIds.has(id)))]
-    const ids = this.citedIds(work, proposed.evidence_ids ?? batchClaimIds)
-    const annotate = (content: string): string => this.redact(`${content}\n\nEvidence rows: ${ids}\n`)
-    const annotatedEdits = edits.map(edit => ({ ...edit, text: annotate(edit.text) }))
+    const rootIds = legacyPage !== undefined || edits.length ? this.citedIds(work, proposed.evidence_ids) : ''
+    const wikiIds = wiki ? this.citedIds(work, proposed.evidence_ids === undefined ? batchClaimIds : proposed.evidence_ids) : ''
+    const annotate = (content: string, ids: string): string => this.redact(`${content}\n\nEvidence rows: ${ids}\n`)
+    const annotatedEdits = edits.map(edit => ({ ...edit, text: annotate(edit.text, rootIds) }))
     if (annotatedEdits.some(edit => edit.text.length > 1_200)) throw new Error('Annotated note exceeds the edit limit')
     return {
-      page: legacyPage === undefined ? claimPage : annotate(legacyPage),
+      page: legacyPage === undefined ? claimPage : annotate(legacyPage, rootIds),
       claims,
       edits: annotatedEdits,
-      wiki: wiki && { ...wiki, pages: wiki.pages.map(note => ({ ...note, text: annotate(note.text) })) },
+      wiki: wiki && { ...wiki, pages: wiki.pages.map(note => ({ ...note, text: annotate(note.text, wikiIds) })) },
     }
   }
 
@@ -361,6 +361,7 @@ export class AutoDream {
     if (proposedEdits === undefined) return edits
     if (!Array.isArray(proposedEdits) || proposedEdits.length > 4) throw new Error('Invalid note edits')
     for (const edit of proposedEdits as { path?: unknown; text?: unknown }[]) {
+      if (edit?.path === '/memories/MEMORY.md') continue
       if (typeof edit?.path !== 'string' || typeof edit.text !== 'string' || !edit.text.trim()
         || edit.text.length > 1_200 || edits.some(note => note.path === edit.path)
         || !work.notes.some(note => note.path === edit.path)) throw new Error('Invalid note edit')

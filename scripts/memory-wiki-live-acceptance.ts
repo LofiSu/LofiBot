@@ -26,11 +26,11 @@ const model: Model = diagnostics ? {
   },
 } : provider
 const home = mkdtempSync(path.join(os.tmpdir(), 'lofibot-wiki-live-'))
-const store = new Store(home)
-const session = { sessionId: 'router:thread:wiki-live', role: 'router' as const }
+let store = new Store(home)
+const session = { sessionId: 'worker_wiki-source', role: 'worker' as const, ticketId: 'wiki-source' }
 const at = new Date(0).toISOString()
 const redact = (text: string): string => text
-const memory = new SessionMemory(store, redact)
+let memory = new SessionMemory(store, redact)
 const indexPath = '/memories/MEMORY.md'
 const ownerIndex = 'Owner navigation'
 const evidenceText = 'Our development workflow has two evergreen topics: Build and Release. '
@@ -38,20 +38,39 @@ const evidenceText = 'Our development workflow has two evergreen topics: Build a
   + 'Keep separate topic pages with reciprocal links and surface both from the top-level memory index, '
   + 'since both policies are needed every day.'
 
+function addWorker(ticketId: string, thread: string) {
+  const context = { sessionId: 'worker_' + ticketId, role: 'worker' as const, ticketId }
+  store.putDoc('ticket', ticketId, { id: ticketId, threadKeys: [thread], memoryThreadKeys: [thread] })
+  store.upsertSession({ id: context.sessionId, role: context.role, ticketId, status: 'idle', createdAt: at, heartbeat: at })
+  return context
+}
+
 try {
-  store.upsertSession({ id: session.sessionId, role: session.role, status: 'idle', createdAt: at, heartbeat: at })
+  addWorker(session.ticketId, 'cli:wiki-live')
   memory.execute(session, { command: 'create', path: indexPath, file_text: ownerIndex })
   store.appendMessage(session.sessionId, 'user', JSON.stringify({ role: 'user', kind: 'message', evidenceText }))
   await new AutoDream(store, memory, () => model, redact, line => console.error(line)).tick(1_000_000)
 
+  store.close()
+  store = new Store(home)
+  memory = new SessionMemory(store, redact)
+  const successor = addWorker('wiki-successor', 'cli:wiki-live')
+  const unrelated = addWorker('wiki-unrelated', 'cli:wiki-separate')
   const scope = memory.consolidationScope(session)
   if (!scope) throw new Error('Expected an authorized memory scope')
   const topics = memory.readWikiSnapshot(scope)
     .filter(note => note.path.startsWith('/memories/wiki/') && note.path !== CONSOLIDATED_MEMORY_PATH)
-  const index = memory.index(session) ?? ''
+  const index = memory.index(successor) ?? ''
   const linkedTopics = topics.filter(first => topics.some(second => first !== second
     && first.text.includes(`](${second.path})`) && second.text.includes(`](${first.path})`)))
   const promoted = linkedTopics.filter(topic => index.includes(`](${topic.path})`))
+
+  const citedIds = new Set(topics.flatMap(topic => (topic.text.match(/Evidence rows: ([0-9, ]+)$/m)?.[1] ?? '')
+    .split(',').map(Number).filter(id => id > 0)))
+  const tracedSources = [...citedIds].filter(id =>
+    memory.transcript(successor.sessionId, { ref: { id } }).entries.some(entry => entry.text === evidenceText)).length
+  const isolated = !memory.index(unrelated) && [...citedIds].every(id =>
+    memory.transcript(unrelated.sessionId, { ref: { id } }).entries.length === 0)
 
   const [draft] = memory.listDrafts(session)
   const review = draft?.status === 'published' && draft.source === 'automatic'
@@ -68,11 +87,11 @@ try {
       && !memory.readWikiSnapshot(scope).some(note => topics.some(topic => topic.path === note.path))
   })()
 
-  const pass = linkedTopics.length >= 2 && promoted.length >= 2 && reviewed && restored
+  const pass = linkedTopics.length >= 2 && promoted.length >= 2 && tracedSources > 0 && isolated && reviewed && restored
   console.log(JSON.stringify({ provider: model.name, configuredModel: process.env.LOFIBOT_API_MODEL, paths: topics.map(topic => topic.path),
-    linkedTopics: linkedTopics.length, promoted: promoted.length, reviewed, restored, pass }))
+    linkedTopics: linkedTopics.length, promoted: promoted.length, indexChars: index.length, tracedSources, isolated, reviewed, restored, pass }))
   if (!pass) process.exitCode = 1
 } finally {
-  store.close()
+  if (store.isOpen) store.close()
   rmSync(home, { recursive: true, force: true })
 }
