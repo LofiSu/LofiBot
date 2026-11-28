@@ -252,7 +252,7 @@ export class Store {
 
   atomic<T>(work: () => T, mode: 'deferred' | 'immediate' = 'deferred'): T {
     this.assertWritable()
-    return this.transaction(work)
+    return this.transaction(work, mode)
   }
 
   /** Keep related reads on one SQLite snapshot, including on inspect stores. */
@@ -260,7 +260,7 @@ export class Store {
     return this.transaction(work)
   }
 
-  private transaction<T>(work: () => T): T {
+  private transaction<T>(work: () => T, mode: 'deferred' | 'immediate' = 'deferred'): T {
     if (this.depth > 0) return work()
     this.depth += 1
     this.afterCommitEffects = []
