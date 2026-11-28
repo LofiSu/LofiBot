@@ -43,6 +43,8 @@ export interface ConnectorDraft {
   kind: ConnectorKind
   /** Provider id. Stable within a service. */
   externalId: string
+  /** Present only for a Gmail message proven by an exact metadata response. */
+  gmailResourceProof?: 'exact-metadata-v1'
   title: string
   /** Redacted-at-write body or summary. */
   text: string

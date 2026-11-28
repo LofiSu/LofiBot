@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { oneLine, type ConnectorDraft, type GoogleService } from './types.ts'
 import type { GoogleTokenProvider } from './oauth.ts'
 import type { FetchLike } from './oauth.ts'
@@ -63,6 +64,8 @@ export interface HttpGoogleWorkspaceApiOptions {
 }
 
 const API_BASE = 'https://www.googleapis.com'
+const GMAIL_MESSAGE_ID = /^[A-Za-z0-9_-]{1,128}$/
+const GMAIL_PROOF_MAX_RESPONSE_BYTES = 16_384
 const DRIVE_FIELDS = [
   'nextPageToken',
   'files(id,name,description,mimeType,modifiedTime,createdTime,webViewLink,shared,trashed',
@@ -204,11 +207,12 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
     for (const stub of stubs.slice(0, query.limit)) {
       const id = str(record(stub).id)
       if (!id) continue
+      const trustedOrigin = this.apiBase === API_BASE && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0'
       const message = record(await this.get(`/gmail/v1/users/me/messages/${encodeURIComponent(id)}`, {
         format: 'metadata',
         metadataHeaders: ['Subject', 'From', 'To', 'Date'],
-      }, query.signal))
-      const headers = headerMap(message)
+      }, query.signal, { redirect: 'error' }))
+      const { title, text, headers } = gmailProjection(message)
       const labels = arrayOf(message, 'labelIds')
         .map(entry => str(entry))
         .filter((value): value is string => Boolean(value))
@@ -216,14 +220,16 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
       const occurredAt = Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : query.until
       const from = headers.from ?? ''
       const to = headers.to ?? ''
-      const subject = oneLine(headers.subject ?? '(no subject)', 180)
       const wanted = labels.includes('UNREAD') && labels.includes('IMPORTANT') && !labels.includes('SENT')
       drafts.push({
         service: 'gmail',
         kind: 'message',
         externalId: str(message.id) ?? id,
-        title: subject,
-        text: oneLine([from ? `from=${from}` : '', str(message.snippet) ?? ''].filter(Boolean).join(' '), 600),
+        ...(trustedOrigin && exactGmailMetadata(id, message)
+          ? { gmailResourceProof: 'exact-metadata-v1' }
+          : {}),
+        title,
+        text,
         occurredAt,
         updatedAt: occurredAt,
         participants: splitAddresses(`${from},${to}`),
@@ -233,6 +239,48 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
       })
     }
     return { drafts, ...(str(record(list).nextPageToken) ? { nextPageToken: str(record(list).nextPageToken)! } : {}) }
+  }
+
+  /**
+   * Verify that the current Gmail token can still read the exact message and
+   * that today's metadata can reproduce the selected normalized projection.
+   * No provider payload or error details leave this boundary.
+   */
+  async reauthorizeGmailMessage(
+    id: string,
+    expected: Pick<ConnectorDraft, 'title' | 'text'> | { projectionDigest: string; contextDigest: string },
+    redact: (value: string) => string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (!GMAIL_MESSAGE_ID.test(id) || signal?.aborted || process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') return false
+    const deadline = AbortSignal.timeout(this.requestTimeoutMs)
+    const combined = signal ? AbortSignal.any([signal, deadline]) : deadline
+    try {
+      const url = new URL(`${API_BASE}/gmail/v1/users/me/messages/${encodeURIComponent(id)}`)
+      url.searchParams.set('format', 'metadata')
+      url.searchParams.set('fields', 'id,labelIds,snippet,payload(headers)')
+      for (const header of ['Subject', 'From']) url.searchParams.append('metadataHeaders', header)
+      let response = await this.request(url, combined, { redirect: 'error', cache: 'no-store' })
+      if (response.status === 401 && !response.redirected) {
+        await response.body?.cancel()
+        this.tokenProvider.invalidate()
+        response = await this.request(url, combined, { redirect: 'error', cache: 'no-store' })
+      }
+      if (response.status !== 200 || response.redirected || combined.aborted) {
+        await response.body?.cancel()
+        return false
+      }
+      const message = record(await boundedGmailMetadata(response))
+      if (!exactGmailMetadata(id, message) || combined.aborted) return false
+      const { title, text } = gmailProjection(message)
+      const projected = { title: redact(title), text: redact(text) }
+      return 'projectionDigest' in expected
+        ? gmailProjectionDigest(projected) === expected.projectionDigest
+          && gmailContextTextDigest(redact([projected.title, projected.text].filter(Boolean).join('\n'))) === expected.contextDigest
+        : projected.title === expected.title && projected.text === expected.text
+    } catch {
+      return false
+    }
   }
 
   private async drive(service: GoogleService, query: GoogleFetchQuery): Promise<GoogleFetchPage> {
@@ -336,6 +384,7 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
     path: string,
     params: Record<string, string | string[] | undefined>,
     signal?: AbortSignal,
+    policy?: Pick<RequestInit, 'redirect' | 'cache'>,
   ): Promise<unknown> {
     const url = new URL(`${this.apiBase}${path}`)
     for (const [key, value] of Object.entries(params)) {
@@ -346,29 +395,83 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
         url.searchParams.set(key, value)
       }
     }
-    const response = await this.request(url, signal, true)
+    const response = await this.request(url, signal, policy)
     if (response.status === 401) {
       // A cached token can expire between checks. Retry once with a fresh one.
       this.tokenProvider.invalidate()
-      const retried = await this.request(url, signal, false)
+      const retried = await this.request(url, signal, policy)
       return parseJson(retried, path, Boolean(params.pageToken))
     }
     return parseJson(response, path, Boolean(params.pageToken))
   }
 
-  private async request(url: URL, signal: AbortSignal | undefined, allowRefresh: boolean): Promise<Response> {
+  private async request(
+    url: URL,
+    signal: AbortSignal | undefined,
+    policy: Pick<RequestInit, 'redirect' | 'cache'> = {},
+  ): Promise<Response> {
     const timeout = AbortSignal.timeout(this.requestTimeoutMs)
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+    combined.throwIfAborted()
     const token = await this.tokenProvider.accessToken(combined)
-    const response = await this.fetchImpl(url, {
+    combined.throwIfAborted()
+    return await this.fetchImpl(url, {
+      ...policy,
       headers: {
         authorization: `Bearer ${token}`,
         accept: 'application/json',
       },
       signal: combined,
     })
-    if (response.status === 401 && allowRefresh) return response
-    return response
+  }
+}
+
+export function gmailContextTextDigest(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+export function gmailProjectionDigest(projected: Pick<ConnectorDraft, 'title' | 'text'>): string {
+  return createHash('sha256').update(JSON.stringify([projected.title, projected.text])).digest('hex')
+}
+
+function gmailProjection(message: Record<string, unknown>) {
+  const headers = headerMap(message)
+  const from = headers.from
+  return {
+    headers,
+    title: oneLine(headers.subject ?? '(no subject)', 180),
+    text: oneLine([from ? `from=${from}` : '', str(message.snippet) ?? ''].filter(Boolean).join(' '), 600),
+  }
+}
+
+function exactGmailMetadata(id: string, message: Record<string, unknown>): boolean {
+  const headers = record(message.payload).headers
+  return GMAIL_MESSAGE_ID.test(id) && message.id === id
+    && Array.isArray(message.labelIds) && message.labelIds.every(label => typeof label === 'string')
+    && !message.labelIds.some(label => label === 'SPAM' || label === 'TRASH' || label === 'DRAFT')
+    && Array.isArray(headers) && headers.every(header =>
+      typeof record(header).name === 'string' && typeof record(header).value === 'string')
+    && Boolean(headerMap(message).from)
+    && (message.snippet === undefined || typeof message.snippet === 'string')
+}
+
+async function boundedGmailMetadata(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader()
+  if (!reader) return undefined
+  const chunks: Uint8Array[] = []
+  let bytes = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > GMAIL_PROOF_MAX_RESPONSE_BYTES) throw new Error('Gmail metadata exceeds proof limit')
+      chunks.push(value)
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
   }
 }
 

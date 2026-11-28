@@ -79,6 +79,23 @@ Google. Do not put credentials in `connectors.json`.
 Missing credentials with `"enabled": true` fail at startup. A disabled config
 does not read the credential source at all.
 
+
+### Gmail exact-resource checks
+
+Gmail indexing records an exact-metadata proof when the fixed Google endpoint
+returns the requested message ID and usable metadata. Older index rows acquire
+the marker through a successful new index read. The exact-resource check uses
+the same normalized subject and text projection to confirm that current Gmail
+metadata reproduces the selected content. It denies spam, trash, drafts, and
+missing or changed metadata. Gmail's metadata format may omit the message
+snippet. If that prevents reproducing the selected projection, the check denies
+release. [Gmail message formats](https://developers.google.com/workspace/gmail/api/reference/rest/v1/Format)
+
+A live Gmail context grant binds the proof to the immutable context revision.
+The opt-in peer endpoint repeats local authorization after the check
+completes. See [Personal context](MODULES.md) for the owner and receiver
+commands.
+
 ## Query the index
 
 ```bash

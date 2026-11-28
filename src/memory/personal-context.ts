@@ -26,6 +26,7 @@ export interface ContextDraft {
   originUri?: string
   projectRefs?: readonly string[]
   text: string
+  gmailProof?: { version: 'exact-metadata-v1'; projectionDigest: string }
 }
 
 interface ContextItem {
@@ -47,6 +48,7 @@ export interface AgentContextGrantBinding {
   endpoint: string
   credentialBinding: string
   cachedExport?: 'owner-approved-v1'
+  liveGmailExport?: 'owner-approved-v1'
 }
 
 interface ContextGrant {
@@ -59,7 +61,7 @@ interface ContextGrant {
   agent?: AgentContextGrantBinding
 }
 
-export type ContextExcerpt = Omit<ContextRevision, 'blobId'> & {
+export type ContextExcerpt = Omit<ContextRevision, 'blobId' | 'gmailProof'> & {
   text: string
   isCurrent: boolean
 }
@@ -163,7 +165,12 @@ export class PersonalContext {
       throw new UserError('invalid personal context grant')
     }
     return this.store.atomic(() => {
-      for (const ref of grant.allowedRefs) this.read({ ownerId, principalId: ownerId }, ref)
+      for (const ref of grant.allowedRefs) {
+        const excerpt = this.read({ ownerId, principalId: ownerId }, ref)
+        if (grant.agent?.liveGmailExport && !this.gmailProof(excerpt)) {
+          throw new UserError('live Gmail grants require a proven Gmail context revision')
+        }
+      }
       const id = this.store.nextId('context_grant')
       this.store.putDoc(GRANT, id, { ...grant, ownerId })
       return id
@@ -185,20 +192,24 @@ export class PersonalContext {
     if (!record) throw unavailable()
     const text = this.store.getSpill(record.blobId)
     if (text === undefined) throw unavailable()
-    const { blobId: _blobId, ...excerpt } = record
+    const { blobId: _blobId, gmailProof: _gmailProof, ...excerpt } = record
     return { ...excerpt, text, isCurrent: item.currentRevision === ref.revision }
   }
 
   /** Read through the distinct export purpose after current transport and link validation. */
-  readAgentCachedExport(
+  readAgentExport(
     ownerId: string,
     request: { ticketId: string; peerId: string; attemptId: string; generation: number; grantId: string; ref: ContextRef },
     current: Pick<AgentContextGrantBinding, 'endpoint' | 'credentialBinding'>,
-  ): ContextExcerpt {
+    mode: 'cached' | 'live-gmail',
+  ): { excerpt: ContextExcerpt; gmailProof?: NonNullable<ContextDraft['gmailProof']> } {
     const { grantId, ticketId, attemptId, peerId, generation, ref } = request
     const grant = this.store.getDoc<ContextGrant>(GRANT, grantId)
     const agent = grant?.agent
-    if (!grant || agent?.version !== 1 || agent.cachedExport !== 'owner-approved-v1'
+    const modeAllowed = mode === 'cached'
+      ? agent?.cachedExport === 'owner-approved-v1' && !agent.liveGmailExport
+      : agent?.liveGmailExport === 'owner-approved-v1' && !agent.cachedExport
+    if (!grant || agent?.version !== 1 || !modeAllowed
       || grant.ownerId !== ownerId || grant.principalId !== `agent:${peerId}`
       || grant.ticketId !== ticketId || grant.attemptId !== attemptId
       || agent.peerId !== peerId || agent.generation !== generation
@@ -207,7 +218,17 @@ export class PersonalContext {
       || !grant.allowedRefs.some(allowed => allowed.itemId === ref.itemId && allowed.revision === ref.revision)) {
       throw unavailable()
     }
-    return this.read({ ownerId, principalId: ownerId }, ref)
+    const excerpt = this.read({ ownerId, principalId: ownerId }, ref)
+    if (mode === 'cached') return { excerpt }
+    const gmailProof = this.gmailProof(excerpt)
+    if (!gmailProof) throw unavailable()
+    return { excerpt, gmailProof }
+  }
+
+  private gmailProof(excerpt: ContextExcerpt): ContextDraft['gmailProof'] {
+    if (excerpt.sourceId !== 'google:gmail' || excerpt.kind !== 'message') return undefined
+    const proof = this.revision(excerpt)?.gmailProof
+    return proof?.version === 'exact-metadata-v1' && /^[a-f0-9]{64}$/.test(proof.projectionDigest) ? proof : undefined
   }
 
   readCurrent(scope: ContextScope, itemId: string): ContextExcerpt {

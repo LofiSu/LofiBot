@@ -5,7 +5,7 @@ import { AGENT_ARTIFACT_PATH, assertCurrentArtifactPeer, createAgentArtifactHand
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { importAgentArtifactBody, readAgentArtifactBody } from '../channels/agent-artifact-bodies.ts'
-import { AGENT_CONTEXT_HTTP_PATH, createAgentContextHandler, pullAgentCachedContext } from '../channels/agent-context-http.ts'
+import { AGENT_CONTEXT_HTTP_PATH, AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH, createAgentContextHandler, pullAgentContext } from '../channels/agent-context-http.ts'
 import { assertUniqueAgentPeerSecrets, exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
 import { A2ARouter, type A2ADelivery } from '../channels/a2a.ts'
 import {
@@ -29,8 +29,8 @@ const USAGE = [
   'artifact-read <peer> <attempt> <generation> <ticket-id> <artifact-id>',
   'artifact-register <peer> <attempt> <generation> <artifact-id>',
   'artifact-fetch <peer> <attempt> <generation> <ticket-id> <artifact-id>',
-  'listen <port> [--serve-artifacts] [--allow-cached-context]',
-  'pull-context <peer> <ticket> <attempt> <generation> <grant> <item>@<revision>',
+  'listen <port> [--serve-artifacts] [--allow-cached-context] [--allow-live-gmail-context]',
+  'pull-context <peer> <ticket> <attempt> <generation> <grant> <item>@<revision> [--require-live-gmail]',
   'question <ticket> <peer> <attempt> <generation> <message>',
   'reply-question <ticket> <peer> <attempt> <generation> <message>',
 ].join(' | ')
@@ -74,12 +74,14 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   const listenerOptions = args.slice(2)
   const listen = action === 'listen' && target !== undefined
     && new Set(listenerOptions).size === listenerOptions.length
-    && listenerOptions.every(option => option === '--serve-artifacts' || option === '--allow-cached-context')
+    && listenerOptions.every(option => option === '--serve-artifacts' || option === '--allow-cached-context' || option === '--allow-live-gmail-context')
   const serveArtifacts = listen && listenerOptions.includes('--serve-artifacts')
   const allowCachedContext = listen && listenerOptions.includes('--allow-cached-context')
+  const allowLiveGmailContext = listen && listenerOptions.includes('--allow-live-gmail-context')
   const registerArtifact = action === 'artifact-register' && args.length === 5
   const fetchArtifact = action === 'artifact-fetch' && args.length === 6
-  const pull = action === 'pull-context' && args.length === 7
+  const liveGmailPull = action === 'pull-context' && args.length === 8 && args[7] === '--require-live-gmail'
+  const pull = action === 'pull-context' && (args.length === 7 || liveGmailPull)
   const question = (action === 'question' || action === 'reply-question') && args.length === 6
   const attach = action === 'attach' && args.length === 5
   const artifactBody = args.length === 6 && (action === 'artifact-import' || action === 'artifact-read')
@@ -175,7 +177,8 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
     const [,, ticketId, attemptId, rawGeneration, grantId, rawRef] = args as [string, string, string, string, string, string, string]
     const ref = /^([a-f0-9]{64})@([1-9]\d*)$/.exec(rawRef)
     if (!ref) throw new Error(USAGE)
-    const result = await pullAgentCachedContext({
+    const result = await pullAgentContext({
+      mode: liveGmailPull ? 'live-gmail' : 'cached', recipientOwnerId: peer.id,
       configuredUrl: peer.url, secret: peer.outboundSecret,
       request: {
         peerId: instanceId, ticketId, attemptId, generation: boundedNumber(rawGeneration, 1, 4), grantId,
@@ -203,10 +206,10 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
       const artifacts = serveArtifacts
         ? createAgentArtifactHandler(store, instanceId, readPeers)
         : undefined
-      const context = allowCachedContext ? createAgentContextHandler({
-        store, home, ownerId: instanceId, env, redact: text => redactSecrets(text, knownSecrets),
-      }) : undefined
-      await listenOnLoopback(service, port, { artifacts, context })
+      const contextOptions = { store, home, ownerId: instanceId, env, redact: (text: string) => redactSecrets(text, knownSecrets) }
+      const context = allowCachedContext ? createAgentContextHandler(contextOptions) : undefined
+      const liveGmailContext = allowLiveGmailContext ? createAgentContextHandler(contextOptions, 'live-gmail') : undefined
+      await listenOnLoopback(service, port, { artifacts, context, liveGmailContext })
       return
     }
     if (registerArtifact || fetchArtifact) {
@@ -252,12 +255,15 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
 async function listenOnLoopback(
   service: AgentCollaboration,
   port: number,
-  { artifacts, context }: { artifacts?: A2AHttpHandler; context?: A2AHttpHandler },
+  { artifacts, context, liveGmailContext }: {
+    artifacts?: A2AHttpHandler; context?: A2AHttpHandler; liveGmailContext?: A2AHttpHandler
+  },
 ): Promise<void> {
   const server = createServer({ headersTimeout: 5_000, requestTimeout: 30_000, connectionsCheckingInterval: 1_000 }, (request, response) => {
     let handler = service.handler
     if (request.url === AGENT_ARTIFACT_PATH && artifacts) handler = artifacts
     if (request.url === AGENT_CONTEXT_HTTP_PATH && context) handler = context
+    if (request.url === AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH && liveGmailContext) handler = liveGmailContext
     void handler(request, response)
   })
   const stop = (): void => {
