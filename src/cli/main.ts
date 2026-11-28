@@ -191,6 +191,10 @@ function help(): void {
   pnpm lofibot chat "fix the login timeout"
   pnpm lofibot inbox submit <request-key> < task.txt  # durable local acceptance
   pnpm lofibot inbox show <event-id>                  # metadata and linked Ticket stages
+  pnpm lofibot inbox approvals <event-id>             # exact cards for linked Tickets
+  pnpm lofibot inbox <approve|deny|dismiss> <event-id> <approval-id> --action-id <id> [--ticket <id>]
+                            # queues an owner decision from an interactive local terminal
+                            # use inbox show with the returned ID to see its delivery state
   pnpm lofibot inbox serve                            # owner-run isolated local consumer
                             # configure a model through environment variables
                             # uses private execution state under LOFIBOT_HOME

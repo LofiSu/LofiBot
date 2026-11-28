@@ -3385,6 +3385,7 @@ export class Runtime {
     note?: string,
     expectedActionId?: string,
   ): Promise<DecideApprovalOutcome> {
+    this.assertInboxIngressOpen()
     const outcome = this.engine.decideApproval(ticketId, approvalId, decision, {
       ...(note ? { note } : {}),
       ...(expectedActionId ? { expectedActionId } : {}),

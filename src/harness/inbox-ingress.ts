@@ -2,14 +2,22 @@ import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { cliTrigger } from '../channels/cli.ts'
+import { approvalActionId, type ApprovalDecision } from '../core/collab.ts'
 import type { Runtime } from '../runtime.ts'
-import type { Disposition, Thread, Trigger } from '../shared/types.ts'
+import { UserError } from '../shared/errors.ts'
+import type { Disposition, Thread, Ticket, Trigger } from '../shared/types.ts'
 import type { InboxEvent, InboxRun } from '../store/inbox.ts'
 import type { Store } from '../store/sqlite.ts'
 import { inboxExecutionHome, type InboxOwnership } from './inbox-ownership.ts'
 
 export const LOCAL_INBOX_NAMESPACE = 'owner-cli'
 export const LOCAL_INBOX_ROUTE = 'cli:local'
+const APPROVAL_NAMESPACE = 'owner-cli-approval'
+const APPROVAL_ROUTE = 'cli:approval'
+const APPROVAL_ID = /^appr_[a-z0-9]+$/
+const ACTION_ID = /^act_[a-f0-9]{16}$/
+export const LOCAL_INBOX_EVENT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+const DECISION_PAYLOAD_LIMIT = 1024
 export const LOCAL_INBOX_PAYLOAD_LIMIT = 16 * 1024
 const HANDOFF = 'inbox_handoff'
 const ownersConsuming = new WeakSet<InboxOwnership>()
@@ -61,6 +69,143 @@ export function localInboxTicketIds(runtimeStore: Store, eventId: string, trigge
   return [...new Set([...(disposition?.fanout ?? []), ...(thread?.subscriptions ?? [])])]
 }
 
+type LocalInboxDecision = {
+  eventId: string
+  approvalId: string
+  actionId: string
+  decision: ApprovalDecision
+  ticketId?: string
+}
+type BoundDecision = LocalInboxDecision & { ticketId: string }
+
+export function isLocalInboxTask(event: InboxEvent, inboxId: string): boolean {
+  return event.inboxId === inboxId && event.sourceNamespace === LOCAL_INBOX_NAMESPACE
+    && event.routeKey === LOCAL_INBOX_ROUTE
+}
+
+export function isLocalInboxDecision(event: InboxEvent, inboxId: string): boolean {
+  return event.inboxId === inboxId && event.sourceNamespace === APPROVAL_NAMESPACE
+    && event.routeKey === APPROVAL_ROUTE
+}
+
+export function localInboxApprovalTargets(store: Store, execution: Store, inboxId: string, eventId: string): Ticket[] {
+  const event = store.inbox.event(eventId)
+  const handoff = event && localInboxHandoff(store, event.id)
+  if (!event || !isLocalInboxTask(event, inboxId) || handoff?.state !== 'waiting'
+    || handoff.triggerId !== localInboxTriggerId(event)) throw new UserError('Inbox task handoff is unavailable')
+  const candidates = new Set([...handoff.ticketIds, ...localInboxTicketIds(execution, event.id, handoff.triggerId)])
+  return [...candidates].flatMap(id => {
+    const ticket = execution.getDoc<Ticket>('ticket', id)
+    if (!ticket || (ticket.originTriggerId !== handoff.triggerId
+      && !ticket.inputs.some(input => input.triggerId === handoff.triggerId))) return []
+    return [ticket]
+  })
+}
+
+function approvalTarget(store: Store, execution: Store, inboxId: string, input: LocalInboxDecision) {
+  const targets = localInboxApprovalTargets(store, execution, inboxId, input.eventId)
+  if (targets.length > 1 && !input.ticketId) throw new UserError('multiple linked Inbox Tickets; supply --ticket')
+  const ticket = input.ticketId ? targets.find(item => item.id === input.ticketId) : targets[0]
+  const approval = ticket?.collab?.approvals?.find(item => item.id === input.approvalId)
+  if (!ticket || !approval) throw new UserError('Inbox approval not found on a linked Ticket')
+  const action = approvalActionId(approval.action)
+  if (action !== input.actionId || (approval.actionId && approval.actionId !== action)) {
+    throw new UserError('Inbox approval action ID does not match the card')
+  }
+  return { ticket, approval }
+}
+
+function validateDecision(value: unknown): value is LocalInboxDecision {
+  if (!value || typeof value !== 'object') return false
+  const data = value as Record<string, unknown>
+  return typeof data.eventId === 'string' && LOCAL_INBOX_EVENT_ID.test(data.eventId)
+    && typeof data.approvalId === 'string' && APPROVAL_ID.test(data.approvalId)
+    && typeof data.actionId === 'string' && ACTION_ID.test(data.actionId)
+    && (data.decision === 'approved' || data.decision === 'denied' || data.decision === 'dismissed')
+    && (data.ticketId === undefined || (typeof data.ticketId === 'string' && /^ticket_[a-z0-9]+$/.test(data.ticketId)))
+}
+
+function decisionKey(input: BoundDecision): string {
+  return localInboxTextDigest(JSON.stringify([input.eventId, input.ticketId, input.approvalId, input.actionId]))
+}
+
+export function enqueueLocalInboxDecision(
+  store: Store, execution: Store, inboxId: string, input: LocalInboxDecision, now: number,
+) {
+  if (!validateDecision(input)) throw new UserError('invalid Inbox approval decision')
+  const { ticket, approval } = approvalTarget(store, execution, inboxId, input)
+  if (approval.status !== 'pending' && (approval.status !== input.decision || approval.decidedBy !== 'human')) {
+    throw new UserError('Inbox approval was already decided')
+  }
+  const bound: BoundDecision = {
+    eventId: input.eventId, ticketId: ticket.id, approvalId: input.approvalId,
+    actionId: input.actionId, decision: input.decision,
+  }
+  const payload = JSON.stringify(bound)
+  return store.atomic(() => {
+    const payloadRef = store.putSpill(payload)
+    const accepted = store.inbox.append({
+      inboxId, sourceNamespace: APPROVAL_NAMESPACE, sourceEventId: decisionKey(bound),
+      routeKey: APPROVAL_ROUTE, payloadVersion: 1, payloadDigest: localInboxTextDigest(payload),
+      payloadRef, availableAt: now, maxAttempts: 3,
+    })
+    if (accepted.status !== 'accepted') store.deleteSpill(payloadRef)
+    return accepted
+  })
+}
+
+function readDecision(store: Store, event: InboxEvent): BoundDecision {
+  const raw = store.getSpill(event.payloadRef)
+  if (event.payloadVersion !== 1 || !raw || Buffer.byteLength(raw) > DECISION_PAYLOAD_LIMIT
+    || localInboxTextDigest(raw) !== event.payloadDigest) throw new UserError('invalid Inbox decision packet')
+  let input: unknown
+  try { input = JSON.parse(raw) } catch { throw new UserError('invalid Inbox decision packet') }
+  if (!validateDecision(input) || !input.ticketId) throw new UserError('invalid Inbox decision target')
+  const bound = { ...input, ticketId: input.ticketId }
+  if (decisionKey(bound) !== event.sourceEventId) throw new UserError('invalid Inbox decision identity')
+  return bound
+}
+
+function verifyDecision(store: Store, execution: Store, event: InboxEvent, decision: BoundDecision) {
+  const { ticket, approval } = approvalTarget(store, execution, event.inboxId, decision)
+  if (approval.status === decision.decision && approval.decidedBy === 'human') return 'recorded'
+  if (approval.status === 'pending' && !ticket.ended && !ticket.collab?.paused) return 'pending'
+  return 'rejected'
+}
+
+/** The private Runtime owns the approval. Parent Inbox state only records delivery. */
+async function consumeDecision(
+  store: Store, runtime: Runtime, owner: InboxOwnership,
+  run: InboxRun, event: InboxEvent, now: number, interrupted: boolean,
+): Promise<boolean> {
+  let decision: BoundDecision
+  let state: ReturnType<typeof verifyDecision>
+  try {
+    decision = readDecision(store, event)
+    state = verifyDecision(store, runtime.store, event, decision)
+  } catch (error) {
+    if (!(error instanceof UserError)) throw error
+    return store.inbox.finish(run, now, 'failed')
+  }
+  if (state !== 'pending') return store.inbox.finish(run, now, state === 'recorded' ? 'completed' : 'failed')
+  if (interrupted) return store.inbox.recoverAbandoned(run, now)
+  try {
+    await runtime.decideApproval(decision.ticketId, decision.approvalId, decision.decision, undefined, decision.actionId)
+  } catch {
+    // Commit happens before RESUME. Inspect the authoritative card even if a
+    // later turn fails, and never call RESUME again for an already decided card.
+  }
+  runtime.assertInboxIngressOpen(owner)
+  try {
+    state = verifyDecision(store, runtime.store, event, decision)
+  } catch (error) {
+    if (!(error instanceof UserError)) throw error
+    return store.inbox.finish(run, now, 'failed')
+  }
+  if (state === 'pending') return store.inbox.reschedule(run, now, now + 1000, 'approval-not-recorded')
+  return store.inbox.finish(run, now, state === 'recorded' ? 'completed' : 'failed')
+}
+
 function reconcile(
   store: Store, runtimeStore: Store, run: InboxRun, event: InboxEvent, now: number,
 ): boolean {
@@ -84,8 +229,8 @@ function reconcile(
 function localEvent(run: InboxRun, store: Store, inboxId: string): InboxEvent {
   const events = store.inbox.eventsForRun(run.id)
   const event = events[0]
-  if (events.length !== 1 || !event || event.inboxId !== inboxId
-    || event.sourceNamespace !== LOCAL_INBOX_NAMESPACE || event.routeKey !== LOCAL_INBOX_ROUTE) {
+  if (events.length !== 1 || !event
+    || (!isLocalInboxTask(event, inboxId) && !isLocalInboxDecision(event, inboxId))) {
     throw new Error('Inbox claim does not contain exactly one supported owner CLI event')
   }
   return event
@@ -115,12 +260,14 @@ async function consume(
   const interrupted = store.inbox.activeRun(inboxId)
   if (interrupted) {
     const event = localEvent(interrupted, store, inboxId)
+    if (isLocalInboxDecision(event, inboxId)) return consumeDecision(store, runtime, owner, interrupted, event, now, true)
     if (reconcile(store, runtime.store, interrupted, event, now)) return true
     if (!store.inbox.recoverAbandoned(interrupted, now)) return false
   }
   const run = store.inbox.claim(inboxId, now)
   if (!run) return false
   const event = localEvent(run, store, inboxId)
+  if (isLocalInboxDecision(event, inboxId)) return consumeDecision(store, runtime, owner, run, event, now, false)
   let trigger: Trigger
   try {
     trigger = readLocalInboxTrigger(store, event)
