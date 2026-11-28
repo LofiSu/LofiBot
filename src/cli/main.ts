@@ -24,7 +24,8 @@ import { rejectLegacyConfig } from '../env/legacy-config.ts'
 import { LOCAL_AGENTS_FILE, loadLocalAgents } from '../env/local-agents.ts'
 import { SKILLS_DIR, SKILL_FILE, SkillRegistry } from '../env/skills.ts'
 import { loadRoutines, ROUTINES_ENV, ROUTINES_FILE } from '../harness/routines.ts'
-import { CONNECTORS_FILE, loadConnectorConfig } from '../connectors/config.ts'
+import { UserError } from '../shared/errors.ts'
+import { CONNECTORS_FILE, googleCredentialBinding, loadConnectorConfig, resolveGoogleCredentials } from '../connectors/config.ts'
 import { ConnectorIndex } from '../connectors/index-store.ts'
 import { loadConnectorWakeState } from '../connectors/wake.ts'
 import { CONNECTOR_KINDS, isGoogleService, type ConnectorKind } from '../connectors/types.ts'
@@ -1305,7 +1306,16 @@ function runConnectorsCommand(home: string, sub: string | undefined): void {
       throw new Error('connectors needs "status" or "query": lofibot connectors [status] | query "text"')
     }
     const stats = new ConnectorIndex(store).stats()
-    const state = loadConnectorWakeState(store)
+    let state: ReturnType<typeof loadConnectorWakeState> = { wakes: [], notified: [] }
+    if (config.enabled) {
+      try {
+        const credentials = resolveGoogleCredentials(config, home)
+        if (credentials) state = loadConnectorWakeState(store, googleCredentialBinding(credentials))
+      } catch (error) {
+        // Status is available while the owner is still setting up credentials.
+        if (!(error instanceof UserError)) throw error
+      }
+    }
     const credentialSource = config.google.credentialsFile ?? config.google.credentialsEnv ?? '-'
     const credentialReady = config.google.credentialsFile !== undefined
       ? fs.existsSync(path.isAbsolute(config.google.credentialsFile)

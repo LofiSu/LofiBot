@@ -242,7 +242,10 @@ context history. Changing any configured OAuth credential, including
 refresh-token rotation within an account, hides the previous history.
 Local context reads check the configured credential generation and enabled
 services. Upstream consent is validated when syncing. This path is available
-to the local owner through the CLI.
+to the local owner through the CLI. Connector polling keeps per-generation cursors
+and pending wake events. Restart the runtime after changing credentials.
+The new generation backfills quietly and overlapping historical revisions
+stay silent.
 
 Direct-chat Router sessions and Workers can use the `memory` tool to manage
 text notes in a virtual `/memories` directory backed by SQLite. Router scopes

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { admissionDenial, type AdmissionRules } from '../ingress/filter.ts'
 import { dayKey, PROACTIVE_TRIGGER_PREFIX, withinQuietHours, type ProactiveConfig } from '../harness/proactive.ts'
 import type { Disposition, Ticket, Trigger } from '../shared/types.ts'
@@ -42,6 +43,15 @@ const MAX_NOTIFIED_ROWS = 256
 const WAKE_RETENTION_MS = 7 * 86_400_000
 const NOTIFIED_RETENTION_MS = 30 * 86_400_000
 const CURSOR_OVERLAP_MS = 5 * 60_000
+
+function credentialScope(credentialBinding?: string): string {
+  if (credentialBinding === undefined) return ''
+  return `g${createHash('sha256').update(credentialBinding).digest('hex')}_`
+}
+
+function wakeStateId(credentialBinding?: string): string {
+  return credentialScope(credentialBinding) + CONNECTOR_WAKE_STATE_ID
+}
 
 type CalendarAdmission =
   | { decision: 'eligible-now' }
@@ -97,6 +107,7 @@ export interface ConnectorWakeState {
   lastCheckAt?: number
   lastWakeAt?: number
   backfillPending?: boolean
+  backfillCutoffs?: Partial<Record<GoogleService, string>>
   cursors?: Partial<Record<GoogleService, string>>
   pageTokens?: Partial<Record<GoogleService, string>>
   pageQueries?: Partial<Record<GoogleService, { since: string; until: string }>>
@@ -145,6 +156,7 @@ export interface ConnectorWakeSchedulerOptions {
   config: ConnectorConfig
   index: ConnectorIndex
   api?: GoogleWorkspaceApi
+  credentialBinding?: string
   /** Existing quiet-hours window and timezone. */
   proactive: ProactiveConfig
   admission?: AdmissionRules
@@ -250,6 +262,7 @@ export class ConnectorWakeScheduler {
     const until = new Date(at).toISOString()
     const lookbackMs = config.wake.lookbackMinutes * 60_000
     const cursors: Partial<Record<GoogleService, string>> = { ...(state.cursors ?? {}) }
+    const backfillCutoffs = { ...state.backfillCutoffs }
     const pageTokens: Partial<Record<GoogleService, string>> = { ...(state.pageTokens ?? {}) }
     const pageQueries: Partial<Record<GoogleService, { since: string; until: string }>> = { ...(state.pageQueries ?? {}) }
     const invalidPageTokens: Partial<Record<GoogleService, string>> = { ...(state.invalidPageTokens ?? {}) }
@@ -300,6 +313,9 @@ export class ConnectorWakeScheduler {
           // Advance the time cursor only after the provider reports the page is
           // complete. Continuations retain the original provider query bounds.
           cursors[service] = query.until
+          if (this.opts.credentialBinding !== undefined && initialBackfillServices.has(service)) {
+            backfillCutoffs[service] = query.until
+          }
         }
       } catch (error) {
         if (this.stopping) return { action: 'disabled', reason: 'stopping' }
@@ -360,6 +376,7 @@ export class ConnectorWakeScheduler {
     const committed = (): ConnectorWakeState => ({
       ...base,
       cursors,
+      backfillCutoffs: Object.keys(backfillCutoffs).length ? backfillCutoffs : undefined,
       pageTokens: Object.keys(pageTokens).length ? pageTokens : undefined,
       pageQueries: Object.keys(pageQueries).length ? pageQueries : undefined,
       invalidPageTokens: Object.keys(invalidPageTokens).length ? invalidPageTokens : undefined,
@@ -377,7 +394,7 @@ export class ConnectorWakeScheduler {
       if (!initialBackfillServices.has(record.service)
         || !record.wake
         || !config.wake.services.includes(record.service)) continue
-      const triggerId = connectorRevisionTriggerId(record)
+      const triggerId = connectorRevisionTriggerId(record.id, record.updatedAt, this.opts.credentialBinding)
       if (!known.has(triggerId)) {
         base.notified.push({ at: decisionAt, triggerId })
         known.add(triggerId)
@@ -443,6 +460,12 @@ export class ConnectorWakeScheduler {
       .filter(draft => draft.wake === true && wakeConfig.services.includes(draft.service))
       .map(draft => recordById.get(connectorRecordId(draft.service, draft.externalId.trim())))
       .filter((record): record is ConnectorRecord => record !== undefined)
+      .filter(record => {
+        if (this.opts.credentialBinding === undefined) return true
+        if (initialBackfillServices.has(record.service)) return false
+        const cutoff = backfillCutoffs[record.service]
+        return cutoff === undefined || Date.parse(record.updatedAt) > Date.parse(cutoff)
+      })
       .filter(record => this.calendarRecordEligible(record, decisionAt))
       .sort((left, right) =>
         right.occurredAt.localeCompare(left.occurredAt)
@@ -451,7 +474,7 @@ export class ConnectorWakeScheduler {
 
     let denied: string | undefined
     for (const record of candidates) {
-      const trigger = connectorTrigger(record, target, decisionAt)
+      const trigger = connectorTrigger(record, target, decisionAt, this.opts.credentialBinding)
       const lifecycle = wakeLifecycle(base, trigger.id)
       if (lifecycle === 'incomplete' || lifecycle === 'uncertain') continue
       if (base.notified.some(row => row.triggerId === trigger.id)) continue
@@ -557,7 +580,7 @@ export class ConnectorWakeScheduler {
       && Number.isFinite(Date.parse(provenance.occurredAt))
       && typeof provenance.updatedAt === 'string'
       && Number.isFinite(Date.parse(provenance.updatedAt))
-      && pending.trigger.id === `${CONNECTOR_TRIGGER_PREFIX}${pending.recordId}_${provenance.updatedAt}`
+      && pending.trigger.id === connectorRevisionTriggerId(pending.recordId, provenance.updatedAt, this.opts.credentialBinding)
   }
 
   private calendarRecordEligible(record: ConnectorRecord, at: number): boolean {
@@ -893,14 +916,14 @@ export class ConnectorWakeScheduler {
   }
 
   private loadState(): ConnectorWakeState {
-    return loadConnectorWakeState(this.opts.store)
+    return loadConnectorWakeState(this.opts.store, this.opts.credentialBinding)
   }
 
   private saveState(state: ConnectorWakeState): void {
     const baseline = this.pollStateBaseline
     const latest = this.loadState()
     const merged = baseline ? mergeWakeState(baseline, state, latest) : state
-    this.opts.store.putDoc(CONNECTOR_WAKE_STATE_KIND, CONNECTOR_WAKE_STATE_ID, merged)
+    this.opts.store.putDoc(CONNECTOR_WAKE_STATE_KIND, wakeStateId(this.opts.credentialBinding), merged)
     this.pollStateBaseline = structuredClone(merged)
   }
 }
@@ -987,8 +1010,11 @@ function sameWakeTarget(target: WakeTarget, trigger: Trigger): boolean {
 }
 
 /** Read the persisted wake window for CLI status and tests. */
-export function loadConnectorWakeState(store: Store): ConnectorWakeState {
-  const raw = store.getDoc<Partial<ConnectorWakeState>>(CONNECTOR_WAKE_STATE_KIND, CONNECTOR_WAKE_STATE_ID)
+export function loadConnectorWakeState(store: Store, credentialBinding?: string): ConnectorWakeState {
+  const raw = store.getDoc<Partial<ConnectorWakeState>>(CONNECTOR_WAKE_STATE_KIND, wakeStateId(credentialBinding))
+  const scope = credentialScope(credentialBinding)
+  const belongsToScope = (triggerId: unknown): triggerId is string =>
+    typeof triggerId === 'string' && (!scope || triggerId.startsWith(CONNECTOR_TRIGGER_PREFIX + scope))
   if (!raw || typeof raw !== 'object') return { wakes: [], notified: [] }
   const wakes = Array.isArray(raw.wakes)
     ? raw.wakes.filter((row): row is ConnectorWakeRow =>
@@ -1013,6 +1039,14 @@ export function loadConnectorWakeState(store: Store): ConnectorWakeState {
     for (const [service, value] of Object.entries(raw.cursors)) {
       if (typeof value === 'string' && Number.isFinite(Date.parse(value))) {
         cursors[service as GoogleService] = value
+      }
+    }
+  }
+  const backfillCutoffs: Partial<Record<GoogleService, string>> = {}
+  if (raw.backfillCutoffs && typeof raw.backfillCutoffs === 'object' && !Array.isArray(raw.backfillCutoffs)) {
+    for (const [service, value] of Object.entries(raw.backfillCutoffs)) {
+      if (typeof value === 'string' && Number.isFinite(Date.parse(value))) {
+        backfillCutoffs[service as GoogleService] = value
       }
     }
   }
@@ -1064,7 +1098,7 @@ export function loadConnectorWakeState(store: Store): ConnectorWakeState {
         && typeof candidate.recordId === 'string'
         && typeof candidate.service === 'string'
         && candidate.trigger != null
-        && typeof candidate.trigger.id === 'string'
+        && belongsToScope(candidate.trigger.id)
         && (provenance === undefined || (
           provenance.version === 1
           && provenance.kind === 'event'
@@ -1087,7 +1121,7 @@ export function loadConnectorWakeState(store: Store): ConnectorWakeState {
         && Number.isFinite(item.at)
         && typeof item.recordId === 'string'
         && typeof item.service === 'string'
-        && typeof item.trigger?.id === 'string'
+        && belongsToScope(item.trigger?.id)
     })
     : []
   const uncertain = Array.isArray(raw.uncertain)
@@ -1100,7 +1134,7 @@ export function loadConnectorWakeState(store: Store): ConnectorWakeState {
         && Number.isFinite(candidate.pending.at)
         && candidate.pending.service === 'calendar'
         && typeof candidate.pending.recordId === 'string'
-        && typeof candidate.pending.trigger?.id === 'string'
+        && belongsToScope(candidate.pending.trigger?.id)
     })
     : []
   return {
@@ -1112,6 +1146,7 @@ export function loadConnectorWakeState(store: Store): ConnectorWakeState {
       : {}),
     ...(raw.backfillPending === true ? { backfillPending: true } : {}),
     ...(Object.keys(cursors).length ? { cursors } : {}),
+    ...(Object.keys(backfillCutoffs).length ? { backfillCutoffs } : {}),
     ...(Object.keys(pageTokens).length ? { pageTokens } : {}),
     ...(Object.keys(pageQueries).length ? { pageQueries } : {}),
     ...(Object.keys(invalidPageTokens).length ? { invalidPageTokens } : {}),
@@ -1149,14 +1184,15 @@ function isPrivateTarget(
  * The only Trigger a connector round may produce. It targets the exact private
  * thread that already admitted a human message; the recipient never changes.
  */
-function connectorRevisionTriggerId(record: ConnectorRecord): string {
-  return `${CONNECTOR_TRIGGER_PREFIX}${record.id}_${record.updatedAt}`
+function connectorRevisionTriggerId(recordId: string, updatedAt: string, credentialBinding?: string): string {
+  return `${CONNECTOR_TRIGGER_PREFIX}${credentialScope(credentialBinding)}${recordId}_${updatedAt}`
 }
 
 export function connectorTrigger(
   record: ConnectorRecord,
   target: WakeTarget,
   at: number,
+  credentialBinding?: string,
 ): Trigger {
   const address: Record<string, string> = {}
   for (const [key, value] of Object.entries(target.channel.address ?? {})) {
@@ -1181,7 +1217,7 @@ export function connectorTrigger(
     'If the event is not genuinely useful, stay silent and stop this ticket.',
   ].join('\n')
   return {
-    id: connectorRevisionTriggerId(record),
+    id: connectorRevisionTriggerId(record.id, record.updatedAt, credentialBinding),
     source: target.channel.source,
     threads: [{ source: target.channel.source, id: target.channel.thread }],
     actor: { source: target.actor.source, id: target.actor.id },

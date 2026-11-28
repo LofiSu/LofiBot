@@ -752,10 +752,11 @@ export class Runtime {
       },
     })
     const now = opts.now ?? (() => new Date().toISOString())
+    const connectorBinding = googleCredentials && googleCredentialBinding(googleCredentials)
     const connectorIndex = new ConnectorIndex(store, {
       redact,
       now: () => new Date(now()),
-      ...(googleCredentials ? { credentialBinding: googleCredentialBinding(googleCredentials) } : {}),
+      ...(connectorBinding ? { credentialBinding: connectorBinding } : {}),
     })
     let connectorApi = opts.connectorApi
     if (!connectorApi && connectorConfig.enabled) {
@@ -909,6 +910,7 @@ export class Runtime {
       store,
       config: connectorConfig,
       index: connectorIndex,
+      ...(connectorBinding ? { credentialBinding: connectorBinding } : {}),
       ...(connectorApi ? { api: connectorApi } : {}),
       proactive: proactiveConfig,
       admission,
