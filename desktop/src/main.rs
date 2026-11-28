@@ -7,7 +7,7 @@ mod workspace;
 use std::sync::mpsc::{Receiver, Sender};
 
 use bridge::{Event, HistoryEntry};
-use rune::{App, AppSpec, TextEdit, Tx};
+use rune::{App, AppSpec, TextEdit, Tx, Waker};
 
 #[derive(Default)]
 struct Turn {
@@ -35,6 +35,10 @@ struct Chat {
     inspector_tab: workspace::InspectorTab,
     state: workspace::BotState,
     avatars: Option<workspace::Avatars>,
+    waker: Option<Waker>,
+    conversation: String,
+    conversations: Vec<bridge::Conversation>,
+    next_conversation: u32,
 }
 
 impl Default for Chat {
@@ -57,6 +61,10 @@ impl Default for Chat {
             inspector_tab: workspace::InspectorTab::Details,
             state: workspace::BotState::Idle,
             avatars: None,
+            waker: None,
+            conversation: std::env::var("LOFIBOT_DESKTOP_CONVERSATION").unwrap_or_else(|_| "local".into()),
+            conversations: Vec::new(),
+            next_conversation: 0,
         }
     }
 }
@@ -110,6 +118,7 @@ impl Chat {
             }
             Event::Model(label) => {
                 self.checking_model = false;
+                self.conversations = self.shutdown.conversations();
                 self.model = Some(label);
                 self.connection_error = None;
                 if !self.busy {
@@ -174,6 +183,40 @@ impl Chat {
         }
     }
 
+    fn open_conversation(&mut self, id: String) {
+        if self.busy || self.conversation == id {
+            return;
+        }
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        self.requests.take();
+        self.shutdown.request();
+        self.events.take();
+        self.conversation = id.clone();
+        self.turns.clear();
+        self.history = None;
+        self.draft = TextEdit::new("");
+        self.connection_error = None;
+        self.model = None;
+        self.checking_model = true;
+        self.status = "Opening conversation…".into();
+        self.state = workspace::BotState::Idle;
+        let (requests, events, shutdown) = bridge::connect_conversation(waker, id);
+        self.requests = Some(requests);
+        self.events = Some(events);
+        self.shutdown = shutdown;
+    }
+
+    fn new_conversation(&mut self) {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        self.next_conversation = self.next_conversation.wrapping_add(1);
+        self.open_conversation(format!("chat-{millis}-{}", self.next_conversation));
+    }
+
     fn close(&mut self, _: &mut Tx) {
         self.requests.take();
         self.shutdown.request();
@@ -200,6 +243,7 @@ fn main() {
         setup: Some(|chat, waker| {
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
+                chat.waker = Some(waker.clone());
                 let (requests, events, shutdown) = bridge::connect(waker);
                 chat.requests = Some(requests);
                 chat.events = Some(events);

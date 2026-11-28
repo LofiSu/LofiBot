@@ -124,7 +124,23 @@ fn control(
 }
 
 fn sidebar(chat: &Chat, theme: Theme) -> El {
-    let mut roster = col().w_full().gap(6.0);
+    let mut roster = col().w_full().gap(6.0)
+        .child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
+    for session in &chat.conversations {
+        let id = session.id.clone();
+        let active = id == chat.conversation;
+        roster = roster.child(el().key(format!("conversation-{id}"))
+            .w_full().padding(9.0).radius(8.0)
+            .fill(if active { tone("#242424") } else { tone("#111111") })
+            .focusable(!chat.busy).role("button").label(session.title.clone())
+            .child(text(session.title.clone()).font(type_::LABEL).color(theme.text).w_full())
+            .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
+    }
+    if !chat.fixture && !chat.busy {
+        roster = roster.child(control("new-conversation", "New conversation", theme, false, Chat::new_conversation));
+    }
+    roster = roster.child(text("Bot states").font(type_::LABEL).color(theme.text_secondary));
+
     for state in BotState::ALL {
         roster = roster.child(
             row().key(format!("status-{}", state.index()))
@@ -149,7 +165,6 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         .child(col().w_full().center_y().gap(8.0).py(18.0)
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text)))
-        .child(text("Bot states").font(type_::LABEL).color(theme.text_secondary))
         .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
         .child(control("sidebar-inspector", "Workspace details", theme, false, |chat| {
             chat.inspector = !chat.inspector;
