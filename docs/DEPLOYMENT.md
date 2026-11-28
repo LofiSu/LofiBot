@@ -47,10 +47,17 @@ default. Real Feishu/GitHub accounts are operator-gated; CI uses simulated loopb
 
 `lofibot serve` starts the listener only when `LOFIBOT_GITHUB_WEBHOOK_PORT` is
 set. Set `LOFIBOT_GH_REPO` explicitly to the GitHub repository. Supply
-`LOFIBOT_GITHUB_WEBHOOK_SECRET` (at least 32 bytes) through the service
-manager's secret configuration. Set `LOFIBOT_GITHUB_OUTBOX_LOGIN` to the
-dedicated account authenticated by `gh`. Startup verifies that identity
-before opening the listener. Events created by that account are ignored.
+`LOFIBOT_GITHUB_WEBHOOK_SECRET` (a random secret of at least 32 bytes)
+through the service manager's secret configuration. Set
+`LOFIBOT_GITHUB_WEBHOOK_ACTORS` to a comma-separated allowlist of trusted
+GitHub logins. Set `LOFIBOT_GITHUB_OUTBOX_LOGIN` to a dedicated service
+account outside that allowlist and set `LOFIBOT_GITHUB_OUTBOX_TOKEN` to its
+fine-grained, repository-scoped token with Issues write permission. Startup
+verifies that identity against `api.github.com` before opening the listener.
+
+Use a repository whose rules permit comments from the dedicated account.
+This PAT-backed sender is unsuitable for repositories that accept comments
+only from owners and GitHub Apps when the owner must be an inbound actor.
 
 Configure the repository's Webhook for JSON, the same secret, and Issues
 and Issue comments. Forward only `POST /webhooks/github` from a TLS proxy
@@ -58,13 +65,17 @@ to `127.0.0.1:<port>`. The proxy must preserve the raw body and GitHub
 signature and event headers. LofiBot opens no listener by default.
 
 The adapter accepts newly opened issues and newly created issue comments from
-repository owners, members, and collaborators. It ignores bot events, pull
-requests, edits, and other actions. Accepted events are deduplicated by the
+allowlisted repository owners, members, and collaborators. It ignores bot
+events, pull requests, edits, and other actions. Accepted events are deduplicated by the
 stable GitHub issue/comment ID within the repository namespace. Both the inbox
 route and outbound reply target are repository-bound. HTTP 202 means the event
 was durably accepted. HTTP 204 covers a duplicate or an ignored event. Failed
 persistence returns 503. Check the repository's recent deliveries and
-redeliver any transient failures after recovery.
+redeliver any transient failures after recovery. If an outbound POST may
+have succeeded without a receipt, its Outbox row remains in
+`unknown_outcome` for reconciliation before any retry.
+
+[GitHub Webhook setup and response deadline](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)
 
 ## Simulated acceptance (CI)
 

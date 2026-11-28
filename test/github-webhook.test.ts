@@ -6,21 +6,28 @@ import { rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  createGithubWebhookOutboxAdapter,
   GITHUB_WEBHOOK_PATH,
   resolveGithubWebhookConfig,
   startGithubWebhook,
 } from '../src/channels/github-webhook.ts'
+import { Outbox } from '../src/channels/outbox-adapter.ts'
+import { EXTERNAL_OP_KIND } from '../src/core/external-effects.ts'
+import type { OutboxRow } from '../src/shared/types.ts'
 import { Runtime } from '../src/runtime.ts'
 import { Store } from '../src/store/sqlite.ts'
 import { tempHome } from './fixtures.ts'
 import { ScriptedModel } from './scripted-model.ts'
 
 const secret = 'github-webhook-test-secret-32-bytes'
+const token = 'github_pat_fixture'
 const config = {
   port: 0,
   repo: { owner: 'example', repo: 'agent', full: 'example/agent' },
   secret,
   senderLogin: 'reply-service',
+  token,
+  allowedActors: new Set(['operator']),
 }
 const user = { type: 'User', login: 'operator' }
 const repo = { full_name: 'Example/Agent' }
@@ -49,6 +56,7 @@ function delivery(port: number, event: string, payload: unknown, opts: {
   signingKey?: string
   contentType?: string
   chunked?: boolean
+  contentLength?: number
 } = {}): Promise<number> {
   const body = typeof payload === 'string' ? payload : JSON.stringify(payload)
   const signature = createHmac('sha256', opts.signingKey ?? secret).update(body).digest('hex')
@@ -62,7 +70,8 @@ function delivery(port: number, event: string, payload: unknown, opts: {
         'Content-Type': opts.contentType ?? 'application/json',
         'x-github-event': event,
         'x-hub-signature-256': `sha256=${signature}`,
-        ...(!opts.chunked ? { 'Content-Length': Buffer.byteLength(body) } : { 'Transfer-Encoding': 'chunked' }),
+        ...(!opts.chunked ? { 'Content-Length': opts.contentLength ?? Buffer.byteLength(body) }
+          : { 'Transfer-Encoding': 'chunked' }),
       },
     }, res => {
       res.resume()
@@ -78,6 +87,7 @@ describe('GitHub webhook configuration', () => {
   const valid = {
     LOFIBOT_GITHUB_WEBHOOK_PORT: '8123', LOFIBOT_GH_REPO: 'Example/Agent',
     LOFIBOT_GITHUB_WEBHOOK_SECRET: secret, LOFIBOT_GITHUB_OUTBOX_LOGIN: 'Reply-Service',
+    LOFIBOT_GITHUB_OUTBOX_TOKEN: token, LOFIBOT_GITHUB_WEBHOOK_ACTORS: 'OpErAtOr',
   }
 
   it('is disabled by default and normalizes one explicit repository', () => {
@@ -90,6 +100,8 @@ describe('GitHub webhook configuration', () => {
     expect(() => resolveGithubWebhookConfig({ ...valid, LOFIBOT_GH_REPO: '' })).toThrow('GH_REPO')
     expect(() => resolveGithubWebhookConfig({ ...valid, LOFIBOT_GITHUB_WEBHOOK_SECRET: 'abc' })).toThrow('SECRET')
     expect(() => resolveGithubWebhookConfig({ ...valid, LOFIBOT_GITHUB_OUTBOX_LOGIN: '' })).toThrow('LOGIN')
+    expect(() => resolveGithubWebhookConfig({ ...valid, LOFIBOT_GITHUB_OUTBOX_TOKEN: '' })).toThrow('TOKEN')
+    expect(() => resolveGithubWebhookConfig({ ...valid, LOFIBOT_GITHUB_WEBHOOK_ACTORS: 'reply-service' })).toThrow('ACTORS')
   })
 })
 
@@ -136,9 +148,11 @@ describe('GitHub webhook delivery', () => {
     const payload = { action: 'created', issue, comment, sender: user, repository: repo }
     const self = { type: 'User', login: 'Reply-Service' }
     const bot = { type: 'Bot', login: 'another-bot[bot]' }
+    const unlisted = { type: 'User', login: 'Unlisted-Collaborator' }
     for (const event of [
       { ...payload, comment: { ...comment, user: bot }, sender: bot },
       { ...payload, comment: { ...comment, user: self }, sender: self },
+      { ...payload, comment: { ...comment, user: unlisted }, sender: unlisted },
       { ...payload, comment: { ...comment, author_association: 'NONE' } },
       { ...payload, issue: { ...issue, pull_request: {} } },
       { ...payload, action: 'edited' },
@@ -156,16 +170,67 @@ describe('GitHub webhook delivery', () => {
     expect(await delivery(port, 'issues', '', { method: 'GET' })).toBe(405)
     expect(await delivery(port, 'issues', '', { contentType: 'text/plain' })).toBe(415)
     const oversized = 'x'.repeat(1024 * 1024 + 1)
-    expect(await delivery(port, 'issues', oversized)).toBe(413)
+    expect(await delivery(port, 'issues', '', { contentLength: oversized.length })).toBe(413)
     expect(await delivery(port, 'issues', oversized, { chunked: true })).toBe(413)
     expect(accept).not.toHaveBeenCalled()
+  })
+})
+
+describe('GitHub webhook outbound', () => {
+  const row: OutboxRow = {
+    id: 'outbox_1', replyId: 'reply_1', ticketId: 'ticket_1', channel: 'github',
+    thread: 'example/agent/issue:7',
+    target: { repo: 'example/agent', issue: '7' }, text: 'hello', status: 'pending',
+    createdAt: new Date().toISOString(),
+  }
+
+  it('verifies the configured sender and pins the HTTPS host, token, and repo', async () => {
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ login: 'reply-service' }))
+      .mockResolvedValueOnce(Response.json({ id: 123 }, { status: 201 }))
+    const adapter = await createGithubWebhookOutboxAdapter(config, transport)
+    await expect(adapter.send({ ...row, target: { repo: 'other/project', issue: '7' } })).rejects.toThrow('configured repository')
+    await expect(adapter.send(row)).resolves.toEqual({ externalId: '123' })
+    expect(transport.mock.calls.map(([url]) => url)).toEqual([
+      'https://api.github.com/user',
+      'https://api.github.com/repos/example/agent/issues/7/comments',
+    ])
+    for (const [, init] of transport.mock.calls) {
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`)
+      expect(init).toMatchObject({ redirect: 'error', signal: expect.any(AbortSignal) })
+    }
+  })
+
+  it('persists indeterminate POST results and never automatically sends the row again', async () => {
+    const home = tempHome()
+    const store = new Store(home)
+    closeHandlers.push(async () => {
+      store.close()
+      rmSync(home, { recursive: true, force: true })
+    })
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ login: 'reply-service' }))
+      .mockRejectedValueOnce(new TypeError('connection reset'))
+    const adapter = await createGithubWebhookOutboxAdapter(config, transport)
+    store.enqueueOutbox(row)
+    const outbox = new Outbox(store, [adapter])
+    await outbox.flush()
+    await outbox.flush()
+    expect(store.listOutbox('unknown_outcome')).toHaveLength(1)
+    expect(store.listDocs(EXTERNAL_OP_KIND)).toEqual([expect.objectContaining({ phase: 'unknown_outcome' })])
+    expect(store.listOutbox('pending')).toHaveLength(0)
+    expect(transport).toHaveBeenCalledTimes(2)
   })
 })
 
 it('wires GitHub into serve and closes the listener on SIGTERM', async () => {
   const home = tempHome()
   closeHandlers.push(async () => { rmSync(home, { recursive: true, force: true }) })
-  writeFileSync(path.join(home, 'gh'), '#!/bin/sh\nprintf "%s\\n" reply-service\n', { mode: 0o700 })
+  const preload = path.join(home, 'github-fetch.mjs')
+  writeFileSync(preload, `globalThis.fetch = async (url) => {
+    if (url !== 'https://api.github.com/user') throw new Error('unexpected fetch')
+    return Response.json({ login: 'reply-service' })
+  }`)
   const reservation = createServer()
   reservation.listen(0, '127.0.0.1')
   await once(reservation, 'listening')
@@ -173,9 +238,9 @@ it('wires GitHub into serve and closes the listener on SIGTERM', async () => {
   if (!address || typeof address === 'string') throw new Error('expected IP listener')
   const port = address.port
   await new Promise<void>(resolve => reservation.close(() => resolve()))
-  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'serve'], {
+  const child = spawn(process.execPath, ['--import', preload, '--import', 'tsx', 'src/cli/main.ts', 'serve'], {
     env: {
-      PATH: `${home}${path.delimiter}${process.env.PATH ?? ''}`,
+      PATH: process.env.PATH,
       HOME: home,
       LOFIBOT_HOME: home,
       LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
@@ -183,6 +248,8 @@ it('wires GitHub into serve and closes the listener on SIGTERM', async () => {
       LOFIBOT_GH_REPO: 'example/agent',
       LOFIBOT_GITHUB_WEBHOOK_SECRET: secret,
       LOFIBOT_GITHUB_OUTBOX_LOGIN: config.senderLogin,
+      LOFIBOT_GITHUB_OUTBOX_TOKEN: token,
+      LOFIBOT_GITHUB_WEBHOOK_ACTORS: 'operator',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })

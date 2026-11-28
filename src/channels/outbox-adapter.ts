@@ -23,6 +23,14 @@ export class PermanentDeliveryError extends Error {
   }
 }
 
+/** The provider may have accepted the send without returning a definitive receipt. */
+export class IndeterminateDeliveryError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'IndeterminateDeliveryError'
+  }
+}
+
 export interface OutboxResult {
   sent: number
   failed: number
@@ -101,7 +109,7 @@ export class Outbox {
     })
   }
 
-  private preserveUncertainSend(row: OutboxRow, now: string, externalId: string): void {
+  private preserveUncertainSend(row: OutboxRow, now: string, externalId?: string): void {
     try {
       this.store.atomic(() => {
         this.store.markOwnedOutboxUnknownOutcome(row.id, externalId)
@@ -152,6 +160,11 @@ export class Outbox {
         if (acceptedProgressId) {
           this.preserveUncertainSend(row, now, acceptedProgressId)
           throw error
+        }
+        if (error instanceof IndeterminateDeliveryError) {
+          this.preserveUncertainSend(row, now)
+          this.log(`[outbox] unknown_outcome outboxId=${row.id} channel=${row.channel}`)
+          continue
         }
         const message = error instanceof Error ? error.message : String(error)
         if (error instanceof PermanentDeliveryError) {

@@ -2,9 +2,8 @@ import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
-import { GhCliApi, GithubOutboxAdapter, runGh } from '../channels/github-source.ts'
-import { resolveGithubWebhookConfig, startGithubWebhook } from '../channels/github-webhook.ts'
-import { Outbox, PermanentDeliveryError } from '../channels/outbox-adapter.ts'
+import { createGithubWebhookOutboxAdapter, resolveGithubWebhookConfig, startGithubWebhook } from '../channels/github-webhook.ts'
+import { Outbox } from '../channels/outbox-adapter.ts'
 import { cliTrigger } from '../channels/cli.ts'
 import { imTrigger } from '../channels/im.ts'
 import { formatApprovalCard } from '../core/approval-card.ts'
@@ -451,12 +450,7 @@ async function serve(home: string): Promise<void> {
   // leave every permissioned resource untouched.
   const configs = resolveServeChannelConfigs()
   const githubConfig = resolveGithubWebhookConfig()
-  if (githubConfig) {
-    const login = await runGh(['api', 'user', '--jq', '.login']).catch(() => undefined)
-    if (login?.trim().toLowerCase() !== githubConfig.senderLogin) {
-      throw new Error('GitHub Webhook requires gh authenticated as LOFIBOT_GITHUB_OUTBOX_LOGIN')
-    }
-  }
+  const githubAdapter = githubConfig ? await createGithubWebhookOutboxAdapter(githubConfig) : undefined
 
   const runtime = Runtime.create({
     home,
@@ -548,20 +542,14 @@ async function serve(home: string): Promise<void> {
   if (!stopping) {
     try {
       channels = startServeChannels({ runtime, ...configs })
-      if (githubConfig) {
+      if (githubConfig && githubAdapter) {
         github = startGithubWebhook(githubConfig, (trigger, namespace) => runtime.acceptInboxTrigger(trigger, namespace))
         const port = await github.ready
         if (!stopping) {
-          const adapter = new GithubOutboxAdapter(new GhCliApi(githubConfig.repo))
-          githubOutbox = new Outbox(runtime.store, [{
-            channel: adapter.channel,
-            async send(row) {
-              if (row.target.repo?.toLowerCase() !== githubConfig.repo.full) {
-                throw new PermanentDeliveryError('GitHub outbox row is outside the configured repository')
-              }
-              return adapter.send(row)
-            },
-          }], { channels: ['github'], log: line => runtime.log.info(line) })
+          githubOutbox = new Outbox(runtime.store, [githubAdapter], {
+            channels: ['github'],
+            log: line => runtime.log.info(line),
+          })
           githubOutbox.start()
           runtime.log.info(`[github] Webhook listening on 127.0.0.1:${port}`)
         }
