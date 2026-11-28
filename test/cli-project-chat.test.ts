@@ -103,6 +103,20 @@ it('sends only current authorized project excerpts to the selected Router model 
     context('import', recordIds[2]!, 'release')
     context('revoke-source', 'google:calendar')
 
+    for (const unsafe of [
+      'http://192.0.2.1/v1',
+      base.replace('://', '://fixture-user:fixture-url-secret@'),
+      `${base}?unexpected=query`,
+      `${base}#unexpected-fragment`,
+    ]) {
+      const result = await runChat(home, unsafe, ['--context-project', 'release', 'When does it start?'])
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('project chat needs HTTPS or loopback HTTP')
+      expect(result.stderr).not.toContain(ref.itemId)
+      expect(result.stderr).not.toContain('fixture-url-secret')
+    }
+    expect(requests).toHaveLength(0)
+
     const project = await runChat(home, base, ['--context-project', 'release', 'When does it start?'])
     expect(project.code, project.stderr).toBe(0)
     expect(project.stdout).toContain('Model answer:\nThe release starts Thursday.')

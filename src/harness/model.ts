@@ -591,9 +591,20 @@ export function configuredRouterModel(env: NodeJS.ProcessEnv = process.env): {
   const fallback = resolveLiveModelApi(env)
   const live = roleModelApi('router', env, resolveRoleModelBase(env)) ?? fallback
   if (!live) throw new Error('project chat needs a configured model provider')
+  let endpoint: URL
+  try {
+    endpoint = new URL(live.base)
+  } catch {
+    throw new Error('project chat needs a valid model URL')
+  }
+  const loopback = endpoint.hostname === '127.0.0.1' || endpoint.hostname === '[::1]' || endpoint.hostname === 'localhost'
+  if ((endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && loopback))
+    || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new Error('project chat needs HTTPS or loopback HTTP without URL credentials, query, or fragment')
+  }
   return {
     model: createLiveModel(live, env),
-    destination: { provider: live.provider, origin: new URL(live.base).origin, model: live.model },
+    destination: { provider: live.provider, origin: endpoint.origin, model: live.model },
     credential: live.apiKey,
   }
 }

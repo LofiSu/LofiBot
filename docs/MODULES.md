@@ -251,8 +251,10 @@ stay silent.
 excerpts from the selected project to the configured Router model. Use a
 configured model provider or a running gateway set with `LOFIBOT_GATEWAY_URL`.
 The prompt contains source references and up to 600 characters per excerpt.
-The terminal lists the destination and the exact source references before
-the request. This local owner command reads authorized cached snapshots and
+The terminal lists the first-hop destination and the exact source references
+before the request. The endpoint must use HTTPS or loopback HTTP. A gateway
+can forward excerpts upstream according to its own routing, so configure a
+gateway whose routing and data handling you trust. This local owner command reads authorized cached snapshots and
 prints the answer to the terminal. It runs without tools, journal entries,
 or Agent handoff. Provider-side retention follows the configured provider's
 policy.
