@@ -303,18 +303,87 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         .child(body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
 }
 
+// Dimensions from Orca's workspace chrome at v1.4.277, in logical pixels.
+const TOP_CHROME_HEIGHT: f32 = 36.0;
+const STATUS_BAR_HEIGHT: f32 = 24.0;
+
+fn chrome_button(
+    key: &'static str,
+    title: &'static str,
+    theme: Theme,
+    selected: bool,
+    action: impl Fn(&mut Chat) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .h(28.0)
+        .px(9.0)
+        .center()
+        .radius(5.0)
+        .fill(if selected { tone("#262626") } else { Color::TRANSPARENT })
+        .hover(tone("#303030"))
+        .child(text(title).font(type_::LABEL).color(theme.text))
+        .on_press(action)
+}
+
+fn titlebar(chat: &Chat, theme: Theme) -> El {
+    row().key("workspace-titlebar").w_full().h(TOP_CHROME_HEIGHT).px(10.0)
+        .center_y().gap(5.0).fill(tone("#171717"))
+        .child(main_avatar(chat, 21.0))
+        .child(text("LofiBot").font(type_::LABEL).color(theme.text))
+        .child(chrome_button("toggle-sidebar", "Sidebar", theme, chat.sidebar, |chat| {
+            chat.sidebar = !chat.sidebar;
+        }))
+        .child(el().grow(1.0))
+        .child(chrome_button("workspace-activity", "Activity", theme,
+            chat.inspector && chat.inspector_tab == InspectorTab::Activity, |chat| {
+                chat.inspector = true;
+                chat.inspector_tab = InspectorTab::Activity;
+            }))
+        .child(chrome_button("workspace-settings", "Settings", theme,
+            chat.inspector && chat.inspector_tab == InspectorTab::Settings, |chat| {
+                chat.inspector = true;
+                chat.inspector_tab = InspectorTab::Settings;
+            }))
+        .child(chrome_button("toggle-inspector", "Details", theme,
+            chat.inspector && chat.inspector_tab == InspectorTab::Details, |chat| {
+                if chat.inspector && chat.inspector_tab == InspectorTab::Details {
+                    chat.inspector = false;
+                } else {
+                    chat.inspector = true;
+                    chat.inspector_tab = InspectorTab::Details;
+                }
+            }))
+}
+
+fn status_bar(chat: &Chat, theme: Theme) -> El {
+    let model = chat.model.as_deref().unwrap_or("No active model");
+    row().key("workspace-statusbar").w_full().h(STATUS_BAR_HEIGHT)
+        .center_y().justify_between().px(10.0).fill(tone("#171717"))
+        .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary))
+        .child(text(model).font(type_::LABEL).color(theme.text_secondary))
+}
+
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     let theme = tok::theme(true);
-    let divider = || el().w(1.0).h_full().fill(tone("#222222"));
-    let workspace = row().w_full().h_full()
-        .pt(cx.titlebar_inset())
-        .fill(tone("#131313"))
-        .child(sidebar(chat, theme))
-        .child(divider())
-        .child(conversation(chat, theme));
-    if chat.inspector {
-        workspace.child(divider()).child(inspector(chat, theme))
-    } else {
-        workspace
+    let divider = || el().w(1.0).h_full().fill(tone("#292929"));
+    let horizontal_rule = || el().w_full().h(1.0).fill(tone("#292929"));
+    let mut workspace = row().w_full().grow(1.0).shrink().min_h(0.0)
+        .fill(tone("#131313"));
+    if chat.sidebar {
+        workspace = workspace.child(sidebar(chat, theme)).child(divider());
     }
+    workspace = workspace.child(conversation(chat, theme));
+    if chat.inspector {
+        workspace = workspace.child(divider()).child(inspector(chat, theme));
+    }
+
+    col().w_full().h_full().pt(cx.titlebar_inset()).fill(tone("#171717"))
+        .child(titlebar(chat, theme))
+        .child(horizontal_rule())
+        .child(workspace)
+        .child(horizontal_rule())
+        .child(status_bar(chat, theme))
 }
