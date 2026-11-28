@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod projects;
 mod sound;
 mod workspace;
 
@@ -34,6 +35,9 @@ struct Chat {
     events: Option<Receiver<Event>>,
     shutdown: bridge::Shutdown,
     sidebar: bool,
+    projects_open: bool,
+    worktrees: Vec<projects::ProjectWorktree>,
+    selected_worktree: Option<usize>,
     inspector: bool,
     inspector_tab: workspace::InspectorTab,
     state: workspace::BotState,
@@ -62,6 +66,9 @@ impl Default for Chat {
             events: None,
             shutdown: bridge::Shutdown::default(),
             sidebar: true,
+            projects_open: true,
+            worktrees: Vec::new(),
+            selected_worktree: None,
             inspector: true,
             inspector_tab: workspace::InspectorTab::Details,
             state: workspace::BotState::Idle,
@@ -248,6 +255,7 @@ fn main() {
         scenes: &[("example", Chat::fixture)],
         setup: Some(|chat, waker| {
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
+            chat.worktrees = projects::load_worktrees();
             if !chat.fixture {
                 chat.waker = Some(waker.clone());
                 let (requests, events, shutdown) = bridge::connect(waker);

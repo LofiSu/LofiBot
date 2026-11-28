@@ -123,6 +123,36 @@ fn control(
         .on_press(action)
 }
 
+fn projects_section(chat: &Chat, theme: Theme) -> El {
+    let mut project = col().key("project-section").w_full().gap(4.0)
+        .child(el().w_full().h(1.0).fill(tone("#dedede")))
+        .child(row().key("toggle-projects").role("button")
+            .label(if chat.projects_open { "Collapse projects" } else { "Expand projects" })
+            .focusable(true).w_full().h(35.0).center_y().gap(8.0)
+            .child(text(if chat.projects_open { "⌄" } else { "›" }).font(type_::LABEL).color(theme.text_secondary))
+            .child(text("Projects").font(type_::LABEL).color(theme.text_secondary))
+            .on_press(|chat: &mut Chat| chat.projects_open = !chat.projects_open));
+    if chat.projects_open {
+        if chat.worktrees.is_empty() {
+            return project.child(text("No local worktrees").font(type_::LABEL).color(theme.text_secondary));
+        }
+        for (index, worktree) in chat.worktrees.iter().enumerate() {
+            project = project.child(row().key(format!("worktree-{index}")).role("button")
+                .label(worktree.label.clone()).focusable(true).w_full().min_h(36.0)
+                .center_y().gap(8.0).px(7.0).radius(7.0)
+                .fill(if chat.selected_worktree == Some(index) { tone("#e1e1e1") } else { Color::TRANSPARENT })
+                .child(text("◇").font(type_::LABEL).color(theme.text_secondary))
+                .child(text(worktree.label.clone()).font(type_::BODY).color(theme.text).shrink().min_w(0.0))
+                .on_press(move |chat: &mut Chat| {
+                    chat.selected_worktree = Some(index);
+                    chat.inspector = true;
+                    chat.inspector_tab = InspectorTab::Details;
+                }));
+        }
+    }
+    project
+}
+
 fn sidebar(chat: &Chat, theme: Theme) -> El {
     let mut roster = col().w_full().gap(6.0)
         .child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
@@ -174,7 +204,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .color(theme.text)
             .w_full().h(32.0).px(10.0).radius(8.0).fill(tone("#e9e9e9"))
             .on_edit(|state: &mut Chat| &mut state.search))
-        .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
+        .child(roster.child(projects_section(chat, theme)).grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
         .child(control("sidebar-inspector", "Workspace details", theme, false, |chat| {
             chat.inspector = !chat.inspector;
         }))
@@ -320,7 +350,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             chat.inspector_tab = tab;
         }));
     }
-    let body = match chat.inspector_tab {
+    let mut body = match chat.inspector_tab {
         InspectorTab::Details => col().w_full().gap(9.0)
             .child(text("Current status").font(type_::LABEL).color(theme.text_secondary))
             .child(row().center_y().gap(10.0).padding(10.0).fill(tone("#f3f3f3")).radius(9.0)
@@ -342,6 +372,13 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
                 |state| state.audio = !state.audio)),
     };
+    if chat.inspector_tab == InspectorTab::Details
+        && let Some(worktree) = chat.selected_worktree.and_then(|index| chat.worktrees.get(index))
+    {
+        body = body
+            .child(text("Workspace").font(type_::LABEL).color(theme.text_secondary))
+            .child(text(worktree.path.display().to_string()).font(type_::BODY).selectable(true).color(theme.text).w_full());
+    }
     col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#f3f3f3"))
         .child(row().w_full().child(el().grow(1.0))
             .child(control("close-details", "Close", theme, false, |chat| chat.inspector = false)))
