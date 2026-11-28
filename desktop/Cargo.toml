@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+opencode-kit = { git = "https://github.com/anomalyco/opencode-rune", rev = "b56739b1f6bdcf69701a4201cd0cedfbd108fa09" }
+session-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "b56739b1f6bdcf69701a4201cd0cedfbd108fa09" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "b1878e630d1f57b466084dc7af9e9fd0c2774f8b" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "b1878e630d1f57b466084dc7af9e9fd0c2774f8b" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "b1878e630d1f57b466084dc7af9e9fd0c2774f8b" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

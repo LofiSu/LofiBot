@@ -3,7 +3,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { cliTrigger } from '../src/channels/cli.ts'
-import { readDesktopHistory } from '../src/cli/desktop-history.ts'
+import {
+  listDesktopConversations,
+  readDesktopHistory,
+  validDesktopConversationId,
+} from '../src/cli/desktop-history.ts'
 import type { ChannelRef, ReplyRow, Ticket } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
 
@@ -106,5 +110,88 @@ describe('desktop conversation history', () => {
         Array.from({ length: 100 }, (_, index) => 'prompt-' + String(index + 5).padStart(3, '0')),
       )
     })
+  })
+})
+
+
+describe('desktop conversation catalog', () => {
+  it('titles a conversation from its first prompt and sorts by latest desktop activity', () => {
+    withStore(store => {
+      const earlier = '2025-12-31T23:59:59.000Z'
+      const later = '2026-01-01T00:00:01.000Z'
+      const add = (id: string, session: string, text: string, timestamp = at): void => {
+        const trigger = cliTrigger({ id, text, at: timestamp })
+        trigger.channel = desktopChannel(session)
+        trigger.threads = [{ source: 'cli', id: session }]
+        store.putDoc('trigger', id, trigger)
+      }
+      add('local-latest', local, 'Latest prompt', later)
+      add('local-first', local, '  First\n prompt  ', earlier)
+      add('other-first', other, 'Other conversation')
+      add('invalid-selector', 'desktop--wrong', 'Invalid selector')
+      add('no-desktop-prefix', 'outside', 'Reserved for normal CLI')
+
+      for (const [id, channel, human, thread] of [
+        ['foreign-source', desktopChannel('desktop-foreign'), true, 'desktop-foreign'],
+        ['plain-cli', { source: 'cli', thread: 'desktop-unmarked' }, true, 'desktop-unmarked'],
+        ['background', desktopChannel('desktop-background'), false, 'desktop-background'],
+        ['mismatched', desktopChannel('desktop-mismatch'), true, local],
+      ] as const) {
+        const trigger = { ...cliTrigger({ id, text: id }), at: later, channel, human }
+        trigger.threads = [{ source: 'cli', id: thread }]
+        if (id === 'foreign-source') trigger.source = 'im'
+        store.putDoc('trigger', id, trigger)
+      }
+
+      expect(listDesktopConversations(store, 'empty')).toEqual([
+        { id: 'local', title: 'First prompt', lastAt: later },
+        { id: 'other', title: 'Other conversation', lastAt: at },
+        { id: 'empty', title: 'New conversation', lastAt: null },
+      ])
+    })
+  })
+
+  it('keeps the current selector within the hundred-entry cap and uses stable ties', () => {
+    withStore(store => {
+      for (let index = 104; index >= 0; index--) {
+        const id = 'chat-' + String(index).padStart(3, '0')
+        const session = 'desktop-' + id
+        const trigger = cliTrigger({ id, text: 'Prompt ' + id, at })
+        trigger.channel = desktopChannel(session)
+        trigger.threads = [{ source: 'cli', id: session }]
+        store.putDoc('trigger', id, trigger)
+      }
+      const entries = listDesktopConversations(store, 'chat-104')
+      expect(entries).toHaveLength(100)
+      expect(entries.map(entry => entry.id)).toEqual([
+        ...Array.from({ length: 99 }, (_, index) => 'chat-' + String(index).padStart(3, '0')),
+        'chat-104',
+      ])
+      expect(listDesktopConversations(store, 'empty').at(-1)).toEqual({
+        id: 'empty', title: 'New conversation', lastAt: null,
+      })
+    })
+  })
+
+  it('summarizes the stored prompt preview to eighty characters without reading a spill', () => {
+    withStore(store => {
+      const spillId = store.putSpill('Full prompt in spill')
+      const trigger = cliTrigger({ id: 'title', text: '  ' + '😀'.repeat(100), at })
+      trigger.channel = desktopChannel(local)
+      trigger.threads = [{ source: 'cli', id: local }]
+      trigger.meta.spillId = spillId
+      store.putDoc('trigger', trigger.id, trigger)
+
+      expect(listDesktopConversations(store, 'local')).toEqual([
+        { id: 'local', title: '😀'.repeat(79) + '…', lastAt: at },
+      ])
+    })
+  })
+
+  it('validates bare desktop selectors at the bridge boundary', () => {
+    for (const id of ['local', 'Work_2', 'a'.repeat(64)]) expect(validDesktopConversationId(id)).toBe(true)
+    for (const id of ['', 'a'.repeat(65), '../local', '-local', 'x\n']) {
+      expect(validDesktopConversationId(id)).toBe(false)
+    }
   })
 })

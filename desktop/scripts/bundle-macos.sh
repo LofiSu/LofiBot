@@ -11,11 +11,22 @@ node_dir=$(dirname "$(command -v node)")
 cd "$desktop_dir/.."
 repo_dir=$(pwd)
 pnpm build
-export CARGO_TARGET_DIR="$desktop_dir/target"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$desktop_dir/target}"
 cargo build --locked --manifest-path "$desktop_dir/Cargo.toml"
 
-bundle="$CARGO_TARGET_DIR/LofiBot.app/Contents"
+app="$desktop_dir/target/LofiBot.app"
+bundle="$app/Contents"
 mkdir -p "$bundle/MacOS" "$bundle/Resources"
+icon_dir=$(mktemp -d)
+trap 'rm -rf "$icon_dir"' EXIT
+iconset="$icon_dir/LofiBot.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$desktop_dir/assets/app-icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z "$double" "$double" "$desktop_dir/assets/app-icon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$bundle/Resources/LofiBot.icns"
 cp "$CARGO_TARGET_DIR/debug/lofibot-desktop" "$bundle/MacOS/lofibot-desktop"
 printf '%s\n' "$node_dir" > "$bundle/Resources/node-dir"
 printf '%s\n' "$repo_dir" > "$bundle/Resources/repo-dir"
@@ -37,6 +48,7 @@ cat > "$bundle/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>launch</string>
   <key>CFBundleIdentifier</key><string>com.lofisu.lofibot.desktop</string>
   <key>CFBundleName</key><string>LofiBot</string>
+  <key>CFBundleIconFile</key><string>LofiBot.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
@@ -44,4 +56,4 @@ cat > "$bundle/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-printf '%s\n' "$CARGO_TARGET_DIR/LofiBot.app"
+printf '%s\n' "$app"

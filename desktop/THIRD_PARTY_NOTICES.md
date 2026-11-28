@@ -26,3 +26,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Desktop artwork
+
+The native interface follows the DuskBot reference layout with the author's permission. It is rendered by Rune and does not bundle DuskBot application code. DuskBot's source license and required notice are available at [DuskBotAI/duskbot](https://github.com/DuskBotAI/duskbot/blob/80698ee/LICENSE).
+
+Desktop avatar images come from [LofiBot Design](https://github.com/LofiSu/lofibot-design). The four band characters are fan-art examples from *Bocchi the Rock!* and their underlying character rights belong to their respective rights holders.

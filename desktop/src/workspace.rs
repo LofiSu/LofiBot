@@ -1,0 +1,268 @@
+use super::Chat;
+use rune::tok::{self, Theme, type_};
+use rune::{Color, Cx, El, Image, ImageCache, ImageFilter, ScrollSpec, SurfaceFit, Waker, col, el, row, text, text_input};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BotState {
+    Idle,
+    Working,
+    Waiting,
+    Done,
+}
+
+impl BotState {
+    const ALL: [Self; 4] = [Self::Idle, Self::Working, Self::Waiting, Self::Done];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Idle => 0,
+            Self::Working => 1,
+            Self::Waiting => 2,
+            Self::Done => 3,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "后藤一里",
+            Self::Working => "伊地知虹夏",
+            Self::Waiting => "山田凉",
+            Self::Done => "喜多郁代",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::Working => "Working",
+            Self::Waiting => "Needs approval",
+            Self::Done => "Completed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum InspectorTab {
+    #[default]
+    Details,
+    Activity,
+    Settings,
+}
+
+pub(crate) struct Avatars {
+    _cache: ImageCache,
+    bot: Image,
+    states: [Image; 4],
+}
+
+impl Avatars {
+    pub(crate) fn load(waker: Waker, fixture: bool) -> Self {
+        let cache = ImageCache::new(waker);
+        let bot = cache.load(&include_bytes!("../assets/lofibot.png")[..]);
+        let states = [
+            &include_bytes!("../assets/hitori.png")[..],
+            &include_bytes!("../assets/nijika.png")[..],
+            &include_bytes!("../assets/ryo.png")[..],
+            &include_bytes!("../assets/ikuyo.png")[..],
+        ]
+        .map(|bytes| cache.load(bytes));
+        if fixture {
+            for image in std::iter::once(&bot).chain(&states) {
+                let _ = image.wait();
+            }
+        }
+        Self { _cache: cache, bot, states }
+    }
+}
+
+fn tone(hex: &str) -> Color {
+    rune::color::hex(hex).expect("desktop palette has valid RGB values")
+}
+
+fn avatar(image: Option<&Image>, label: &str, size: f32) -> El {
+    let frame = el()
+        .w(size)
+        .h(size)
+        .radius(size * 0.22)
+        .clip_rounded(size * 0.22)
+        .fill(tone("#272735"))
+        .role("img")
+        .label(label);
+    match image {
+        Some(image) => frame.pixels_fit(image.pixels(), SurfaceFit::Fit).image_filter(ImageFilter::Nearest),
+        None => frame,
+    }
+}
+
+fn main_avatar(chat: &Chat, size: f32) -> El {
+    avatar(chat.avatars.as_ref().map(|images| &images.bot), "LofiBot", size)
+}
+
+fn state_avatar(chat: &Chat, state: BotState, size: f32) -> El {
+    avatar(chat.avatars.as_ref().map(|images| &images.states[state.index()]), state.name(), size)
+}
+
+fn control(
+    key: &'static str,
+    title: &'static str,
+    theme: Theme,
+    active: bool,
+    action: impl Fn(&mut Chat) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .h(38.0)
+        .px(12.0)
+        .center()
+        .radius(18.0)
+        .fill(if active { tone("#2c51bd") } else { tone("#202020") })
+        .hover(tone("#343434"))
+        .child(text(title).font(type_::LABEL).color(theme.text))
+        .on_press(action)
+}
+
+fn sidebar(chat: &Chat, theme: Theme) -> El {
+    let mut roster = col().w_full().gap(6.0)
+        .child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
+    for session in &chat.conversations {
+        let id = session.id.clone();
+        let active = id == chat.conversation;
+        roster = roster.child(el().key(format!("conversation-{id}"))
+            .w_full().padding(9.0).radius(8.0)
+            .fill(if active { tone("#242424") } else { tone("#111111") })
+            .focusable(!chat.busy).role("button").label(session.title.clone())
+            .child(text(session.title.clone()).font(type_::LABEL).color(theme.text).w_full())
+            .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
+    }
+    if !chat.fixture && !chat.busy {
+        roster = roster.child(control("new-conversation", "New conversation", theme, false, Chat::new_conversation));
+    }
+    roster = roster.child(text("Bot states").font(type_::LABEL).color(theme.text_secondary));
+
+    for state in BotState::ALL {
+        roster = roster.child(
+            row().key(format!("status-{}", state.index()))
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .padding(9.0)
+                .radius(9.0)
+                .fill(if state == chat.state { tone("#242424") } else { tone("#121212") })
+                .child(state_avatar(chat, state, 32.0))
+                .child(col().gap(2.0)
+                    .child(text(state.name()).font(type_::BODY).color(theme.text))
+                    .child(text(state.label()).font(type_::LABEL).color(theme.text_secondary))),
+        );
+    }
+    col().key("desktop-sidebar")
+        .w(288.0)
+        .h_full()
+        .padding(14.0)
+        .gap(14.0)
+        .fill(tone("#111111"))
+        .child(col().w_full().center_y().gap(8.0).py(18.0)
+            .child(main_avatar(chat, 56.0))
+            .child(text("LofiBot").font(type_::BODY).color(theme.text)))
+        .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
+        .child(control("sidebar-inspector", "Workspace details", theme, false, |chat| {
+            chat.inspector = !chat.inspector;
+        }))
+}
+
+fn conversation(chat: &Chat, theme: Theme) -> El {
+    let transcript = session_view::read_only(
+        chat,
+        session_view::palette::pal(true),
+        &chat.timeline.transcript.session,
+        Some(&chat.timeline.transcript),
+    );
+
+    let input = text_input(&chat.draft, type_::BODY)
+        .key("composer")
+        .label("Message")
+        .placeholder("Message LofiBot", theme.text_secondary)
+        .color(theme.text)
+        .grow(1.0).shrink().min_w(0.0)
+        .h(40.0).px(9.0)
+        .on_edit(|state: &mut Chat| &mut state.draft)
+        .on_submit(|state: &mut Chat, _| state.send());
+    col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
+        .child(row().w_full().h(48.0).center()
+            .child(row().key("conversation-profile").role("button").label("LofiBot details")
+                .focusable(true).center_y().gap(7.0).px(12.0).h(38.0)
+                .radius(19.0).fill(tone("#202020"))
+                .child(main_avatar(chat, 22.0))
+                .child(text("LofiBot").font(type_::BODY).color(theme.text))
+                .on_press(|state: &mut Chat| state.inspector = !state.inspector)))
+        .child(transcript.grow(1.0).shrink().min_h(0.0))
+        .child(col().w_full().gap(6.0).padding(14.0)
+            .child(text(chat.connection_error.as_ref().unwrap_or(&chat.status).clone())
+                .key("status").font(type_::LABEL).color(theme.text_secondary))
+            .child(row().w_full().h(46.0).center_y().gap(5.0).px(5.0)
+                .radius(19.0).fill(tone("#202020")).border(1.0, tone("#343434"))
+                .child(input)
+                .child(control("send", if chat.busy { "Working…" } else { "Send" },
+                    theme, !chat.busy && !chat.checking_model, Chat::send))))
+}
+
+fn inspector(chat: &Chat, theme: Theme) -> El {
+    let mut tabs = row().w_full().center().gap(4.0);
+    for (tab, key, label) in [
+        (InspectorTab::Details, "details-tab", "Details"),
+        (InspectorTab::Activity, "activity-tab", "Activity"),
+        (InspectorTab::Settings, "settings-tab", "Settings"),
+    ] {
+        tabs = tabs.child(control(key, label, theme, chat.inspector_tab == tab, move |chat| {
+            chat.inspector_tab = tab;
+        }));
+    }
+    let body = match chat.inspector_tab {
+        InspectorTab::Details => col().w_full().gap(9.0)
+            .child(text("Current status").font(type_::LABEL).color(theme.text_secondary))
+            .child(row().center_y().gap(10.0).padding(10.0).fill(tone("#202020")).radius(9.0)
+                .child(state_avatar(chat, chat.state, 31.0))
+                .child(text(chat.state.label()).font(type_::BODY).color(theme.text)))
+            .child(text(chat.model.as_deref().unwrap_or("No active model"))
+                .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full()),
+        InspectorTab::Activity => {
+            let mut body = col().w_full().gap(7.0);
+            for status in chat.turns.iter().flat_map(|turn| &turn.progress) {
+                body = body.child(text(status.clone()).font(type_::LABEL).color(theme.text_secondary).w_full());
+            }
+            if chat.turns.iter().all(|turn| turn.progress.is_empty()) {
+                body = body.child(text("No task events yet").font(type_::LABEL).color(theme.text_secondary));
+            }
+            body
+        }
+        InspectorTab::Settings => col().w_full().gap(9.0)
+            .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
+                |state| state.audio = !state.audio)),
+    };
+    col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
+        .child(row().w_full().child(el().grow(1.0))
+            .child(control("close-details", "Close", theme, false, |chat| chat.inspector = false)))
+        .child(col().w_full().center_y().gap(10.0)
+            .child(main_avatar(chat, 56.0))
+            .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
+        .child(tabs)
+        .child(body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
+}
+
+pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
+    let theme = tok::theme(true);
+    let divider = || el().w(1.0).h_full().fill(tone("#222222"));
+    let workspace = row().w_full().h_full()
+        .pt(cx.titlebar_inset())
+        .fill(tone("#131313"))
+        .child(sidebar(chat, theme))
+        .child(divider())
+        .child(conversation(chat, theme));
+    let workspace = if chat.inspector {
+        workspace.child(divider()).child(inspector(chat, theme))
+    } else {
+        workspace
+    };
+    workspace.children(session_view::overlays(chat, session_view::palette::pal(true), cx))
+}
