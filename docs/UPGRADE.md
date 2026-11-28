@@ -235,3 +235,18 @@ open.
    command. The restore operation archives the existing database and sidecars.
 5. Verify with the queries above and `lofibot health`.
 6. Never delete or rewrite `schema_migrations` to force a downgrade.
+
+## Model, workflow, and browser-driver settings
+
+Direct runtime configuration for a custom OpenAI-compatible endpoint requires an explicit `LOFIBOT_API_MODEL`.
+Set it to the model ID your endpoint accepts. `LOFIBOT_MODEL` remains an alias.
+Provider presets still provide their own defaults.
+
+For GitHub Actions, set the repository secret `LOFIBOT_API_KEY` and variables
+`LOFIBOT_API_BASE` and `LOFIBOT_API_MODEL` to enable the optional live smoke.
+The manually dispatched acceptance workflow takes the base URL and model ID
+as inputs. Set `LOFIBOT_GH_TOKEN` when the demo targets another repository.
+
+Local and HTTP browser drivers must accept `lofibot-browser-errand/v1` in the
+request's `protocol` field. The payload fields are unchanged. Update a driver's
+protocol check before starting the new runtime.

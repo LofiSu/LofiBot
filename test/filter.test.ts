@@ -169,7 +169,7 @@ describe('two-level filter', () => {
   it('uses HttpOpenAI when LOFIBOT_API_BASE and LOFIBOT_API_KEY are both set', () => {
     expect(createModelFromEnv({})).toMatchObject({ name: expect.stringMatching(/MockModel|HttpOpenAI/) })
     // Empty explicit env still allows Mock via createModelFromEnv; demo/fixtures refuse it.
-    expect(createModelFromEnv({ LOFIBOT_API_BASE: 'http://127.0.0.1:9/v1', LOFIBOT_API_KEY: 'test' }).name).toBe('HttpOpenAI')
+    expect(createModelFromEnv({ LOFIBOT_API_BASE: 'http://127.0.0.1:9/v1', LOFIBOT_API_KEY: 'test', LOFIBOT_API_MODEL: 'test-model' }).name).toBe('HttpOpenAI')
   })
 
   it('resolves DEEPSEEK_API_KEY / OPENROUTER / OPENAI / GROK without Mock', () => {

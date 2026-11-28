@@ -259,7 +259,7 @@ stays clean for user-facing acknowledgements.
 `long-term.ts` implements the historical Ticket and Decision snapshot format.
 Runtime keeps the original Tickets, Decisions and journals as evidence and
 stops generating `ltm` snapshots or injecting their summaries in tasks.
-`pnpm ds-agent memory archive` reads existing snapshots without migrating,
+`pnpm lofibot memory archive` reads existing snapshots without migrating,
 deleting or feeding them into a model.
 
 The Router is a resident Session, not a per-Ticket artifact. `Runtime.start()`
