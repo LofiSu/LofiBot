@@ -95,6 +95,9 @@ export class Assignments {
       }
       throw new UserError(`ticket ${ticketId} has already ended (${ticket.ended.outcome})`)
     }
+    if (report.kind === 'ready' && this.host.repo.workflows.blocksTicketDelivery(ticket.id)) {
+      throw new UserError('ready report requires completed workflow verification')
+    }
     if (ticket.collab?.paused) {
       assignment.report = {
         kind: report.kind,
@@ -318,6 +321,7 @@ export class Assignments {
       outcome,
       by: 'executor',
     }
+    this.host.repo.workflows.cancelForTicket(ticket.id, Date.parse(ticket.ended.at))
     this.host.repo.addEvent('ticket.ended', { ticketId: ticket.id, outcome })
   }
 

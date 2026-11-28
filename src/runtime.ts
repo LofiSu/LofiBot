@@ -28,6 +28,7 @@ import { cleanupDirectThreadSubscriptions, isConversationTicket, isDirectConvers
 import { withSessionRole } from './core/session-role.ts'
 import { bindRolePorts } from './core/role-ports.ts'
 import type { Host } from './core/host.ts'
+import { WorkflowDispatch, type NativeBugFixOptions } from './core/workflow-dispatch.ts'
 import { githubRepoFromEnv } from './channels/github-source.ts'
 import { parseBashAllowNetwork } from './env/bash-allow-network.ts'
 import { parseBashTimeoutMs } from './env/bash-timeout.ts'
@@ -124,6 +125,8 @@ interface InboxHandoff {
   spillId?: string
 }
 
+export type { NativeBugFixOptions, NativeBugFixSelection } from './core/workflow-dispatch.ts'
+
 export interface RuntimeOptions {
   home: string
   model?: Model
@@ -139,6 +142,8 @@ export interface RuntimeOptions {
    */
   batchWindowMs?: number
   now?: () => string
+  /** Host-configured native bug-fix selection and execution. Defaults to disabled. */
+  nativeBugFix?: NativeBugFixOptions
   /** Environment for the LocalEnv allowlist, secret redaction, model ids, and instance settings. */
   env?: NodeJS.ProcessEnv
   /**
@@ -547,6 +552,7 @@ export class Runtime {
   private readonly autoDream?: AutoDream
   private memoryOnExit = false
   private readonly tools: ToolRegistry
+  private readonly workflowDispatch?: WorkflowDispatch
   private readonly remoteResultWait?: RemoteMeshResultWait
   /** Shared slot-release/cancel path, bound in the factory closure. */
   private readonly releaseSlot: (ticketId: string) => void
@@ -616,6 +622,7 @@ export class Runtime {
     batchWindowMs: number
     admission: AdmissionRules
     tools: ToolRegistry
+    workflowDispatch?: WorkflowDispatch
     remoteResultWait?: RemoteMeshResultWait
     releaseSlot: (ticketId: string) => void
     remoteCancelSends: Map<string, Set<Promise<void>>>
@@ -655,6 +662,7 @@ export class Runtime {
     this.batchWindowMs = parts.batchWindowMs
     this.admission = parts.admission
     this.tools = parts.tools
+    this.workflowDispatch = parts.workflowDispatch
     this.remoteResultWait = parts.remoteResultWait
     this.releaseSlot = parts.releaseSlot
     this.remoteCancelSends = parts.remoteCancelSends
@@ -1000,7 +1008,7 @@ export class Runtime {
       )
     }
     // Bound late because the host and the tool ports both reach the Harness.
-    const late: { harness?: Harness; remoteResultWait?: RemoteMeshResultWait } = {}
+    const late: { harness?: Harness; runtime?: Runtime; remoteResultWait?: RemoteMeshResultWait } = {}
     const remoteResultTimeoutMs = remoteResultTimeoutMsFromEnv(baseEnv, opts.remoteResultTimeoutMs)
     late.remoteResultWait = new RemoteMeshResultWait(remoteResultTimeoutMs, (ticketId, assignmentId) => {
       log.info(
@@ -1834,10 +1842,28 @@ export class Runtime {
       late.remoteResultWait?.clear(ticketId)
       queueMicrotask(() => releaseSlot(ticketId))
     }
+    const workflowDispatch = opts.nativeBugFix && new WorkflowDispatch({
+      store, config: opts.nativeBugFix, now: () => Date.parse(now()),
+      log: line => log.info(line),
+      recoverWake: ticketId => late.runtime?.wakeNativeWorkflow(ticketId) ?? Promise.resolve(false),
+      complete: ticketId => {
+        const text = 'Native bug-fix verification passed on the candidate commit.'
+        const report = engine.report(ticketId, { kind: 'ready', deliver: true, text })
+        if (report.surfaced) withSessionRole('router', () => engine.reply(ticketId, text, 'workflow-result'))
+      },
+    })
     const host: Host = {
       repo: store,
       now,
       metrics,
+      attachWorkflow: ticket => {
+        const required = store.getDoc<string>('native_workflow_required', ticket.originTriggerId)
+        if (required && required !== workflowDispatch?.admissionFingerprint) {
+          throw new UserError('native workflow admission no longer matches the configured profile')
+        }
+        const run = workflowDispatch?.attach(ticket)
+        if (required && !run) throw new UserError('owner-configured native workflow is unavailable')
+      },
       log: line => log.info(line),
       scope: {
         // Admission is computed here every time. `trigger.meta` is untrusted and
@@ -1877,6 +1903,13 @@ export class Runtime {
         }
       },
       onTicketEnded: ticket => {
+        if (workflowDispatch && store.workflows.ticketProgress(ticket.id)) {
+          store.afterCommit(() => {
+            try { workflowDispatch.ended(ticket.id) } catch {
+              log.info(`[workflow] terminal cleanup failed ticketId=${ticket.id}`)
+            }
+          })
+        }
         try {
           store.cancelFollowUps(ticket.id)
         } catch (error) {
@@ -1966,9 +1999,9 @@ export class Runtime {
         return late.harness.routerTurn(prompt)
       },
       launchWork: ticketId => {
-        if (!late.harness) throw new Error('harness is not ready')
+        if (!late.runtime) throw new Error('runtime is not ready')
         const ticket = store.getDoc<Ticket>('ticket', ticketId)
-        if (ticket && !ticket.ended && !isConversationTicket(ticket)) late.harness.launch(ticket)
+        if (ticket && !ticket.ended && !isConversationTicket(ticket)) void late.runtime.launchTicket(ticket)
       },
       ...(fillVault
         ? { fill: { vault: fillVault, ...(fillTarget ? { target: fillTarget } : {}) } }
@@ -2324,11 +2357,13 @@ export class Runtime {
       batchWindowMs: opts.batchWindowMs ?? 0,
       admission,
       tools,
+      workflowDispatch,
       remoteResultWait: late.remoteResultWait,
       releaseSlot: ticketId => releaseSlot(ticketId),
       remoteCancelSends,
       remoteDispatchBarriers,
     })
+    late.runtime = runtime
     // A remote node becoming eligible (late register / mesh inbox `register`,
     // or a heartbeat that brings an offline/stale node back) is an external
     // capacity event. Rebuild any persisted sticky reservation `start()` could
@@ -2589,7 +2624,7 @@ export class Runtime {
         })
         if (decision?.kind === 'accept' && decision.ticketId) {
           const ticket = this.store.getDoc<Ticket>('ticket', decision.ticketId)
-          if (ticket) this.harness.launch(ticket)
+          if (ticket) void this.launchTicket(ticket)
         }
       }).catch(error => {
         this.log.info(`[engine] Router assessment failed thread=${thread.key} error=${String(error)}`)
@@ -2647,6 +2682,7 @@ export class Runtime {
     try {
       this.armResidentRouters()
       this.recoverInterrupted()
+      this.store.withInboxRun(runId, () => this.workflowDispatch?.recover())
       this.cleanupDirectConversationThreads()
       this.assessPending(undefined, undefined, true)
     } catch (error) {
@@ -2660,6 +2696,7 @@ export class Runtime {
     try {
       await this.assessmentsSettled()
       await this.harness.jobsSettled()
+      await this.workflowDispatch?.drain()
     } catch (error) {
       this.log.info(`[recovery] startup work did not settle: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
@@ -2723,6 +2760,7 @@ export class Runtime {
     // that our own asynchronous launch has already marked `running`.
     this.recoveryAttempted = true
     const attemptedAt = new Date().toISOString()
+    this.store.workflows.repairEndedTickets(Date.parse(attemptedAt))
     // A keyless process must leave interrupted work untouched. Finalizing
     // uncertain external effects mutates the store (started ops become
     // unknown_outcome, mid-send outbox rows flip, approvals queue), so the
@@ -2821,7 +2859,7 @@ export class Runtime {
     }
     for (const outcome of recovered) {
       const ticket = this.store.getDoc<Ticket>('ticket', outcome.ticketId)
-      if (!ticket || ticket.ended) continue
+      if (!ticket || ticket.ended || this.store.workflows.ticketProgress(ticket.id)) continue
       // The Engine committed the ended Assignment, the RECOVERED prompt, and
       // the single pending replacement before this launch.
       this.log.info(
@@ -3146,7 +3184,7 @@ export class Runtime {
   }
 
   /** Persist a trigger before acknowledging its delivery. This database is one owner boundary. */
-  acceptInboxTrigger(trigger: Trigger, namespace = trigger.source, rulesOnly = false): 'accepted' | 'duplicate' | 'conflict' {
+  acceptInboxTrigger(trigger: Trigger, namespace = trigger.source, rulesOnly = false, nativeWorkflowAdmission?: string): 'accepted' | 'duplicate' | 'conflict' {
     const threads = trigger.threads
     if (!trigger.id || !namespace || threads.length === 0) throw new UserError('invalid inbox trigger identity or route')
     const safe = { ...trigger, text: this.redact(trigger.text), meta: {}, refs: undefined }
@@ -3155,7 +3193,7 @@ export class Runtime {
       source: namespace,
       sourceEventId: trigger.id,
       route: JSON.stringify(threads.map(threadKey)),
-      payload: JSON.stringify({ version: 1, trigger: safe, rulesOnly }),
+      payload: JSON.stringify({ version: 1, trigger: safe, rulesOnly, nativeWorkflowAdmission }),
       spool: safe.text.length > INLINE_LIMIT,
       readyAt: Date.now(),
     })
@@ -3182,9 +3220,12 @@ export class Runtime {
   }
 
   /** Persist foreground input and claim only its event when the owner inbox is idle. */
-  async submitInboxTrigger(trigger: Trigger, waitForClaimMs = 0): Promise<'stored' | 'filtered' | 'queued' | 'failed'> {
+  async submitInboxTrigger(trigger: Trigger, waitForClaimMs = 0, options: { requireNativeWorkflow?: boolean } = {}): Promise<'stored' | 'filtered' | 'queued' | 'failed'> {
     const key = { source: trigger.source, sourceEventId: trigger.id }
-    if (this.acceptInboxTrigger(trigger, key.source, true) === 'conflict') return 'failed'
+    const admission = options.requireNativeWorkflow ? this.workflowDispatch?.admissionFingerprint : undefined
+    if (options.requireNativeWorkflow && (!admission || trigger.source !== 'cli' || trigger.actor.source !== 'cli'
+      || trigger.actor.id !== 'you' || !trigger.human)) return 'failed'
+    if (this.acceptInboxTrigger(trigger, key.source, true, admission) === 'conflict') return 'failed'
     const deadline = Date.now() + waitForClaimMs
     do {
       await this.processInbox(key)
@@ -3301,7 +3342,12 @@ export class Runtime {
             if (!ticket || ticket.ended || !saved || saved.actionId !== approval.actionId
                 || approvalActionId(saved.action) !== approval.actionId || saved.status !== approval.decision) continue
             if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
-            else {
+            else if (this.store.workflows.ticketProgress(ticket.id)) {
+              if (approval.decision === 'approved') {
+                if (this.workflowDispatch?.canContinue(ticket.id)) await this.workflowDispatch.kick(ticket.id)
+                else deferred.push(event.id)
+              }
+            } else {
               await this.resumeDeferredApproval(ticket, saved)
               const current = this.store.getDoc<Ticket>('ticket', ticket.id)
               if (current && !current.ended) await this.harness.resume(current)
@@ -3314,9 +3360,15 @@ export class Runtime {
             if (await this.deliverFollowUp(timer, event.id) === 'held') deferred.push(event.id)
             continue
           }
-          const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean }
+          const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean; nativeWorkflowAdmission?: string }
           if (payload.version !== 1) throw new Error('unsupported inbox payload version')
           const trigger = { ...payload.trigger, id: this.inboxTriggerId(event.source, payload.trigger) }
+          if (payload.nativeWorkflowAdmission !== undefined) {
+            if (payload.nativeWorkflowAdmission !== this.workflowDispatch?.admissionFingerprint) {
+              throw new UserError('native workflow admission no longer matches the configured profile')
+            }
+            this.store.putDoc('native_workflow_required', trigger.id, payload.nativeWorkflowAdmission)
+          }
           const result = payload.rulesOnly
             ? this.ingest(trigger, event.id)
             : await this.ingestAsync(trigger, event.id)
@@ -3336,6 +3388,7 @@ export class Runtime {
       for (const [thread, ids] of threads) this.flushEvals(thread, ids)
       await this.assessmentsSettled()
       await this.harness.jobsSettled()
+      await this.workflowDispatch?.drain()
       const now = Date.now()
       if (retries.length || deferred.length) this.store.retryInboxRun(run.id, now, now + 1000, retries, deferred)
       else this.store.finishInboxRun(run.id, now)
@@ -3563,7 +3616,9 @@ export class Runtime {
     if (inboxEventId === undefined) {
       this.scheduleEval()
       const disposition = this.store.getDoc<Disposition>('disposition', incoming.id)
-      for (const ticketId of disposition?.fanout ?? []) this.harness.deliver(ticketId, incoming, trust.spillId)
+      for (const ticketId of disposition?.fanout ?? []) {
+      if (!this.store.workflows.ticketProgress(ticketId)) this.harness.deliver(ticketId, incoming, trust.spillId)
+    }
     }
     return result
   }
@@ -3643,9 +3698,16 @@ export class Runtime {
       // Gate runs before any worker. ignore, stop, and unavailable do not launch.
       if (decision.kind === 'accept' && decision.ticketId) {
         const ticket = this.store.getDoc<Ticket>('ticket', decision.ticketId)
-        if (ticket) this.harness.launch(ticket)
+        if (ticket) void this.launchTicket(ticket)
       }
     }
+  }
+
+  private launchTicket(ticket: Ticket): Promise<void> {
+    if (this.store.workflows.ticketProgress(ticket.id)) {
+      return this.workflowDispatch?.kick(ticket.id) ?? Promise.resolve()
+    }
+    return this.harness.launch(ticket)
   }
 
   private scheduleEval(): void {
@@ -3664,6 +3726,7 @@ export class Runtime {
   /** Freeze a live ticket. Persisted in SQLite; the Harness reads it before each step. */
   pause(ticketId: string, input: PauseInput = {}): PauseOutcome {
     const outcome = this.engine.pause(ticketId, input)
+    this.workflowDispatch?.clearPendingWake(ticketId)
     if (outcome.changed) {
       this.publish('ticket.paused', {
         ticketId,
@@ -3677,6 +3740,7 @@ export class Runtime {
   /** Record human guidance (and pause by default) for the next Router/Worker turn. */
   intervene(ticketId: string, text: string, input: InterveneInput = {}): InterveneOutcome {
     const outcome = this.engine.intervene(ticketId, text, input)
+    if (outcome.paused) this.workflowDispatch?.clearPendingWake(ticketId)
     this.publish('ticket.guidance', {
       ticketId,
       guidanceId: outcome.guidance.id,
@@ -3690,10 +3754,18 @@ export class Runtime {
    * A paused ticket in another process picks up the cleared flag on its next step.
    */
   async resume(ticketId: string, input: PauseInput = {}): Promise<ResumeOutcome> {
-    const outcome = this.engine.resume(ticketId, input)
+    const native = this.store.workflows.ticketProgress(ticketId)
+    const outcome = native ? this.store.atomic(() => {
+      const result = this.engine.resume(ticketId, input)
+      if (result.resumed && !result.ticket.ended && !this.workflowDispatch?.release(ticketId)) {
+        throw new UserError('native workflow is unavailable or requires reconciliation')
+      }
+      return result
+    }, 'immediate') : this.engine.resume(ticketId, input)
     if (outcome.resumed) this.publish('ticket.resumed', { ticketId, pausedAt: outcome.pausedAt })
     if (outcome.resumed && !outcome.ticket.ended) {
-      await this.harness.resume(outcome.ticket)
+      if (native) await this.workflowDispatch?.kick(ticketId)
+      else await this.harness.resume(outcome.ticket)
     }
     return {
       ...outcome,
@@ -3746,6 +3818,16 @@ export class Runtime {
 
   /** New Assignment on the same Ticket, then launch its Executor session. */
   async retry(ticketId: string, reason = 'retry'): Promise<Ticket | undefined> {
+    if (this.store.workflows.ticketProgress(ticketId)) {
+      const ticket = this.store.getDoc<Ticket>('ticket', ticketId)
+      if (ticket && !ticket.ended && !ticket.collab?.paused && !pendingApproval(ticket)) {
+        if (!this.workflowDispatch?.release(ticketId)) {
+          throw new UserError('native workflow is unavailable or requires reconciliation')
+        }
+        await this.workflowDispatch.kick(ticketId)
+      }
+      return this.store.getDoc<Ticket>('ticket', ticketId)
+    }
     this.engine.retryTicket(ticketId, reason)
     const ticket = this.store.getDoc<Ticket>('ticket', ticketId)
     if (ticket && !ticket.ended) {
@@ -3768,6 +3850,18 @@ export class Runtime {
     return ticket
   }
 
+  private async wakeNativeWorkflow(ticketId: string): Promise<boolean> {
+    if (!this.store.isOpen) return true
+    const runId = this.store.claimInboxRecovery(OWNER_INBOX_ID, Date.now())
+    if (runId === undefined) return false
+    try {
+      await this.store.withInboxRun(runId, () => this.workflowDispatch?.kick(ticketId))
+      return true
+    } finally {
+      if (this.store.isOpen) this.store.finishInboxRun(runId, Date.now())
+    }
+  }
+
   async withOwnerInboxClaim<T>(work: () => Promise<T>): Promise<T> {
     this.store.recoverInboxRuns(isLocalProcessAlive, Date.now())
     const runId = this.store.claimInboxRecovery(OWNER_INBOX_ID, Date.now())
@@ -3788,14 +3882,16 @@ export class Runtime {
     return this.harness.watchdogTurn()
   }
 
-  drain(): Promise<void> {
+  async drain(): Promise<void> {
     this.flushEvals()
-    return this.harness.drain()
+    await this.harness.drain()
+    await this.workflowDispatch?.drain()
   }
 
   async jobsSettled(): Promise<void> {
     this.flushEvals()
     await this.harness.jobsSettled()
+    await this.workflowDispatch?.drain()
   }
 
   /** Wait for assessments and jobs, stop the daemon, and close SQLite. */
@@ -3812,6 +3908,7 @@ export class Runtime {
     try {
       // Stop pulse admissions and fence connector polling before any final drain.
       this.daemon.stop()
+      await this.workflowDispatch?.stop()
       if (!this.memoryOnExit) this.autoDream?.stop()
       const wasResidentInbox = this.inboxEnabled
       this.inboxEnabled = false

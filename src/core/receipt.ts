@@ -1,5 +1,6 @@
 import type { ReplyRow } from '../shared/types.ts'
 import type { ReceiptTicket, Store } from '../store/sqlite.ts'
+import { WORKFLOW_RECONCILIATION_REQUIRED, type WorkflowTicketProgress } from '../store/workflows.ts'
 
 export type ReceiptStatus = 'success' | 'failed' | 'unknown'
 export type ReceiptDeliveryStatus = ReceiptStatus | 'none'
@@ -7,6 +8,7 @@ export type ReceiptDeliveryStatus = ReceiptStatus | 'none'
 export interface ExecutionReceipt {
   schemaVersion: 1
   ticketId: string
+  workflow?: WorkflowTicketProgress
   status: ReceiptStatus
   createdAt?: string
   endedAt?: string
@@ -51,6 +53,12 @@ const DELIVERY_STATES = new Set(['pending', 'sending', 'unknown_outcome', 'sent'
 const OP_PHASES = new Set([
   'started', 'completed', 'failed', 'unknown_outcome', 'operator_released', 'operator_acknowledged',
 ])
+const WORKFLOW_REASONS = new Set([
+  'baseline-outcome', 'candidate-outcome', 'subject', 'verification-inputs',
+  'executor-error', 'verification-adapter-unavailable', 'implementation-adapter-unavailable',
+  'candidate-commit-required', 'invalid-workflow-contract', 'missing-workflow-evidence',
+  'deadline', 'attempt-budget', 'cancelled', WORKFLOW_RECONCILIATION_REQUIRED,
+])
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/
 const SAFE_CHANNELS = new Set(['a2a', 'cli', 'github', 'im', 'imessage'])
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
@@ -94,9 +102,23 @@ export function executionReceipt(store: Store, ticket: ReceiptTicket): Execution
     ...(safeTimestamp(operation.updatedAt) ? { updatedAt: safeTimestamp(operation.updatedAt) } : {}),
   }))
 
+  const workflow = store.workflows.ticketProgress(ticket.id)
+
   return {
     schemaVersion: 1,
     ticketId,
+    ...(workflow && {
+      workflow: {
+        id: safeId(workflow.id),
+        kind: safeId(workflow.kind),
+        version: workflow.version,
+        status: workflow.status,
+        steps: workflow.steps.map(({ reason, ...step }) => ({
+          ...step, id: safeId(step.id),
+          ...(reason && WORKFLOW_REASONS.has(reason) ? { reason } : {}),
+        })),
+      },
+    }),
     status: executionStatus,
     ...(safeTimestamp(ticket.createdAt) ? { createdAt: safeTimestamp(ticket.createdAt) } : {}),
     ...(safeTimestamp(ticket.ended?.at) ? { endedAt: safeTimestamp(ticket.ended?.at) } : {}),
@@ -153,6 +175,13 @@ export function formatExecutionReceipt(receipt: ExecutionReceipt): string {
       + `${assignment.startedAt ? ` started=${assignment.startedAt}` : ''}`
       + `${assignment.endedAt ? ` ended=${assignment.endedAt}` : ''}`,
     )
+  }
+  if (receipt.workflow) {
+    const workflow = receipt.workflow
+    lines.push(`workflow: ${workflow.kind} v${workflow.version} ${workflow.status} (${workflow.id})`)
+    for (const step of workflow.steps) {
+      lines.push(`  ${step.id} status=${step.status} attempts=${step.attempts}${step.reason ? ` reason=${step.reason}` : ''}`)
+    }
   }
   lines.push(`delivery: ${receipt.delivery.status}`)
   if (receipt.delivery.items.length === 0) lines.push('  no delivery record')

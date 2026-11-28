@@ -72,6 +72,9 @@ export class Tickets {
     }
     ticket.refs = refsForTicket(ticket)
     this.host.repo.putDoc('ticket', id, ticket)
+    if (!speculative && ticket.mandate.strength === 'explicit' && input.primary.human) {
+      this.host.attachWorkflow?.(ticket)
+    }
     grantTicketSpill(this.host.repo, spillId, id)
     for (const row of ticket.inputs) grantTicketSpill(this.host.repo, row.spillId, id)
     for (const key of threadKeys) {
@@ -163,6 +166,7 @@ export class Tickets {
       }
     }
     ticket.ended = { at: now, outcome: 'stopped', by, silent: wasSpeculative }
+    this.host.repo.workflows.cancelForTicket(ticket.id, Date.parse(now))
     this.host.repo.putDoc('ticket', ticket.id, ticket)
     this.host.repo.addEvent('ticket.ended', { ticketId: ticket.id, outcome: 'stopped', by })
     this.notifyTicket('ended', ticket)

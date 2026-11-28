@@ -2,7 +2,7 @@ import type { MemoryImage } from '../memory/image.ts'
 import { withSessionRole } from '../core/session-role.ts'
 import { redactRecord } from '../env/sanitize.ts'
 import type { Metrics } from '../metrics/metrics.ts'
-import { formatRefs } from '../memory/graph.ts'
+import { formatRefs, triggerRef } from '../memory/graph.ts'
 import { readObjectFor, SPILL_PAGE } from '../memory/acl.ts'
 import { UserError } from '../shared/errors.ts'
 import type { VerificationRecord } from '../memory/verification.ts'
@@ -24,8 +24,20 @@ function scheduledTrigger(id: string | undefined): boolean {
     || id.startsWith(CONNECTOR_TRIGGER_PREFIX) || id.startsWith('trg_routine_'))
 }
 
-function humanEvidence(trigger: Trigger | undefined): string | undefined {
-  return trigger?.human && !scheduledTrigger(trigger.id) ? trigger.text : undefined
+const MAX_SPILLED_EVIDENCE_CHARS = 8_000
+
+function humanEvidence(store: Store, trigger: Trigger | undefined): string | undefined {
+  if (!trigger?.human || scheduledTrigger(trigger.id)) return undefined
+  // Intake owns the persisted spill handle. Match the trigger's own reference
+  // so a neighboring trigger's body is never included as current evidence.
+  const stored = store.getDoc<Trigger>('trigger', trigger.id)
+  const spillId = stored?.meta.spillId
+  const self = triggerRef(trigger.id)
+  if (stored?.human && typeof spillId === 'string'
+    && stored.refs?.some(ref => ref.kind === self.kind && ref.id === self.id && ref.spillId === spillId)) {
+    return store.getSpill(spillId)?.slice(0, MAX_SPILLED_EVIDENCE_CHARS) ?? trigger.text
+  }
+  return trigger.text
 }
 
 export interface HarnessOptions {
@@ -285,7 +297,8 @@ export class Harness {
       'router',
       undefined,
       `${this.withRouterHistory(shard, prompt)}\nshard=${shard}`,
-      humanEvidence(trigger),
+      humanEvidence(this.opts.store, trigger),
+      [],
       `${this.withRouterHistory(shard, preview)}\nshard=${shard}`,
     )))
   }
@@ -316,7 +329,7 @@ export class Harness {
     if (!ticket.assignments.at(-1)) throw new Error(`ticket ${ticket.id} has no assignment`)
     const refsLine = formatRefs(ticket.refs)
     const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
-    const directHuman = trigger?.addressed === 'direct' && humanEvidence(trigger) !== undefined
+    const directHuman = trigger?.addressed === 'direct' && trigger.human && !scheduledTrigger(trigger.id)
     const humanMessage = directHuman && shards.length === 1 ? this.taskBrief(ticket) : undefined
     const routerPrompt = routerPromptFor(ticket, [
       ...(refsLine ? [refsLine] : []),
@@ -366,6 +379,7 @@ export class Harness {
           undefined,
           `${this.withRouterHistory(shard, routerPrompt)}\nshard=${shard}`,
           undefined,
+          [],
           humanMessage !== undefined && ticket.spillId
             ? `${this.withRouterHistory(shard, routerPromptFor(ticket, refsLine ? [refsLine] : [], ticket.brief))}\nshard=${shard}`
             : undefined,
@@ -606,7 +620,7 @@ export class Harness {
       async () => {
         if (!this.opts.store.isOpen) return
         const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
-        const evidence = humanEvidence(trigger)
+        const evidence = humanEvidence(this.opts.store, trigger)
         return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node, evidence !== undefined), evidence)
       },
     ).finally(() => {
@@ -684,7 +698,7 @@ export class Harness {
     if (refs) lines.push(refs)
     const sessionId = workerSessionId(ticketId)
     return this.track(this.enqueue(sessionId, () => this.run(
-      sessionId, 'worker', ticketId, lines.join('\n'), humanEvidence(trigger),
+      sessionId, 'worker', ticketId, lines.join('\n'), humanEvidence(this.opts.store, trigger),
     )))
   }
 
@@ -775,6 +789,12 @@ export class Harness {
       lines.push('The human resumed this paused task. Keep the acknowledgement short; leave the work to the Worker.')
       return lines.join('\n')
     }
+    const workerEvidence = (): string[] => pending.flatMap(input => {
+      if (input.human !== true || !input.text || scheduledTrigger(input.triggerId)) return []
+      const trigger = input.triggerId
+        ? this.opts.store.getDoc<Trigger>('trigger', input.triggerId) : undefined
+      return [humanEvidence(this.opts.store, trigger) ?? input.text]
+    })
     const guarded = (session: string, role: 'router' | 'worker', build: (guidance: string[]) => string): Promise<void> => {
       const held = this.pauseReason(ticket.id)
       if (held) {
@@ -782,13 +802,15 @@ export class Harness {
         return Promise.resolve()
       }
       const guidance = this.opts.takeGuidance?.(ticket.id, role) ?? []
-      const evidence = [...guidance]
-      if (role === 'worker') {
-        for (const input of pending) {
-          if (input.human === true && input.text && !scheduledTrigger(input.triggerId)) evidence.push(input.text)
-        }
-      }
-      return this.run(session, role, role === 'worker' ? ticket.id : undefined, build(guidance), evidence.join('\n') || undefined)
+      const evidence = role === 'worker' ? guidance.concat(workerEvidence()) : guidance
+      const combinedEvidence = evidence.join('\n')
+      // Preserve the single evidence row for an ordinary resume. Large
+      // backlogs need separate rows so journal readers can retrieve each input.
+      const separateEvidence = combinedEvidence.length > MAX_SPILLED_EVIDENCE_CHARS
+      return this.run(
+        session, role, role === 'worker' ? ticket.id : undefined, build(guidance),
+        separateEvidence ? undefined : combinedEvidence || undefined, separateEvidence ? evidence : undefined,
+      )
     }
 
     let chain: Promise<void> = Promise.resolve()
@@ -810,6 +832,16 @@ export class Harness {
           ? this.opts.store.getDoc<Ticket>('ticket', ticket.id)
           : undefined
         if (!latest || latest.ended) return
+        if (resumeThroughMesh || resumeRemoteInProgress) {
+          // Mesh dispatch does not go through the local RESUME model turn.
+          const evidence = workerEvidence()
+          if (evidence.length && !this.opts.store.getSessionIdentity(sessionId)) {
+            const at = new Date().toISOString()
+            this.opts.store.upsertSession({ id: sessionId, role: 'worker', ticketId: ticket.id,
+              status: 'idle', heartbeat: at, createdAt: at })
+          }
+          this.appendEvidence(sessionId, evidence)
+        }
         if (resumeThroughMesh) {
           // A concurrent pump may have placed the Assignment while the Router
           // ran. Never start a second Worker turn for an Assignment the mesh
@@ -1042,8 +1074,17 @@ export class Harness {
     return next
   }
 
+  private appendEvidence(sessionId: string, evidence: string[]): void {
+    for (const text of evidence) {
+      this.opts.journal.append(sessionId, {
+        role: 'user', kind: 'evidence', evidenceText: this.opts.redact(text.slice(0, MAX_SPILLED_EVIDENCE_CHARS)),
+      })
+    }
+  }
+
   private async run(
-    sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string, journalPrompt?: string,
+    sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
+    pendingEvidence: string[] = [], journalPrompt?: string,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     // A resident Router owns one stable creation time; a ticket turn must not
@@ -1059,6 +1100,7 @@ export class Harness {
       createdAt,
     })
     try {
+      this.appendEvidence(sessionId, pendingEvidence)
       await runTurn({
         model: this.modelFor(role),
         tools: this.opts.tools,
@@ -1287,7 +1329,7 @@ function messagesFromJournal(entries: JournalEntry[]): ModelMessage[] {
   // first: applying the cap to the raw journal would let a busy Router's
   // observe.* entries push every real turn out of the replayed transcript.
   const replayable = entries.filter(entry =>
-    entry.role === 'user' || entry.role === 'assistant' || entry.role === 'tool')
+    entry.kind !== 'evidence' && (entry.role === 'user' || entry.role === 'assistant' || entry.role === 'tool'))
   let recent = replayable.length > MAX_HISTORY_ENTRIES
     ? replayable.slice(-MAX_HISTORY_ENTRIES)
     : replayable

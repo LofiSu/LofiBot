@@ -2,13 +2,17 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { cliTrigger } from '../src/channels/cli.ts'
 import { runTurn } from '../src/harness/loop.ts'
 import type { CompletionRequest, Model } from '../src/harness/model.ts'
 import { SessionJournal } from '../src/harness/session.ts'
 import { ToolRegistry } from '../src/harness/tools.ts'
+import { refsForTrigger } from '../src/memory/graph.ts'
 import { dreamMemory } from '../src/memory/dream.ts'
 import { SessionMemory } from '../src/memory/tools.ts'
 import { Metrics } from '../src/metrics/metrics.ts'
+import { Runtime } from '../src/runtime.ts'
+import type { Ticket } from '../src/shared/types.ts'
 import type { EnvPort, RolePorts } from '../src/shared/ports.ts'
 import { Store } from '../src/store/sqlite.ts'
 
@@ -303,4 +307,48 @@ it('rejects draft acceptance after intervening writes restore identical text', (
   memory.execute(session, { command: 'str_replace', path, old_str: 'Intervening', new_str: 'Original' })
   expect(() => memory.reviewDraft(session, id, 'accept')).toThrow(/changed while Dreaming/)
   expect(memory.index(session)).toBe('Original')
+})
+
+it.each(['running', 'pending'] as const)('journals long human input for immediate delivery and %s assignment resume', async state => {
+  const runtime = Runtime.create({ home: tempHome(), model: scripted(async () => ({ text: 'Done' })), env: {} })
+  const at = '2026-01-01T00:00:00.000Z'
+  const source = 'The current identifier is RECOVERY-811. ' + 'Use the audited version. '.repeat(290)
+  const trigger = cliTrigger({ text: 'Use the audited version. …', at })
+  const spillId = runtime.store.putSpill(source)
+  const ticket: Ticket = {
+    id: 'ticket_evidence', title: 'Audit', brief: 'Audit', originTriggerId: trigger.id,
+    threadKeys: ['cli:local'], memoryThreadKeys: ['cli:local'], channels: [trigger.channel!],
+    mandate: { strength: 'explicit', policyVersion: 'policy-v1', scope: 'audit', actor: trigger.actor, basis: 'addressed' },
+    inputs: [{ id: 'in_1', kind: 'trigger', triggerId: trigger.id, text: trigger.text, human: true, at }],
+    assignments: [{ id: 'asg_1', state: 'running', speculative: false, startedAt: at }],
+    speculative: false, createdAt: at,
+    collab: { guidance: [], resumes: [{ at, pausedAt: at, by: 'owner' }] },
+  }
+  try {
+    runtime.store.putDoc('trigger', trigger.id, {
+      ...trigger, meta: { spillId }, refs: refsForTrigger(trigger, spillId),
+    })
+    runtime.store.putDoc('ticket', ticket.id, ticket)
+    const transcript = () => runtime.store.listTranscriptPage('worker_' + ticket.id, Number.MAX_SAFE_INTEGER, 20)
+      .filter(row => row.role === 'user')
+      .map(row => JSON.parse(row.body ?? '{}').evidenceText)
+    await runtime.harness.deliver(ticket.id, trigger, spillId)
+    expect(transcript()).toEqual([source])
+    const auditSources = Array.from({ length: 10 }, (_, index) => `AUDIT-${index} ${source}`)
+    ticket.inputs = auditSources.map((body, index) => {
+      const pending = { ...trigger, id: `audit-${index}` }
+      const spillId = runtime.store.putSpill(body)
+      runtime.store.putDoc('trigger', pending.id, {
+        ...pending, meta: { spillId }, refs: refsForTrigger(pending, spillId),
+      })
+      return { id: pending.id, triggerId: pending.id, kind: 'trigger', text: pending.text, human: true, at }
+    })
+    ticket.assignments[0]!.state = state
+    runtime.store.putDoc('ticket', ticket.id, ticket)
+    await runtime.harness.resume(ticket)
+    expect(transcript().filter((body: unknown) => typeof body === 'string' && body.startsWith('AUDIT-')))
+      .toEqual([...auditSources].reverse())
+  } finally {
+    await runtime.finish()
+  }
 })
