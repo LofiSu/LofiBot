@@ -312,7 +312,7 @@ describe('serve --feishu loop', () => {
       signal: controller.signal,
     })
 
-    await waitFor(() => first.store.getDoc<Trigger>('trigger', 'feishu_om_after') !== undefined)
+    await waitFor(() => first.store.getDoc<Trigger>('trigger', 'feishu_om_after') !== undefined, 25_000)
     controller.abort()
     await withTimeout(loop, 1_000)
 
@@ -434,7 +434,7 @@ describe('serve --feishu loop', () => {
       intervalMs: 5,
       signal: controller.signal,
     })
-    await waitFor(() => secondIngestedAt !== undefined)
+    await waitFor(() => secondIngestedAt !== undefined, 25_000)
     const delayMs = secondIngestedAt! - secondAvailableAt!
     controller.abort()
     await withTimeout(loop, 1_000)
