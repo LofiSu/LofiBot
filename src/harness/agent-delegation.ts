@@ -89,6 +89,51 @@ interface DispatchClaim {
   generation?: typeof CLAIM_GENERATION
   binding: string
   status: DispatchStatus
+  /** Proof pinned when a new dispatch is prepared. */
+  contextCredentialBinding?: string
+}
+
+function contextCredentialBinding(
+  ownerId: string,
+  ticketId: string,
+  attemptId: string,
+  generation: number,
+  peer: AgentCollaborationPeer,
+  publicBinding: string,
+): string | undefined {
+  if (!peer.url || !peer.outboundSecret || !peer.inboundSecret) return undefined
+  return createHmac('sha256', peer.outboundSecret).update(JSON.stringify([
+    'lofibot.agent-context-grant.v1', ownerId, ticketId, peer.id, attemptId, generation,
+    new URL(peer.url).href, Buffer.from(peer.inboundSecret).toString('hex'), publicBinding,
+  ])).digest('hex')
+}
+
+/**
+ * Require delivery evidence under the current owner policy. Merely attaching
+ * an attempt to a Ticket does not identify the credential generation that
+ * delivered it.
+ */
+export function confirmedAgentContextPeer(
+  store: Store,
+  ownerId: string,
+  ticketId: string,
+  peerId: string,
+  attemptId: string,
+  generation: number,
+  config: ReturnType<typeof loadAgentDelegations>,
+): { endpoint: string; credentialBinding: string } | undefined {
+  const grant = config?.grants.find(item => item.ticketId === ticketId && item.peerId === peerId)
+  const peer = config?.peers.find(item => item.id === peerId)
+  if (generation !== CLAIM_GENERATION || !grant || !peer?.url || !peer.outboundSecret || !peer.inboundSecret) return undefined
+  const claim = store.getDoc<DispatchClaim>('main_agent_delegation', JSON.stringify([ownerId, ticketId, peerId]))
+  if (claim?.status !== 'delivered' || claim.attemptId !== attemptId
+    || (claim.generation !== undefined && claim.generation !== generation)
+    || claim.binding !== grantBinding(grant, peer)) {
+    return undefined
+  }
+  const credentialBinding = contextCredentialBinding(ownerId, ticketId, attemptId, generation, peer, claim.binding)
+  if (!credentialBinding || claim.contextCredentialBinding !== credentialBinding) return undefined
+  return { endpoint: new URL(peer.url).href, credentialBinding }
 }
 
 export class MainAgentDelegation {
@@ -167,8 +212,12 @@ export class MainAgentDelegation {
         if (prior.binding !== binding) throw new UserError('owner public Agent grant or destination changed for this attempt')
         return { claim: prior }
       }
+      const attemptId = randomUUID()
+      const pinned = contextCredentialBinding(this.instanceId, ticketId, attemptId, CLAIM_GENERATION, peer, binding)
+      const currentPin = contextCredentialBinding(this.instanceId, ticketId, attemptId, CLAIM_GENERATION, currentPeer, binding)
       const claim: DispatchClaim = {
-        attemptId: randomUUID(), generation: CLAIM_GENERATION, binding, status: 'delivery_unconfirmed',
+        attemptId, generation: CLAIM_GENERATION, binding, status: 'delivery_unconfirmed',
+        ...(pinned && pinned === currentPin ? { contextCredentialBinding: pinned } : {}),
       }
       const dispatch = this.service.prepareSubmission(peerId, {
         attemptId: claim.attemptId,

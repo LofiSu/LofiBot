@@ -26,6 +26,7 @@ import {
 export const CONNECTOR_DOC_KIND = 'connector'
 
 export interface ConnectorIndexOptions {
+  credentialBinding?: string
   redact?: (text: string) => string
   now?: () => Date
 }
@@ -46,13 +47,19 @@ export interface ConnectorIndexStats {
   newest?: string
 }
 
+interface StoredConnectorRecord extends ConnectorRecord {
+  /** Generation of the credentials used for the successful source sync. */
+  credentialBinding?: string
+}
+
 interface Scored {
-  record: ConnectorRecord
+  record: StoredConnectorRecord
   score: number
 }
 
 export class ConnectorIndex {
   private readonly redact: (text: string) => string
+  private readonly credentialBinding?: string
   private readonly writesEnabled: boolean
   private readonly now: () => Date
 
@@ -60,6 +67,7 @@ export class ConnectorIndex {
     private readonly store: Store,
     options: ConnectorIndexOptions = {},
   ) {
+    if (options.credentialBinding !== undefined) this.credentialBinding = options.credentialBinding
     this.writesEnabled = typeof options.redact === 'function'
     this.redact = options.redact ?? (text => text)
     this.now = options.now ?? (() => new Date())
@@ -81,7 +89,7 @@ export class ConnectorIndex {
         skipped += 1
         continue
       }
-      const existing = this.store.getDoc<ConnectorRecord>(CONNECTOR_DOC_KIND, record.id)
+      const existing = this.store.getDoc<StoredConnectorRecord>(CONNECTOR_DOC_KIND, record.id)
       if (!existing) {
         this.store.putDoc(CONNECTOR_DOC_KIND, record.id, record)
         inserted += 1
@@ -93,7 +101,7 @@ export class ConnectorIndex {
       }
       // Return the current normalized shape even when unchanged, so the wake
       // policy can evaluate a repeated calendar occurrence without a write.
-      records.push(record)
+      records.push(publicRecord(record))
     }
     return { inserted, updated, unchanged, skipped, records }
   }
@@ -109,7 +117,7 @@ export class ConnectorIndex {
     }
     const tokens = [...new Set(queryTokens(query.text ?? ''))]
     const scored: Scored[] = []
-    for (const record of this.store.listDocs<ConnectorRecord>(CONNECTOR_DOC_KIND)) {
+    for (const record of this.store.listDocs<StoredConnectorRecord>(CONNECTOR_DOC_KIND)) {
       if (query.service !== undefined && record.service !== query.service) continue
       if (query.kind !== undefined && record.kind !== query.kind) continue
       if (query.wakeOnly === true && record.wake !== true) continue
@@ -126,11 +134,17 @@ export class ConnectorIndex {
     }
     scored.sort(compareScored)
     const limit = normalizeLimit(query.limit)
-    return scored.slice(0, limit).map(item => item.record)
+    return scored.slice(0, limit).map(item => publicRecord(item.record))
   }
 
   get(id: string): ConnectorRecord | undefined {
-    return this.store.getDoc<ConnectorRecord>(CONNECTOR_DOC_KIND, id)
+    const record = this.store.getDoc<StoredConnectorRecord>(CONNECTOR_DOC_KIND, id)
+    return record && publicRecord(record)
+  }
+
+  getBound(id: string, credentialBinding: string): ConnectorRecord | undefined {
+    const record = this.store.getDoc<StoredConnectorRecord>(CONNECTOR_DOC_KIND, id)
+    return record && record.credentialBinding === credentialBinding ? publicRecord(record) : undefined
   }
 
   stats(): ConnectorIndexStats {
@@ -180,7 +194,7 @@ export class ConnectorIndex {
     return doomed.size
   }
 
-  private normalize(draft: ConnectorDraft, indexedAt: string): ConnectorRecord | undefined {
+  private normalize(draft: ConnectorDraft, indexedAt: string): StoredConnectorRecord | undefined {
     if (!isGoogleService(draft.service)) return undefined
     if (!CONNECTOR_KINDS.includes(draft.kind)) return undefined
     if (typeof draft.externalId !== 'string' || !draft.externalId.trim()) return undefined
@@ -197,6 +211,7 @@ export class ConnectorIndex {
       occurredAt,
       updatedAt,
       indexedAt,
+      ...(this.credentialBinding ? { credentialBinding: this.credentialBinding } : {}),
       ...(draft.url ? { url: this.redact(draft.url) } : {}),
       ...(draft.participants?.length
         ? { participants: draft.participants.map(value => this.redact(value)) }
@@ -208,8 +223,13 @@ export class ConnectorIndex {
   }
 }
 
-function sameRecord(left: ConnectorRecord, right: ConnectorRecord): boolean {
-  return left.updatedAt === right.updatedAt
+function publicRecord({ credentialBinding: _binding, ...record }: StoredConnectorRecord): ConnectorRecord {
+  return record
+}
+
+function sameRecord(left: StoredConnectorRecord, right: StoredConnectorRecord): boolean {
+  return left.credentialBinding === right.credentialBinding
+    && left.updatedAt === right.updatedAt
     && left.title === right.title
     && left.text === right.text
     && left.wake === right.wake

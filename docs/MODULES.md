@@ -227,6 +227,34 @@ bypass. `tickets.ts` owns `subscribe`/`hide` and `Engine.subscribe`.
 
 ## M6 — memory
 
+Owner-managed personal context lives in `src/memory/personal-context.ts`.
+The CLI imports individual snapshots from the existing connector index with
+`lofibot context import <connector-id> [project]`. Search and show return
+source provenance and immutable revisions. Removing a Google service from
+the active connector configuration hides its imported context in this CLI.
+`lofibot context revoke-source google:<service>` durably stops new imports
+and detaches existing items from context search and reads. It does not
+modify the connector's own index. Each successful Google sync stamps records
+with an opaque OAuth credential generation. Unbound records and records
+from another generation require a new sync before context import.
+Reimporting the same provider ID with new credentials starts a separate
+context history. Changing any configured OAuth credential, including
+refresh-token rotation within an account, hides the previous history.
+Local context reads check the configured credential generation and enabled
+services. Upstream consent is validated when syncing. This path is available
+to the local owner through the CLI. Connector polling keeps per-generation cursors
+and pending wake events. Restart the runtime after changing credentials.
+The new generation backfills quietly and overlapping historical revisions
+stay silent.
+
+Use `lofibot context grant-agent <ticket> <peer> <attempt> <generation>
+<item>@<revision> [...]` to record local owner approval for up to eight exact
+context revisions for 15 minutes. Issuance requires a live linked outbound
+generation and confirmed Main Agent delivery with the current peer policy,
+endpoint, and both peer credentials pinned at dispatch. `lofibot context revoke-grant <grant-id>` removes the approval.
+These commands record grant metadata locally. The current collaboration
+protocol exchanges public task correspondence.
+
 Direct-chat Router sessions and Workers can use the `memory` tool to manage
 text notes in a virtual `/memories` directory backed by SQLite. Router scopes
 follow the direct-chat shard. A Worker can reuse notes from other tickets
