@@ -333,10 +333,13 @@ export class Harness {
     const humanMessage = directHuman && shards.length === 1 ? this.taskBrief(ticket) : undefined
     const directCli = directHuman && trigger.source === 'cli'
       && ticket.channels.length === 1 && ticket.channels[0]?.source === 'cli'
+    const priorFinalReplies = new Set(directCli
+      ? this.opts.store.listReplies().filter(reply => reply.ticketId === ticket.id && reply.purpose === 'direct-final').map(reply => reply.id)
+      : [])
     const routerPrompt = routerPromptFor(ticket, [
       ...(refsLine ? [refsLine] : []),
       ...(directCli
-        ? ['If you can answer this CLI request using the supplied evidence, send one complete reply with purpose=result. Use purpose=progress only when the Worker still needs to do work.']
+        ? ['If you can answer this CLI request using the supplied evidence, send one complete reply with purpose=direct-final. Use purpose=progress only when the Worker still needs to do work.']
         : []),
       ...(directHuman && ticket.spillId && (humanMessage === undefined || humanMessage === ticket.brief)
         ? ['The message is a preview. Defer substantive judgments to a Worker that can read the granted original.']
@@ -371,7 +374,8 @@ export class Harness {
         return undefined
       }
       if (directCli && this.opts.stopAnsweredDirectChat && this.opts.store.listReplies().some(
-        reply => reply.ticketId === ticket.id && reply.channel === 'cli' && reply.status === 'sent' && reply.purpose === 'result',
+        reply => reply.ticketId === ticket.id && reply.channel === 'cli' && reply.status === 'sent' && reply.purpose === 'direct-final'
+          && !priorFinalReplies.has(reply.id),
       )) {
         const current = this.opts.store.getDoc<Ticket>('ticket', ticket.id)
         if (current && !current.ended) this.opts.stopAnsweredDirectChat(current, 'direct CLI request answered by Router')

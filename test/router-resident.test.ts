@@ -207,7 +207,7 @@ describe('resident Router Session', () => {
     expect(routerTurns.every(turn => turn.includes('The message is a preview') && !turn.includes(tail))).toBe(true)
   })
 
-  it.each(['result', 'progress'])('only a final direct CLI %s suppresses the Worker', async purpose => {
+  it.each(['direct-final', 'progress', undefined])('only an explicit final direct CLI %s suppresses the Worker', async purpose => {
     let workerStarted = false
     const runtime = boot({ model: new ScriptedModel(request => {
       const prompt = lastPrompt(request)
@@ -223,7 +223,7 @@ describe('resident Router Session', () => {
     }) })
     runtime.ingest(cliTrigger({ text: 'Check the deployment' }))
     await runtime.jobsSettled()
-    expect(workerStarted).toBe(purpose === 'progress')
+    expect(workerStarted).toBe(purpose !== 'direct-final')
   })
 
   it('cannot redispatch a work ticket as its own conversation', async () => {
