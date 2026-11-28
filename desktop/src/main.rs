@@ -41,6 +41,7 @@ struct Chat {
     selected_folder: Option<std::path::PathBuf>,
     folder_entries: Vec<projects::FolderEntry>,
     folder_error: Option<String>,
+    file_preview: Option<(String, String)>,
     inspector: bool,
     inspector_tab: workspace::InspectorTab,
     state: workspace::BotState,
@@ -75,6 +76,7 @@ impl Default for Chat {
             selected_folder: None,
             folder_entries: Vec::new(),
             folder_error: None,
+            file_preview: None,
             inspector: true,
             inspector_tab: workspace::InspectorTab::Details,
             state: workspace::BotState::Idle,
@@ -102,12 +104,20 @@ impl Chat {
         }
     }
 
+    fn open_file(&mut self, path: &std::path::Path, name: &str) {
+        if let Some(root) = self.selected_worktree.and_then(|index| self.worktrees.get(index)) {
+            let body = projects::read_preview(&root.path, path).unwrap_or_else(|error| error.to_string());
+            self.file_preview = Some((name.to_owned(), body));
+        }
+    }
+
     fn open_worktree(&mut self, index: usize) {
         let Some(worktree) = self.worktrees.get(index) else {
             return;
         };
         let root = worktree.path.clone();
         self.selected_worktree = Some(index);
+        self.file_preview = None;
         self.selected_folder = None;
         self.folder_entries.clear();
         self.open_folder(root);
@@ -240,6 +250,7 @@ impl Chat {
         self.shutdown.request();
         self.events.take();
         self.conversation = id.clone();
+        self.file_preview = None;
         self.turns.clear();
         self.history = None;
         self.draft = TextEdit::new("");

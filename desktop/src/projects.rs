@@ -9,6 +9,7 @@ pub(crate) struct FolderEntry {
     pub(crate) name: String,
     pub(crate) path: PathBuf,
     pub(crate) directory: bool,
+    pub(crate) regular_file: bool,
 }
 
 pub(crate) fn read_folder(root: &Path, folder: &Path) -> io::Result<Vec<FolderEntry>> {
@@ -23,14 +24,31 @@ pub(crate) fn read_folder(root: &Path, folder: &Path) -> io::Result<Vec<FolderEn
         if entry.file_name() == ".git" {
             continue;
         }
+        let kind = entry.file_type()?;
         entries.push(FolderEntry {
             name: entry.file_name().to_string_lossy().into_owned(),
             path: entry.path(),
-            directory: entry.file_type()?.is_dir(),
+            directory: kind.is_dir(),
+            regular_file: kind.is_file(),
         });
     }
     entries.sort_by(|a, b| b.directory.cmp(&a.directory).then_with(|| a.name.cmp(&b.name)));
     Ok(entries)
+}
+
+pub(crate) fn read_preview(root: &Path, path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    const LIMIT: u64 = 256 * 1024;
+    let path = path.canonicalize()?;
+    if !path.starts_with(root.canonicalize()?) || !path.is_file() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "File is outside the worktree or cannot be previewed"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT || bytes.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Preview supports text files up to 256 KiB"));
+    }
+    String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Preview requires UTF-8 text"))
 }
 
 pub(crate) fn load_worktrees() -> Vec<ProjectWorktree> {

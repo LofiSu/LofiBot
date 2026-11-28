@@ -366,6 +366,10 @@ fn file_explorer(chat: &Chat, theme: Theme) -> El {
         list = list.child(if entry.directory {
             row.role("button").label(entry.name.clone()).focusable(true)
                 .hover(tone("#e9e9e9")).on_press(move |chat: &mut Chat| chat.open_folder(path.clone()))
+        } else if entry.regular_file {
+            let name = entry.name.clone();
+            row.role("button").label(name.clone()).focusable(true)
+                .hover(tone("#e9e9e9")).on_press(move |chat: &mut Chat| chat.open_file(&path, &name))
         } else {
             row
         });
@@ -514,7 +518,18 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
             }));
         workspace = workspace.child(rail).child(divider()).child(sidebar(chat, theme)).child(divider());
     }
-    workspace = workspace.child(conversation(chat, theme));
+    workspace = workspace.child(if let Some((name, body)) = &chat.file_preview {
+        col().key("file-preview").grow(1.0).shrink().min_w(0.0).h_full()
+            .child(row().w_full().h(38.0).px(10.0).center_y().gap(8.0)
+                .child(text(name.clone()).font(type_::BODY).color(theme.text))
+                .child(control("close-file", "Close file", theme, false, |chat| chat.file_preview = None)))
+            .child(el().w_full().h(1.0).fill(tone("#dedede")))
+            .child(col().w_full().grow(1.0).min_h(0.0).padding(12.0)
+                .child(text(body.clone()).font(type_::BODY.mono()).selectable(true).color(theme.text).w_full())
+                .scroll(ScrollSpec::default()))
+    } else {
+        conversation(chat, theme)
+    });
     if chat.inspector {
         workspace = workspace.child(divider()).child(inspector(chat, theme));
     }
