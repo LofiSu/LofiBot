@@ -44,6 +44,8 @@ export interface CompletionRequest {
   messages: ModelMessage[]
   tools: ToolSpec[]
   signal?: AbortSignal
+  /** Reject redirects when excerpts are authorized for a particular endpoint. */
+  rejectRedirects?: boolean
 }
 
 export interface Completion {
@@ -281,6 +283,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     const response = await fetch(url, {
       method: 'POST',
       signal: request.signal ? AbortSignal.any([timeout, request.signal]) : timeout,
+      ...(request.rejectRedirects ? { redirect: 'error' as const } : {}),
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
         'Content-Type': 'application/json',
@@ -555,26 +558,44 @@ export function roleModelsFromEnv(
   env: NodeJS.ProcessEnv,
   _fallback: Model,
 ): Partial<Record<Role, Model>> {
-  // Role models are optional. A partial provider config (key without base) must
-  // not crash a Runtime whose caller already supplied an explicit model.
-  let live: ReturnType<typeof resolveLiveApi>
-  try {
-    live = resolveLiveApi(env)
-  } catch {
-    return {}
-  }
+  const live = resolveRoleModelBase(env)
   if (!live) return {}
-  const ids: Record<Role, string | undefined> = {
-    router: env.LOFIBOT_ROUTER_MODEL,
-    worker: env.LOFIBOT_WORKER_MODEL,
-    watchdog: env.LOFIBOT_WATCHDOG_MODEL,
-  }
   const models: Partial<Record<Role, Model>> = {}
   for (const role of ['router', 'worker', 'watchdog'] as const) {
-    const id = ids[role]
-    if (id) models[role] = createLiveModel({ ...live, model: id }, env)
+    const override = roleModelApi(role, env, live)
+    if (override) models[role] = createLiveModel(override, env)
   }
   return models
+}
+
+function resolveRoleModelBase(env: NodeJS.ProcessEnv): LiveApi | null {
+  // A partial provider config is allowed when Runtime got an explicit model.
+  try {
+    return resolveLiveApi(env)
+  } catch {
+    return null
+  }
+}
+
+function roleModelApi(role: Role, env: NodeJS.ProcessEnv, live: LiveApi | null): LiveApi | undefined {
+  const id = env[`LOFIBOT_${role.toUpperCase()}_MODEL`]
+  return live && id ? { ...live, model: id } : undefined
+}
+
+/** Pick the same configured Router model as Runtime for a tool-free local turn. */
+export function configuredRouterModel(env: NodeJS.ProcessEnv = process.env): {
+  model: Model
+  destination: { provider: string; origin: string; model: string }
+  credential: string
+} {
+  const fallback = resolveLiveModelApi(env)
+  const live = roleModelApi('router', env, resolveRoleModelBase(env)) ?? fallback
+  if (!live) throw new Error('project chat needs a configured model provider')
+  return {
+    model: createLiveModel(live, env),
+    destination: { provider: live.provider, origin: new URL(live.base).origin, model: live.model },
+    credential: live.apiKey,
+  }
 }
 
 /** Live provider or the local gateway. Never returns MockModel. */

@@ -247,6 +247,16 @@ and pending wake events. Restart the runtime after changing credentials.
 The new generation backfills quietly and overlapping historical revisions
 stay silent.
 
+`lofibot chat --context-project <id> "What is next?"` sends up to five current
+excerpts from the selected project to the configured Router model. Use a
+configured model provider or a running gateway set with `LOFIBOT_GATEWAY_URL`.
+The prompt contains source references and up to 600 characters per excerpt.
+The terminal lists the destination and the exact source references before
+the request. This local owner command reads authorized cached snapshots and
+prints the answer to the terminal. It runs without tools, journal entries,
+or Agent handoff. Provider-side retention follows the configured provider's
+policy.
+
 Direct-chat Router sessions and Workers can use the `memory` tool to manage
 text notes in a virtual `/memories` directory backed by SQLite. Router scopes
 follow the direct-chat shard. A Worker can reuse notes from other tickets

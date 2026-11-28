@@ -4,6 +4,45 @@ import { ConnectorIndex } from '../connectors/index-store.ts'
 import { PersonalContext } from '../memory/personal-context.ts'
 import { UserError } from '../shared/errors.ts'
 import { Store } from '../store/sqlite.ts'
+import type { ContextExcerpt } from '../memory/personal-context.ts'
+
+export function personalContextConsent(home: string) {
+  const config = loadConnectorConfig(home)
+  const credentials = config.enabled ? resolveGoogleCredentials(config, home) : undefined
+  return {
+    credentials,
+    binding: credentials && googleCredentialBinding(credentials),
+    allowedSources: new Set(credentials ? config.google.services.map(service => `google:${service}`) : []),
+  }
+}
+
+function configuredContext(
+  store: Store,
+  ownerId: string,
+  redact: (text: string) => string,
+  consent: ReturnType<typeof personalContextConsent> | undefined,
+): PersonalContext {
+  return new PersonalContext(store, redact,
+    (sourceOwnerId, sourceId, sourceBinding) => sourceOwnerId === ownerId
+      && consent?.binding !== undefined && sourceBinding === consent.binding && consent.allowedSources.has(sourceId))
+}
+
+export function selectProjectContext(
+  home: string,
+  ownerId: string,
+  project: string,
+  redact: (text: string) => string,
+  consent: ReturnType<typeof personalContextConsent>,
+): ContextExcerpt[] {
+  const store = Store.openReadOnly(home)
+  try {
+    const context = configuredContext(store, ownerId, redact, consent)
+    const scope = { ownerId, principalId: ownerId }
+    return store.readSnapshot(() => context.search(scope, '', 5, project).map(ref => context.read(scope, ref)))
+  } finally {
+    store.close()
+  }
+}
 
 export function runPersonalContextCommand(
   home: string,
@@ -14,13 +53,9 @@ export function runPersonalContextCommand(
   const [command, ...parameters] = args
   const store = new Store(home, { readOnly: command === 'search' || command === 'show' })
   try {
-    const config = command === 'revoke-source' ? undefined : loadConnectorConfig(home)
-    const credentials = config?.enabled ? resolveGoogleCredentials(config, home) : undefined
-    const allowedSources = new Set(credentials ? config?.google.services.map(service => `google:${service}`) : [])
-    const binding = credentials && googleCredentialBinding(credentials)
-    const context = new PersonalContext(store, redact,
-      (sourceOwnerId, sourceId, sourceBinding) => sourceOwnerId === ownerId
-        && allowedSources.has(sourceId) && binding !== undefined && sourceBinding === binding)
+    const consent = command === 'revoke-source' ? undefined : personalContextConsent(home)
+    const { binding, allowedSources = new Set<string>() } = consent ?? {}
+    const context = configuredContext(store, ownerId, redact, consent)
     const scope = { ownerId, principalId: ownerId }
     if (command === 'import' && parameters.length >= 1 && parameters.length <= 2) {
       const [recordId, project] = parameters as [string, string?]

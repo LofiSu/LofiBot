@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import { runPersonalContextCommand } from './personal-context.ts'
+import { parseProjectChat, runProjectChat } from './project-chat.ts'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
 import { cliTrigger } from '../channels/cli.ts'
@@ -190,6 +191,8 @@ function help(): void {
                             # --network checks token only; --check-chat implies it and reads chat metadata + one history item;
                             # send capability remains unverified
   pnpm lofibot chat "fix the login timeout"
+  pnpm lofibot chat --context-project <id> "What is next?"
+                            # sends selected saved excerpts to the configured model provider for this answer
   pnpm lofibot gateway [--port 4319] [--host 127.0.0.1]  # local OpenAI-compatible model gateway
   pnpm lofibot setup [--write] [--url http://host:port/v1]  # discover local LLMs, write gateway.config.json
   pnpm lofibot ui [--host 127.0.0.1] [--port <n>] [--token <token>]
@@ -1076,6 +1079,11 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'chat') {
+    const project = parseProjectChat(process.argv.slice(3))
+    if (project) {
+      await runProjectChat(home, project, promptRedactor(process.env))
+      return
+    }
     const text = process.argv.slice(3).filter(part => !part.startsWith('--')).join(' ').trim()
     if (!text) throw new Error('chat needs text')
     await runWithEmbeddedGateway(home, () => withRuntime(runtime => { runtime.ingest(cliTrigger({ text })) }))
