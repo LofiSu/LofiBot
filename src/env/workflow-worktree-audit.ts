@@ -10,6 +10,8 @@ const GIT = process.platform === 'darwin' && existsSync(DARWIN_GIT) ? DARWIN_GIT
 const MAX_OUTPUT_BYTES = 512 * 1024
 const MAX_INDEX_BYTES = 8 * 1024 * 1024
 const MAX_WORKTREES = 64
+const MAX_REMOVAL_ENTRIES = 20_000
+const MAX_REMOVAL_DEPTH = 64
 const MAX_PULL_REQUESTS = 25
 const MAX_RUNE_PROJECTS = 256
 const MAX_RUNE_BINDINGS = 4_096
@@ -226,14 +228,12 @@ export async function removeAuditedWorktree(options: WorktreeRemovalOptions) {
     || target !== options.acknowledgeCoverage || !isExactCommit(head) || !isExactCommit(base)) {
     throw new Error('worktree removal requires exact paths, pinned commits, and per-target coverage acknowledgment')
   }
-  const repositoryIdentity = await directoryIdentity(repository, true)
-  await directoryIdentity(target, true)
+  const repositoryIdentity = await trustedDirectoryPath(repository)
+  await trustedDirectoryPath(target)
   if (containsPath(target, await fs.realpath(process.cwd()))) throw new Error('current directory is inside the removal target')
   const priorReport = path.resolve(options.report)
-  if (await fs.realpath(priorReport) !== priorReport) throw new Error('worktree audit report must use a real path')
-  const raw = await readBounded(priorReport, MAX_OUTPUT_BYTES)
-  if (!raw) throw new Error('worktree audit report not found')
-  const prior = jsonObject(JSON.parse(decoder.decode(raw)))
+  const report = await readOwnerFile(priorReport, MAX_OUTPUT_BYTES)
+  const prior = jsonObject(JSON.parse(decoder.decode(report.bytes)))
   const checks = jsonObject(prior?.checks)
   if (prior?.version !== 1 || prior.repository !== repository || jsonObject(prior.base)?.commit !== base
     || typeof prior.commonGitDirectory !== 'string' || !path.isAbsolute(prior.commonGitDirectory)
@@ -263,10 +263,19 @@ export async function removeAuditedWorktree(options: WorktreeRemovalOptions) {
   const fresh = await auditLocalWorktrees(repository, base, { githubRepository, runeProfile, focusPath: target })
   checkAudit(fresh)
 
-  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'lofibot-worktree-remove-'))
+  const temporary = await fs.realpath(os.tmpdir())
+  await trustedDirectoryPath(temporary, true)
+  const scratch = await fs.mkdtemp(path.join(temporary, 'lofibot-worktree-remove-'))
   try {
+    await trustedDirectoryPath(scratch)
     const config = await checkRemovalConfig(scratch, fresh.commonGitDirectory)
-    // Recheck local state after remote and configuration reads.
+    const commonView = await createRemovalView(scratch, fresh.commonGitDirectory, config.bytes)
+    const admin = await readGitAbsolutePath(scratch, target, '--absolute-git-dir')
+    if (path.dirname(admin) !== path.join(fresh.commonGitDirectory, 'worktrees')) {
+      throw new Error('worktree administration directory is outside the authorized repository')
+    }
+    await checkRemovalTrees(target, admin)
+    // Recheck local state after remote, configuration, and filesystem reads.
     const final = await auditLocalWorktrees(repository, base, { runeProfile, focusPath: target })
     const row = checkAudit(final)
     for (const other of final.worktrees) {
@@ -274,15 +283,12 @@ export async function removeAuditedWorktree(options: WorktreeRemovalOptions) {
       const canonical = await fs.realpath(other.path).catch(() => other.path)
       if (containsPath(target, canonical)) throw new Error('another registered worktree is inside the removal target')
     }
-    const admin = await readGitAbsolutePath(scratch, target, '--absolute-git-dir')
-    await readWorktreeGit(scratch, target, ['check-ref-format', branch])
-    if (path.dirname(admin) !== path.join(fresh.commonGitDirectory, 'worktrees')) {
-      throw new Error('worktree administration directory is outside the authorized repository')
+    if (await readGitAbsolutePath(scratch, target, '--absolute-git-dir') !== admin) {
+      throw new Error('worktree administration directory changed before removal')
     }
+    await readWorktreeGit(scratch, target, ['check-ref-format', branch])
     await checkInactiveWorktree(target, fresh.commonGitDirectory, admin, branch)
-    const currentConfig = await readBounded(path.join(fresh.commonGitDirectory, 'config'), MAX_OUTPUT_BYTES)
-    if (!currentConfig?.equals(config)) throw new Error('Git configuration changed during worktree removal checks')
-    const finalIndex = await readBounded(path.join(admin, 'index'), MAX_INDEX_BYTES)
+    const finalIndex = (await readOwnerFile(path.join(admin, 'index'), MAX_INDEX_BYTES)).bytes
     const common = await readGitAbsolutePath(scratch, target, '--git-common-dir')
     const top = await readGitAbsolutePath(scratch, target, '--show-toplevel')
     if (common !== fresh.commonGitDirectory || top !== target
@@ -290,10 +296,21 @@ export async function removeAuditedWorktree(options: WorktreeRemovalOptions) {
       || (await readWorktreeGit(scratch, target, ['rev-parse', '--verify', 'HEAD'])).trim() !== head) {
       throw new Error('worktree metadata changed before removal')
     }
-    if (await directoryIdentity(repository, true) !== repositoryIdentity) {
+    if (await trustedDirectoryPath(repository) !== repositoryIdentity) {
       throw new Error('authorized repository directory changed before removal')
     }
-    const result = await runWorktreeGit(scratch, repository, ['worktree', 'remove', '--', target], { timeoutMs: 30_000 })
+    await trustedDirectoryPath(target)
+    await trustedDirectoryPath(admin)
+    const liveConfig = path.join(common, 'config')
+    await checkDarwinAcl(scratch, [repository, target, admin, priorReport, liveConfig,
+      path.join(admin, 'index'), path.join(admin, 'HEAD'), path.join(target, '.git'), path.join(commonView, 'config')])
+    const currentConfig = await readOwnerFile(liveConfig, MAX_OUTPUT_BYTES)
+    if (currentConfig.identity !== config.identity || !currentConfig.bytes.equals(config.bytes)) {
+      throw new Error('Git configuration changed during worktree removal checks')
+    }
+    const result = await runWorktreeGit(scratch, repository, ['--git-dir', common, 'worktree', 'remove', '--', target], {
+      commonView, timeoutMs: 30_000,
+    })
     if (result.kind !== 'exit' || result.code !== 0 || await pathExists(target)) {
       throw new Error('Git worktree removal did not complete; inspect the repository state before retrying')
     }
@@ -327,9 +344,9 @@ async function createRemovalToken(
   if (!row.branch?.startsWith('refs/heads/') || !row.head || !index
     || path.dirname(admin) !== path.join(common, 'worktrees')) return null
   try {
-    const pointer = await readBounded(path.join(row.path, '.git'), 4096)
-    const symbolic = await readBounded(path.join(admin, 'HEAD'), 4096)
-    if (!pointer || symbolic?.toString('utf8') !== 'ref: ' + row.branch + '\n') return null
+    const pointer = (await readOwnerFile(path.join(row.path, '.git'), 4096)).bytes
+    const symbolic = (await readOwnerFile(path.join(admin, 'HEAD'), 4096)).bytes
+    if (symbolic.toString('utf8') !== 'ref: ' + row.branch + '\n') return null
     const directories = await Promise.all([row.path, common, admin].map(dir => directoryIdentity(dir, true)))
     return createHash('sha256').update(JSON.stringify([
       'worktree-revalidation-v1', row.path, row.head, row.branch, base, common, admin, directories,
@@ -339,8 +356,8 @@ async function createRemovalToken(
 }
 
 async function checkInactiveWorktree(target: string, common: string, admin: string, branch: string) {
-  await directoryIdentity(target, true)
-  await directoryIdentity(admin, true)
+  await trustedDirectoryPath(target)
+  await trustedDirectoryPath(admin)
   const blocked = [
     ...['locked', 'config.worktree', 'index.lock', 'HEAD.lock', 'MERGE_HEAD', 'CHERRY_PICK_HEAD',
       'REVERT_HEAD', 'REBASE_HEAD', 'BISECT_START', 'rebase-apply', 'rebase-merge', 'sequencer']
@@ -358,11 +375,10 @@ const SAFE_REMOVE_CONFIG = new Set([
   'core.ignorecase', 'core.precomposeunicode', 'extensions.objectformat', 'user.name', 'user.email',
 ])
 
-async function checkRemovalConfig(scratch: string, common: string): Promise<Buffer> {
-  const config = await readBounded(path.join(common, 'config'), MAX_OUTPUT_BYTES)
-  if (!config) throw new Error('missing repository configuration')
+async function checkRemovalConfig(scratch: string, common: string) {
+  const config = await readOwnerFile(path.join(common, 'config'), MAX_OUTPUT_BYTES)
   const snapshot = path.join(scratch, 'config')
-  await fs.writeFile(snapshot, config, { flag: 'wx', mode: 0o600 })
+  await fs.writeFile(snapshot, config.bytes, { flag: 'wx', mode: 0o400 })
   const contents = await readWorktreeGit(scratch, scratch, ['config', '--file', snapshot, '--no-includes', '--null', '--list'])
   for (const item of contents.split('\0').filter(Boolean)) {
     const key = item.split('\n', 1)[0]!
@@ -371,6 +387,125 @@ async function checkRemovalConfig(scratch: string, common: string): Promise<Buff
     }
   }
   return config
+}
+
+async function createRemovalView(scratch: string, common: string, config: Buffer): Promise<string> {
+  // Git and its internal status subprocess read only the vetted config.
+  // Keep the real worktree registration and object/ref storage in this view.
+  const view = path.join(scratch, 'git-common-view')
+  await fs.mkdir(view, { mode: 0o700 })
+  await fs.writeFile(path.join(view, 'config'), config, { flag: 'wx', mode: 0o400 })
+  for (const name of ['objects', 'refs', 'packed-refs', 'info', 'shallow', 'worktrees']) {
+    const live = path.join(common, name)
+    if (await pathExists(live)) await fs.symlink(live, path.join(view, name))
+  }
+  return view
+}
+
+async function trustedDirectoryPath(directory: string, protectsOwnedChild = false): Promise<string> {
+  const uid = process.getuid?.()
+  if (uid === undefined || !path.isAbsolute(directory) || path.normalize(directory) !== directory) {
+    throw new Error('untrusted worktree path')
+  }
+  let leafIdentity = ''
+  for (let current = directory;; current = path.dirname(current)) {
+    const stat = await fs.lstat(current, { bigint: true })
+    const leaf = current === directory && !protectsOwnedChild
+    const writable = (stat.mode & 0o022n) !== 0n
+    // A trusted sticky-directory owner and trusted child owner prevent
+    // unrelated users from substituting the child entry.
+    if (!stat.isDirectory() || (stat.uid !== BigInt(uid) && (leaf || stat.uid !== 0n))
+      || (writable && (leaf || (stat.mode & 0o1000n) === 0n))) {
+      throw new Error('untrusted worktree path ownership or permissions')
+    }
+    if (current === directory) leafIdentity = `${stat.dev}:${stat.ino}`
+    if (path.dirname(current) === current) return leafIdentity
+  }
+}
+
+function fileIdentity(stat: BigIntStats): string {
+  return [stat.dev, stat.ino, stat.mode, stat.uid, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
+}
+
+async function readOwnerFile(file: string, maximumBytes: number): Promise<{ bytes: Buffer; identity: string }> {
+  await trustedDirectoryPath(path.dirname(file), true)
+  const stat = await fs.lstat(file, { bigint: true })
+  if (!stat.isFile() || !ownerControlled(stat) || stat.nlink !== 1n) {
+    throw new Error('worktree audit and Git metadata require owner-controlled regular files without aliases')
+  }
+  const identity = fileIdentity(stat)
+  const bytes = await readBounded(file, maximumBytes, identity)
+  if (!bytes || fileIdentity(await fs.lstat(file, { bigint: true })) !== identity) {
+    throw new Error('worktree audit or Git metadata changed during read')
+  }
+  return { bytes, identity }
+}
+
+async function checkDarwinAcl(scratch: string, files: string[]) {
+  if (process.platform !== 'darwin') return
+  // POSIX mode bits do not report all macOS ACL grants.
+  const paths = new Set<string>()
+  for (const file of files) {
+    for (let current = file;; current = path.dirname(current)) {
+      paths.add(current)
+      if (path.dirname(current) === current) break
+    }
+  }
+  const output = await runVerificationProcess('/bin/ls', ['-l', '-d', '-e', '-b', '--', ...paths], {
+    cwd: scratch, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, timeoutMs: 5_000, maxOutputBytes: MAX_OUTPUT_BYTES,
+  })
+  if (output.kind !== 'exit' || output.code !== 0
+    || /^\s+\d+: .*\ballow\s/mu.test(decoder.decode(output.stdout))) {
+    throw new Error('worktree removal could not verify restrictive filesystem ACLs')
+  }
+}
+
+async function checkRemovalTrees(target: string, admin: string) {
+  const roots = [target, admin]
+  if (process.platform === 'linux') {
+    const mounts = await fs.open('/proc/self/mountinfo', constants.O_RDONLY)
+    try {
+      const bytes: Buffer[] = []
+      let size = 0
+      for await (const chunk of mounts.createReadStream({ autoClose: false })) {
+        size += chunk.length
+        if (size > MAX_INDEX_BYTES) throw new Error('mount information exceeded its worktree removal limit')
+        bytes.push(chunk)
+      }
+      for (const line of Buffer.concat(bytes).toString('utf8').split('\n').filter(Boolean)) {
+        const mount = line.split(' ')[4]?.replace(/\\([0-7]{3})/gu, (_match, value: string) => String.fromCharCode(parseInt(value, 8)))
+        if (!mount || !path.isAbsolute(mount) || roots.some(root => containsPath(root, mount))) {
+          throw new Error('worktree removal cannot cross mounted filesystems')
+        }
+      }
+    } finally {
+      await mounts.close()
+    }
+  }
+
+  let entries = 0
+  async function visit(directory: string, device: bigint, depth: number) {
+    if (depth > MAX_REMOVAL_DEPTH) throw new Error('worktree removal tree exceeds its depth limit')
+    for await (const entry of await fs.opendir(directory)) {
+      if (++entries > MAX_REMOVAL_ENTRIES) throw new Error('worktree removal tree exceeds its entry limit')
+      const item = path.join(directory, entry.name)
+      const stat = await fs.lstat(item, { bigint: true })
+      if (stat.dev !== device) throw new Error('worktree removal cannot cross mounted filesystems')
+      if (stat.isSymbolicLink()) continue
+      if (!ownerControlled(stat) || (!stat.isFile() && !stat.isDirectory())) {
+        throw new Error('worktree removal tree contains a non-private or special entry')
+      }
+      if (stat.isDirectory()) await visit(item, device, depth + 1)
+    }
+  }
+  for (const root of roots) {
+    await trustedDirectoryPath(root)
+    const stat = await fs.lstat(root, { bigint: true })
+    if (stat.dev !== (await fs.lstat(path.dirname(root), { bigint: true })).dev) {
+      throw new Error('worktree removal cannot cross mounted filesystems')
+    }
+    await visit(root, stat.dev, 0)
+  }
 }
 
 async function pathExists(file: string): Promise<boolean> {
@@ -385,7 +520,7 @@ async function pathExists(file: string): Promise<boolean> {
 
 function runWorktreeGit(
   scratch: string, cwd: string, args: readonly string[],
-  options: { objects?: string; index?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+  options: { objects?: string; index?: string; signal?: AbortSignal; timeoutMs?: number; commonView?: string } = {},
 ) {
   return runVerificationProcess(GIT, [...GIT_OPTIONS, ...args], {
     cwd, signal: options.signal, timeoutMs: options.timeoutMs ?? 5_000, maxOutputBytes: MAX_OUTPUT_BYTES,
@@ -395,6 +530,7 @@ function runWorktreeGit(
       GIT_NO_LAZY_FETCH: '1', GIT_ATTR_NOSYSTEM: '1',
       ...(options.objects && { GIT_OBJECT_DIRECTORY: options.objects }),
       ...(options.index && { GIT_INDEX_FILE: options.index }),
+      ...(options.commonView && { GIT_COMMON_DIR: options.commonView }),
     },
   })
 }
@@ -685,7 +821,7 @@ function parseRegistrations(raw: string): WorktreeRegistration[] {
   return result
 }
 
-async function readBounded(file: string, maximumBytes: number): Promise<Buffer | undefined> {
+async function readBounded(file: string, maximumBytes: number, expectedIdentity?: string): Promise<Buffer | undefined> {
   let handle
   try {
     handle = await fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
@@ -695,7 +831,10 @@ async function readBounded(file: string, maximumBytes: number): Promise<Buffer |
   }
   try {
     const before = await handle.stat({ bigint: true })
-    if (!before.isFile() || before.size > BigInt(maximumBytes)) throw new Error('unsupported Git audit metadata')
+    if (!before.isFile() || before.size > BigInt(maximumBytes)
+      || (expectedIdentity !== undefined && fileIdentity(before) !== expectedIdentity)) {
+      throw new Error('unsupported or changed Git audit metadata')
+    }
     const bytes = Buffer.alloc(Number(before.size))
     let offset = 0
     while (offset < bytes.length) {
@@ -704,7 +843,7 @@ async function readBounded(file: string, maximumBytes: number): Promise<Buffer |
       offset += bytesRead
     }
     const after = await handle.stat({ bigint: true })
-    if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
+    if (fileIdentity(before) !== fileIdentity(after)) {
       throw new Error('Git audit metadata changed')
     }
     return bytes

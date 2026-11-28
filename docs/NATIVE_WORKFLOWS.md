@@ -103,13 +103,17 @@ The command rechecks the currently selected Rune profile in every removal.
 The command revalidates the saved worktree token, HEAD, base, Git registration,
 and local status. It accepts a secondary attached worktree with a merged HEAD,
 a clean tracked, untracked, and ignored status, and no lock, pruning marker
-or active Git operation. It rejects custom Git settings that may run hooks
-or filters or affect the clean check. It asks Git to remove just that
-worktree without force and preserves its branch ref. Simulator and cache
-cleanup are outside this command.
+or active Git operation. It requires owner-controlled audit and Git config
+files and checks path ownership and write permissions throughout the
+repository and target ancestry. A bounded scan rejects device changes
+under the target or its Git administration directory. Linux also checks
+its mount table for bind mounts. Git receives a private
+copy of the vetted configuration, with the live config checked again before
+launch. It removes just the target without force and preserves its branch ref.
+Simulator and cache cleanup are outside this command.
 
 **Pause editors and other processes that can write to the target.** The
 filesystem checks and Git removal are separate operations. Unmanaged writes
-can race the final check. Git can delete ignored files created after
-LofiBot’s final check even without force. If Git reports an interrupted
+and mount changes can race the final check. Git can delete ignored files
+created after LofiBot’s final check even without force. If Git reports an interrupted
 or incomplete removal, inspect the repository and target before retrying.

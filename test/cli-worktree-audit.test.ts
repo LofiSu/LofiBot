@@ -42,11 +42,16 @@ function command(repo: string, base: string, overrides: NodeJS.ProcessEnv = {}, 
   return cli(['worktree-audit', repo, '--base', base, ...extra], overrides, preload)
 }
 
-function removalFixture() {
+function removalFixture(filterAttributes = false) {
   const { root, repo, git } = fixture()
   const repository = fs.realpathSync(repo)
   const target = path.join(fs.realpathSync(root), 'disposable')
   const home = path.join(fs.realpathSync(root), 'profile')
+  if (filterAttributes) {
+    fs.writeFileSync(path.join(repo, '.gitattributes'), 'tracked.txt filter=audit-fixture\n')
+    git(repo, 'add', '.gitattributes')
+    git(repo, 'commit', '-qm', 'filter attributes without a configured driver')
+  }
   git(repo, 'worktree', 'add', '-qb', 'disposable', target)
   const head = git(repo, 'rev-parse', 'HEAD')
   const base = head
@@ -62,7 +67,7 @@ function removalFixture() {
     targetPath = target, acknowledge = targetPath, repositoryPath = repository, extra: string[] = [], preload?: string,
   ) => cli(['worktree-remove', repositoryPath, '--audit', audit, '--target', targetPath,
     '--expect-head', head, '--base', base, '--apply', '--ack-coverage', acknowledge, ...extra], env, preload)
-  return { root, repo: repository, git, target, home, head, base, saveAudit, remove }
+  return { root, repo: repository, git, target, home, head, base, audit, saveAudit, remove }
 }
 
 function digest(file: string) {
@@ -322,7 +327,8 @@ describe('read-only worktree audit', () => {
 
 describe('owner worktree removal', () => {
   it('removes only the exact audited clean linked worktree and keeps its branch', async () => {
-    const { repo, git, target, head, saveAudit, remove } = removalFixture()
+    const { root, repo, git, target, head, saveAudit, remove } = removalFixture()
+    fs.chmodSync(root, 0o1777)
     const audit = await saveAudit()
     expect(audit.worktrees).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: target, revalidationToken: expect.stringMatching(/^[a-f0-9]{64}$/u) }),
@@ -414,5 +420,104 @@ describe('owner worktree removal', () => {
     expect((await remove()).status).toBe(1)
     expect(fs.existsSync(target)).toBe(true)
   }, 35_000)
+
+  it('rejects shared-writable or aliased config and audit files, and mutable ancestors', async () => {
+    const { root, repo, target, audit, saveAudit, remove } = removalFixture()
+    await saveAudit()
+    const config = path.join(repo, '.git', 'config')
+    for (const file of [audit, config]) {
+      const mode = fs.statSync(file).mode & 0o777
+      fs.chmodSync(file, 0o666)
+      expect((await remove()).status).toBe(1)
+      fs.chmodSync(file, mode)
+      const link = path.join(root, 'alias')
+      fs.linkSync(file, link)
+      expect((await remove()).status).toBe(1)
+      fs.unlinkSync(link)
+    }
+    fs.chmodSync(root, 0o777)
+    expect((await remove()).status).toBe(1)
+    fs.chmodSync(root, 0o700)
+    expect(fs.existsSync(path.join(target, 'tracked.txt'))).toBe(true)
+  }, 40_000)
+
+  it('refuses a live config replaced with identical bytes before final validation', async () => {
+    const { root, repo, target, saveAudit, remove } = removalFixture()
+    await saveAudit()
+    const config = path.join(repo, '.git', 'config')
+    const previous = fs.statSync(config).ino
+    const replacement = path.join(repo, '.git', 'same-config')
+    const before = digest(config)
+    fs.copyFileSync(config, replacement)
+    const shim = path.join(root, 'replace-config-inode.mjs')
+    fs.writeFileSync(shim, `
+      import fs from 'node:fs'
+      import promises from 'node:fs/promises'
+      const lstat = promises.lstat
+      let samples = 0
+      promises.lstat = async (file, ...args) => {
+        if (file === ${JSON.stringify(config)} && ++samples === 3) {
+          fs.renameSync(${JSON.stringify(replacement)}, file)
+        }
+        return lstat(file, ...args)
+      }
+    `)
+    const result = await remove(target, target, repo, [], shim)
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('Git configuration changed')
+    expect(fs.statSync(config).ino).not.toBe(previous)
+    expect(digest(config)).toBe(before)
+    expect(fs.existsSync(target)).toBe(true)
+  }, 40_000)
+
+  it('uses the vetted config view even if live config changes at the Git launch boundary', async () => {
+    const { root, repo, target, head, git, saveAudit, remove } = removalFixture(true)
+    await saveAudit()
+    const config = path.join(repo, '.git', 'config')
+    const marker = path.join(root, 'unvetted-filter-ran')
+    const hook = path.join(root, 'unvetted-filter')
+    fs.writeFileSync(hook, '#!/bin/sh\n: > "' + marker + '"\ncat\n', { mode: 0o700 })
+    const shim = path.join(root, 'replace-live-config.mjs')
+    const unsafeConfig = '\n[filter "audit-fixture"]\n\tclean = ' + hook + '\n'
+    fs.writeFileSync(shim, `
+      import childProcess from 'node:child_process'
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const spawn = childProcess.spawn
+      childProcess.spawn = (command, args, ...options) => {
+        if (args.includes('worktree') && args.includes('remove')) {
+          fs.appendFileSync(${JSON.stringify(config)}, ${JSON.stringify(unsafeConfig)})
+          fs.utimesSync(${JSON.stringify(path.join(target, 'tracked.txt'))}, 0, 2)
+        }
+        return spawn(command, args, ...options)
+      }
+      syncBuiltinESMExports()
+    `)
+    const result = await remove(target, target, repo, [], shim)
+    expect(result.status, result.stderr).toBe(0)
+    expect(fs.existsSync(marker)).toBe(false)
+    expect(fs.readFileSync(config, 'utf8')).toContain('audit-fixture')
+    expect(git(repo, 'rev-parse', 'refs/heads/disposable')).toBe(head)
+  }, 40_000)
+
+  it('refuses a cross-device entry before starting Git removal', async () => {
+    const { root, repo, target, saveAudit, remove } = removalFixture()
+    await saveAudit()
+    const leaf = path.join(target, 'tracked.txt')
+    const shim = path.join(root, 'cross-device-fixture.mjs')
+    fs.writeFileSync(shim, `
+      import promises from 'node:fs/promises'
+      const lstat = promises.lstat
+      promises.lstat = async (file, ...args) => {
+        const stat = await lstat(file, ...args)
+        if (file === ${JSON.stringify(leaf)}) stat.dev += 1n
+        return stat
+      }
+    `)
+    const result = await remove(target, target, repo, [], shim)
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('cannot cross mounted filesystems')
+    expect(fs.readFileSync(leaf, 'utf8')).toBe('initial\n')
+  }, 40_000)
 
 })
