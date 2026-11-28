@@ -144,7 +144,13 @@ impl Chat {
 
     fn send(&mut self) {
         let prompt = self.draft.text.trim().to_owned();
-        if self.checking_model || self.busy || self.approvals.pending.is_some() || prompt.is_empty() {
+        if self.checking_model
+            || self.busy
+            || self.approvals.pending.is_some()
+            || self.project_events.is_some()
+            || !self.selected_project_contains_active_conversation()
+            || prompt.is_empty()
+        {
             return;
         }
         self.draft = TextEdit::new("");
@@ -220,6 +226,9 @@ impl Chat {
     }
 
     fn decide_approval(&mut self, task_id: &str, approval_id: &str, action_id: &str, decision: Decision) {
+        if !self.selected_project_contains_active_conversation() {
+            return;
+        }
         let Some(item) = self.approvals.entries.iter().find(|item| {
             item.task_id == task_id && item.approval_id == approval_id && item.action_id == action_id && !item.paused
         }) else {
@@ -416,7 +425,7 @@ impl Chat {
     }
 
     fn new_conversation(&mut self) {
-        if self.busy || self.project_events.is_some() {
+        if self.busy || self.approvals.pending.is_some() || self.project_events.is_some() {
             return;
         }
         let millis = std::time::SystemTime::now()
@@ -563,6 +572,17 @@ mod tests {
         chat.open_conversation("another".into());
         assert_eq!(chat.conversation, original);
         assert_eq!(chat.approvals.pending.as_deref(), Some("approval1"));
+    }
+
+    #[test]
+    fn a_project_filter_does_not_send_to_an_unassigned_conversation() {
+        let mut chat = Chat::default();
+        chat.fixture();
+        chat.selected_project = Some(1);
+        let before = chat.turns.len();
+        chat.send();
+        assert_eq!(chat.turns.len(), before);
+        assert!(!chat.draft.text.is_empty());
     }
 
     #[test]
