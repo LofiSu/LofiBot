@@ -1,3 +1,4 @@
+import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
@@ -77,6 +78,27 @@ function bare(start: number, valueFlags: readonly string[] = []): string[] {
 function meshCapacity(): number {
   const n = Number(process.env.LOFIBOT_MESH_CAPACITY)
   return Number.isSafeInteger(n) && n > 0 ? n : 4
+}
+
+function readLocalMemoryImage(filename: string): Buffer {
+  const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_MEMORY_IMAGE_BYTES) {
+      throw new Error('Memory image import requires a regular file up to 128 KiB')
+    }
+    const bytes = Buffer.alloc(stat.size)
+    let offset = 0
+    while (offset < bytes.length) {
+      const read = fs.readSync(fd, bytes, offset, bytes.length - offset, null)
+      if (!read) throw new Error('Memory image changed while reading')
+      offset += read
+    }
+    if (fs.readSync(fd, Buffer.alloc(1), 0, 1, null) !== 0) throw new Error('Memory image changed while reading')
+    return bytes
+  } finally {
+    fs.closeSync(fd)
+  }
 }
 
 function openInspectStore(home: string): Store {
@@ -206,7 +228,8 @@ function help(): void {
   pnpm lofibot metrics
   pnpm lofibot memory [--session <id>] [--limit 10]   # current memory scopes and index
   pnpm lofibot memory archive [--limit 10]  # old Ticket and Decision snapshots
-  pnpm lofibot memory dream --session <id> [--draft]  # consolidate or prepare a reviewable draft
+  pnpm lofibot memory dream --session <id> [--draft] [--focus <text>]  # consolidate or prepare a reviewable draft
+  pnpm lofibot memory import-image --session <id> --file <local-file> --path <memory-path>
   pnpm lofibot memory drafts --session <id>  # list Dreaming drafts
   pnpm lofibot memory draft --session <id> --id <draft-id> [--action <show|accept|discard|restore>]
   pnpm lofibot a2a [--limit 10]      # persisted A2A envelopes
@@ -634,7 +657,7 @@ async function main(): Promise<void> {
     console.log(formatMetricsJson(home))
     return
   }
-  if (cmd === 'memory' && (sub === 'dream' || sub === 'draft' || sub === 'drafts')) {
+  if (cmd === 'memory' && (sub === 'dream' || sub === 'draft' || sub === 'drafts' || sub === 'import-image')) {
     const sessionId = option('session')
     if (!sessionId || sessionId.startsWith('--')) throw new Error(`memory ${sub} requires --session <id>`)
     const draftId = sub === 'draft' ? option('id') : undefined
@@ -655,6 +678,15 @@ async function main(): Promise<void> {
         const redact = promptRedactor(process.env)
         const memory = new SessionMemory(store, redact)
         const scope = { sessionId: session.id, role: session.role, ticketId: session.ticketId ?? undefined }
+        if (sub === 'import-image') {
+          const filename = option('file')
+          const destination = option('path')
+          if (!filename || filename.startsWith('--') || !destination || destination.startsWith('--')) {
+            throw new Error('memory import-image requires --file <local-file> and --path <memory-path>')
+          }
+          console.log(memory.importImage(scope, destination, readLocalMemoryImage(filename)))
+          return
+        }
         if (sub === 'drafts') {
           console.log(JSON.stringify(memory.listDrafts(scope), null, 2))
           return
@@ -665,7 +697,7 @@ async function main(): Promise<void> {
         }
         await runWithEmbeddedGateway(home, async () => {
           console.log(JSON.stringify(await dreamMemory(
-            requireLiveModelFromEnv(), memory, session, redact, process.argv.includes('--draft'),
+            requireLiveModelFromEnv(), memory, session, redact, process.argv.includes('--draft'), option('focus'),
           ), null, 2))
         })
       } catch (error) {

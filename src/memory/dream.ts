@@ -1,3 +1,4 @@
+import { dreamFocusInstruction } from './dream-focus.ts'
 import { SavedMemoryIndexOverflow } from './notes.ts'
 import { redactRecord } from '../env/sanitize.ts'
 import type { Model, ModelMessage } from '../harness/model.ts'
@@ -26,6 +27,7 @@ export async function dreamMemory(
   session: Pick<SessionRow, 'id' | 'role' | 'ticketId'>,
   redact: (text: string) => string,
   preview = false,
+  focus?: string,
 ): Promise<{ summary: string; writes: number; limitReached: boolean; draftId?: string }> {
   if (!supportsSessionMemory(session.role, session.id)) throw new Error('This session has no agent memory')
   const messages: ModelMessage[] = [
@@ -37,7 +39,8 @@ export async function dreamMemory(
         + 'Use dated evidence IDs for corrections and distinguish user evidence from model statements. '
         + 'Create or revise concise linked pages for verified, durable findings. '
         + 'Maintain a short /memories/MEMORY.md index of useful paths. '
-        + 'If evidence is missing or ambiguous, leave the note intact. Summarize confirmed writes.',
+        + 'If evidence is missing or ambiguous, leave the note intact. Summarize confirmed writes.'
+        + dreamFocusInstruction(focus, redact),
     },
     { role: 'user', content: 'Review and consolidate this session’s persistent memory.' },
   ]
