@@ -3,7 +3,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 
 use rune::Waker;
@@ -25,6 +25,8 @@ pub enum Event {
     Approval(ApprovalResponse),
     #[serde(skip)]
     Tasks(TaskResponse),
+    #[serde(skip)]
+    Cancel(TaskCancelResponse),
 }
 
 const DESKTOP_PROTOCOL_VERSION: u32 = 1;
@@ -217,10 +219,35 @@ pub enum TaskRequest {
     List { request_id: String },
 }
 
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskCancelState {
+    Stopped,
+    AlreadyFinished,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum TaskCancelResponse {
+    #[serde(rename = "task.cancelled")]
+    Cancelled { request_id: String, task_id: String, state: TaskCancelState },
+    #[serde(rename = "request.error")]
+    Error { request_id: String, message: String },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+enum TaskCancelRequest {
+    #[serde(rename = "task.cancel")]
+    Cancel { request_id: String, task_id: String },
+}
+
 pub enum Request {
     Chat(String),
     Approval(ApprovalRequest),
     Tasks(TaskRequest),
+    #[doc(hidden)]
+    CollectCancel { sequence: u64, written: Receiver<io::Result<()>> },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -256,12 +283,112 @@ pub struct Shutdown(Arc<BridgeControl>);
 struct BridgeControl {
     input: Mutex<Option<ChildStdin>>,
     requested: AtomicBool,
+    cancellation: Mutex<CancelControl>,
+}
+
+#[derive(Default)]
+struct CancelControl {
+    supported: bool,
+    sequence: u64,
+    pending: Option<PendingCancel>,
+}
+
+struct PendingCancel {
+    sequence: u64,
+    request_id: String,
+    task_id: String,
+    acknowledged: bool,
 }
 
 impl Shutdown {
     pub fn request(&self) {
         self.0.requested.store(true, Ordering::SeqCst);
         self.close_input();
+    }
+
+    /// Write a control request while the bridge worker is reading a regular reply.
+    /// Pass this connection's request sender. Reserve a unique `cancel-`-prefixed ID.
+    pub fn cancel_task(
+        &self,
+        requests: &Sender<Request>,
+        request_id: String,
+        task_id: String,
+    ) -> io::Result<()> {
+        let valid_id = |id: &str| !id.is_empty() && id.len() <= 128
+            && id.as_bytes()[0].is_ascii_alphanumeric()
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c));
+        if !request_id.starts_with("cancel-") || !valid_id(&request_id) || !valid_id(&task_id) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid task cancellation ID"));
+        }
+
+        let sequence = {
+            let mut control = self.0.cancellation.try_lock().map_err(|_| {
+                io::Error::new(io::ErrorKind::WouldBlock, "Cancellation state is busy")
+            })?;
+            if self.0.requested.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "Desktop is closing"));
+            }
+            if !control.supported {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "Agent bridge does not support task cancellation"));
+            }
+            if control.pending.is_some() {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "A cancellation request is already in progress"));
+            }
+            control.sequence = control.sequence.wrapping_add(1);
+            let sequence = control.sequence;
+            control.pending = Some(PendingCancel {
+                sequence,
+                request_id: request_id.clone(),
+                task_id: task_id.clone(),
+                acknowledged: false,
+            });
+            sequence
+        };
+
+        // Queue the read marker before writing. The regular reply can finish at
+        // any point, and a closed request queue must not trigger a wire write.
+        let (write_result, written) = sync_channel(1);
+        if requests.send(Request::CollectCancel { sequence, written }).is_err() {
+            self.release_cancel(sequence);
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Agent bridge is disconnected"));
+        }
+        let shutdown = self.clone();
+        let writer = std::thread::Builder::new().name("lofibot-task-cancel".into()).spawn(move || {
+            let frame = TaskCancelRequest::Cancel { request_id, task_id };
+            let result = shutdown.write_cancel(sequence, &frame);
+            let _ = write_result.send(result);
+        });
+        if let Err(error) = writer {
+            self.release_cancel(sequence);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn write_cancel(&self, sequence: u64, frame: &TaskCancelRequest) -> io::Result<()> {
+        let result = (|| {
+            let mut slot = self.0.input.lock().expect("bridge stdin lock");
+            let current = self.0.cancellation.lock().expect("bridge cancellation lock")
+                .pending.as_ref().is_some_and(|pending| pending.sequence == sequence);
+            if !current || self.0.requested.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "Cancellation connection was closed"));
+            }
+            let input = slot.as_mut().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::BrokenPipe, "Agent bridge is closing")
+            })?;
+            write_line(input, frame)
+        })();
+        if self.0.requested.load(Ordering::SeqCst) {
+            self.close_input();
+        }
+        result
+    }
+
+    fn release_cancel(&self, sequence: u64) {
+        let mut control = self.0.cancellation.lock().expect("bridge cancellation lock");
+        if control.pending.as_ref().is_some_and(|pending| pending.sequence == sequence) {
+            control.pending = None;
+        }
     }
 
     fn close_input(&self) {
@@ -271,6 +398,12 @@ impl Shutdown {
             let _ = input.write_all(b"{\"shutdown\":true}\n");
         }
     }
+}
+
+fn write_line(input: &mut ChildStdin, payload: &impl Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut *input, payload)?;
+    input.write_all(b"\n")?;
+    input.flush()
 }
 
 struct Bridge {
@@ -347,9 +480,7 @@ impl Bridge {
             let input = slot.as_mut().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::BrokenPipe, "Agent bridge is closing")
             })?;
-            serde_json::to_writer(&mut *input, payload)?;
-            input.write_all(b"\n")?;
-            input.flush()?;
+            write_line(input, payload)?;
         }
         if self.shutdown.0.requested.load(Ordering::SeqCst) {
             self.shutdown.close_input();
@@ -361,7 +492,7 @@ impl Bridge {
         match request {
             Request::Approval(request) => {
                 self.write_request(request)?;
-                let response: ApprovalResponse = self.read_event()?;
+                let response: ApprovalResponse = self.read_reply(emit)?;
                 let (id, decision) = match request {
                     ApprovalRequest::List { request_id } => (request_id, false),
                     ApprovalRequest::Decide { request_id, .. } => (request_id, true),
@@ -379,7 +510,7 @@ impl Bridge {
             }
             Request::Tasks(request) => {
                 self.write_request(request)?;
-                let response: TaskResponse = self.read_event()?;
+                let response: TaskResponse = self.read_reply(emit)?;
                 let TaskRequest::List { request_id } = request;
                 if response.request_id() != request_id {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected task response"));
@@ -387,10 +518,11 @@ impl Bridge {
                 emit(Event::Tasks(response));
                 return Ok(());
             }
+            Request::CollectCancel { sequence, written } => return self.collect_cancel(*sequence, written, emit),
             Request::Chat(text) => self.write_request(&serde_json::json!({ "text": text }))?,
         }
         loop {
-            let event: Event = self.read_event()?;
+            let event: Event = self.read_reply(emit)?;
             let terminal = event.terminal();
             emit(event);
             if terminal {
@@ -398,6 +530,75 @@ impl Bridge {
             }
         }
     }
+    fn read_reply<T: DeserializeOwned>(&mut self, emit: &impl Fn(Event)) -> io::Result<T> {
+        loop {
+            let frame: serde_json::Value = self.read_event()?;
+            if !self.route_cancel(&frame, emit)? {
+                return Ok(serde_json::from_value(frame)?);
+            }
+        }
+    }
+
+    fn route_cancel(&self, frame: &serde_json::Value, emit: &impl Fn(Event)) -> io::Result<bool> {
+        let kind = frame.get("type").and_then(serde_json::Value::as_str);
+        let request_id = frame.get("requestId").and_then(serde_json::Value::as_str);
+        if kind != Some("task.cancelled")
+            && !(kind == Some("request.error") && request_id.is_some_and(|id| id.starts_with("cancel-")))
+        {
+            return Ok(false);
+        }
+        let response: TaskCancelResponse = serde_json::from_value(frame.clone())?;
+        let mut control = self.shutdown.0.cancellation.lock().expect("bridge cancellation lock");
+        let pending = control.pending.as_mut().filter(|pending| {
+            !pending.acknowledged
+                && request_id == Some(pending.request_id.as_str())
+                && match &response {
+                    TaskCancelResponse::Cancelled { task_id, .. } => task_id == &pending.task_id,
+                    TaskCancelResponse::Error { .. } => true,
+                }
+        }).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Unexpected cancellation response"))?;
+        pending.acknowledged = true;
+        drop(control);
+        emit(Event::Cancel(response));
+        Ok(true)
+    }
+
+    fn collect_cancel(
+        &mut self,
+        sequence: u64,
+        written: &Receiver<io::Result<()>>,
+        emit: &impl Fn(Event),
+    ) -> io::Result<()> {
+        let written = written.recv();
+        let pending = self.shutdown.0.cancellation.lock().expect("bridge cancellation lock")
+            .pending.as_ref().filter(|pending| pending.sequence == sequence)
+            .map(|pending| (pending.acknowledged, pending.request_id.clone()));
+        let Some((acknowledged, request_id)) = pending else {
+            return Ok(());
+        };
+        let result = (|| match written {
+            Ok(Ok(())) if acknowledged => Ok(()),
+            Ok(Ok(())) => {
+                let frame: serde_json::Value = self.read_event()?;
+                if self.route_cancel(&frame, emit)? {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(io::ErrorKind::InvalidData, "Missing cancellation response"))
+                }
+            }
+            Ok(Err(error)) => {
+                emit(Event::Cancel(TaskCancelResponse::Error {
+                    request_id,
+                    message: "Could not write cancellation request.".into(),
+                }));
+                Err(error)
+            }
+            Err(_) => Err(io::Error::new(io::ErrorKind::BrokenPipe, "Cancellation writer stopped")),
+        })();
+        self.shutdown.release_cancel(sequence);
+        result
+    }
+
     fn read_event<T: DeserializeOwned>(&mut self) -> io::Result<T> {
         let mut line = String::new();
         if self.output.as_mut().expect("bridge stdout").read_line(&mut line)? == 0 {
@@ -447,6 +648,7 @@ impl Bridge {
             if !matches!(status, Event::Status(status) if status == "Ready") {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing desktop ready status"));
             }
+            bridge.shutdown.0.cancellation.lock().expect("bridge cancellation lock").supported = hello.supports("task.cancel");
             emit(Event::Hello(hello));
             emit(Event::History(entries));
             emit(Event::Catalog(catalog));
@@ -467,6 +669,11 @@ impl Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
+        {
+            let mut control = self.shutdown.0.cancellation.lock().expect("bridge cancellation lock");
+            control.supported = false;
+            control.pending = None;
+        }
         self.shutdown.close_input();
         // Drop stdout so an old process cannot block on a full output pipe
         // after the UI has switched away.
@@ -508,6 +715,9 @@ pub fn connect_conversation(
         let mut bridge = Bridge::open(worker_shutdown.clone(), OsStr::new(&conversation), project.as_deref(), &emit);
         for request in pending {
             if bridge.is_none() {
+                if matches!(&request, Request::CollectCancel { .. }) {
+                    continue;
+                }
                 bridge = Bridge::open(worker_shutdown.clone(), OsStr::new(&conversation), project.as_deref(), &emit);
             }
             let Some(active) = bridge.as_mut() else {
@@ -528,6 +738,147 @@ pub fn connect_conversation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn cancellation_fixture(script: &str, args: &[&str]) -> Bridge {
+        let mut child = Command::new("/bin/sh").args(["-c", script, "test"]).args(args)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let shutdown = Shutdown::default();
+        *shutdown.0.input.lock().unwrap() = child.stdin.take();
+        shutdown.0.cancellation.lock().unwrap().supported = true;
+        let output = Some(BufReader::new(child.stdout.take().unwrap()));
+        Bridge { child, shutdown, output }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_receipts_arrive_on_either_side_of_the_chat_terminal_frame() {
+        for order in ["first", "last"] {
+            let mut bridge = cancellation_fixture(r#"
+                IFS= read -r chat || exit 1
+                printf '%s\n' '{"type":"status","text":"Started"}'
+                IFS= read -r cancel || exit 2
+                [ "$cancel" = '{"type":"task.cancel","requestId":"cancel-1","taskId":"task"}' ] || exit 3
+                ack='{"type":"task.cancelled","requestId":"cancel-1","taskId":"task","state":"stopped"}'
+                reply='{"type":"reply","text":"Finished"}'
+                if [ "$1" = first ]; then printf '%s\n' "$ack" "$reply"
+                else printf '%s\n' "$reply" "$ack"; fi
+            "#, &[order]);
+            let shutdown = bridge.shutdown.clone();
+            let (send, requests) = channel();
+            let (emit, events) = channel();
+            let worker = std::thread::spawn(move || {
+                for request in requests {
+                    bridge.send(&request, &|event| emit.send(event).unwrap()).unwrap();
+                }
+            });
+            let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+            send.send(Request::Chat("A task".into())).unwrap();
+            assert!(matches!(next(), Event::Status(status) if status == "Started"));
+            shutdown.cancel_task(&send, "cancel-1".into(), "task".into()).unwrap();
+            let first = next();
+            let second = next();
+            let (ack, reply) = if order == "first" { (first, second) } else { (second, first) };
+            assert!(matches!(reply, Event::Reply(text) if text == "Finished"));
+            assert!(matches!(ack, Event::Cancel(TaskCancelResponse::Cancelled {
+                request_id, task_id, state: TaskCancelState::Stopped,
+            }) if request_id == "cancel-1" && task_id == "task"));
+            drop(send);
+            worker.join().unwrap();
+            assert!(shutdown.0.cancellation.lock().unwrap().pending.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_does_not_consume_the_catalog_response() {
+        let mut bridge = cancellation_fixture(r#"
+            IFS= read -r first || exit 1
+            IFS= read -r second || exit 2
+            printf '%s\n' '{"type":"request.error","requestId":"cancel-2","code":"not_found","message":"Unavailable"}'
+            printf '%s\n' '{"type":"tasks.snapshot","requestId":"tasks-1","hasMore":false,"tasks":[]}'
+        "#, &[]);
+        let (send, requests) = channel();
+        bridge.shutdown.cancel_task(&send, "cancel-2".into(), "task".into()).unwrap();
+        let (emit, events) = channel();
+        let emit = |event| emit.send(event).unwrap();
+        bridge.send(&Request::Tasks(TaskRequest::List { request_id: "tasks-1".into() }), &emit).unwrap();
+        let marker = requests.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        bridge.send(&marker, &emit).unwrap();
+        assert!(matches!(events.try_recv().unwrap(), Event::Cancel(TaskCancelResponse::Error {
+            request_id, message
+        }) if request_id == "cancel-2" && message == "Unavailable"));
+        assert!(matches!(events.try_recv().unwrap(), Event::Tasks(TaskResponse::Snapshot {
+            request_id, ..
+        }) if request_id == "tasks-1"));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_can_receive_an_idle_receipt_and_clears_on_disconnect() {
+        let mut bridge = cancellation_fixture(r#"
+            IFS= read -r first || exit 1
+            printf '%s\n' '{"type":"task.cancelled","requestId":"cancel-idle","taskId":"task","state":"already_finished"}'
+            IFS= read -r second || exit 2
+        "#, &[]);
+        let (send, requests) = channel();
+        let (emit, events) = channel();
+        let emit = |event| emit.send(event).unwrap();
+        bridge.shutdown.cancel_task(&send, "cancel-idle".into(), "task".into()).unwrap();
+        let duplicate = bridge.shutdown.cancel_task(&send, "cancel-duplicate".into(), "task".into()).unwrap_err();
+        assert_eq!(duplicate.kind(), io::ErrorKind::WouldBlock);
+        let marker = requests.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        bridge.send(&marker, &emit).unwrap();
+        assert!(matches!(events.try_recv().unwrap(), Event::Cancel(TaskCancelResponse::Cancelled {
+            request_id, state: TaskCancelState::AlreadyFinished, ..
+        }) if request_id == "cancel-idle"));
+
+        bridge.shutdown.cancel_task(&send, "cancel-disconnect".into(), "task".into()).unwrap();
+        let marker = requests.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        assert_eq!(bridge.send(&marker, &emit).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert!(bridge.shutdown.0.cancellation.lock().unwrap().pending.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_writer_closes_input_if_shutdown_wins_the_write_lock() {
+        let mut bridge = cancellation_fixture(r#"
+            IFS= read -r first || exit 1
+            [ "$first" = '{"shutdown":true}' ] || exit 2
+        "#, &[]);
+        let (send, requests) = channel();
+        let shutdown = bridge.shutdown.clone();
+        let held = shutdown.0.input.lock().unwrap();
+        shutdown.cancel_task(&send, "cancel-shutdown".into(), "task".into()).unwrap();
+        shutdown.request();
+        drop(held);
+
+        let (emit, events) = channel();
+        let marker = requests.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        let error = bridge.send(&marker, &|event| emit.send(event).unwrap()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(matches!(events.try_recv().unwrap(), Event::Cancel(TaskCancelResponse::Error {
+            request_id, ..
+        }) if request_id == "cancel-shutdown"));
+        assert!(shutdown.0.input.lock().unwrap().is_none());
+        assert!(shutdown.0.cancellation.lock().unwrap().pending.is_none());
+        assert!(bridge.child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn cancellation_rejects_unsupported_closed_and_shutting_down_connections() {
+        let shutdown = Shutdown::default();
+        let (send, requests) = channel();
+        let cancel = || shutdown.cancel_task(&send, "cancel-test".into(), "task".into());
+        assert_eq!(cancel().unwrap_err().kind(), io::ErrorKind::Unsupported);
+        shutdown.0.cancellation.lock().unwrap().supported = true;
+        drop(requests);
+        assert_eq!(cancel().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert!(shutdown.0.cancellation.lock().unwrap().pending.is_none());
+        shutdown.request();
+        assert_eq!(cancel().unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
 
     #[test]
     fn task_catalog_wire_preserves_request_id_and_status() {
