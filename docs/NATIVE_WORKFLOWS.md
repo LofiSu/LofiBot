@@ -38,3 +38,25 @@ View progress with `lofibot receipt <ticketId>`. A repair without an
 implementation adapter waits after baseline verification. An interrupted
 implementation with an unknown result waits for reconciliation, since another
 implementation attempt could duplicate its effect.
+
+## Audit registered Git worktrees
+
+```sh
+lofibot workflow worktree-audit /absolute/path/to/project --base refs/remotes/origin/main
+```
+
+Pass the repository or any registered worktree. The base accepts a full Git
+commit ID or an exact local branch, tag, or remote-tracking ref. The report
+records the resolved commit. A remote-tracking ref uses the value already
+present in the local repository.
+
+The JSON report identifies each registered worktree, including its HEAD,
+branch, detached state, lock, and Git pruning flag. It checks whether each
+HEAD is an ancestor of the pinned base and reports tracked changes,
+untracked files, and ignored files. Status uses private Git metadata and
+normalizes machine-specific configuration. Status is unknown when Git omits
+changes for special index entries or the checkout cannot be inspected.
+
+This is a read-only inventory. Chat usage, pull request state, and cleanup
+eligibility are unknown. Review those signals before making a cleanup
+decision.
