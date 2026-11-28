@@ -170,7 +170,7 @@ function statIdentity(stat: fs.BigIntStats): string {
   return [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].map(String).join(':')
 }
 
-function executableIdentity(file: string): string {
+export function executableIdentity(file: string): string {
   const canonical = resolveExecutable(file)
   if (canonical === undefined) return JSON.stringify([file, 'missing'])
   const stat = fs.statSync(canonical, { bigint: true })

@@ -14,6 +14,14 @@ type StartRequest = Omit<BugFixVerification, 'candidate'> & {
   maxAttempts: number
 }
 
+export interface WorkflowImplementationAdapter {
+  id: string
+  authorizationFingerprint: string
+  implement(
+    run: WorkflowRun, claim: WorkflowClaim, signal: AbortSignal, context: { ticketId: string; task: string },
+  ): Promise<string>
+}
+
 interface BugFixWorkflowOptions {
   store: WorkflowStore
   now: () => number
