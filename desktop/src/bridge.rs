@@ -15,6 +15,8 @@ pub enum Event {
     Hello(ProtocolHello),
     Model(String),
     History(Vec<HistoryEntry>),
+    #[serde(skip)]
+    HistoryPage(HistoryResponse),
     Catalog(Vec<Conversation>),
     ConnectionError(String),
     Delta(String),
@@ -169,9 +171,34 @@ pub enum ApprovalRequest {
     },
 }
 
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum HistoryRequest {
+    #[serde(rename = "history.page")]
+    Page { request_id: String, before: String },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum HistoryResponse {
+    #[serde(rename = "history.page")]
+    Page { request_id: String, entries: Vec<HistoryEntry>, has_more: bool, before: Option<String> },
+    #[serde(rename = "request.error")]
+    Error { request_id: String, message: String },
+}
+
+impl HistoryResponse {
+    pub fn request_id(&self) -> &str {
+        match self {
+            Self::Page { request_id, .. } | Self::Error { request_id, .. } => request_id,
+        }
+    }
+}
+
 pub enum Request {
     Chat(String),
     Approval(ApprovalRequest),
+    History(HistoryRequest),
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -310,6 +337,16 @@ impl Bridge {
 
     fn send(&mut self, request: &Request, emit: &impl Fn(Event)) -> io::Result<()> {
         match request {
+            Request::History(request) => {
+                self.write_request(request)?;
+                let response: HistoryResponse = self.read_reply(emit)?;
+                let HistoryRequest::Page { request_id, .. } = request;
+                if response.request_id() != request_id {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected history response"));
+                }
+                emit(Event::HistoryPage(response));
+                return Ok(());
+            }
             Request::Approval(request) => {
                 self.write_request(request)?;
                 let response: ApprovalResponse = self.read_event()?;
