@@ -3,13 +3,20 @@ import fs from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
-import { importAgentArtifactBody } from '../src/channels/agent-artifact-bodies.ts'
+import { importAgentArtifactBody, readAgentArtifactBody } from '../src/channels/agent-artifact-bodies.ts'
 import { AGENT_ARTIFACT_PATH, createAgentArtifactHandler } from '../src/channels/agent-artifact-transport.ts'
+import { AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH, createAgentContextHandler } from '../src/channels/agent-context-http.ts'
+import type { A2AHttpHandler } from '../src/channels/a2a-http.ts'
 import { AgentCollaboration } from '../src/channels/agent-collaboration.ts'
 import { A2ARouter } from '../src/channels/a2a.ts'
 import { runAgentCollaborationCommand } from '../src/cli/agent-collaboration.ts'
+import { runPersonalContextCommand } from '../src/cli/personal-context.ts'
+import { googleCredentialBinding } from '../src/connectors/config.ts'
+import { HttpGoogleWorkspaceApi } from '../src/connectors/google.ts'
+import { ConnectorIndex } from '../src/connectors/index-store.ts'
+import { GOOGLE_TOKEN_URL, type FetchLike } from '../src/connectors/oauth.ts'
 import { MockModel, type CompletionRequest } from '../src/harness/model.ts'
 import { Runtime } from '../src/runtime.ts'
 import type { Ticket, Trigger } from '../src/shared/types.ts'
@@ -28,6 +35,20 @@ function createHome(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-main-delegation-'))
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
   return dir
+}
+
+async function listen(server: ReturnType<typeof createServer>): Promise<string> {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  cleanups.push(() => new Promise<void>(resolve => {
+    server.close(() => resolve())
+    server.closeAllConnections()
+  }))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('missing listener address')
+  return `http://127.0.0.1:${address.port}/a2a`
 }
 
 class DelegationModel extends MockModel {
@@ -72,19 +93,6 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   const home = createHome()
   const peerStore = new Store(createHome())
   cleanups.push(() => peerStore.close())
-  async function listen(server: ReturnType<typeof createServer>): Promise<string> {
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', resolve)
-    })
-    cleanups.push(() => new Promise<void>(resolve => {
-      server.close(() => resolve())
-      server.closeAllConnections()
-    }))
-    const address = server.address()
-    if (!address || typeof address === 'string') throw new Error('missing listener address')
-    return `http://127.0.0.1:${address.port}/a2a`
-  }
   let ownerChannel: AgentCollaboration
   const ownerUrl = await listen(createServer((req, res) => { void ownerChannel.handler(req, res) }))
   const recipient = {
@@ -453,6 +461,162 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
 
 })
 
+
+
+it('completes one confirmed Ticket through live context, an owner reply, and verified artifact retrieval', async () => {
+  const home = createHome()
+  const peerHome = createHome()
+  const peerStore = new Store(peerHome)
+  cleanups.push(() => peerStore.close())
+  const toPeer = SIGNING
+  const toOwner = 'acceptance-return-credential-000001'
+  const env = { COLLAB_TO_PEER: toPeer, COLLAB_TO_OWNER: toOwner }
+  const write = (dir: string, name: string, value: unknown) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value))
+
+  let ownerChannel: AgentCollaboration
+  let liveGmail: A2AHttpHandler
+  const ownerEndpoint = await listen(createServer((req, res) => {
+    const handle = req.url === AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH ? liveGmail : ownerChannel.handler
+    void handle(req, res)
+  }))
+  const recipient = {
+    id: 'owner', url: ownerEndpoint, inboundSecret: toPeer, outboundSecret: toOwner,
+    acceptTaskMessages: true, serveArtifacts: true,
+  }
+  const peer = new AgentCollaboration(peerStore, 'peer', new A2ARouter(), [recipient], text => text)
+  const artifacts = createAgentArtifactHandler(peerStore, 'peer', () => [recipient])
+  const peerEndpoint = await listen(createServer((req, res) => {
+    void (req.url === AGENT_ARTIFACT_PATH ? artifacts : peer.handler)(req, res)
+  }))
+  write(home, 'agent-peers.json', { peers: [{
+    id: 'peer', url: peerEndpoint, inboundSecretEnv: 'COLLAB_TO_OWNER', outboundSecretEnv: 'COLLAB_TO_PEER',
+    allowMainArtifactFetch: true,
+  }] })
+  write(peerHome, 'agent-peers.json', { peers: [{
+    id: 'owner', url: ownerEndpoint, inboundSecretEnv: 'COLLAB_TO_PEER', outboundSecretEnv: 'COLLAB_TO_OWNER',
+    acceptTaskMessages: true, serveArtifacts: true,
+  }] })
+  const ticketId = 'ticket_flow_acceptance'
+  const profile = { harness: 'codex', model: 'analysis' }
+  write(home, 'agent-delegations.json', { grants: [{
+    ticketId, peerId: 'peer', expectedEndpoint: peerEndpoint,
+    objective: 'Compare the public launch reports', allowedProfiles: [profile],
+  }] })
+  const credentials = { clientId: 'fixture-client', clientSecret: 'fixture-secret', refreshToken: 'fixture-refresh' }
+  write(home, 'connector-test-credentials.json', credentials)
+  write(home, 'connectors.json', { enabled: true, google: {
+    services: ['gmail'], credentialsFile: 'connector-test-credentials.json',
+  } })
+
+  const gmail = {
+    id: 'launch-report-1', labelIds: ['INBOX'], snippet: 'Internal milestone is green', internalDate: '1795910400000',
+    payload: { headers: [{ name: 'Subject', value: 'Launch status' }, { name: 'From', value: 'sender@example.test' }] },
+  }
+  const tokenExchanges = vi.fn()
+  const metadataReads = vi.fn()
+  const googleFetch: FetchLike = async (input, init) => {
+    const url = new URL(String(input))
+    if (url.href === GOOGLE_TOKEN_URL) {
+      tokenExchanges()
+      return Response.json({ access_token: 'fixture-token', expires_in: 3600 })
+    }
+    expect(url.origin).toBe('https://www.googleapis.com')
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-token')
+    if (url.pathname === '/gmail/v1/users/me/messages') return Response.json({ messages: [{ id: gmail.id }] })
+    expect(url.pathname).toBe(`/gmail/v1/users/me/messages/${gmail.id}`)
+    expect(url.searchParams.get('format')).toBe('metadata')
+    metadataReads()
+    return Response.json(gmail)
+  }
+  const model = new DelegationModel()
+  const runtime = Runtime.create({ home, instanceId: 'owner', model, env })
+  cleanups.push(() => runtime.finish())
+  ownerChannel = runtime.agentCollaboration([{ id: 'peer', inboundSecret: toOwner }])
+  liveGmail = createAgentContextHandler({ store: runtime.store, home, ownerId: 'owner', env, redact: text => text, googleFetch }, 'live-gmail')
+
+  const at = '2026-11-29T00:00:00.000Z'
+  const trigger: Trigger = {
+    id: 'trigger_flow_acceptance', source: 'cli', threads: [{ source: 'cli', id: 'local' }],
+    actor: { source: 'cli', id: 'owner' }, human: true, addressed: 'direct', at, text: 'Review the launch reports', meta: {},
+  }
+  const ticket: Ticket = {
+    id: ticketId, conversation: true, title: 'Launch review', brief: 'Review the launch reports',
+    mandate: { strength: 'explicit', policyVersion: 'fixture', scope: 'test', actor: trigger.actor, basis: 'addressed' },
+    threadKeys: [], channels: [], inputs: [], assignments: [], speculative: false, originTriggerId: trigger.id, createdAt: at,
+  }
+  runtime.store.putDoc('ticket', ticket.id, ticket)
+  runtime.store.putDoc('disposition', trigger.id, { fanout: [], at })
+  await runtime.harness.conversationTurn(ticket, trigger)
+  const [attempt] = peer.listAttempts()
+  if (!attempt) throw new Error('Main Agent did not submit the launch review')
+  const { attemptId, generation } = attempt
+  const identity = { attemptId, generation }
+  expect(attempt).toMatchObject({ generation: 1, objective: 'Compare the public launch reports', allowedProfiles: [profile] })
+  expect((await peer.sendEvent('owner', { ...identity, messageId: 'accepted', kind: 'accepted', message: 'Ready', profile })).status).toBe('delivered')
+  expect(ownerChannel.listAttempts()).toMatchObject([{ ...identity, selectedProfile: { ...profile, assurance: 'peer_declared' } }])
+
+  const connector = new HttpGoogleWorkspaceApi({
+    accessToken: async () => 'fixture-token', invalidate: () => undefined,
+  }, { fetch: googleFetch })
+  const [draft] = await connector.fetch('gmail', { since: '2026-11-28T00:00:00.000Z', until: at, lookaheadMinutes: 60, limit: 1 })
+  if (!draft) throw new Error('missing fake Gmail draft')
+  const index = new ConnectorIndex(runtime.store, {
+    redact: text => text, credentialBinding: googleCredentialBinding(credentials),
+  })
+  const [indexed] = index.upsert([draft]).records
+  if (!indexed) throw new Error('fake Gmail draft was not indexed')
+  const context = (...args: string[]) => runPersonalContextCommand(home, 'owner', text => text, args, env)
+  const { itemId, revision } = context('import', indexed.id) as { itemId: string; revision: number }
+  const ref = `${itemId}@${revision}`
+  const { grantId } = context('grant-agent', ticketId, 'peer', attemptId, String(generation), ref, '--require-live-gmail') as { grantId: string }
+
+  async function agents(instanceId: string, fields: string[], input?: Readable): Promise<Record<string, unknown>> {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await runAgentCollaborationCommand(instanceId === 'owner' ? home : peerHome, fields, {
+        ...env, LOFIBOT_INSTANCE_ID: instanceId,
+      }, input)
+      return JSON.parse(String(log.mock.calls[0]?.[0]))
+    } finally { log.mockRestore() }
+  }
+
+  const approved = await agents('peer', ['pull-context', 'owner', ticketId, attemptId, String(generation), grantId, ref, '--require-live-gmail'])
+  expect(approved).toEqual({ text: `Launch status\nfrom=sender@example.test ${gmail.snippet}`, truncated: false })
+  expect(tokenExchanges).toHaveBeenCalledTimes(1)
+  expect(metadataReads).toHaveBeenCalledTimes(2)
+
+  const messageId = 'report-question'
+  expect((await peer.sendEvent('owner', { ...identity, messageId, kind: 'needs_input', message: 'Which format should I use?' })).status).toBe('delivered')
+  runtime.start({ inbox: true, assessPending: false })
+  await runtime.drainInbox()
+  const questionScope = [ticketId, 'peer', attemptId, String(generation), messageId]
+  expect(await agents('owner', ['question', ...questionScope])).toMatchObject({ status: 'pending', ...identity, ticketId })
+  const guidance = 'Return a one-line report.'
+  const receipt = await agents('owner', ['reply-question', ...questionScope], Readable.from([Buffer.from(guidance)]))
+  expect(receipt).toMatchObject({ status: 'delivery_confirmed' })
+  const answer = peer.listAttempts()[0]?.lastAnswer
+  expect(answer).toMatchObject({ ...identity, messageId: receipt.answerId, inReplyTo: messageId, message: guidance })
+
+  const bytes = Buffer.from(`${approved.text} | ${answer?.message}`)
+  const artifactId = 'launch-report'
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  const artifact = { id: artifactId, label: 'Launch report', mediaType: 'text/plain', sizeBytes: bytes.length, sha256: digest }
+  expect((await peer.sendEvent('owner', { ...identity, messageId: 'report-artifact', kind: 'artifact', artifact })).status).toBe('delivered')
+  await importAgentArtifactBody(peerStore, { ...identity, instanceId: 'peer', peerId: 'owner', artifactId }, Readable.from([bytes]))
+  expect((await peer.sendEvent('owner', { ...identity, messageId: 'report-complete', kind: 'completed', message: 'Report ready' })).status).toBe('delivered')
+  model.fetchArgs = { peerId: 'peer', attemptId, artifactId }
+  await runtime.harness.conversationTurn(ticket, trigger)
+  expect(JSON.parse(model.results.at(-1)!)).toEqual({ status: 'stored', sizeBytes: bytes.length, sha256: digest })
+  expect(model.results.join(' ')).not.toContain(gmail.snippet)
+  expect(model.results.join(' ')).not.toContain(guidance)
+  const retrieved: Buffer[] = []
+  await readAgentArtifactBody(runtime.store, { ...identity, instanceId: 'owner', peerId: 'peer', ticketId, artifactId },
+    new Writable({ write(chunk, _encoding, callback) { retrieved.push(Buffer.from(chunk)); callback() } }))
+  expect(Buffer.concat(retrieved)).toEqual(bytes)
+  expect(runtime.store.listReceiptAgentCollaborations(ticketId, 'owner')).toEqual([{
+    peerId: 'peer', ...identity, state: 'completed',
+  }])
+})
 
 it.each([
   { peerIds: ['owner'], expected: /invalid or duplicate Agent collaboration peer id/ },
