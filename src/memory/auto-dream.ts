@@ -33,6 +33,7 @@ interface Work {
   lease: Lease
   model: Model
   previous: string | undefined
+  revision: string | undefined
   notes: Note[]
   heartbeat: string
   scopeThrough: number
@@ -137,7 +138,7 @@ export class AutoDream {
 
   private claim(now: number, idleMs: number): Work | undefined {
     return this.store.atomic(() => {
-      const pending: Omit<Work, 'lease' | 'previous' | 'notes'>[] = []
+      const pending: Omit<Work, 'lease' | 'previous' | 'notes' | 'revision'>[] = []
       const cursor = this.store.getDoc<number>(SCAN_KIND, 'sessions') ?? 0
       const idleBefore = new Date(now - idleMs).toISOString()
       const rows = this.store.listIdleMemorySessions(cursor, idleBefore, SESSION_SCAN_LIMIT)
@@ -177,7 +178,7 @@ export class AutoDream {
         const lease = { token: randomUUID(), expires: now + LEASE_MS }
         this.store.putDoc(LEASE_KIND, work.scope, lease)
         return {
-          ...work, entries, lease,
+          ...work, entries, lease, revision: this.memory.revision(work.scope),
           through: boundary === undefined ? work.through : entries.at(-1)!.id,
           previous: this.memory.readConsolidated(work.scope),
           notes: this.memory.readEditableNotes(work.scope),
@@ -259,10 +260,9 @@ export class AutoDream {
       if (!this.owns(work) || session?.status !== 'idle' || session.heartbeat !== work.heartbeat
         || (this.store.getDoc<number>(SCOPE_KIND, work.scope) ?? 0) !== work.scopeThrough
         || this.memory.consolidationScope(work.session) !== work.scope
-        || this.memory.readConsolidated(work.scope) !== work.previous
-        || JSON.stringify(this.memory.readEditableNotes(work.scope)) !== JSON.stringify(work.notes)) return
+        || this.memory.revision(work.scope) !== work.revision) return
       if (plan.page !== undefined || plan.edits.length) {
-        this.memory.applyConsolidation(work.scope, plan.page, plan.edits)
+        this.memory.applyConsolidation(work.scope, work.session.sessionId, plan.page, plan.edits)
       }
       this.store.putDoc(STATE_KIND, work.session.sessionId, { through: work.through })
       this.store.putDoc(SCOPE_KIND, work.scope, work.entries.at(-1)!.id)
