@@ -2,6 +2,70 @@ import type { ChannelRef, Ticket, Trigger } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 
 const HISTORY_LIMIT = 100
+const CONVERSATION_LIMIT = 100
+const TITLE_LIMIT = 80
+const DESKTOP_SESSION_PREFIX = 'desktop-'
+
+export interface DesktopConversation {
+  id: string
+  title: string
+  lastAt: string | null
+}
+
+export function validDesktopConversationId(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value)
+}
+
+function desktopPromptSession(trigger: Trigger): string | undefined {
+  const channel = trigger.channel
+  if (trigger.source !== 'cli' || !trigger.human
+    || channel?.source !== 'cli' || channel.address?.desktop !== '1') return undefined
+  const session = channel.thread
+  return trigger.threads.some(thread => thread.source === 'cli' && thread.id === session)
+    ? session
+    : undefined
+}
+
+function titleFromPrompt(text: string): string {
+  const title = text.replace(/\s+/gu, ' ').trim()
+  const characters = Array.from(title)
+  return characters.length > TITLE_LIMIT
+    ? characters.slice(0, TITLE_LIMIT - 1).join('') + '…'
+    : title || 'New conversation'
+}
+
+/** List the newest desktop conversations without loading message bodies from spills. */
+export function listDesktopConversations(store: Store, currentId: string): DesktopConversation[] {
+  const prompts = new Map<string, { first: Trigger; lastAt: string }>()
+  for (const trigger of store.listDocs<Trigger>('trigger')) {
+    const session = desktopPromptSession(trigger)
+    if (!session?.startsWith(DESKTOP_SESSION_PREFIX)) continue
+    const id = session.slice(DESKTOP_SESSION_PREFIX.length)
+    if (!validDesktopConversationId(id)) continue
+
+    const summary = prompts.get(id)
+    if (!summary) {
+      prompts.set(id, { first: trigger, lastAt: trigger.at })
+      continue
+    }
+    if (trigger.at < summary.first.at) summary.first = trigger
+    if (trigger.at > summary.lastAt) summary.lastAt = trigger.at
+  }
+
+  const conversations = [...prompts].map(([id, { first, lastAt }]) => ({
+    id, title: titleFromPrompt(first.text), lastAt,
+  })).sort((left, right) => {
+    if (left.lastAt !== right.lastAt) return left.lastAt < right.lastAt ? 1 : -1
+    if (left.id === right.id) return 0
+    return left.id < right.id ? -1 : 1
+  })
+
+  const recent = conversations.slice(0, CONVERSATION_LIMIT)
+  if (recent.some(conversation => conversation.id === currentId)) return recent
+  const current = conversations.find(conversation => conversation.id === currentId)
+    ?? { id: currentId, title: 'New conversation', lastAt: null }
+  return [...recent.slice(0, CONVERSATION_LIMIT - 1), current]
+}
 
 export interface DesktopHistoryEntry {
   id: string
@@ -18,8 +82,7 @@ export function readDesktopHistory(store: Store, session: string): DesktopHistor
   return store.readSnapshot(() => {
     const entries: DesktopHistoryEntry[] = []
     for (const trigger of store.listDocs<Trigger>('trigger')) {
-      if (trigger.source === 'cli' && trigger.human && matchesChannel(trigger.channel)
-        && trigger.threads.some(thread => thread.source === 'cli' && thread.id === session)) {
+      if (desktopPromptSession(trigger) === session) {
         const spillId = trigger.meta.spillId
         const selfRef = (ref: { kind: string; id: string; spillId?: string }): boolean =>
           ref.kind === 'trigger' && ref.id === 'trigger:' + trigger.id && ref.spillId === spillId
