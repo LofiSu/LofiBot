@@ -38,3 +38,12 @@ View progress with `lofibot receipt <ticketId>`. A repair without an
 implementation adapter waits after baseline verification. An interrupted
 implementation with an unknown result waits for reconciliation, since another
 implementation attempt could duplicate its effect.
+
+## Validate an owner skill
+
+Use `lofibot skills validate <id>` before trying a new or changed skill.
+The command checks that frontmatter `name` matches the skill directory,
+that a description and body are present, and that single-line inline Markdown links
+to local files resolve within the owner skills directory. It checks linked
+`SKILL.md` files for a valid name and description. Remote links are not
+fetched. Results include a SHA-256 digest and any structural issues.

@@ -56,6 +56,44 @@ describe('lofibot skills', () => {
     expect(result.stdout).toContain('no skills configured')
   })
 
+  it('validates a named skill and reports broken or escaping references without reading their contents', () => {
+    const home = tempHome()
+    const other = path.join(home, 'skills', 'related')
+    const current = path.join(home, 'skills', 'release')
+    fs.mkdirSync(other, { recursive: true })
+    fs.mkdirSync(current, { recursive: true })
+    fs.writeFileSync(path.join(other, 'SKILL.md'), '---\nname: related\ndescription: Related playbook\n---\nFollow procedure.\n')
+    fs.writeFileSync(path.join(current, 'local guide.md'), 'fixture private reference')
+    fs.writeFileSync(path.join(current, 'setup(v2).md'), 'fixture private reference')
+    const file = path.join(current, 'SKILL.md')
+    const valid = '---\nname: release\ndescription: Cut a release.\n---\n'
+      + '[Guide](<local guide.md>) and [related](../related/SKILL.md).\n'
+      + '[Setup](setup(v2).md) and `[literal](missing-inline.md)`.\n'
+      + '```md\n[example](missing-fenced.md)\n```\n'
+      + '> ```md\n> [example](missing-quoted.md)\n> ```\n'
+    fs.writeFileSync(file, valid)
+    const pass = runCli(home, ['skills', 'validate', 'release'])
+    expect(pass.status, pass.stderr).toBe(0)
+    expect(JSON.parse(pass.stdout)).toMatchObject({ id: 'release', ok: true, issues: [], digest: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    const privateFile = path.join(home, 'external-secret')
+    fs.writeFileSync(privateFile, 'private sentinel')
+    fs.symlinkSync(privateFile, path.join(current, 'unsafe.md'))
+    fs.writeFileSync(file, valid.replace('name: release', 'name: mismatch')
+      + '[missing](missing.md) [escape](../../external-secret) [link](unsafe.md)\n'
+      + '[Open [guide]](missing-nested.md)\n')
+    const fail = runCli(home, ['skills', 'validate', 'release'])
+    expect(fail.status, fail.stderr).toBe(1)
+    expect(JSON.parse(fail.stdout)).toMatchObject({ ok: false, issues: [
+      { code: 'name-does-not-match-directory' },
+      { code: 'missing-reference', link: 'missing.md' },
+      { code: 'outside-skill-directory', link: '../../external-secret' },
+      { code: 'symlink-reference', link: 'unsafe.md' },
+      { code: 'missing-reference', link: 'missing-nested.md' },
+    ] })
+    expect(fail.stdout + fail.stderr).not.toContain('private sentinel')
+    expect(fs.existsSync(path.join(home, 'lofibot.db'))).toBe(false)
+  }, 35_000)
+
   it('includes the skills index in the rendered prompt', () => {
     const home = tempHome()
     writeSkill(home, 'deploy', 'Check the deploy health.')

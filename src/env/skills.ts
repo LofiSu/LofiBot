@@ -38,7 +38,7 @@ export const MAX_SKILL_DESCRIPTION_CHARS = 200
 /** Budget for the index lines in the prompt; extra skills stay on disk. */
 export const MAX_SKILL_INDEX_CHARS = 2_000
 
-const ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+export const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 /**
  * Read the owner's skills directory. Missing or empty means no skills, not an
@@ -62,8 +62,8 @@ export function loadSkills(
       warn(`[skill] stopping at ${MAX_SKILLS} skills; later entries are ignored`)
       break
     }
-    if (!ID.test(name)) {
-      warn(`[skill] skipping ${JSON.stringify(name)}: directory name must match ${ID}`)
+    if (!SKILL_ID_PATTERN.test(name)) {
+      warn(`[skill] skipping ${JSON.stringify(name)}: directory name must match ${SKILL_ID_PATTERN}`)
       continue
     }
     const record = readSkillRecord(root, name, warn)
@@ -107,6 +107,7 @@ function readSkillRecord(
 }
 
 interface ParsedSkill {
+  name?: string
   description: string
   body: string
 }
@@ -131,7 +132,7 @@ export function parseSkill(text: string): ParsedSkill | undefined {
   if (!description || description.length > MAX_SKILL_DESCRIPTION_CHARS || /[\r\n]/.test(description)) {
     return undefined
   }
-  return { description, body }
+  return { name: meta.name, description, body }
 }
 
 function decodeScalar(value: string): string {
