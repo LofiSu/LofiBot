@@ -5,6 +5,7 @@ import { githubTrigger } from '../channels/github.ts'
 import { cliTrigger } from '../channels/cli.ts'
 import { imTrigger } from '../channels/im.ts'
 import { formatApprovalCard } from '../core/approval-card.ts'
+import { loadFeishuApprovalPolicy, mintFeishuApprovalChallenge, revokeFeishuApprovalChallenge } from '../core/feishu-approval-challenge.ts'
 import { approvalActionId } from '../core/collab.ts'
 import { Engine } from '../core/engine.ts'
 import { ensureCollaboration } from '../core/collab.ts'
@@ -257,6 +258,8 @@ Mid-task collaboration (persisted in SQLite):
   pnpm lofibot resume <ticketId> [--reason "human verified"]
   pnpm lofibot collab <ticketId>          # pause state + guidance audit
   pnpm lofibot approvals [--json]         # pending three-answer approval cards
+  pnpm lofibot approvals mobile-card <ticket> <approval> <action-id>
+  pnpm lofibot approvals revoke-mobile-card <ticket> <approval>
   pnpm lofibot approve|deny|dismiss <ticketId> <approvalId>
                             [--note "..."] [--action-id <id>]
   <ticketId> accepts an exact id, a unique prefix, or "latest".
@@ -837,6 +840,31 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'approvals') {
+    if (sub === 'mobile-card' || sub === 'revoke-mobile-card') {
+      const args = process.argv.slice(4)
+      const [ticketId, approvalId, actionId] = args
+      if (!ticketId || !approvalId ||
+          (sub === 'mobile-card' ? !actionId || args.length !== 3 : args.length !== 2)) {
+        throw new Error('See lofibot help for approval card command arguments.')
+      }
+      const policy = sub === 'mobile-card' ? loadFeishuApprovalPolicy(home) : undefined
+      if (sub === 'mobile-card' && !policy) throw new Error('Feishu approval policy is disabled.')
+      const store = new Store(home)
+      try {
+        if (policy) {
+          const card = mintFeishuApprovalChallenge(store, policy, { ticketId, approvalId, actionId })
+          console.log(`Ticket ${ticketId}\n${formatApprovalCard(card.approval)}`)
+          console.log(`Card token expires ${new Date(card.expiresAt).toISOString()}`)
+          console.log(`Card token ${card.token}`)
+        } else {
+          revokeFeishuApprovalChallenge(store, process.env.LOFIBOT_INSTANCE_ID?.trim() || 'local', ticketId, approvalId)
+          console.log('Feishu approval card revoked.')
+        }
+      } finally {
+        store.close()
+      }
+      return
+    }
     const store = openInspectStore(home)
     const pending: {
       ticketId: string
