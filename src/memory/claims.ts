@@ -43,7 +43,7 @@ export function reviseClaims(
       || ids.some(id => id === undefined || !availableIds.has(id))) throw new Error('Invalid claim evidence')
     const evidenceIds = [...new Set(ids as number[])].sort((a, b) => a - b)
     const previous = claims.get(item.key)
-    const text = redact(item.text.trim())
+    const text = currentClaimText(redact(item.text.trim()), previous?.text)
     if (item.remove_legacy_line !== undefined && allowLegacyCorrections) {
       if (typeof item.remove_legacy_line !== 'string' || /[\u0000-\u001f\u007f]/.test(item.remove_legacy_line)
         || !item.remove_legacy_line.trim() || /^Evidence rows:/.test(item.remove_legacy_line)
@@ -78,6 +78,14 @@ export function reviseClaims(
     changed = true
   }
   return changed ? { legacy, claims: [...claims.values()] } : undefined
+}
+
+/** Keep explicit historical asides out of the current value, while retaining their evidence IDs. */
+function currentClaimText(text: string, previous: string | undefined): string {
+  const retirement = /(?:,\s+(?:and\s+)?|[.;]\s+)(?:treat|mark|consider)\s+([A-Z0-9]+(?:-[A-Z0-9]+)+)\s+as\s+(?:retired|obsolete|superseded|deprecated|historical)[.!]?$/i.exec(text)
+  if (!retirement || !previous?.includes(retirement[1]!)) return text
+  const active = text.slice(0, retirement.index).trimEnd()
+  return active ? active + '.' : text
 }
 
 function historicalIds(ids: number[], currentIds: number[]): number[] {

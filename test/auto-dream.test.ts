@@ -636,3 +636,22 @@ it('validates structured claims when a model uses the observed changes wrapper',
   expect(memory.readConsolidated(memory.consolidationScope(session)!))
     .toContain('**package-manager**: Use pnpm. (Evidence rows: 1)')
 })
+
+it('keeps retired identifiers in provenance instead of repeating them in the current claim', async () => {
+  const { store, memory } = fixture()
+  append(store, 'The restart replay contract is CHECKPOINT-V1.')
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    const text = evidence.id === 1 ? 'The restart replay contract is CHECKPOINT-V1.'
+      : 'Use the CHECKPOINT-V2 contract for replay, and treat CHECKPOINT-V1 as retired.'
+    return { text: JSON.stringify({ claims: [{ key: 'replay', text, evidence_ids: [evidence.id] }] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {})
+  await auto.tick(now)
+  append(store, 'Correction: use CHECKPOINT-V2 and retire the earlier contract.')
+  await auto.tick(now + 60_000)
+  const scope = memory.consolidationScope(session)!
+  expect(memory.readConsolidated(scope)).toContain('Use the CHECKPOINT-V2 contract for replay.')
+  expect(memory.readConsolidated(scope)).not.toContain('CHECKPOINT-V1')
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]?.supersededIds).toEqual([1])
+})
