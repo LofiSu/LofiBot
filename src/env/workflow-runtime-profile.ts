@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { validateSampledCpuProfile } from './workflow-trace-forensics.ts'
 import { wrapSandboxCommand } from './seccomp.ts'
 import { runVerificationProcess } from './workflow-verifier-host.ts'
 
@@ -118,27 +119,13 @@ interface ProfileWithFrames {
 
 export function validateCapturedRuntimeProfile(bytes: Buffer): ProfileWithFrames {
   const invalid = () => new Error('runtime artifact is not a nonempty V8 CPU profile')
-  let profile: unknown
   try {
-    profile = JSON.parse(bytes.toString('utf8'))
+    const profile: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    if (validateSampledCpuProfile(profile).sampleCount > 0) return profile as ProfileWithFrames
   } catch {
-    throw invalid()
+    // Render one fixed error for malformed capture data.
   }
-  if (!profile || typeof profile !== 'object') throw invalid()
-  const { startTime, endTime, nodes, samples, timeDeltas } = profile as Record<string, unknown>
-  if (!finite(startTime) || !finite(endTime) || endTime < startTime
-    || !Array.isArray(nodes) || !nodes.length || !Array.isArray(samples) || !samples.length
-    || !Array.isArray(timeDeltas) || timeDeltas.length !== samples.length) throw invalid()
-  const ids = new Set<number>()
-  for (const node of nodes) {
-    if (!node || !Number.isSafeInteger(node.id) || node.id < 1 || ids.has(node.id)
-      || typeof node.callFrame?.functionName !== 'string' || typeof node.callFrame.url !== 'string') throw invalid()
-    ids.add(node.id)
-  }
-  if (!samples.every(id => ids.has(id)) || !timeDeltas.every(value => finite(value) && value >= 0)) {
-    throw invalid()
-  }
-  return profile as ProfileWithFrames
+  throw invalid()
 }
 
 function assertOriginalScript(requested: string, canonical: string, sampled: Buffer): void {
@@ -182,9 +169,6 @@ function sameFileUrl(value: string, file: string): boolean {
   }
 }
 
-function finite(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value)
-}
 
 function ownerDirectoryIdentity(directory: string): string {
   const uid = process.getuid?.()

@@ -143,8 +143,8 @@ function stack(node: Node): Frame[] {
   return frames.reverse()
 }
 
-function analyze(file: string) {
-  const { nodes: rawNodes, startTime, endTime, samples, timeDeltas } = record(readSnapshot(file))
+export function validateSampledCpuProfile(raw: unknown) {
+  const { nodes: rawNodes, startTime, endTime, samples, timeDeltas } = record(raw)
   const elapsedUs = integer(endTime, integer(startTime, 0)) - Number(startTime)
   if (!Array.isArray(samples) || !Array.isArray(timeDeltas)
     || samples.length > MAX_SAMPLES || samples.length !== timeDeltas.length) invalid()
@@ -158,6 +158,11 @@ function analyze(file: string) {
     node.selfUs += delta
   }
 
+  return { nodes, ordered, elapsedUs, sampledUs, sampleCount: samples.length }
+}
+
+function analyze(file: string) {
+  const { nodes, ordered, elapsedUs, sampledUs, sampleCount } = validateSampledCpuProfile(readSnapshot(file))
   const self = new Map<string, HotFrame>()
   for (const { node } of ordered.reverse()) {
     node.inclusiveUs += node.selfUs
@@ -173,7 +178,7 @@ function analyze(file: string) {
     .sort((a, b) => b.inclusiveUs - a.inclusiveUs || a.id - b.id).slice(0, TOP)
     .map(node => ({ frames: stack(node), selfUs: node.selfUs, inclusiveUs: node.inclusiveUs }))
   return { self, summary: {
-    elapsedUs, sampledUs, unattributedUs: elapsedUs - sampledUs, samples: samples.length,
+    elapsedUs, sampledUs, unattributedUs: elapsedUs - sampledUs, samples: sampleCount,
     locatedSelfUs: [...self.values()].reduce((total, item) => total + (item.frame.file ? item.selfUs : 0), 0),
     hotSelf: [...self.values()].sort((a, b) => b.selfUs - a.selfUs).slice(0, TOP),
     hotPaths,

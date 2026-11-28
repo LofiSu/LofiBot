@@ -41,6 +41,20 @@ it('rejects malformed JSON and empty or structurally invalid V8 samples', () => 
   }
 })
 
+it('rejects captures that the analyzer cannot consume', () => {
+  const frame = { functionName: 'ownerHot', url: '/fixture/main.cjs', lineNumber: 1 }
+  const good = { startTime: 0, endTime: 10, nodes: [{ id: 1, callFrame: frame }], samples: [1], timeDeltas: [10] }
+  expect(validateCapturedRuntimeProfile(Buffer.from(JSON.stringify(good)))).toEqual(good)
+  for (const malformed of [
+    { ...good, timeDeltas: [11] },
+    { ...good, startTime: 0.5 },
+    { ...good, nodes: [{ id: 1, callFrame: frame, children: [1] }] },
+    { ...good, nodes: [{ id: 1, callFrame: { functionName: 'ownerHot', url: '/fixture/main.cjs' } }] },
+  ]) {
+    expect(() => validateCapturedRuntimeProfile(Buffer.from(JSON.stringify(malformed)))).toThrow('V8 CPU profile')
+  }
+})
+
 it.skipIf(!supported)('captures CPU samples and binds both profile and script to digests', async () => {
   const input = fixture(`
     function sampledHotFunction() {
@@ -55,6 +69,20 @@ it.skipIf(!supported)('captures CPU samples and binds both profile and script to
   const profile = fs.readFileSync(input.output)
   const parsed = JSON.parse(profile.toString('utf8'))
   expect(parsed.samples.length).toBeGreaterThan(0)
+  const inspected = spawnSync(process.execPath, [
+    '--import', 'tsx', 'src/cli/main.ts', 'workflow', 'trace-forensics', input.output,
+  ], {
+    env: { PATH: process.env.PATH, HOME: input.root, TMPDIR: process.env.TMPDIR, TSX_DISABLE_CACHE: '1', NODE_NO_WARNINGS: '1' },
+    encoding: 'utf8', timeout: 8_000,
+  })
+  expect(inspected.status, inspected.stderr).toBe(0)
+  expect(JSON.parse(inspected.stdout)).toMatchObject({
+    kind: 'unpaired',
+    profile: { hotSelf: expect.arrayContaining([expect.objectContaining({
+      frame: { symbol: 'sampledHotFunction', file: fs.realpathSync(input.script), line: 2 },
+      selfUs: expect.any(Number),
+    })]) },
+  })
   const hot = parsed.nodes.find((node: { callFrame: { functionName: string } }) =>
     node.callFrame.functionName === 'sampledHotFunction')
   expect(hot).toBeDefined()
@@ -68,7 +96,7 @@ it.skipIf(!supported)('captures CPU samples and binds both profile and script to
     scriptSha256: createHash('sha256').update(fs.readFileSync(input.script)).digest('hex'),
   })
   expect(fs.readdirSync(input.root).sort()).toEqual(['work.cjs', 'work.cpuprofile'])
-})
+}, 12_000)
 
 it.skipIf(!supported)('rejects source changes during capture instead of citing different bytes', async () => {
   const input = fixture('setTimeout(() => {}, 300)')
