@@ -480,7 +480,15 @@ function mainAgentTools(
             reason: 'router-dispatch',
           })
           const fresh = decision.kind === 'accept' && !prior.some(item => item.id === decision.id)
-          if (fresh && decision.ticketId && thread) ports.subscribe(decision.ticketId, thread, { contextOnly: true })
+          if (fresh && decision.ticketId) {
+            if (thread) ports.subscribe(decision.ticketId, thread, { contextOnly: true })
+            const work = store.getDoc<Ticket>('ticket', decision.ticketId)
+            const pending = work?.assignments.at(-1)
+            if (work && pending?.state === 'pending') {
+              pending.routerDispatchPending = true
+              store.putDoc('ticket', work.id, work)
+            }
+          }
           return { decision, fresh }
         })
         const workId = decision.ticketId

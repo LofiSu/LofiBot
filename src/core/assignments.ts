@@ -48,6 +48,7 @@ export class Assignments {
     const assignment = ticket.assignments.find(item => item.id === assignmentId) ?? ticket.assignments.at(-1)
     if (!assignment) throw new UserError(`ticket ${ticketId} has no assignment`)
     assignment.state = 'running'
+    delete assignment.routerDispatchPending
     assignment.workerSessionId = sessionId
     assignment.startedAt = this.host.now()
     this.host.repo.putDoc('ticket', ticket.id, ticket)
@@ -283,7 +284,7 @@ export class Assignments {
    * the ended Assignment, one RECOVERED prompt, and a pending replacement, but
    * the process died before the Worker started. Return the existing pending
    * Assignment so the Runtime can relaunch it without mutating the Ticket.
-   * Ordinary pending work (no RECOVERED prompt) is out of scope.
+   * Explicit Router dispatches also carry a durable pending-start marker.
    */
   pendingRecovery(ticketId: string): Recovery | undefined {
     const ticket = this.must(ticketId)
@@ -295,7 +296,7 @@ export class Assignments {
     if (!latest || latest.state !== 'pending') return undefined
     const recovered = ticket.inputs.some(input =>
       input.kind === 'context' && input.text?.startsWith('RECOVERED:'))
-    if (!recovered) return undefined
+    if (!recovered && !latest.routerDispatchPending) return undefined
     return {
       ticketId: ticket.id,
       interruptedAssignmentIds: [],

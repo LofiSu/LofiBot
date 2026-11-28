@@ -442,17 +442,23 @@ describe('restart recovery', () => {
     })
     runtime.store.putDoc('ticket', crashed.id, crashed)
     runtime.store.putDoc('ticket', ordinary.id, ordinary)
+    const dispatched = runningTicket('ticket_dispatch_pending', {
+      assignments: [{ id: 'asg_dispatch', state: 'pending', speculative: false, routerDispatchPending: true }],
+    })
+    runtime.store.putDoc('ticket', dispatched.id, dispatched)
     const launch = vi.spyOn(runtime.harness, 'launch').mockImplementation(() => Promise.resolve())
 
     runtime.start({ assessPending: false })
 
-    expect(launch).toHaveBeenCalledTimes(1)
-    expect(launch.mock.calls[0]?.[0]?.id).toBe('ticket_committed')
+    expect(launch).toHaveBeenCalledTimes(2)
+    expect(launch.mock.calls.map(([ticket]) => ticket.id)).toEqual(['ticket_committed', dispatched.id])
     const current = runtime.store.getDoc<Ticket>('ticket', 'ticket_committed')!
     expect(current.assignments).toEqual(crashed.assignments)
     expect(recoveredInputs(current)).toHaveLength(1)
     expect(recoveredEvents(runtime)).toHaveLength(0)
     expect(runtime.store.getDoc<Ticket>('ticket', ordinary.id)).toEqual(ordinary)
+    runtime.engine.assignmentStarted(dispatched.id, 'asg_dispatch', 'worker_ticket_dispatch_pending')
+    expect(runtime.store.getDoc<Ticket>('ticket', dispatched.id)?.assignments[0]?.routerDispatchPending).toBeUndefined()
   })
 
   it('isolates a malformed ticket so other interrupted tickets still recover', () => {
