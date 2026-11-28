@@ -750,7 +750,7 @@ export class Harness {
         return Promise.resolve()
       }
       const guidance = this.opts.takeGuidance?.(ticket.id, role) ?? []
-      const evidence: string[] = []
+      const evidence = [...guidance]
       if (role === 'worker') {
         for (const input of pending) {
           if (input.human !== true || !input.text || scheduledTrigger(input.triggerId)) continue
@@ -759,9 +759,13 @@ export class Harness {
           evidence.push(humanEvidence(this.opts.store, trigger) ?? input.text)
         }
       }
+      const combinedEvidence = evidence.join('\n')
+      // Preserve the single evidence row for an ordinary resume. Large
+      // backlogs need separate rows so journal readers can retrieve each input.
+      const separateEvidence = combinedEvidence.length > MAX_SPILLED_EVIDENCE_CHARS
       return this.run(
         session, role, role === 'worker' ? ticket.id : undefined, build(guidance),
-        guidance.join('\n') || undefined, evidence,
+        separateEvidence ? undefined : combinedEvidence || undefined, separateEvidence ? evidence : undefined,
       )
     }
 
