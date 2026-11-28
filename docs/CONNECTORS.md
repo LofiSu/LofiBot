@@ -91,9 +91,10 @@ missing or changed metadata. Gmail's metadata format may omit the message
 snippet. If that prevents reproducing the selected projection, the check denies
 release. [Gmail message formats](https://developers.google.com/workspace/gmail/api/reference/rest/v1/Format)
 
-The connector implements the check. Peer sharing still requires binding the
-proof to the immutable context revision and repeating local authorization after
-the check completes.
+A live Gmail context grant binds the proof to the immutable context revision.
+The opt-in peer endpoint repeats local authorization after the check
+completes. See [Personal context](MODULES.md) for the owner and receiver
+commands.
 
 ## Query the index
 

@@ -272,6 +272,17 @@ output private. The endpoint verifies the signed request, checks the live
 outbound attempt and applies current revocations on each pull. Its responses
 use `Cache-Control: no-store`.
 
+To require current access to a Gmail message, issue the grant with
+`--require-live-gmail` and start the owner listener with
+`--allow-live-gmail-context`. The receiving Agent adds `--require-live-gmail`
+to its pull command. This mode accepts only exact revisions imported from a
+successful Gmail metadata lookup. Reindex and reimport older messages to create
+a proven revision. Each pull checks that current Gmail metadata reproduces the
+approved projection, then rechecks local peer, Ticket, source and grant
+authorization. A failed live check denies release, including when Gmail omits
+part of the original projection. Cached grants require their own explicit
+owner permission and use a separate endpoint.
+
 Direct-chat Router sessions and Workers can use the `memory` tool to manage
 text notes in a virtual `/memories` directory backed by SQLite. Router scopes
 follow the direct-chat shard. A Worker can reuse notes from other tickets

@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net'
 import { promisify } from 'node:util'
 import { afterEach, expect, it } from 'vitest'
 import { signA2ARequest } from '../src/channels/a2a-auth.ts'
-import { AGENT_CONTEXT_HTTP_PATH } from '../src/channels/agent-context-http.ts'
+import { AGENT_CONTEXT_HTTP_PATH, AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH } from '../src/channels/agent-context-http.ts'
 import { Store } from '../src/store/sqlite.ts'
 
 const exec = promisify(execFile)
@@ -83,19 +83,23 @@ function send<Message extends { messageId: string }>(
   return exec(process.execPath, args(action, peer, file), { env: env(dir, instanceId) })
 }
 
-it('mounts cached context only with the explicit owner listener option', async () => {
+it('mounts each context endpoint only with its explicit owner listener option', async () => {
   const dir = home()
   writeJson(dir, 'agent-peers.json', { peers: [{ id: 'peer', inboundSecretEnv: 'COLLAB_INBOUND' }] })
-  for (const enabled of [false, true]) {
-    const url = await startListener(dir, 'owner', ...(enabled ? ['--allow-cached-context'] : []))
-    const response = await fetch(new URL(AGENT_CONTEXT_HTTP_PATH, url), {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
-    })
-    expect(response.status).toBe(enabled ? 403 : 404)
-    expect(response.headers.get('cache-control')).toBe('no-store')
-    await response.body?.cancel()
+  for (const mode of [undefined, 'cached', 'live-gmail']) {
+    const url = await startListener(dir, 'owner', ...(mode ? [`--allow-${mode}-context`] : []))
+    for (const [path, endpointMode] of [
+      [AGENT_CONTEXT_HTTP_PATH, 'cached'], [AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH, 'live-gmail'],
+    ]) {
+      const response = await fetch(new URL(path!, url), {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+      })
+      expect(response.status).toBe(mode === endpointMode ? 403 : 404)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      await response.body?.cancel()
+    }
   }
-})
+}, 15_000)
 
 it('negotiates, answers and completes over a signed loopback between owner CLI processes', async () => {
   const dir = home()

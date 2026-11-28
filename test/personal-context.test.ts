@@ -4,16 +4,18 @@ import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { AGENT_CONTEXT_HTTP_PATH, createAgentContextHandler, pullAgentCachedContext } from '../src/channels/agent-context-http.ts'
+import { AGENT_CONTEXT_HTTP_PATH, AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH, createAgentContextHandler, pullAgentCachedContext, pullAgentContext } from '../src/channels/agent-context-http.ts'
 import { runAgentCollaborationCommand } from '../src/cli/agent-collaboration.ts'
 import { AgentCollaboration } from '../src/channels/agent-collaboration.ts'
 import { signA2ARequest } from '../src/channels/a2a-auth.ts'
-import { AGENT_CACHED_CONTEXT_PROTOCOL, resolveAgentCachedContext, type AgentContextRequest } from '../src/harness/agent-context.ts'
+import { AGENT_CACHED_CONTEXT_PROTOCOL, AGENT_LIVE_GMAIL_CONTEXT_PROTOCOL, resolveAgentCachedContext, type AgentContextRequest } from '../src/harness/agent-context.ts'
 import { A2ARouter } from '../src/channels/a2a.ts'
 import { MainAgentDelegation, loadAgentDelegations } from '../src/harness/agent-delegation.ts'
 import type { Ticket } from '../src/shared/types.ts'
 import { runPersonalContextCommand } from '../src/cli/personal-context.ts'
 import { googleCredentialBinding } from '../src/connectors/config.ts'
+import { HttpGoogleWorkspaceApi } from '../src/connectors/google.ts'
+import { GOOGLE_TOKEN_URL, type FetchLike } from '../src/connectors/oauth.ts'
 import { ConnectorIndex } from '../src/connectors/index-store.ts'
 import { PersonalContext } from '../src/memory/personal-context.ts'
 import { Store } from '../src/store/sqlite.ts'
@@ -238,8 +240,35 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
   const contextHandler = createAgentContextHandler({
     store, home, ownerId, env, redact, now: () => verificationTime ?? new Date().toISOString(),
   })
+  const gmailId = 'proven-message'
+  const gmail = {
+    id: gmailId, labelIds: ['INBOX'], snippet: 'private-secret first version', internalDate: '1795910400000',
+    payload: { headers: [{ name: 'Subject', value: 'Reviewed Gmail' }, { name: 'From', value: 'sender@example.test' }] },
+  }
+  let googleMetadata = gmail
+  let providerDenied = false
+  let providerReads = 0
+  let delayProvider: (() => Promise<void>) | undefined
+  const googleFetch: FetchLike = async (input, init) => {
+    const url = new URL(String(input))
+    if (url.href === GOOGLE_TOKEN_URL) {
+      expect(init?.redirect).toBe('error')
+      return Response.json({ access_token: 'fake-google-token', expires_in: 3600 })
+    }
+    expect(url.origin + url.pathname).toBe(`https://www.googleapis.com/gmail/v1/users/me/messages/${gmailId}`)
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fake-google-token')
+    expect(init?.redirect).toBe('error')
+    providerReads += 1
+    await delayProvider?.()
+    return providerDenied ? new Response(null, { status: 403 }) : Response.json(googleMetadata)
+  }
+  const liveHandler = createAgentContextHandler({
+    store, home, ownerId, env, redact, googleFetch, now: () => verificationTime ?? new Date().toISOString(),
+  }, 'live-gmail')
   const server = createServer((request, response) => {
-    const handler = request.url === AGENT_CONTEXT_HTTP_PATH ? contextHandler : receiving.handler
+    let handler = receiving.handler
+    if (request.url === AGENT_CONTEXT_HTTP_PATH) handler = contextHandler
+    if (request.url === AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH) handler = liveHandler
     void handler(request, response)
   })
   try {
@@ -413,6 +442,98 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
     expect(resolveAgentCachedContext({ store, ownerId, home, env, redact, ...signed, body: signed.body + ' ' })).toBeUndefined()
     expect(resolveAgentCachedContext({ store, ownerId, home, env, redact, ...signed })?.ref).toEqual(ref)
     expect(resolveAgentCachedContext({ store, ownerId, home, env, redact, ...signed })).toBeUndefined()
+    expect(() => cli([...args, '--require-live-gmail'])).toThrow('proven Gmail context revision')
+    const googleIndex = new ConnectorIndex(store, { redact, credentialBinding: googleCredentialBinding(firstCredentials) })
+    const fakeIndexApi = new HttpGoogleWorkspaceApi({
+      accessToken: async () => 'fake-google-token', invalidate: () => undefined,
+    }, {
+      fetch: async (input, init) => new URL(String(input)).pathname.endsWith('/messages')
+        ? Response.json({ messages: [{ id: gmailId }] })
+        : googleFetch(input, init),
+    })
+    const [trustedDraft] = await fakeIndexApi.fetch('gmail', {
+      since: '2026-11-28T00:00:00.000Z', until: '2026-11-29T00:00:00.000Z', lookaheadMinutes: 120, limit: 1,
+    })
+    const { gmailResourceProof: _privateMarker, ...unprovenDraft } = trustedDraft!
+    const [unprovenRow] = googleIndex.upsert([unprovenDraft]).records
+    const oldGmailRef = cli(['import', unprovenRow!.id]) as typeof ref
+    const [verifiedRow] = googleIndex.upsert([trustedDraft!]).records
+    const liveRef = cli(['import', verifiedRow!.id]) as typeof ref
+    expect(liveRef).toEqual({ itemId: oldGmailRef.itemId, revision: oldGmailRef.revision + 1 })
+    const liveArgs = [...args.slice(0, -1), `${liveRef.itemId}@${liveRef.revision}`, '--require-live-gmail']
+    expect(() => cli([...args.slice(0, -1), `${oldGmailRef.itemId}@${oldGmailRef.revision}`, '--require-live-gmail'])).toThrow('proven Gmail context revision')
+    expect(JSON.stringify(cli(['show', liveRef.itemId, String(liveRef.revision)]))).not.toContain('projectionDigest')
+    const liveGrant = () => cli(liveArgs) as { grantId: string; expiresAt: string; liveGmailExport: string }
+    const live = liveGrant()
+    expect(live.liveGmailExport).toBe('owner-approved-v1')
+    const livePull = (grantId: string, selectedRef = liveRef) => pullAgentContext({
+      configuredUrl: endpoint, secret: inward, mode: 'live-gmail', request: { ...request, grantId, ref: selectedRef },
+    })
+    expect(await livePull(live.grantId)).toEqual({
+      text: 'Reviewed Gmail\nfrom=sender@example.test [redacted] first version', truncated: false,
+    })
+    const liveRevision = store.listDocs<{ itemId: string; revision: number; blobId: string }>('personal_context_revision')
+      .find(revision => revision.itemId === liveRef.itemId && revision.revision === liveRef.revision)!
+    const originalText = store.getSpill(liveRevision.blobId)!
+    store.replaceSpill(liveRevision.blobId, 'Unrelated local text')
+    await expect(livePull(live.grantId)).rejects.toThrow('live Gmail context unavailable')
+    store.replaceSpill(liveRevision.blobId, originalText)
+    await expect(livePull(cached.grantId, ref)).rejects.toThrow('live Gmail context unavailable')
+    await expect(pullAgentCachedContext({ configuredUrl: endpoint, secret: inward,
+      request: { ...request, grantId: live.grantId, ref: liveRef },
+    })).rejects.toThrow('cached context unavailable')
+
+    const liveBody = JSON.stringify({ protocol: AGENT_LIVE_GMAIL_CONTEXT_PROTOCOL, ...request, grantId: live.grantId, ref: liveRef })
+    const liveSigned = signA2ARequest({ peerId, secret: inward, body: liveBody })
+    const liveResponse = await requestHttp(liveBody, liveSigned.headers, AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH)
+    expect(liveResponse.headers.get('cache-control')).toBe('no-store')
+    expect(liveResponse.status).toBe(200)
+    await liveResponse.body?.cancel()
+    const liveReplay = await requestHttp(liveBody, liveSigned.headers, AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH)
+    expect(liveReplay.status).toBe(403)
+    await liveReplay.body?.cancel()
+    providerDenied = true
+    await expect(livePull(live.grantId)).rejects.toThrow('live Gmail context unavailable')
+    providerDenied = false
+    googleMetadata = { ...gmail, snippet: 'changed after approval' }
+    await expect(livePull(live.grantId)).rejects.toThrow('live Gmail context unavailable')
+    googleMetadata = gmail
+
+    const otherWriter = new Store(home)
+    try {
+      for (const change of ['revoke', 'rotate', 'expire'] as const) {
+        const raceGrant = liveGrant()
+        let entered!: () => void
+        let proceed!: () => void
+        const started = new Promise<void>(resolve => { entered = resolve })
+        const blocked = new Promise<void>(resolve => { proceed = resolve })
+        delayProvider = () => { entered(); return blocked }
+        const pending = expect(livePull(raceGrant.grantId)).rejects.toThrow('live Gmail context unavailable')
+        await started
+        try {
+          if (change === 'revoke') {
+            const otherContext = new PersonalContext(otherWriter, redact, () => true)
+            expect(otherContext.revokeGrant(ownerId, raceGrant.grantId)).toBe(true)
+          } else if (change === 'rotate') {
+            configureConnectors(home, ['gmail'], { ...firstCredentials, refreshToken: 'rotated-while-proof-pending' })
+          } else {
+            verificationTime = raceGrant.expiresAt
+          }
+        } finally {
+          proceed()
+        }
+        await pending
+        delayProvider = undefined
+        verificationTime = undefined
+        configureConnectors(home, ['gmail'])
+      }
+    } finally {
+      otherWriter.close()
+    }
+    const reads = providerReads
+    await expect(livePull(live.grantId, oldGmailRef)).rejects.toThrow('live Gmail context unavailable')
+    expect(providerReads).toBe(reads)
+
     expect(pull({ ...cachedRequest, ref: { ...ref, revision: 2 } })).toBeUndefined()
     expect(pull({ ...cachedRequest, generation: 2 })).toBeUndefined()
     expect(pull(cachedRequest, env, 'different-peer')).toBeUndefined()

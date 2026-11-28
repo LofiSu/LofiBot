@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { oneLine, type ConnectorDraft, type GoogleService } from './types.ts'
 import type { GoogleTokenProvider } from './oauth.ts'
 import type { FetchLike } from './oauth.ts'
@@ -247,7 +248,7 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
    */
   async reauthorizeGmailMessage(
     id: string,
-    expected: Pick<ConnectorDraft, 'title' | 'text'>,
+    expected: Pick<ConnectorDraft, 'title' | 'text'> | { projectionDigest: string; contextDigest: string },
     redact: (value: string) => string,
     signal?: AbortSignal,
   ): Promise<boolean> {
@@ -272,7 +273,11 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
       const message = record(await boundedGmailMetadata(response))
       if (!exactGmailMetadata(id, message) || combined.aborted) return false
       const { title, text } = gmailProjection(message)
-      return redact(title) === expected.title && redact(text) === expected.text
+      const projected = { title: redact(title), text: redact(text) }
+      return 'projectionDigest' in expected
+        ? gmailProjectionDigest(projected) === expected.projectionDigest
+          && gmailContextTextDigest(redact([projected.title, projected.text].filter(Boolean).join('\n'))) === expected.contextDigest
+        : projected.title === expected.title && projected.text === expected.text
     } catch {
       return false
     }
@@ -419,6 +424,14 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
       signal: combined,
     })
   }
+}
+
+export function gmailContextTextDigest(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+export function gmailProjectionDigest(projected: Pick<ConnectorDraft, 'title' | 'text'>): string {
+  return createHash('sha256').update(JSON.stringify([projected.title, projected.text])).digest('hex')
 }
 
 function gmailProjection(message: Record<string, unknown>) {
