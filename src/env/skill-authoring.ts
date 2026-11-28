@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { MAX_SKILL_BODY_CHARS, MAX_SKILL_DESCRIPTION_CHARS, MAX_SKILL_FILE_BYTES, SKILL_FILE, SKILL_ID_PATTERN, SKILLS_DIR } from './skills.ts'
-import { validateSkillDocument } from './skill-validation.ts'
+import { readSkillFile, validateSkillDocument } from './skill-validation.ts'
 
 export function createOwnerSkill(home: string, id: string, description: string, body: string) {
   if (!SKILL_ID_PATTERN.test(id)) throw new Error('invalid skill ID')
@@ -35,34 +36,80 @@ export function createOwnerSkill(home: string, id: string, description: string, 
 
     // The complete directory is published in one operation. No target
     // directory is reserved while staging or after a pre-publication crash.
-    const stage = fs.mkdtempSync(path.join(root, '.create-'))
-    const stageStat = ownerDirectory(stage)
-    const file = path.join(stage, SKILL_FILE)
-    let published = false
-    try {
-      fs.writeFileSync(file, raw, { flag: 'wx', mode: 0o600 })
-      assertSameDirectory(root, rootStat)
-      assertSameDirectory(stage, stageStat)
+    publishStaged(root, rootStat, '.create-', raw, stage => {
       assertVacant(target)
       fs.renameSync(stage, target)
-      published = true
-      return report
-    } finally {
-      if (!published) {
-        try {
-          assertSameDirectory(root, rootStat)
-          assertSameDirectory(stage, stageStat)
-          fs.rmSync(file, { force: true })
-          fs.rmdirSync(stage)
-        } catch { /* Cleanup cannot change the publication result. */ }
-      }
-    }
+    })
+    return report
   })
 }
 
+export function updateOwnerSkill(home: string, id: string, expectedDigest: string, draft: string) {
+  if (!SKILL_ID_PATTERN.test(id)) throw new Error('invalid skill ID')
+  if (!/^[a-f0-9]{64}$/.test(expectedDigest)) throw new Error('expected skill digest must be a SHA-256 hex digest')
+  const raw = readSkillFile(draft)
+  const ownerHome = path.resolve(home)
+  const homeStat = ownerDirectory(ownerHome)
+  const canonicalHome = fs.realpathSync(ownerHome)
+  assertSameDirectory(canonicalHome, homeStat)
+  const root = path.join(canonicalHome, SKILLS_DIR)
+  const rootStat = ownerDirectory(root)
+  const dir = path.join(root, id)
+  const directoryStat = ownerDirectory(dir)
+  const target = path.join(dir, SKILL_FILE)
+  const assertExpectedDigest = () => {
+    const actual = createHash('sha256').update(readSkillFile(target)).digest('hex')
+    if (actual !== expectedDigest) throw new Error('skill digest changed since it was read')
+  }
+  assertExpectedDigest()
+  validatePackage(root, id, raw)
+
+  return withPublicationLock(canonicalHome, () => {
+    assertSameDirectory(canonicalHome, homeStat)
+    assertSameDirectory(root, rootStat)
+    assertSameDirectory(dir, directoryStat)
+    assertExpectedDigest()
+    const report = validatePackage(root, id, raw)
+    if (report.digest === expectedDigest) return report
+    publishStaged(dir, directoryStat, '.update-', raw, (_stage, file) => {
+      assertSameDirectory(root, rootStat)
+      assertExpectedDigest()
+      fs.renameSync(file, target)
+    })
+    return report
+  })
+}
+
+function publishStaged(
+  directory: string, expectedDirectory: fs.Stats, prefix: string, raw: Buffer,
+  publish: (stage: string, file: string) => void,
+) {
+  const stage = fs.mkdtempSync(path.join(directory, prefix))
+  const stageStat = ownerDirectory(stage)
+  const file = path.join(stage, SKILL_FILE)
+  try {
+    fs.writeFileSync(file, raw, { flag: 'wx', mode: 0o600 })
+    assertSameDirectory(directory, expectedDirectory)
+    assertSameDirectory(stage, stageStat)
+    publish(stage, file)
+  } finally {
+    try {
+      assertSameDirectory(directory, expectedDirectory)
+      assertSameDirectory(stage, stageStat)
+      fs.rmSync(file, { force: true })
+      fs.rmdirSync(stage)
+    } catch { /* Cleanup cannot change the publication result. */ }
+  }
+}
+
 function validatePackage(root: string, id: string, raw: Buffer) {
-  const { report } = validateSkillDocument(root, id, raw)
+  const { report, document } = validateSkillDocument(root, id, raw)
   if (!report.ok) throw new Error(`invalid skill package (${report.issues.map(issue => issue.code).join(', ')})`)
+  if (!document || document.body.length > MAX_SKILL_BODY_CHARS
+    || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(document.body)
+    || /[\u0000-\u001f\u007f]/.test(document.description)) {
+    throw new Error('skill document must contain a bounded description and Markdown body')
+  }
   return report
 }
 

@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { MAX_SKILL_FILE_BYTES, SKILL_FILE, SKILL_ID_PATTERN, SKILLS_DIR, parseSkill } from './skills.ts'
 
-function readSkillFile(file: string): Buffer {
+export function readSkillFile(file: string): Buffer {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
   try {
     const stat = fs.fstatSync(fd)

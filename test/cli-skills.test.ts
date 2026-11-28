@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -187,6 +188,82 @@ describe('lofibot skills', () => {
     const root = path.join(home, 'skills')
     expect(fs.readdirSync(root)).toEqual(['same'])
     expect(fs.readFileSync(path.join(root, 'same', 'SKILL.md'), 'utf8')).toContain(statuses[0] === 0 ? 'First body' : 'Second body')
+  }, 40_000)
+
+  it('updates only SKILL.md with exact authored bytes and resolves references in the published package', () => {
+    const home = tempHome()
+    const dir = path.join(home, 'skills', 'guide')
+    fs.mkdirSync(dir, { recursive: true })
+    const canonical = path.join(dir, 'SKILL.md')
+    const original = '---\nname: guide\ndescription: Original\n---\nOriginal body\n'
+    fs.writeFileSync(canonical, original)
+    fs.writeFileSync(path.join(dir, 'reference.md'), 'Keep this')
+    const draft = path.join(home, 'draft.md')
+    const authored = '---\r\nname: guide\r\ndescription: New\r\nversion: 2\r\n---\r\n\r\n[Guide](reference.md)  \r\n'
+    fs.writeFileSync(draft, authored)
+    const expected = createHash('sha256').update(original).digest('hex')
+    const update = () => runCli(home, ['skills', 'update', 'guide', '--expect-digest', expected, '--file', draft])
+    const result = update()
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, digest: createHash('sha256').update(authored).digest('hex') })
+    expect(fs.readFileSync(canonical, 'utf8')).toBe(authored)
+    expect(fs.readFileSync(path.join(dir, 'reference.md'), 'utf8')).toBe('Keep this')
+    expect(fs.readdirSync(dir).sort()).toEqual(['SKILL.md', 'reference.md'])
+    const stale = update()
+    expect(stale.status).toBe(1)
+    expect(stale.stderr).toContain('digest')
+    expect(fs.readFileSync(canonical, 'utf8')).toBe(authored)
+  }, 40_000)
+
+  it('rejects invalid replacements and linked inputs or targets without creating a lock', () => {
+    const home = tempHome()
+    const dir = path.join(home, 'skills', 'guide')
+    fs.mkdirSync(dir, { recursive: true })
+    const canonical = path.join(dir, 'SKILL.md')
+    const original = '---\nname: guide\ndescription: Original\n---\nOriginal body\n'
+    fs.writeFileSync(canonical, original)
+    const draft = path.join(home, 'draft.md')
+    const alias = path.join(home, 'alias.md')
+    fs.symlinkSync(draft, alias)
+    const expected = createHash('sha256').update(original).digest('hex')
+    const update = (file = draft) => runCli(home, ['skills', 'update', 'guide', '--expect-digest', expected, '--file', file])
+    fs.writeFileSync(draft, original + '[Missing](missing.md)')
+    expect(update().status).toBe(1)
+    expect(fs.readFileSync(canonical, 'utf8')).toBe(original)
+    fs.writeFileSync(draft, original.replace('Original body', 'New body'))
+    expect(update(alias).status).toBe(1)
+    fs.unlinkSync(canonical)
+    fs.symlinkSync(draft, canonical)
+    expect(update().status).toBe(1)
+    expect(fs.lstatSync(canonical).isSymbolicLink()).toBe(true)
+    expect(fs.readFileSync(draft, 'utf8')).toContain('New body')
+    expect(fs.existsSync(path.join(home, '.skill-authoring.sqlite'))).toBe(false)
+  }, 40_000)
+
+  it('serializes competing updates so one digest can authorize only one changed document', async () => {
+    const home = tempHome()
+    const dir = path.join(home, 'skills', 'race')
+    fs.mkdirSync(dir, { recursive: true })
+    const original = '---\nname: race\ndescription: Compare updates\n---\nFirst body\n'
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), original)
+    const digest = createHash('sha256').update(original).digest('hex')
+    const paths = ['draft-a.md', 'draft-b.md'].map((name, index) => {
+      const file = path.join(home, name)
+      fs.writeFileSync(file, original.replace('First body', `Candidate ${index}`))
+      return file
+    })
+    const update = (file: string) => new Promise<number | null>((resolve, reject) => {
+      const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts',
+        'skills', 'update', 'race', '--expect-digest', digest, '--file', file], {
+        env: { ...process.env, LOFIBOT_HOME: home, NODE_NO_WARNINGS: '1' }, stdio: 'ignore',
+      })
+      child.once('error', reject)
+      child.once('close', resolve)
+    })
+    const outcomes = await Promise.all(paths.map(update))
+    expect(outcomes).toEqual(expect.arrayContaining([0, 1]))
+    expect(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')).toBe(fs.readFileSync(paths[outcomes.indexOf(0)]!, 'utf8'))
+    expect(fs.readdirSync(dir)).toEqual(['SKILL.md'])
   }, 40_000)
 
   it('validates a named skill and reports broken or escaping references without reading their contents', () => {

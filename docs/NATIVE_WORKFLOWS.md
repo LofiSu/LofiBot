@@ -56,6 +56,21 @@ edits should run separately from authoring commands. An interruption before
 publication leaves the package ID available for a retry. It can leave a hidden
 staging directory under `skills/`.
 
+## Update an owner skill
+
+```sh
+lofibot skills validate release-check
+lofibot skills update release-check --expect-digest "$current_digest" --file ./draft-SKILL.md
+```
+
+Set `current_digest` to the digest from the validation report. The draft must
+be a bounded regular UTF-8 file containing the entire skill document. Its
+frontmatter name must match the skill ID. Local references resolve from the
+published skill directory. The command checks the expected digest under the
+authoring lock and atomically replaces `SKILL.md` with the exact draft bytes.
+Supporting files stay in place. A stale digest causes the update to fail.
+The report returns the new digest.
+
 ## Validate an owner skill
 
 Use `lofibot skills validate <id>` before trying a new or changed skill.
