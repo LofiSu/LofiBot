@@ -46,19 +46,21 @@ Claude API 为原生工具追加提示，要求开始时检查记忆目录并在
 
 将 `LOFIBOT_PROVIDER` 设为 `anthropic-native`，并提供 `ANTHROPIC_API_KEY`。可用 `ANTHROPIC_MODEL` 选择 Claude 模型，用 `ANTHROPIC_BASE_URL` 覆盖 Messages 地址。常用的 `LOFIBOT_API_KEY`、`LOFIBOT_API_MODEL` 和 `LOFIBOT_API_BASE` 优先于对应的 Anthropic 设置。已配置的本地 Gateway 仍有优先权。现有 `anthropic` 和 `claude` provider 名称继续使用 OpenAI 兼容传输。
 
-原生传输向 Claude 注册 `memory_20250818`，并由同一套本地作用域规则执行 Claude 发来的文本记忆操作。手动 Dreaming 需要额外的证据编号，因此仍注册自定义工具。〔协议〕[Claude Memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)
+原生传输向 Claude 注册 `memory_20250818`，并由同一套本地作用域规则执行记忆操作。手动 Dreaming 需要额外的证据编号，因此仍注册自定义工具。〔协议〕[Claude Memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)
+
+可通过 `lofibot memory import-image --session <id> --file <local-file> --path /memories/example.png` 将本机 PNG 或 JPEG 加入指定作用域。图片限 128 KiB，最长边限 4096 像素。宿主校验容器结构及尺寸，图片解码由模型服务处理。Claude 原生传输只在首次回传且重新核验作用域后发送原始图片，每次请求的图片总量限 512 KiB。后续会话上下文、日志和文本传输使用图片描述。应只导入获准提供给所配置模型的素材。
 
 ## 4. lofibot 的映射
 
-下表中的“落地点”描述工程设计。仓库现有的实际边界见 [M6 Memory](MODULES.md#m6--memory)。
+各层共用同一套 M6 授权规则。笔记、Wiki、结论、索引和整理版本存放在 SQLite 中。 [M6 Memory](MODULES.md#m6--memory)
 
-| 层 | 现有基础 | 落地点 |
-| --- | --- | --- |
-| 记录 | Session journal、Router journal、Trigger spill、稳定的对象引用 | 建立会话与事件的可检索入口，按主体及 Thread 授权读取，保留来源和顺序 |
-| 笔记 | `SpillBackedLongTermMemory` 已保存终态 Ticket 和 Router Decision | 在同一授权边界提供面向 Agent 的可编辑笔记，通过标准工具追加、修订和删除 |
-| 表示 | 对象图、标签一跳扩展、可选 embedding、冷层 Thread digest | 主题页引用记录与笔记，搜索沿用既有能力，每次索引或目录刷新继承可见性 |
-| 注入 | `MEMORY.md` 配置入口及 Router、Worker 的召回片段 | 将小型会话导航和高相关、受授权的上下文送入现有预算，详细内容按需读取 |
-| 整理 | 生命周期已提供任务结束的记录点和长期存储保留策略 | 用可重试的维护任务比较新记录、已有笔记与索引，保持来源和版本，定向刷新受影响条目 |
+| 层 | LofiBot 的实现 |
+| --- | --- |
+| 记录 | 会话 journal 保留原始记录。会话证据工具按编号回查或分页检索获授权的会话。 |
+| 笔记 | Agent 通过 `memory` 读取、写入和修订作用域内的虚拟文件。 |
+| 表示 | AutoDream 将可复用结论与当前、历史证据编号一起保存，构建互链 Wiki 主题页。 |
+| 注入 | 会话加载有界的 `MEMORY.md` 和生成摘要入口。详细页由 Agent 按需读取。 |
+| 整理 | Daemon 读取新增证据，比较现有版本，验证作用域和引用，再原子发布或保存待审草稿。 |
 
 ```mermaid
 flowchart TB
@@ -100,11 +102,11 @@ pnpm lofibot memory archive --limit 10
 pnpm lofibot memory dream --session <id>
 ```
 
-第一条显示当前会话记忆入口。第二条查看旧版快照归档。第三条使用当前配置的模型整理指定直聊 Router 或 Worker 会话的笔记。整理实例只获得笔记和原文工具，每次创建或局部编辑都需引用从上一步工具结果取得的证据行 ID，且至少一项来自用户。每轮整理最多 8 次模型调用，每次最多 4 个工具请求。工具写入逐条提交，命令输出成功写入次数。证据对结论的支持程度和页面链接质量由模型判断。运行时自动整理的触发和发布见下文。
+第一条显示当前会话的记忆索引。第二条查看旧版快照归档。第三条使用当前模型整理指定会话，最多八次模型请求，每次至多四个工具调用。手动整理使用原文和笔记工具，写入需引用已读证据，至少包含一条用户原话或结构化验证结果。修改先暂存，模型成功结束后原子发布。加入 `--draft` 可先审阅。
 
-Router 的存储域沿用直聊线程分片的会话 ID。共享 Router 会话通过原有日志回放取得会话上下文，新增的笔记和证据工具仅在直聊 Router 和 Worker 可用。Worker 在完全相同的工单线程集合内共享笔记，证据读取始终限制在当前会话。工单退订曾接触过的线程后改用工单私有笔记，避免历史内容进入更小范围。缺少线程暴露记录的旧工单使用相同的私有规则。推测任务及静默结束的推测任务无法写入持久笔记。大消息的证据正文可能是既有消息溢写生成的短文本。原始工具调用及结果继续由现有 journal 记录。删除记忆笔记保留历史 journal 的保留语义。
+直聊 Router 按线程分片隔离。Worker 仅在当前及历史线程集合完全一致时共享笔记。默认原文读取限当前会话，也可用 `memory_transcript` 的 `scope: "memory"` 检索获授权的兄弟会话，并用 `ref: { id }` 回查指定证据。回查会在同一 SQLite 快照中检查来源和调用方。线程授权缩小后，写入改为工单私有。推测任务与静默结束的推测任务不能写入持久笔记。删除笔记不删除历史 journal。
 
-每个存储域允许 128 个文件，总正文上限 512 KiB，单文件 64 KiB。文件工具面向文本，单次查看限 16,000 字符。`MEMORY.md` 注入前 200 行或 25 KiB，以先达到的上限为准，并作为不可信资料提供。超限写入仍会保存，工具结果会提示将细节移入主题笔记。SQLite v8 添加会话证据分页索引，保留既有日志和长期记忆。〔实现入口〕[笔记](../src/memory/notes.ts) · [证据](../src/memory/transcript.ts) · [整理](../src/memory/dream.ts)
+每个存储域允许 128 个文件，总正文上限 512 KiB，单文件 64 KiB。文本文件的单次查看限 16,000 字符，目录通过两层路径列出条目。`MEMORY.md` 注入前 200 行或 25 KiB，以先达到的上限为准，并作为不可信资料提供。超限写入仍会保存，工具结果会提示将细节移入主题笔记。SQLite v8 添加会话证据分页索引，保留既有日志和长期记忆。〔实现入口〕[笔记](../src/memory/notes.ts) · [证据](../src/memory/transcript.ts) · [整理](../src/memory/dream.ts)
 
 | 验收场景 | 需要观察的结果 |
 | --- | --- |
@@ -123,9 +125,9 @@ Router 的存储域沿用直聊线程分片的会话 ID。共享 Router 会话�
 
 Claude Code 的公开文档描述了自动记录笔记和启动时载入索引。公开文档没有给出本地 Auto Dream 的触发阈值。Managed Agents 的 Dreams 是由应用提交的异步整理任务。Anthropic 的 Cookbook 演示了定时自动提交的方式。[Claude Code Memory](https://code.claude.com/docs/en/memory) · [Dreams API](https://platform.claude.com/docs/en/managed-agents/dreams) · [官方定时示例](https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow)
 
-LofiBot 的常驻运行时使用已有 Daemon 心跳。配置可用模型时默认启用，设置 `LOFIBOT_AUTO_DREAM=0` 可关闭。直聊 Router 与符合授权条件的 Worker 会话闲置至少 30 秒后可以整理。每进程每分钟最多发起一次，每次向前处理最多八条用户日志。后台按角色沿用前台配置的模型。SQLite 记录处理游标和作用域租约，失败保留原游标并延迟重试。同一记忆域的证据行 ID 单调前进，迟到的旧会话不能覆盖新的纠正。提交前重新检查授权范围、会话状态和已有页面版本。停机中止请求并屏蔽迟到的结果。
+LofiBot 配置可用模型后默认由 Daemon 驱动 AutoDream，可用 `LOFIBOT_AUTO_DREAM=0` 关闭。合格会话闲置至少 30 秒后可整理。每个进程每分钟最多发起一次，每次处理至多八条用户原话或已验证结果。普通 CLI 退出前最多尝试五秒。Rune 前台使用同一套调度与作用域租约，限制在当前会话范围，重启后相同对话身份可继续读取。
 
-整理还可以用新证据修订本轮读取的短 Markdown 笔记。派生主题摘要写入同一记忆域下的 `/memories/wiki/runtime.md`。后续会话从短索引自动获得该页入口，手写的 `MEMORY.md` 仍可与入口一起注入。手动 `memory dream` 继续支持即时维护。短时 CLI 在退出前尝试一次最多 5 秒的整理，未完成的证据留给后续进程。
+后台逐会话跟踪证据进度。晚到的独立事实仍可补录，同键旧结论不能覆盖更新结论。发布前检查租约、会话状态、授权、证据进度及完整笔记版本。程序将结论写入 `/memories/wiki/runtime.md`，还可新建、合并和修复互链主题，并更新宿主管理的索引链接区块。提升列表接受裸路径或指向同一主题的本地 Markdown 链接，仍按规范路径、主题存在性和预算校验。每次发布都可查差异和恢复。
 
 
 ## 收敛前后的架构选择
@@ -167,3 +169,17 @@ node --import tsx scripts/memory-live-acceptance.ts 1 4
 `lofibot memory dream --session <id> --draft` 生成待审阅草稿并返回 `draftId`。模型异常退出或达到执行上限时，已提出的修改不会发布。省略 `--draft` 时，模型成功结束后原子提交并保留恢复点。
 
 `lofibot memory draft --session <id> --id <draftId>` 显示改动前后的笔记。通过 `--action accept` 发布、`--action discard` 丢弃，或用 `--action restore` 恢复已发布草稿的输入版本。接受和恢复会重新检查作用域及完整版本，检测到并发内容发生变化时会拒绝操作。`lofibot memory drafts --session <id>` 可列出该会话的手动草稿和自动整理恢复点。每个作用域保留最近 20 个草稿，后台整理后的恢复不会重新重放已处理的证据。
+
+## 可回查的验证结果
+
+Worker 在非隔离工作区执行内置 shell 工具中的 `pnpm typecheck`、`pnpm lint` 或 `pnpm test` 时，Harness 在原始工具日志之外记录一条结构化证据，只保存标准命令和执行环境返回的状态码。工具输出、参数和非标准命令不会进入记忆检索。跨会话读取仍由双方当前及历史线程授权约束。Dreaming 可引用这些记录，出处只证明该次运行的状态码。
+
+## 后台审阅和整理重点
+
+设置 `LOFIBOT_AUTO_DREAM_REVIEW=1` 时，后台仍会自动整理，但先保存待审阅产物。使用 `memory drafts` 查看，再执行 `memory draft --action accept` 或 `discard`。线上笔记在接受前保持原样。同一个作用域有可接受的后台草稿时会等待审阅，其他作用域继续运行。
+
+后台可用 `LOFIBOT_AUTO_DREAM_FOCUS` 指定需要优先维护的知识，例如「优先整理发布与回滚决策」。手动整理可用 `--focus`。焦点只影响取舍，仍需用作用域内证据支撑每次写入。
+
+## 官方 Claude 端点验收
+
+官方端点验收通过 `node --import tsx scripts/memory-anthropic-live-acceptance.ts` 显式运行。它需要 `LOFIBOT_PROVIDER=anthropic-native` 和已配置的 Claude API 密钥，只访问 `https://api.anthropic.com`，且使用临时记忆与一张合成 PNG。结果分别报告原生工具注册、文本写入、图片响应被服务接受、日志是否含图片字节。离线回归仍使用本地 HTTP 夹具。

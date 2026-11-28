@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { runTurn } from '../src/harness/loop.ts'
 import type { CompletionRequest, Model } from '../src/harness/model.ts'
 import { SessionJournal } from '../src/harness/session.ts'
@@ -27,14 +27,14 @@ function tempHome(): string {
   return home
 }
 
-function open(home: string) {
+function open(home: string, env = {} as EnvPort) {
   const store = new Store(home)
   stores.push(store)
   const memory = new SessionMemory(store, redact)
   const metrics = new Metrics(home)
   const tools = new ToolRegistry({
     store, memory, metrics, redact, log: () => {},
-    ports: {} as RolePorts, env: {} as EnvPort,
+    ports: {} as RolePorts, env,
     scheduleJob: () => {}, routerTurn: async () => {},
   })
   return { store, memory, metrics, tools, redact, log: () => {},
@@ -92,6 +92,36 @@ it('persists tool-authored notes across restart and injects only the current sco
   expect((await restarted.tools.specsFor('router', 'router')).map(tool => tool.name)).not.toContain('memory')
   await expect(restarted.tools.invoke({ name: 'memory_transcript', id: 'shared', args: {} },
     { sessionId: 'router', role: 'router' })).rejects.toThrow(/not available/)
+})
+
+it('records a verification from completed Worker tool calls without making raw output recallable', async () => {
+  const bash = vi.fn<EnvPort['bash']>().mockResolvedValue({ code: 1, stdout: 'raw internal output', stderr: '' })
+  const state = open(tempHome(), {
+    bash, discardIsolated: async () => {}, promoteIsolated: async () => {},
+    writeFile: async () => '', readFile: async () => '',
+  })
+  const session = { id: 'worker_verification', role: 'worker' as const, ticketId: 'verification' }
+  let step = 0
+  const model = scripted(async () => {
+    if (step++ > 0) return { text: 'Checked' }
+    return { toolCalls: [
+      { name: 'bash', id: 'standard', args: { command: 'pnpm test' } },
+      { name: 'bash', id: 'compound', args: { command: 'pnpm test && cat private.txt' } },
+    ] }
+  })
+  await runTurn({ ...state, session, prompt: 'Verify', model })
+  expect(bash).toHaveBeenCalledTimes(2)
+  const entries = state.memory.transcript(session.id, {}).entries.filter(entry => entry.role === 'verification')
+  expect(entries).toMatchObject([{ text: 'pnpm test returned status code 1' }])
+  expect(JSON.stringify(entries)).not.toContain('raw internal output')
+  const speculative = { id: 'worker_isolated', role: 'worker' as const, ticketId: 'isolated' }
+  state.store.putDoc('ticket', speculative.ticketId, { id: speculative.ticketId, speculative: true })
+  step = 0
+  await runTurn({ ...state, session: speculative, prompt: 'Verify in isolation', model })
+  expect(bash).toHaveBeenLastCalledWith(speculative.id, expect.any(String), { isolated: true })
+  state.store.putDoc('ticket', speculative.ticketId, { id: speculative.ticketId, speculative: false })
+  expect(state.memory.transcript(speculative.id, {}).entries.some(entry => entry.role === 'verification')).toBe(false)
+
 })
 
 it('consolidates with scoped evidence and exposes only memory tools', async () => {

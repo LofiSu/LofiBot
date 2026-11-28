@@ -1,3 +1,5 @@
+import { advanceDreamCheckpoint, checkpointIsCurrent, type DreamCheckpoint } from './progress.ts'
+import { memoryImage, type MemoryImage } from './image.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
@@ -22,6 +24,7 @@ export interface Note {
   path: string
   text: string
   claims?: ConsolidatedClaims
+  image?: MemoryImage
 }
 
 export interface WikiChange {
@@ -57,16 +60,33 @@ interface DreamDraft {
   beforeRevision?: string
   after: Note[]
   publishedRevision?: string
+  checkpoint?: DreamCheckpoint
   status: 'pending' | 'published' | 'discarded' | 'restored'
 }
 
 const DRAFT_KIND = 'memory_dream_draft'
 const DRAFT_HISTORY_KIND = 'memory_dream_history'
+const PENDING_AUTO_DREAM_KIND = 'memory_dream_pending'
 const MAX_DRAFT_HISTORY = 20
 
-/** Host-owned scopes expose virtual text paths only. No command touches host filesystem paths. */
+/** Model-facing paths are virtual. Only an explicit owner import supplies image bytes. */
 export class MemoryNotes {
   constructor(private readonly store: Store, private readonly redact: (text: string) => string) {}
+
+  importImage(scope: string, destination: unknown, bytes: Buffer): string {
+    const id = scopeId(scope)
+    const path = this.path(destination)
+    const image = memoryImage(path, bytes)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    return this.store.atomic(() => {
+      const files = this.load(id)
+      assertAvailable(files, path)
+      files.push({ path, image, text: `Stored image (${image.mediaType}, ${image.bytes} bytes, SHA-256 ${digest}).` })
+      validateLimits(files)
+      this.writeSnapshot(id, files)
+      return `Imported ${path}`
+    })
+  }
 
   readIndex(scope: string): string | undefined {
     const files = this.load(scopeId(scope))
@@ -91,7 +111,7 @@ export class MemoryNotes {
 
   readEditableNotes(scope: string): Note[] {
     return this.load(scopeId(scope)).filter(file => file.path !== CONSOLIDATED_MEMORY_PATH
-      && file.path.endsWith('.md') && file.text.length <= 1_200)
+      && !file.image && file.path.endsWith('.md') && file.text.length <= 1_200)
       .slice(0, 6)
       .map(file => ({ path: file.path, text: this.redact(file.text) }))
   }
@@ -103,7 +123,7 @@ export class MemoryNotes {
   /** Caller owns a transaction including scope, cursor and snapshot checks. */
   applyConsolidation(
     scope: string, sessionId: string, page: string | undefined, edits: Note[],
-    wiki?: WikiChange, claims?: ConsolidatedClaims,
+    wiki?: WikiChange, claims?: ConsolidatedClaims, checkpoint?: DreamCheckpoint,
   ): void {
     const id = scopeId(scope)
     const original = this.loadDocument(id)
@@ -122,7 +142,7 @@ export class MemoryNotes {
     for (const { path, text } of edits) getFile(files, path).text = this.redact(inputText(text, 'consolidated note'))
     if (wiki) this.applyWiki(files, wiki)
     validateLimits(files)
-    this.recordDraft(id, sessionId, original, files, true, 'automatic')
+    this.recordDraft(id, sessionId, original, files, checkpoint === undefined, 'automatic', checkpoint)
   }
 
   private applyWiki(files: Note[], wiki: WikiChange): void {
@@ -180,15 +200,20 @@ export class MemoryNotes {
     }
   }
 
-  execute(scope: string, args: Record<string, unknown>): string {
-    return memoryNoteResult(this.executeWithFeedback(scope, args))
+  execute(scope: string, args: Record<string, unknown>, captureImage?: (image: MemoryImage) => void): string {
+    return memoryNoteResult(this.executeWithFeedback(scope, args, captureImage))
   }
 
-  executeWithFeedback(scope: string, args: Record<string, unknown>): { result: string; overflow?: boolean } {
+  executeWithFeedback(
+    scope: string, args: Record<string, unknown>, captureImage?: (image: MemoryImage) => void,
+  ): { result: string; overflow?: boolean } {
     const id = scopeId(scope)
     if (args.command === 'view') {
       const path = this.path(args.path)
-      return { result: view(this.load(id), path, args.view_range, this.redact) }
+      const files = this.load(id)
+      const image = captureImage && files.find(file => file.path === path)?.image
+      if (image) captureImage(image)
+      return { result: view(files, path, args.view_range, this.redact) }
     }
 
     const { result, index } = this.store.atomic(() => {
@@ -229,12 +254,12 @@ export class MemoryNotes {
 
   private recordDraft(
     id: string, sessionId: string, original: NotesDocument, after: Note[], publish: boolean,
-    source: DreamDraft['source'],
+    source: DreamDraft['source'], checkpoint?: DreamCheckpoint,
   ): string {
     const draftId = randomUUID()
     const draft: DreamDraft = {
       scope: id, sessionId, source, before: original.files, beforeRevision: original.revision,
-      after, status: 'pending',
+      after, status: 'pending', checkpoint,
     }
     if (publish) {
       draft.publishedRevision = this.replaceSnapshot(id, original.revision, after)
@@ -247,7 +272,19 @@ export class MemoryNotes {
     }
     this.store.putDoc(DRAFT_KIND, draftId, draft)
     this.store.putDoc(DRAFT_HISTORY_KIND, id, history)
+    if (!publish && source === 'automatic') this.store.putDoc(PENDING_AUTO_DREAM_KIND, id, draftId)
     return draftId
+  }
+
+  pendingAutomaticDreamOwner(scope: string): string | undefined {
+    const id = scopeId(scope)
+    const draftId = this.store.getDoc<string>(PENDING_AUTO_DREAM_KIND, id)
+    if (!draftId) return undefined
+    const draft = this.store.getDoc<DreamDraft>(DRAFT_KIND, draftId)
+    return draft?.scope === id && draft.source === 'automatic' && draft.status === 'pending'
+      && this.loadDocument(id).revision === draft.beforeRevision
+      && draft.checkpoint && checkpointIsCurrent(this.store, scope, draft.sessionId, draft.checkpoint)
+      ? draft.sessionId : undefined
   }
 
   listDrafts(scope: string, sessionId: string) {
@@ -283,10 +320,21 @@ export class MemoryNotes {
       draft.status = 'restored'
     } else {
       if (draft.status !== 'pending') throw new UserError('Only pending Dream drafts can be accepted or discarded')
-      if (action === 'accept') draft.publishedRevision = this.replaceSnapshot(id, draft.beforeRevision, draft.after)
+      const checkpoint = draft.checkpoint
+      const validCheckpoint = checkpoint && this.store.getDoc<string>(PENDING_AUTO_DREAM_KIND, id) === draftId
+        && this.loadDocument(id).revision === draft.beforeRevision
+        && checkpointIsCurrent(this.store, scope, sessionId, checkpoint)
+      if (action === 'accept') {
+        if (checkpoint && !validCheckpoint) throw new UserError('Memory changed while Dreaming; rerun consolidation')
+        draft.publishedRevision = this.replaceSnapshot(id, draft.beforeRevision, draft.after)
+      }
+      if (validCheckpoint) advanceDreamCheckpoint(this.store, scope, sessionId, checkpoint)
       draft.status = action === 'accept' ? 'published' : 'discarded'
     }
     this.store.putDoc(DRAFT_KIND, draftId, draft)
+    if (this.store.getDoc<string>(PENDING_AUTO_DREAM_KIND, id) === draftId) {
+      this.store.deleteDoc(PENDING_AUTO_DREAM_KIND, id)
+    }
     return { id: draftId, status: draft.status }
   }
 
@@ -337,7 +385,11 @@ export class MemoryNotes {
       if (target.startsWith(source + '/')) throw new UserError('Cannot move a memory directory into its descendant')
       assertAvailable(files, target)
       for (const file of moving) {
-        file.path = this.path(target + file.path.slice(source.length))
+        const next = this.path(target + file.path.slice(source.length))
+        if (file.image && !(file.image.mediaType === 'image/png' ? /\.png$/i : /\.jpe?g$/i).test(next)) {
+          throw new UserError('Image renames must preserve the image format extension')
+        }
+        file.path = next
         delete file.claims
       }
       return `Renamed ${source} to ${target}`
@@ -360,6 +412,7 @@ export class MemoryNotes {
       }
       case 'str_replace': {
         const file = getFile(files, path)
+        if (file.image) throw new UserError('Text edits are unavailable for memory images')
         const oldText = this.redact(inputText(args.old_str, 'old_str'))
         const newText = args.new_str === undefined ? '' : inputText(args.new_str, 'new_str')
         if (oldText.length === 0) throw new UserError('old_str must be non-empty')
@@ -375,6 +428,7 @@ export class MemoryNotes {
       }
       case 'insert': {
         const file = getFile(files, path)
+        if (file.image) throw new UserError('Text edits are unavailable for memory images')
         const insertLine = args.insert_line
         const lines = fileLines(file.text)
         if (typeof insertLine !== 'number' || !Number.isInteger(insertLine)
@@ -462,7 +516,8 @@ function fileLines(text: string): string[] {
 function validateLimits(files: Note[]): void {
   if (files.length > MAX_FILES) throw new UserError(`Memory may contain up to ${MAX_FILES} files`)
   let total = 0
-  for (const { text } of files) {
+  for (const { text, image } of files) {
+    if (image) { total += image.bytes; continue }
     const size = Buffer.byteLength(text)
     if (size > MAX_FILE_BYTES) throw new UserError(`A memory file may contain up to ${MAX_FILE_BYTES} bytes`)
     if (fileLines(text).some(line => Buffer.byteLength(line) > MAX_LINE_BYTES)) {
@@ -475,13 +530,14 @@ function validateLimits(files: Note[]): void {
 
 function view(files: Note[], path: string, range: unknown, redact: (text: string) => string): string {
   const file = files.find(entry => entry.path === path)
+  if (file?.image) return redact(file.text)
   if (file) return viewText({ ...file, text: redact(file.text) }, range)
   const descendants = files.filter(entry => entry.path.startsWith(path + '/'))
   if (path !== ROOT && !descendants.length) throw missing(path)
 
   const sizes = new Map<string, number>([[path, 0]])
   for (const entry of descendants) {
-    const bytes = Buffer.byteLength(entry.text)
+    const bytes = entry.image?.bytes ?? Buffer.byteLength(entry.text)
     const segments = entry.path.slice(path.length + 1).split('/').slice(0, 2)
     let ancestor = path
     for (const segment of segments) {
