@@ -382,6 +382,35 @@ generation, and message identifier. Unmatched acknowledgments return failed
 delivery with the local, redacted message. The transport returns no echoed
 remote body. An operator still controls execution and any shared task context.
 
+The owner CLI reads `agent-peers.json` from `LOFIBOT_HOME`. Configure each
+peer with its instance ID and the environment-variable names for signing or
+verification. Configure a URL only for peers this instance sends to.
+
+```json
+{
+  "peers": [
+    {
+      "id": "research-peer",
+      "url": "https://research.example/a2a",
+      "outboundSecretEnv": "RESEARCH_OUTBOUND",
+      "inboundSecretEnv": "RESEARCH_INBOUND",
+      "acceptTaskMessages": false
+    }
+  ]
+}
+```
+
+Set the referenced secret values in the environment. `lofibot agents peers`
+prints IDs and direction flags. `lofibot agents list [limit]` reads local
+correspondence for the configured peers and instance without signing
+credentials. Use `lofibot agents submit <peer> <task.json>` and
+`lofibot agents answer <peer> <answer.json>` with the message fields above.
+Save the message in a local JSON file and reuse its ID for a retry.
+`lofibot agents listen <port>` starts an explicit loopback-only receiver
+at `127.0.0.1`. Port `0` chooses an available port and prints its URL.
+There is no CLI receiver unless the owner starts this command. The CLI
+receiver accepts signed typed messages and does not run a model or Worker.
+
 ## M9 — env
 
 `local-env.ts` confines work to `<stateDir>/workspaces`, caps output, and kills

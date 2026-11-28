@@ -78,6 +78,15 @@ interface ConfiguredPeer {
   allowGenericA2A: boolean
 }
 
+export function listAgentCollaborationAttempts(
+  store: Store,
+  instanceId: string,
+  allowsPeer: (peerId: string) => boolean,
+): AgentCollaborationAttempt[] {
+  return store.listDocs<AgentCollaborationAttempt>(ATTEMPT_KIND)
+    .filter(attempt => attempt.instanceId === instanceId && allowsPeer(attempt.peerId))
+}
+
 export function isAgentCollaborationBody(body: unknown): boolean {
   return !!body && typeof body === 'object' && (body as Record<string, unknown>).protocol === PROTOCOL
 }
@@ -145,8 +154,7 @@ export class AgentCollaboration {
   }
 
   listAttempts(): AgentCollaborationAttempt[] {
-    return this.store.listDocs<AgentCollaborationAttempt>(ATTEMPT_KIND)
-      .filter(attempt => attempt.instanceId === this.instanceId && this.peers.has(attempt.peerId))
+    return listAgentCollaborationAttempts(this.store, this.instanceId, peer => this.peers.has(peer))
   }
 
   async submit(peerId: string, task: AgentTaskMessage): Promise<A2ADelivery> {
