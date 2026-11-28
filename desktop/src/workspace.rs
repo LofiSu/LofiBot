@@ -1,4 +1,5 @@
 use super::{Chat, bridge::{ContinuationDecision, ContinuationState, Decision}};
+use crate::project_files::{EntryKind, Preview};
 use rune::tok::{self, Theme, type_};
 use rune::{Color, Cx, El, Image, ImageCache, ImageFilter, ScrollSpec, SurfaceFit, Waker, col, el, row, text, text_input};
 
@@ -46,6 +47,7 @@ pub(crate) enum InspectorTab {
     #[default]
     Details,
     Activity,
+    Files,
     Settings,
 }
 
@@ -132,7 +134,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .child(text("Open folder").font(type_::LABEL).color(theme.text))
             .on_press_tx(Chat::choose_project));
         roster = roster.child(control("project-all", "All conversations", theme,
-            chat.selected_project.is_none(), |chat| chat.selected_project = None));
+            chat.selected_project.is_none(), |chat| chat.select_project(None)));
         for project in chat.projects.iter().flat_map(|catalog| catalog.projects()) {
             let id = project.id;
             let name = project.root.file_name().unwrap_or(project.root.as_os_str()).to_string_lossy().into_owned();
@@ -140,7 +142,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
                 .focusable(true).padding(9.0).radius(8.0)
                 .fill(tone(if chat.selected_project == Some(id) { "#2c51bd" } else { "#202020" }))
                 .child(text(name).font(type_::LABEL).color(theme.text))
-                .on_press(move |chat: &mut Chat| chat.selected_project = Some(id)));
+                .on_press(move |chat: &mut Chat| chat.select_project(Some(id))));
         }
         if let Some(error) = &chat.project_error {
             roster = roster.child(text(error.clone()).font(type_::LABEL).color(theme.text_secondary));
@@ -316,15 +318,118 @@ fn approval_panel(chat: &Chat, theme: Theme) -> El {
     panel
 }
 
+fn project_files_panel(chat: &Chat, theme: Theme) -> El {
+    let caption = |message: String| text(message).font(type_::LABEL).color(theme.text_secondary).w_full().wrap();
+    let mut panel = col().key("project-files").w_full().gap(8.0);
+    let Some(project_id) = chat.selected_project else {
+        return panel.child(caption("Select a project to browse its files.".into()));
+    };
+    if let Some(error) = &chat.file_error {
+        return panel.child(caption(error.clone()))
+            .child(control("retry-project-files", "Retry", theme, false, Chat::open_project_files));
+    }
+    let Some(files) = &chat.files else {
+        return panel;
+    };
+    let directory = if files.path.as_os_str().is_empty() {
+        "Project root".into()
+    } else {
+        files.path.to_string_lossy().into_owned()
+    };
+    panel = panel.child(caption(directory));
+    if let Some(parent) = files.path.parent().map(std::path::Path::to_path_buf) {
+        panel = panel.child(control("file-parent", "Parent folder", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                files.open(parent.clone());
+            }
+        }));
+    } else if files.error.is_some() {
+        panel = panel.child(control("reload-project-files", "Retry", theme, false, |chat| {
+            chat.files = None;
+            chat.open_project_files();
+        }));
+    }
+    if files.loading {
+        panel = panel.child(caption("Loading files…".into()));
+    }
+    if let Some(error) = &files.error {
+        panel = panel.child(caption(error.clone()));
+    }
+    if let Some((path, result)) = &files.preview {
+        let mut preview = col().key("file-preview").w_full().gap(6.0)
+            .child(control("close-file-preview", "Close preview", theme, false, move |chat| {
+                if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                    files.preview = None;
+                }
+            }))
+            .child(caption(path.to_string_lossy().into_owned()));
+        match result {
+            Ok(Preview::Text(contents)) => {
+                const DISPLAY_LIMIT: usize = 64 * 1024;
+                let shown = &contents[..contents.floor_char_boundary(DISPLAY_LIMIT.min(contents.len()))];
+                preview = preview.child(text(shown.to_owned()).key("file-preview-text")
+                    .font(type_::MONO_CAPTION.mono()).color(theme.text).w_full().wrap().selectable(true));
+                if shown.len() < contents.len() {
+                    preview = preview.child(caption("Showing the first 64 KiB.".into()));
+                } else if shown.is_empty() {
+                    preview = preview.child(caption("Empty file".into()));
+                }
+            }
+            Ok(Preview::Binary) => preview = preview.child(caption("Binary file. Text preview unavailable.".into())),
+            Ok(Preview::TooLarge) => preview = preview.child(caption("File exceeds the 512 KiB preview limit.".into())),
+            Err(error) => preview = preview.child(caption(error.to_string())),
+        }
+        return panel.child(preview);
+    }
+    if files.entries.is_empty() && !files.loading && files.error.is_none() {
+        panel = panel.child(caption("Empty folder".into()));
+    }
+    for (index, entry) in files.entries.iter().enumerate() {
+        let name = entry.name.to_string_lossy().into_owned();
+        let path = files.path.join(&entry.name);
+        let key = format!("project-file-{project_id}-{index}-{path:?}");
+        if entry.kind == EntryKind::Unsupported {
+            panel = panel.child(caption(format!("{name} · Unavailable")).key(key));
+            continue;
+        }
+        let folder = entry.kind == EntryKind::Directory;
+        let label = if folder { format!("{name}/") } else { name };
+        panel = panel.child(el().key(key).role("button").label(label.clone()).focusable(!files.loading)
+            .w_full().padding(6.0).radius(6.0).hover(tone("#343434"))
+            .child(text(label).font(type_::LABEL).color(theme.text).w_full().wrap())
+            .on_press(move |chat: &mut Chat| {
+                if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                    if folder {
+                        files.open(path.clone());
+                    } else {
+                        files.preview(path.clone());
+                    }
+                }
+            }));
+    }
+    if files.has_more && !files.loading {
+        panel = panel.child(control("more-project-files", "Load more", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                files.more();
+            }
+        }));
+    }
+    panel
+}
+
 fn inspector(chat: &Chat, theme: Theme) -> El {
     let mut tabs = row().w_full().center().gap(4.0);
     for (tab, key, label) in [
         (InspectorTab::Details, "details-tab", "Details"),
         (InspectorTab::Activity, "activity-tab", "Activity"),
+        (InspectorTab::Files, "files-tab", "Files"),
         (InspectorTab::Settings, "settings-tab", "Settings"),
     ] {
         tabs = tabs.child(control(key, label, theme, chat.inspector_tab == tab, move |chat| {
             chat.inspector_tab = tab;
+            if tab == InspectorTab::Files {
+                chat.open_project_files();
+            }
         }));
     }
     let body = match chat.inspector_tab {
@@ -346,9 +451,17 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             }
             body
         }
+        InspectorTab::Files => project_files_panel(chat, theme),
         InspectorTab::Settings => col().w_full().gap(9.0)
             .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
                 |state| state.audio = !state.audio)),
+    };
+    let scroll_key = if chat.inspector_tab == InspectorTab::Files
+        && chat.files.as_ref().is_some_and(|files| files.preview.is_some())
+    {
+        "inspector-file-preview-scroll"
+    } else {
+        "inspector-scroll"
     };
     col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
         .child(row().w_full().child(el().grow(1.0))
@@ -357,7 +470,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
         .child(tabs)
-        .child(body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
+        .child(body.key(scroll_key).grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
 }
 
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {

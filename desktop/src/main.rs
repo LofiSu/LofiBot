@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod file_browser;
+mod project_files;
 mod projects;
 mod sound;
 mod timeline;
@@ -75,6 +77,8 @@ struct Chat {
     project_events: Option<Receiver<std::io::Result<ProjectUpdate>>>,
     project_error: Option<String>,
     selected_project: Option<u64>,
+    files: Option<file_browser::FileBrowser>,
+    file_error: Option<String>,
 }
 
 impl Default for Chat {
@@ -108,6 +112,8 @@ impl Default for Chat {
             project_events: None,
             project_error: None,
             selected_project: None,
+            files: None,
+            file_error: None,
         }
     }
 }
@@ -502,6 +508,38 @@ impl Chat {
         }
     }
 
+    fn select_project(&mut self, project: Option<u64>) {
+        if self.selected_project == project {
+            return;
+        }
+        self.selected_project = project;
+        // The worker's reply receiver is owned by this selection. Abandoning it prevents
+        // a directory or preview from the previous project appearing in the new one.
+        self.files = None;
+        self.file_error = None;
+        if self.inspector_tab == workspace::InspectorTab::Files {
+            self.open_project_files();
+        }
+    }
+
+    fn open_project_files(&mut self) {
+        if self.files.is_some() {
+            return;
+        }
+        let Some((root, waker)) = self.selected_project
+            .zip(self.projects.as_ref())
+            .and_then(|(id, catalog)| catalog.projects().iter().find(|project| project.id == id))
+            .zip(self.waker.clone())
+            .map(|(project, waker)| (project.root.clone(), waker))
+        else {
+            return;
+        };
+        match file_browser::FileBrowser::start(root, waker) {
+            Ok(files) => self.files = Some(files),
+            Err(error) => self.file_error = Some(error.to_string()),
+        }
+    }
+
     fn choose_project(&mut self, tx: &mut Tx) {
         if self.project_events.is_some() {
             return;
@@ -521,6 +559,7 @@ impl Chat {
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let files_changed = self.files.as_mut().is_some_and(file_browser::FileBrowser::poll);
         let mut changed = false;
         if let Some(projects) = self.project_events.as_ref().and_then(|events| {
             match events.try_recv() {
@@ -537,7 +576,7 @@ impl Chat {
                 Ok(update) => {
                     self.projects = Some(update.catalog);
                     if update.selection.is_some() {
-                        self.selected_project = update.selection;
+                        self.select_project(update.selection);
                     }
                     if let Some(id) = update.conversation {
                         self.activate_conversation(id);
@@ -568,7 +607,7 @@ impl Chat {
         }
         self.poll_approvals(now, tx);
         self.timeline.clock = now;
-        changed | session_view::poll(self, now, tx)
+        changed | files_changed | session_view::poll(self, now, tx)
     }
 }
 
@@ -596,6 +635,70 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_pane_navigates_and_discards_a_preview_from_the_previous_project() {
+        use std::path::{Path, PathBuf};
+        use std::sync::{Arc, mpsc};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = Temp(std::env::temp_dir().join(format!("lofibot-files-ui-{}-{nonce}", std::process::id())));
+        let first = temp.0.join("first");
+        let second = temp.0.join("second");
+        std::fs::create_dir_all(first.join("src")).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("src/first.txt"), "First project").unwrap();
+        std::fs::write(second.join("second.txt"), "第二个项目").unwrap();
+
+        let mut projects = projects::ProjectCatalog::open(temp.0.join("projects.json")).unwrap();
+        let first_id = projects.add_project(&first).unwrap().id;
+        let second_id = projects.add_project(&second).unwrap().id;
+        let (wake, wakes) = mpsc::channel();
+        let mut chat = Chat {
+            projects: Some(projects),
+            inspector_tab: workspace::InspectorTab::Files,
+            waker: Some(Arc::new(move || { let _ = wake.send(()); })),
+            ..Chat::default()
+        };
+        let mut tx = Tx::default();
+        let wait = |chat: &mut Chat, tx: &mut Tx| {
+            wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(chat.poll(0.0, tx));
+        };
+
+        chat.select_project(Some(first_id));
+        wait(&mut chat, &mut tx);
+        let files = chat.files.as_mut().unwrap();
+        assert_eq!(files.entries[0].name, "src");
+        files.open("src".into());
+        wait(&mut chat, &mut tx);
+        let files = chat.files.as_mut().unwrap();
+        assert_eq!(files.path, Path::new("src"));
+        files.preview("src/first.txt".into());
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        chat.select_project(Some(second_id));
+        assert!(chat.files.as_ref().unwrap().preview.is_none());
+        wait(&mut chat, &mut tx);
+        let files = chat.files.as_mut().unwrap();
+        assert_eq!(files.entries[0].name, "second.txt");
+        assert!(files.preview.is_none());
+        files.preview("second.txt".into());
+        wait(&mut chat, &mut tx);
+        assert!(matches!(chat.files.as_ref().unwrap().preview.as_ref(),
+            Some((_, Ok(project_files::Preview::Text(text)))) if text == "第二个项目"));
+        chat.select_project(None);
+        assert!(chat.files.is_none());
+    }
 
     #[test]
     fn an_unconfirmed_approval_keeps_its_source_conversation_open() {
