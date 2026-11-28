@@ -91,7 +91,6 @@ export async function chatTurn(
         ids.add(ticket.id)
       }
     }
-    await runtime.jobsSettled()
     if (collectError) throw collectError
     collect()
     const pendingApproval = [...ids].filter(id =>

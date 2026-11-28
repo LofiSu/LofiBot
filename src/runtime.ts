@@ -2299,7 +2299,7 @@ export class Runtime {
     fireRoutine = trigger => runtime.usesDurableInbox
       ? runtime.enqueueRulesTrigger(trigger, 'scheduler')
       : runtime.ingest(trigger)
-    host.onAssessmentNeeded = () => runtime.assessPending()
+    host.onAssessmentNeeded = thread => runtime.assessPending(thread)
     // Local A2A endpoint: an envelope addressed to this instance becomes a normal,
     // untrusted Trigger and goes through the same ingress filter.
     a2aRouter.register(instanceId, envelope => {
@@ -2485,11 +2485,11 @@ export class Runtime {
   private assessmentsEnabled = true
   private foregroundThreadKey: string | undefined
 
-  private assessPending(): void {
+  private assessPending(threadKey = this.foregroundThreadKey): void {
     if (!this.assessmentsEnabled || !this.store.isOpen) return
-    const threads = this.foregroundThreadKey === undefined
+    const threads = threadKey === undefined
       ? this.store.listDocs<Thread>('thread')
-      : [this.store.getDoc<Thread>('thread', this.foregroundThreadKey)]
+      : [this.store.getDoc<Thread>('thread', threadKey)]
     for (const thread of threads) {
       if (!thread?.deferred || !thread.pending.length || this.assessingThreads.has(thread.key)) continue
       this.assessingThreads.add(thread.key)
@@ -2540,7 +2540,7 @@ export class Runtime {
       }).finally(() => {
         this.assessingThreads.delete(thread.key)
         this.assessments.delete(work)
-        if (this.store.isOpen) this.assessPending()
+        if (this.store.isOpen) this.assessPending(thread.key)
       })
       this.assessments.add(work)
     }
@@ -2570,7 +2570,6 @@ export class Runtime {
     this.memoryOnExit = options.memoryOnExit === true
     // The Router layer is resident: every configured shard gets its Session
     // before recovery, assessment, or the first Trigger.
-    this.armResidentRouters()
     this.inboxEnabled = options.inbox === true
     this.store.recoverInboxRuns(isLocalProcessAlive, Date.now())
     this.tryStartupRecovery()
@@ -2590,6 +2589,7 @@ export class Runtime {
     this.startupRecoveryBlocked = runId === undefined
     if (runId === undefined) return
     try {
+      this.armResidentRouters()
       this.recoverInterrupted()
       this.cleanupDirectConversationThreads()
       if (this.assessmentsEnabled) this.assessPending()
@@ -2616,7 +2616,6 @@ export class Runtime {
   startForegroundChat(threadKey: string): void {
     this.foregroundThreadKey = threadKey
     this.memoryOnExit = true
-    this.armResidentRouters()
     this.daemon.startForegroundMemory(threadKey)
   }
 
@@ -3229,6 +3228,8 @@ export class Runtime {
 
   private async processInboxRun(run: InboxRun): Promise<void> {
     try {
+      this.armResidentRouters()
+      const threads = new Set<string>()
       for (const job of this.store.recoverableInboxJobs(run.id)) this.harness.scheduleJob(job)
       const retries: number[] = []
       const deferred: number[] = []
@@ -3264,6 +3265,7 @@ export class Runtime {
             ? this.ingest(trigger, event.id)
             : await this.ingestAsync(trigger, event.id)
           if (result === 'incomplete') throw new Error('incomplete ingress')
+          threads.add(threadKey(trigger.threads[0]!))
           await this.deliverInboxHandoff(trigger.id, event.id)
         } catch (error) {
           retries.push(event.id)
@@ -3272,7 +3274,7 @@ export class Runtime {
       }
       // The claimed batch owns the evaluation boundary, even when normal
       // direct ingress is configured to wait on a process-local batch timer.
-      this.flushEvals()
+      for (const thread of threads) this.flushEvals(thread)
       await this.assessmentsSettled()
       await this.harness.jobsSettled()
       const now = Date.now()
@@ -3556,13 +3558,13 @@ export class Runtime {
   }
 
   /** Evaluate now, or after the batch window. Public so a caller can force the window closed. */
-  flushEvals(): void {
+  flushEvals(thread = this.foregroundThreadKey): void {
     if (this.evalTimer) {
       clearTimeout(this.evalTimer)
       this.evalTimer = undefined
     }
     if (!this.store.isOpen) return
-    for (const decision of this.engine.evaluateDue(this.foregroundThreadKey)) {
+    for (const decision of this.engine.evaluateDue(thread)) {
       // Gate runs before any worker. ignore, stop, and unavailable do not launch.
       if (decision.kind === 'accept' && decision.ticketId) {
         const ticket = this.store.getDoc<Ticket>('ticket', decision.ticketId)
@@ -3691,6 +3693,22 @@ export class Runtime {
     return ticket
   }
 
+  async withOwnerInboxClaim<T>(work: () => Promise<T>): Promise<T> {
+    this.store.recoverInboxRuns(isLocalProcessAlive, Date.now())
+    const runId = this.store.claimInboxRecovery(OWNER_INBOX_ID, Date.now())
+    if (runId === undefined) throw new UserError('owner inbox is busy or paused; no changes were applied')
+    try {
+      return await this.store.withInboxRun(runId, async () => {
+        this.armResidentRouters()
+        const result = await work()
+        await this.harness.jobsSettled()
+        return result
+      })
+    } finally {
+      if (this.store.isOpen) this.store.finishInboxRun(runId, Date.now())
+    }
+  }
+
   watchdogTurn(): Promise<void> {
     return this.harness.watchdogTurn()
   }
@@ -3720,6 +3738,7 @@ export class Runtime {
       // Stop pulse admissions and fence connector polling before any final drain.
       this.daemon.stop()
       if (!this.memoryOnExit) this.autoDream?.stop()
+      const wasResidentInbox = this.inboxEnabled
       this.inboxEnabled = false
       await this.connectorWake.stop()
       // Local specialists and browser drivers run detached in their own
@@ -3731,7 +3750,7 @@ export class Runtime {
       await this.inboxDrain
       await this.startupRecovery
       await this.assessmentsSettled()
-      if (!this.startupRecoveryBlocked) this.flushEvals()
+      if (!wasResidentInbox && this.foregroundThreadKey === undefined && !this.startupRecoveryBlocked) this.flushEvals()
       await this.harness.jobsSettled()
       if (this.memoryOnExit) await this.autoDream?.finishPass(this.foregroundThreadKey)
     } catch (error) {

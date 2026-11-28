@@ -275,7 +275,7 @@ export async function runFeishuLoop(options: FeishuLoopOptions): Promise<FeishuL
         if (cursorBlockedByIngress) {
           source.restoreCursor(confirmedTrigger ? confirmedCursor : cursorBeforePull)
         }
-        void runtime.jobsSettled().catch(error => {
+        if (!runtime.usesDurableInbox) void runtime.jobsSettled().catch(error => {
           log(`[feishu] settle error ${messageOf(error)}`)
         })
         await outbox.flush().catch(error => {

@@ -326,3 +326,55 @@ it('delivers a persisted job completion even after the job is already succeeded'
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('never evaluates a pending thread outside the claimed batch', async () => {
+  const home = tempHome()
+  const runtime = Runtime.create({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  try {
+    const foreign = imTrigger({ id: 'foreign-pending', thread: 'foreign', text: 'Review the backlog', addressed: true })
+    runtime.store.putDoc('trigger', foreign.id, foreign)
+    runtime.store.putDoc('thread', 'im:foreign', {
+      key: 'im:foreign', ref: foreign.threads[0], createdAt: foreign.at,
+      subscriptions: [], correlated: [], pending: [foreign.id], meta: {},
+    })
+    runtime.start({ inbox: true })
+    const own = cliTrigger({ id: 'own-batch', text: 'Check the release' })
+    runtime.acceptInboxTrigger(own)
+    await runtime.drainInbox()
+    expect(runtime.store.getDoc('disposition', own.id)).toBeDefined()
+    expect(runtime.store.getDoc('thread', 'im:foreign')).toMatchObject({ pending: [foreign.id] })
+  } finally {
+    await runtime.finish()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it('keeps a direct owner action exclusive until its Worker operation finishes', async () => {
+  const home = tempHome()
+  const model = new ScriptedModel(() => ({ text: 'Done' }))
+  const owner = Runtime.create({ home, model, jobDelayMs: 0 })
+  const standby = Runtime.create({ home, model, jobDelayMs: 0 })
+  const recover = vi.spyOn(standby.engine, 'recoverInterrupted')
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const running = owner.withOwnerInboxClaim(async () => {
+    const date = new Date().toISOString()
+    owner.store.upsertSession({ id: 'router', role: 'router', status: 'running', heartbeat: date, createdAt: date })
+    await wait
+  })
+  try {
+    standby.start({ inbox: true })
+    await standby.drainInbox()
+    expect(recover).not.toHaveBeenCalled()
+    expect(standby.store.listSessions().find(row => row.id === 'router')?.status).toBe('running')
+    const action = vi.fn(async () => undefined)
+    await expect(standby.withOwnerInboxClaim(action)).rejects.toThrow('owner inbox is busy')
+    expect(action).not.toHaveBeenCalled()
+  } finally {
+    release()
+    await running
+    await standby.finish()
+    await owner.finish()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

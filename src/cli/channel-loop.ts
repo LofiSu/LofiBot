@@ -208,7 +208,7 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
           cursor = pulled.lastRowId
           runtime.store.putDoc('imessage_cursor', 'cursor', { rowId: cursor })
         }
-        void runtime.jobsSettled().catch(error => {
+        if (!runtime.usesDurableInbox) void runtime.jobsSettled().catch(error => {
           log(`[imessage] settle error ${messageOf(error)}`)
         })
         await outbox.flush().catch(error => {

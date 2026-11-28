@@ -202,6 +202,7 @@ export class Harness {
     const existing = this.opts.store.isOpen
       ? this.opts.store.listSessions().find(row => row.id === sessionId)
       : undefined
+    if (existing?.status === 'running') return
     if (this.opts.store.isOpen) {
       this.opts.store.upsertSession({
         id: sessionId,

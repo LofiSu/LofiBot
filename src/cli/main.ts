@@ -607,13 +607,13 @@ async function main(): Promise<void> {
       }
     })()
     await withRuntime(async runtime => {
-      const ticket = await runtime.retry(resolved.id, option('reason') ?? 'manual retry')
+      const ticket = await runtime.withOwnerInboxClaim(() => runtime.retry(resolved.id, option('reason') ?? 'manual retry'))
       if (!ticket) {
         console.log(`unknown ticket ${resolved.id}`)
         return
       }
       console.log(`retry queued ${ticket.id} "${ticket.title}" (new Assignment, stage ${ticketStage(ticket)})`)
-    }, requireLiveModelFromEnv())
+    }, requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`)
     return
   }
   if (cmd === 'always-on') {
@@ -1034,7 +1034,7 @@ async function main(): Promise<void> {
       }
     })()
     await withRuntime(async runtime => {
-      const outcome = await runtime.resume(resolved.id, { reason })
+      const outcome = await runtime.withOwnerInboxClaim(() => runtime.resume(resolved.id, { reason }))
       if (!outcome.resumed) {
         console.log(`ticket ${resolved.id} is not paused; nothing to resume.`)
         console.log(`  stage: ${ticketStage(outcome.ticket)}`)
@@ -1044,7 +1044,7 @@ async function main(): Promise<void> {
       console.log(`  stage: ${ticketStage(outcome.ticket)}`)
       const pending = outcome.ticket.collab?.guidance.filter(item => !item.seenByWorker).length ?? 0
       if (pending > 0) console.log(`  guidance delivered in this turn: ${pending}`)
-    }, requireLiveModelFromEnv())
+    }, requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`)
     return
   }
   if (cmd === 'collab') {
