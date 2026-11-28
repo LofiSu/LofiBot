@@ -759,3 +759,48 @@ it('keeps the owner index intact without Wiki promotion and does not inherit unr
   expect(memory.index(session)).toBe('Owner navigation')
   expect(memory.execute(session, { command: 'view', path: extra })).toContain('Existing note')
 })
+
+it('orders scoped verification evidence across scan pages and cites it in claims and Wiki', async () => {
+  const { store, memory } = fixture()
+  const workers = Array.from({ length: 33 }, (_, index) => idleWorker(store, `verification_${index}`))
+  const older = workers.at(-1)!
+  const later = workers[0]!
+  store.appendMessage(older, 'verification', JSON.stringify({
+    role: 'verification', kind: 'memory.verification', command: 'pnpm test', exitCode: 1,
+  }))
+  userRow(store, later, 'Schedule releases on Tuesdays.')
+  const topic = '/memories/wiki/verification.md'
+  const seen: { id: number; text: string; kind?: string }[] = []
+  const model = stub(async request => {
+    const context = JSON.parse(request.messages[1]!.content) as { evidence: typeof seen }
+    const row = context.evidence[0]!
+    seen.push(row)
+    if (row.kind === 'verification') {
+      return { text: JSON.stringify({
+        claims: [{ key: 'test-exit-code', text: row.text, evidence_ids: [row.id] }],
+        evidence_ids: [row.id],
+        wiki: { pages: [{ path: topic, text: '# Verification\n' + row.text }], promote: [topic] },
+      }) }
+    }
+    return { text: JSON.stringify({
+      claims: [{ key: 'release-day', text: row.text, evidence_ids: [row.id] }],
+    }) }
+  })
+  const dream = new AutoDream(store, memory, () => model, redact, () => {})
+  await dream.tick(now)
+  expect(seen).toEqual([])
+  await dream.tick(now + 60_000)
+  await dream.tick(now + 120_000)
+  expect(seen).toEqual([
+    { id: 1, kind: 'verification', text: 'pnpm test returned status code 1' },
+    { id: 2, text: 'Schedule releases on Tuesdays.' },
+  ])
+  const caller = { sessionId: later, role: 'worker' as const, ticketId: 'verification_0' }
+  expect(memory.execute(caller, { command: 'view', path: '/memories/wiki/runtime.md' }))
+    .toContain('pnpm test returned status code 1 (Evidence rows: 1)')
+  expect(memory.execute(caller, { command: 'view', path: topic })).toContain('Evidence rows: 1')
+  expect(memory.transcript(later, { ref: { id: 1 } }).entries).toMatchObject([
+    { role: 'verification', text: 'pnpm test returned status code 1', ref: { id: 1 } },
+  ])
+  expect(memory.index(caller)).toContain(topic)
+})
