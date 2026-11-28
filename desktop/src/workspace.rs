@@ -131,6 +131,8 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .focusable(true).padding(9.0).radius(8.0).fill(tone("#202020"))
             .child(text("Open folder").font(type_::LABEL).color(theme.text))
             .on_press_tx(Chat::choose_project));
+        roster = roster.child(control("project-all", "All conversations", theme,
+            chat.selected_project.is_none(), |chat| chat.selected_project = None));
         for project in chat.projects.iter().flat_map(|catalog| catalog.projects()) {
             let id = project.id;
             let name = project.root.file_name().unwrap_or(project.root.as_os_str()).to_string_lossy().into_owned();
@@ -146,6 +148,10 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
     }
     roster = roster.child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
     for session in &chat.conversations {
+        let project = chat.projects.as_ref().and_then(|catalog| catalog.project_for(&session.id));
+        if chat.selected_project.is_some() && project.map(|project| project.id) != chat.selected_project {
+            continue;
+        }
         let id = session.id.clone();
         let active = id == chat.conversation;
         roster = roster.child(el().key(format!("conversation-{id}"))

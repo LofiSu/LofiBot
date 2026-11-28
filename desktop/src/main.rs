@@ -32,6 +32,18 @@ struct Approvals {
     notes: HashMap<(String, String), TextEdit>,
 }
 
+enum ProjectOperation {
+    Load,
+    Add(std::path::PathBuf),
+    NewConversation { id: String, project: u64 },
+}
+
+struct ProjectUpdate {
+    catalog: projects::ProjectCatalog,
+    selection: Option<u64>,
+    conversation: Option<String>,
+}
+
 struct Chat {
     draft: TextEdit,
     timeline: timeline::Timeline,
@@ -59,7 +71,7 @@ struct Chat {
     conversations: Vec<bridge::Conversation>,
     next_conversation: u32,
     projects: Option<projects::ProjectCatalog>,
-    project_events: Option<Receiver<std::io::Result<(projects::ProjectCatalog, Option<u64>)>>>,
+    project_events: Option<Receiver<std::io::Result<ProjectUpdate>>>,
     project_error: Option<String>,
     selected_project: Option<u64>,
 }
@@ -398,15 +410,23 @@ impl Chat {
     }
 
     fn new_conversation(&mut self) {
+        if self.busy || self.project_events.is_some() {
+            return;
+        }
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
         self.next_conversation = self.next_conversation.wrapping_add(1);
-        self.open_conversation(format!("chat-{millis}-{}", self.next_conversation));
+        let id = format!("chat-{millis}-{}", self.next_conversation);
+        if let Some(project) = self.selected_project {
+            self.update_projects(ProjectOperation::NewConversation { id, project });
+        } else {
+            self.open_conversation(id);
+        }
     }
 
-    fn load_projects(&mut self, directory: Option<std::path::PathBuf>) {
+    fn update_projects(&mut self, operation: ProjectOperation) {
         if self.project_events.is_some() {
             return;
         }
@@ -416,11 +436,15 @@ impl Chat {
         let (send, receive) = std::sync::mpsc::channel();
         let started = rune::task::spawn("lofibot-projects", move || {
             let result = projects::ProjectCatalog::open_default().and_then(|mut catalog| {
-                let selected = directory
-                    .as_deref()
-                    .map(|root| catalog.add_project(root).map(|project| project.id))
-                    .transpose()?;
-                Ok((catalog, selected))
+                let (selection, conversation) = match operation {
+                    ProjectOperation::Load => (None, None),
+                    ProjectOperation::Add(root) => (Some(catalog.add_project(&root)?.id), None),
+                    ProjectOperation::NewConversation { id, project } => {
+                        catalog.assign_conversation(&id, project)?;
+                        (Some(project), Some(id))
+                    }
+                };
+                Ok(ProjectUpdate { catalog, selection, conversation })
             });
             let _ = send.send(result);
             waker();
@@ -440,7 +464,7 @@ impl Chat {
         }
         tx.open_folder(rune::FileDialogOptions::default(), |chat: &mut Chat, result, _| {
             match result {
-                Ok(Some(directory)) => chat.load_projects(Some(directory)),
+                Ok(Some(directory)) => chat.update_projects(ProjectOperation::Add(directory)),
                 Ok(None) => {}
                 Err(error) => chat.project_error = Some(error.to_string()),
             }
@@ -465,10 +489,13 @@ impl Chat {
         }) {
             self.project_events = None;
             match projects {
-                Ok((catalog, selected)) => {
-                    self.projects = Some(catalog);
-                    if selected.is_some() {
-                        self.selected_project = selected;
+                Ok(update) => {
+                    self.projects = Some(update.catalog);
+                    if update.selection.is_some() {
+                        self.selected_project = update.selection;
+                    }
+                    if let Some(id) = update.conversation {
+                        self.open_conversation(id);
                     }
                 }
                 Err(error) => self.project_error = Some(error.to_string()),
@@ -501,7 +528,7 @@ fn main() {
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
                 chat.waker = Some(waker.clone());
-                chat.load_projects(None);
+                chat.update_projects(ProjectOperation::Load);
                 let (requests, events, shutdown) = bridge::connect(waker);
                 chat.requests = Some(requests);
                 chat.events = Some(events);
