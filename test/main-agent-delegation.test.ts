@@ -310,6 +310,63 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   expect(peerStore.listDocs('ticket')).toEqual([])
 
   fs.writeFileSync(grantPath, grantFile)
+  const replyQuestion = { ...question, messageId: 'question-for-owner-reply' }
+  const replyArgs = [...args.slice(0, -1), replyQuestion.messageId]
+  expect((await peer.sendEvent('owner', replyQuestion)).status).toBe('delivered')
+  await runtime.drainInbox()
+  expect(await inspect(replyArgs)).toMatchObject({ status: 'pending' })
+  const reply = async (fields: string[], input: Readable) => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await runAgentCollaborationCommand(home, ['reply-question', ...fields.slice(1)],
+        { ...opts.env, LOFIBOT_INSTANCE_ID: 'owner' }, input)
+      const output = String(log.mock.calls[0]?.[0])
+      expect(output).not.toContain('owner reply')
+      expect(output).not.toContain(SIGNING)
+      return JSON.parse(output)
+    } finally { log.mockRestore() }
+  }
+  const ownerNote = () => Readable.from([Buffer.from(`owner reply ${SIGNING}`)])
+  const outboundBeforeReply = linksBeforeRequests.length
+  await expect(reply(['question', 'wrong-ticket', ...args.slice(2)], ownerNote())).rejects.toThrow(/pending Agent question/)
+  await expect(reply([...args.slice(0, -1), 'unknown-message'], ownerNote())).rejects.toThrow(/pending Agent question/)
+  await expect(reply(replyArgs, Readable.from([Buffer.alloc(4001, 65)]))).rejects.toThrow(/4000 bytes/)
+  async function* revokedWhileReading() {
+    yield Buffer.from('owner reply ')
+    writePeer(endpoint, true, 'COLLAB_ROTATED_AUTH')
+    yield Buffer.from('never send')
+  }
+  await expect(reply(replyArgs, Readable.from(revokedWhileReading()))).rejects.toThrow(/authorization changed/)
+  expect(runtime.store.listDocs('agent_owner_answer')).toEqual([])
+  expect(linksBeforeRequests).toHaveLength(outboundBeforeReply)
+
+  writePeer(endpoint)
+  holdTaskResponse = res => {
+    res.end = (() => { res.destroy(); return res }) as typeof res.end
+  }
+  const unknown = await reply(replyArgs, ownerNote())
+  holdTaskResponse = undefined
+  expect(unknown).toMatchObject({ status: 'delivery_unknown', answerId: /^owner-answer-/ })
+  expect(await reply(replyArgs, ownerNote())).toEqual(unknown)
+  expect(await inspect(replyArgs)).toMatchObject(unknown)
+  expect(linksBeforeRequests).toHaveLength(outboundBeforeReply + 1)
+  expect(peer.listAttempts()[0]?.lastAnswer).toMatchObject({
+    inReplyTo: replyQuestion.messageId, messageId: unknown.answerId, message: 'owner reply [redacted]',
+  })
+
+  const nextQuestion = { ...question, messageId: 'question-2' }
+  const nextArgs = [...args.slice(0, -1), nextQuestion.messageId]
+  expect((await peer.sendEvent('owner', nextQuestion)).status).toBe('delivered')
+  await runtime.drainInbox()
+  expect(await inspect(nextArgs)).toMatchObject({ status: 'pending' })
+  const confirmed = await reply(nextArgs, ownerNote())
+  expect(confirmed).toMatchObject({ status: 'delivery_confirmed', answerId: /^owner-answer-/ })
+  expect(await reply(nextArgs, ownerNote())).toEqual(confirmed)
+  expect(await inspect(nextArgs)).toMatchObject(confirmed)
+  expect(linksBeforeRequests).toHaveLength(outboundBeforeReply + 2)
+  expect(peer.listAttempts()[0]?.lastAnswer).toMatchObject({
+    inReplyTo: nextQuestion.messageId, messageId: confirmed.answerId,
+  })
   const later = { attemptId: link.attemptId, generation: 2 }
   const sendLater = ownerChannel.prepareSubmission('peer', {
     ...later, messageId: 'owner-task-2', objective: 'A different owner task', allowedProfiles: [profile],

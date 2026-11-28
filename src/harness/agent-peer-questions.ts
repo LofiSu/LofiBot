@@ -1,4 +1,7 @@
-import type { AgentCollaborationAttempt, AgentPeerEvent, AgentPeerEventObserver } from '../channels/agent-collaboration.ts'
+import { createHash } from 'node:crypto'
+import { A2ARouter } from '../channels/a2a.ts'
+import { UserError } from '../shared/errors.ts'
+import { AgentCollaboration, type AgentCollaborationAttempt, type AgentPeerEvent, type AgentPeerEventObserver } from '../channels/agent-collaboration.ts'
 import { pinnedAgentDispatch, verifiedAgentDispatchPeer, type loadAgentDelegations } from './agent-delegation.ts'
 import type { Ticket } from '../shared/types.ts'
 import { OWNER_INBOX_ID, type Store } from '../store/sqlite.ts'
@@ -19,6 +22,12 @@ interface QuestionStatus {
   status: 'observed' | 'queued' | 'pending' | 'stale'
 }
 
+interface AnswerReceipt {
+  answerId: string
+  status: 'delivery_unknown' | 'delivery_confirmed'
+}
+
+const ANSWER_KIND = 'agent_owner_answer'
 const STATUS_KIND = 'agent_peer_question'
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 
@@ -41,18 +50,26 @@ function findTicket(store: Store, scope: Input): string | undefined {
   return link.ticketId
 }
 
-function isPendingQuestion(store: Store, scope: Input, ticketId: string): boolean {
+function currentAttempt(store: Store, scope: Input): AgentCollaborationAttempt | undefined {
+  const { instanceId, peerId, attemptId, generation } = scope
+  const attempt = store.getDoc<AgentCollaborationAttempt>('agent_collaboration_attempt',
+    JSON.stringify([instanceId, 'outgoing', peerId, attemptId]))
+  if (attempt?.generation === generation && attempt.instanceId === instanceId && attempt.peerId === peerId
+    && attempt.attemptId === attemptId && attempt.direction === 'outgoing') return attempt
+}
+
+function isPendingQuestion(store: Store, scope: Input, ticketId: string, preparedAnswerId?: string): boolean {
   const { instanceId, peerId, attemptId, generation, messageId } = scope
   const ticket = store.getDoc<Ticket>('ticket', ticketId)
   if (!ticket || ticket.ended || ticket.speculative) return false
-  const attempt = store.getDoc<AgentCollaborationAttempt>('agent_collaboration_attempt',
-    JSON.stringify([instanceId, 'outgoing', peerId, attemptId]))
+  const attempt = currentAttempt(store, scope)
   const recorded = store.getDoc<{ kind: string; generation: number; attemptId: string; messageId: string }>('agent_collaboration_event',
     JSON.stringify([instanceId, 'outgoing', peerId, attemptId, generation, messageId]))
-  if (attempt?.generation !== generation || attempt.instanceId !== instanceId || attempt.peerId !== peerId
-    || attempt.attemptId !== attemptId || attempt.direction !== 'outgoing'
-    || attempt.lastEvent?.kind !== 'needs_input' || attempt.lastEvent.messageId !== messageId
-    || attempt.lastAnswer?.inReplyTo === messageId || recorded?.kind !== 'needs_input'
+  if (attempt?.lastEvent?.kind !== 'needs_input' || attempt.lastEvent.messageId !== messageId
+    || (preparedAnswerId === undefined
+      ? attempt.lastAnswer?.inReplyTo === messageId
+      : attempt.lastAnswer?.inReplyTo !== messageId || attempt.lastAnswer.messageId !== preparedAnswerId)
+    || recorded?.kind !== 'needs_input'
     || recorded.generation !== generation || recorded.attemptId !== attemptId || recorded.messageId !== messageId) return false
   return true
 }
@@ -154,9 +171,65 @@ export function inspectAgentPeerQuestion(store: Store, scope: Input, ticketId: s
     if (!event) return { status: 'unavailable' }
     const projection = store.getDoc<QuestionStatus>(STATUS_KIND, key.sourceEventId)
     if (!projection || projection.ticketId !== ticketId || projection.status === 'observed') return { status: 'unavailable' }
-    if (projection.status === 'stale' || pendingProof(store, scope, ticketId, readPolicy) !== projection.credentialBinding) {
+    const proof = currentProof(store, scope, ticketId, readPolicy)
+    if (!currentAttempt(store, scope) || !proof?.delivered || proof.credentialBinding !== projection.credentialBinding) {
       return { status: 'stale' }
     }
+    const answer = store.getDoc<AnswerReceipt>(ANSWER_KIND, key.sourceEventId)
+    if (answer) return { ...scope, ticketId, ...answer }
+    if (projection.status === 'stale' || !isPendingQuestion(store, scope, ticketId)) return { status: 'stale' }
     return { status: projection.status === 'queued' ? event : projection.status, ...scope, ticketId }
   })
+}
+
+function canReply(store: Store, scope: Input, ticketId: string, preparedAnswerId?: string): boolean {
+  const ticket = store.getDoc<Ticket>('ticket', ticketId)
+  return Boolean(ticket && !ticket.collab?.paused && !ticket.collab?.approvals?.some(item => item.status === 'pending')
+    && isPendingQuestion(store, scope, ticketId, preparedAnswerId))
+}
+
+/** This local owner action has at-most-one egress attempt. The signed answer and
+ * unconfirmed receipt commit together before the transport is called. */
+export async function replyToAgentPeerQuestion(
+  store: Store, scope: Input, ticketId: string, message: string, readPolicy: ReadPolicy,
+  redact: (text: string, additionalSecrets: string[]) => string,
+): Promise<AnswerReceipt> {
+  const id = questionKey(scope).sourceEventId
+  const { answer, dispatch, boundCredential } = store.atomic(() => {
+    store.nextId('agent_collaboration_transaction')
+    const question = store.getDoc<QuestionStatus>(STATUS_KIND, id)
+    if (findTicket(store, scope) !== ticketId || question?.ticketId !== ticketId
+      || question.status !== 'pending' || !currentAttempt(store, scope)) {
+      throw new UserError('authorized pending Agent question is unavailable')
+    }
+    let config: ReturnType<ReadPolicy>
+    try { config = readPolicy() } catch { throw new UserError('Agent question peer authorization changed') }
+    const proof = currentProof(store, scope, ticketId, () => config)
+    if (!config || !proof?.delivered || proof.credentialBinding !== question.credentialBinding) {
+      throw new UserError('Agent question peer authorization changed')
+    }
+    const prior = store.getDoc<AnswerReceipt>(ANSWER_KIND, id)
+    if (prior) return { answer: prior }
+    if (!canReply(store, scope, ticketId)) throw new UserError('authorized pending Agent question is unavailable')
+    const answerId = 'owner-answer-' + createHash('sha256').update(JSON.stringify([ticketId, id])).digest('hex')
+    const service = new AgentCollaboration(store, scope.instanceId, new A2ARouter(), config.peers,
+      text => redact(text, config.secrets))
+    const dispatch = service.prepareAnswer(scope.peerId, {
+      attemptId: scope.attemptId, generation: scope.generation, messageId: answerId,
+      inReplyTo: scope.messageId, message,
+    })
+    const answer: AnswerReceipt = { answerId, status: 'delivery_unknown' }
+    store.putDoc(ANSWER_KIND, id, answer)
+    return { answer, dispatch, boundCredential: proof.credentialBinding }
+  })
+  if (!dispatch) return answer
+  const current = currentProof(store, scope, ticketId, readPolicy)
+  if (!current?.delivered || current.credentialBinding !== boundCredential
+    || findTicket(store, scope) !== ticketId || !canReply(store, scope, ticketId, answer.answerId)) return answer
+  let delivered: boolean
+  try { delivered = (await dispatch()).status === 'delivered' } catch { return answer }
+  if (!delivered) return answer
+  const confirmed: AnswerReceipt = { ...answer, status: 'delivery_confirmed' }
+  store.putDoc(ANSWER_KIND, id, confirmed)
+  return confirmed
 }

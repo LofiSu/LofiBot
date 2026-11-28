@@ -263,11 +263,16 @@ export class AgentCollaboration {
   }
 
   async sendAnswer(peerId: string, answer: AgentAnswerMessage): Promise<A2ADelivery> {
+    return this.prepareAnswer(peerId, answer)()
+  }
+
+  /** Record the exact answer before returning a function that performs network I/O. */
+  prepareAnswer(peerId: string, answer: AgentAnswerMessage): () => Promise<A2ADelivery> {
     const transport = this.transportFor(peerId)
     const body = parseWire({ ...answer, version: 1, protocol: PROTOCOL, kind: 'answer' }, this.redact)
     if (body.kind !== 'answer') throw new Error('invalid Agent answer message')
     this.recordAnswer('outgoing', peerId, body)
-    return this.sendWire(transport, peerId, body)
+    return () => this.sendWire(transport, peerId, body)
   }
 
   private async sendWire(transport: A2AHttpTransport, peerId: string, body: AgentWire): Promise<A2ADelivery> {

@@ -393,6 +393,15 @@ with `lofibot agents question <ticket> <peer> <attempt> <generation> <message>`.
 A direct reply, later peer event, superseded generation, or changed grant can
 make the question stale. The command reports status and identity only.
 
+An owner can send a reply to the exact pending question with
+`lofibot agents reply-question <ticket> <peer> <attempt> <generation> <message> < reply.txt`.
+The command accepts up to 4,000 UTF-8 bytes. It records the redacted signed reply
+and its stable ID before contacting the peer. The result shows
+`delivery_confirmed` after a matching acknowledgment or `delivery_unknown`
+when the outcome cannot be verified. Repeating the command returns that
+reply's receipt. Use `agents question` to read the receipt locally.
+
+
 The peer can inspect the latest durable answer in `listAttempts()`.
 The service accepts one answer per input request. Identical retries within
 the same generation preserve the stored answer. Fresh answers to stale or
