@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { constants, existsSync, type BigIntStats } from 'node:fs'
 import os from 'node:os'
@@ -43,6 +44,7 @@ interface WorktreeAuditRow extends WorktreeRegistration {
   primary: boolean
   ancestry: Ancestry
   status: WorktreeStatus | null
+  revalidationToken: string | null
   usage: 'unknown' | { state: 'bound'; source: 'selected-rune-profile'; protected: true }
   pullRequest: PullRequestCorrelation
   eligibility: 'unknown'
@@ -56,9 +58,9 @@ const GIT_OPTIONS = [
 ]
 
 export async function auditLocalWorktrees(
-  repository: string, baseInput: string, options: { githubRepository?: string; runeProfile?: string } = {},
+  repository: string, baseInput: string, options: { githubRepository?: string; runeProfile?: string; focusPath?: string } = {},
 ) {
-  const { githubRepository, runeProfile } = options
+  const { githubRepository, runeProfile, focusPath } = options
   if (githubRepository !== undefined && !isGithubRepository(githubRepository)) {
     throw new Error('GitHub repository must be owner/name')
   }
@@ -71,16 +73,7 @@ export async function auditLocalWorktrees(
   const signal = AbortSignal.timeout(30_000)
   try {
     function git(cwd: string, args: readonly string[], options: { objects?: string; index?: string } = {}) {
-      return runVerificationProcess(GIT, [...GIT_OPTIONS, ...args], {
-        cwd, signal, timeoutMs: 5_000, maxOutputBytes: MAX_OUTPUT_BYTES,
-        env: {
-          PATH: '/usr/bin:/bin', HOME: scratch, XDG_CONFIG_HOME: scratch, TMPDIR: scratch, LC_ALL: 'C',
-          GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
-          GIT_NO_LAZY_FETCH: '1', GIT_ATTR_NOSYSTEM: '1',
-          ...(options.objects && { GIT_OBJECT_DIRECTORY: options.objects }),
-          ...(options.index && { GIT_INDEX_FILE: options.index }),
-        },
-      })
+      return runWorktreeGit(scratch, cwd, args, { ...options, signal })
     }
     async function read(cwd: string, args: readonly string[], options?: { objects?: string; index?: string }) {
       const result = await git(cwd, args, options)
@@ -134,10 +127,11 @@ export async function auditLocalWorktrees(
         top: await fs.realpath(await gitPath(checkout, '--show-toplevel')),
         head: (await read(checkout, ['rev-parse', '--verify', 'HEAD'])).trim(),
         index: await gitPath(checkout, '--git-path', 'index'),
+        admin: await gitPath(checkout, '--absolute-git-dir'),
       }
     }
 
-    async function inspect(registration: WorktreeRegistration, ordinal: number): Promise<WorktreeStatus | null> {
+    async function inspect(registration: WorktreeRegistration, ordinal: number): Promise<{ status: WorktreeStatus; revalidationToken: string | null } | null> {
       if (registration.bare || registration.prunable || !registration.head) return null
       try {
         const before = await worktreeBinding(registration.path)
@@ -159,14 +153,17 @@ export async function auditLocalWorktrees(
         ], opts)
         const after = await worktreeBinding(registration.path)
         if (after.checkout !== checkout || after.common !== before.common || after.top !== before.top
-          || after.head !== head || after.index !== before.index) return null
+          || after.head !== head || after.index !== before.index || after.admin !== before.admin) return null
         const currentIndex = await readBounded(after.index, MAX_INDEX_BYTES)
         if (bytes ? !currentIndex?.equals(bytes) : currentIndex !== undefined) return null
         const codes = porcelain.split('\0').filter(Boolean).map(entry => entry.slice(0, 2))
         return {
-          tracked: codes.some(code => code !== '??' && code !== '!!'),
-          untracked: codes.includes('??'),
-          ignored: codes.includes('!!'),
+          status: {
+            tracked: codes.some(code => code !== '??' && code !== '!!'),
+            untracked: codes.includes('??'),
+            ignored: codes.includes('!!'),
+          },
+          revalidationToken: await createRemovalToken(registration, base, commonDir, after.admin, bytes),
         }
       } catch {
         signal.throwIfAborted()
@@ -176,10 +173,13 @@ export async function auditLocalWorktrees(
 
     const worktrees: WorktreeAuditRow[] = []
     for (const [ordinal, record] of records.entries()) {
-      const ancestry = await compare(record.head)
+      const focused = focusPath === undefined || focusPath === record.path
+      const ancestry = focused ? await compare(record.head) : 'unknown'
+      const inspection = focused ? await inspect(record, ordinal) : null
       worktrees.push({
         ...record, primary: ordinal === 0, ancestry,
-        status: await inspect(record, ordinal),
+        status: inspection?.status ?? null,
+        revalidationToken: inspection?.revalidationToken ?? null,
         usage: 'unknown',
         pullRequest: 'unknown',
         eligibility: 'unknown',
@@ -189,18 +189,226 @@ export async function auditLocalWorktrees(
     if (worktrees.every(item => item.ancestry === 'unrelated' || item.ancestry === 'unknown')) {
       throw new Error('the pinned base has no verified relationship to any registered worktree HEAD')
     }
-    if (runeProfile !== undefined) await correlateRuneUsage(worktrees, runeProfile, async row => {
+    const checked = focusPath === undefined ? worktrees : worktrees.filter(row => row.path === focusPath)
+    if (runeProfile !== undefined) await correlateRuneUsage(checked, runeProfile, async row => {
       const binding = await worktreeBinding(row.path)
       return binding.common === commonDir && binding.top === binding.checkout && binding.head === row.head
     })
-    if (githubRepository) await correlatePullRequests(worktrees, githubRepository, scratch, async ref => {
+    if (githubRepository) await correlatePullRequests(checked, githubRepository, scratch, async ref => {
       const result = await git(scratch, ['check-ref-format', ref])
       return result.kind === 'exit' && result.code === 0
     })
-    return { repository: records[0]!.path, commonGitDirectory: commonDir, base: { input: baseInput, commit: base }, worktrees }
+    return {
+      version: 1, repository: records[0]!.path, commonGitDirectory: commonDir,
+      base: { input: baseInput, commit: base },
+      checks: { githubRepository: githubRepository ?? null, runeUsage: runeProfile !== undefined },
+      worktrees,
+    }
   } finally {
     await fs.rm(scratch, { recursive: true, force: true })
   }
+}
+
+interface WorktreeRemovalOptions {
+  repository: string
+  report: string
+  target: string
+  head: string
+  base: string
+  acknowledgeCoverage: string
+  runeProfile: string
+  githubRepository?: string
+}
+
+export async function removeAuditedWorktree(options: WorktreeRemovalOptions) {
+  const { repository, target, head, base, githubRepository, runeProfile } = options
+  if (!path.isAbsolute(repository) || !path.isAbsolute(target) || repository === target
+    || target !== options.acknowledgeCoverage || !isExactCommit(head) || !isExactCommit(base)) {
+    throw new Error('worktree removal requires exact paths, pinned commits, and per-target coverage acknowledgment')
+  }
+  const repositoryIdentity = await directoryIdentity(repository, true)
+  await directoryIdentity(target, true)
+  if (containsPath(target, await fs.realpath(process.cwd()))) throw new Error('current directory is inside the removal target')
+  const priorReport = path.resolve(options.report)
+  if (await fs.realpath(priorReport) !== priorReport) throw new Error('worktree audit report must use a real path')
+  const raw = await readBounded(priorReport, MAX_OUTPUT_BYTES)
+  if (!raw) throw new Error('worktree audit report not found')
+  const prior = jsonObject(JSON.parse(decoder.decode(raw)))
+  const checks = jsonObject(prior?.checks)
+  if (prior?.version !== 1 || prior.repository !== repository || jsonObject(prior.base)?.commit !== base
+    || typeof prior.commonGitDirectory !== 'string' || !path.isAbsolute(prior.commonGitDirectory)
+    || !checks || typeof checks.runeUsage !== 'boolean'
+    || (checks.githubRepository !== null && checks.githubRepository !== githubRepository)
+    || !Array.isArray(prior.worktrees) || prior.worktrees.length > MAX_WORKTREES) {
+    throw new Error('prior worktree audit does not match the repository, base or GitHub scope')
+  }
+  const candidates = prior.worktrees.map(jsonObject).filter(row => row?.path === target)
+  const priorRow = candidates[0]
+  if (candidates.length !== 1 || !priorRow || !removalRowIsSafe(priorRow, head,
+    typeof checks.githubRepository === 'string' ? checks.githubRepository : undefined)) {
+    throw new Error('prior audit does not provide an unprotected clean merged target')
+  }
+  const token = priorRow.revalidationToken
+  const branch = String(priorRow.branch)
+
+  function checkAudit(audit: Awaited<ReturnType<typeof auditLocalWorktrees>>) {
+    const row = audit.worktrees.find(item => item.path === target)
+    if (audit.repository !== repository || audit.commonGitDirectory !== prior?.commonGitDirectory
+      || audit.base.commit !== base || !row || row.branch !== branch || row.revalidationToken !== token
+      || !removalRowIsSafe({ ...row }, head, audit.checks.githubRepository ?? undefined)) {
+      throw new Error('worktree changed or is no longer an unprotected clean merged target')
+    }
+    return row
+  }
+  const fresh = await auditLocalWorktrees(repository, base, { githubRepository, runeProfile, focusPath: target })
+  checkAudit(fresh)
+
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'lofibot-worktree-remove-'))
+  try {
+    const config = await checkRemovalConfig(scratch, fresh.commonGitDirectory)
+    // Recheck local state after remote and configuration reads.
+    const final = await auditLocalWorktrees(repository, base, { runeProfile, focusPath: target })
+    const row = checkAudit(final)
+    for (const other of final.worktrees) {
+      if (other.path === target) continue
+      const canonical = await fs.realpath(other.path).catch(() => other.path)
+      if (containsPath(target, canonical)) throw new Error('another registered worktree is inside the removal target')
+    }
+    const admin = await readGitAbsolutePath(scratch, target, '--absolute-git-dir')
+    await readWorktreeGit(scratch, target, ['check-ref-format', branch])
+    if (path.dirname(admin) !== path.join(fresh.commonGitDirectory, 'worktrees')) {
+      throw new Error('worktree administration directory is outside the authorized repository')
+    }
+    await checkInactiveWorktree(target, fresh.commonGitDirectory, admin, branch)
+    const currentConfig = await readBounded(path.join(fresh.commonGitDirectory, 'config'), MAX_OUTPUT_BYTES)
+    if (!currentConfig?.equals(config)) throw new Error('Git configuration changed during worktree removal checks')
+    const finalIndex = await readBounded(path.join(admin, 'index'), MAX_INDEX_BYTES)
+    const common = await readGitAbsolutePath(scratch, target, '--git-common-dir')
+    const top = await readGitAbsolutePath(scratch, target, '--show-toplevel')
+    if (common !== fresh.commonGitDirectory || top !== target
+      || await createRemovalToken(row, base, common, admin, finalIndex) !== token
+      || (await readWorktreeGit(scratch, target, ['rev-parse', '--verify', 'HEAD'])).trim() !== head) {
+      throw new Error('worktree metadata changed before removal')
+    }
+    if (await directoryIdentity(repository, true) !== repositoryIdentity) {
+      throw new Error('authorized repository directory changed before removal')
+    }
+    const result = await runWorktreeGit(scratch, repository, ['worktree', 'remove', '--', target], { timeoutMs: 30_000 })
+    if (result.kind !== 'exit' || result.code !== 0 || await pathExists(target)) {
+      throw new Error('Git worktree removal did not complete; inspect the repository state before retrying')
+    }
+    return { path: target, head, branch, base }
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+function isExactCommit(value: string): boolean {
+  return (value.length === 40 || value.length === 64) && isWorkflowCommit(value)
+}
+
+function removalRowIsSafe(row: Record<string, unknown>, head: string, githubRepository?: string): boolean {
+  const status = jsonObject(row.status)
+  const pullRequest = jsonObject(row.pullRequest)
+  return row.head === head && row.primary === false && row.bare === false && row.detached === false
+    && row.locked === false && row.prunable === false && row.ancestry === 'merged'
+    && typeof row.branch === 'string' && row.branch.startsWith('refs/heads/')
+    && typeof row.revalidationToken === 'string' && /^[a-f0-9]{64}$/u.test(row.revalidationToken)
+    && status?.tracked === false && status.untracked === false && status.ignored === false
+    && row.usage === 'unknown'
+    && (row.pullRequest === 'unknown' || (githubRepository !== undefined && pullRequest?.state === 'no-open-in-scope'
+      && pullRequest.repository === githubRepository
+      && pullRequest.head === githubRepository.split('/')[0] + ':' + row.branch.slice('refs/heads/'.length)))
+}
+
+async function createRemovalToken(
+  row: WorktreeRegistration, base: string, common: string, admin: string, index: Buffer | undefined,
+): Promise<string | null> {
+  if (!row.branch?.startsWith('refs/heads/') || !row.head || !index
+    || path.dirname(admin) !== path.join(common, 'worktrees')) return null
+  try {
+    const pointer = await readBounded(path.join(row.path, '.git'), 4096)
+    const symbolic = await readBounded(path.join(admin, 'HEAD'), 4096)
+    if (!pointer || symbolic?.toString('utf8') !== 'ref: ' + row.branch + '\n') return null
+    const directories = await Promise.all([row.path, common, admin].map(dir => directoryIdentity(dir, true)))
+    return createHash('sha256').update(JSON.stringify([
+      'worktree-revalidation-v1', row.path, row.head, row.branch, base, common, admin, directories,
+      pointer.toString('base64'), createHash('sha256').update(index).digest('hex'),
+    ])).digest('hex')
+  } catch { return null }
+}
+
+async function checkInactiveWorktree(target: string, common: string, admin: string, branch: string) {
+  await directoryIdentity(target, true)
+  await directoryIdentity(admin, true)
+  const blocked = [
+    ...['locked', 'config.worktree', 'index.lock', 'HEAD.lock', 'MERGE_HEAD', 'CHERRY_PICK_HEAD',
+      'REVERT_HEAD', 'REBASE_HEAD', 'BISECT_START', 'rebase-apply', 'rebase-merge', 'sequencer']
+      .map(name => path.join(admin, name)),
+    path.join(common, 'config.lock'), path.join(common, 'packed-refs.lock'),
+    path.resolve(common, branch + '.lock'),
+  ]
+  for (const file of blocked) {
+    if (await pathExists(file)) throw new Error('worktree has an in-progress Git operation or unsupported metadata')
+  }
+}
+
+const SAFE_REMOVE_CONFIG = new Set([
+  'core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.logallrefupdates',
+  'core.ignorecase', 'core.precomposeunicode', 'extensions.objectformat', 'user.name', 'user.email',
+])
+
+async function checkRemovalConfig(scratch: string, common: string): Promise<Buffer> {
+  const config = await readBounded(path.join(common, 'config'), MAX_OUTPUT_BYTES)
+  if (!config) throw new Error('missing repository configuration')
+  const snapshot = path.join(scratch, 'config')
+  await fs.writeFile(snapshot, config, { flag: 'wx', mode: 0o600 })
+  const contents = await readWorktreeGit(scratch, scratch, ['config', '--file', snapshot, '--no-includes', '--null', '--list'])
+  for (const item of contents.split('\0').filter(Boolean)) {
+    const key = item.split('\n', 1)[0]!
+    if (!SAFE_REMOVE_CONFIG.has(key) && !/^(?:remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge))$/u.test(key)) {
+      throw new Error('repository Git configuration is unsupported for worktree removal')
+    }
+  }
+  return config
+}
+
+async function pathExists(file: string): Promise<boolean> {
+  try {
+    await fs.lstat(file)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+function runWorktreeGit(
+  scratch: string, cwd: string, args: readonly string[],
+  options: { objects?: string; index?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+) {
+  return runVerificationProcess(GIT, [...GIT_OPTIONS, ...args], {
+    cwd, signal: options.signal, timeoutMs: options.timeoutMs ?? 5_000, maxOutputBytes: MAX_OUTPUT_BYTES,
+    env: {
+      PATH: '/usr/bin:/bin', HOME: scratch, XDG_CONFIG_HOME: scratch, TMPDIR: scratch, LC_ALL: 'C',
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
+      GIT_NO_LAZY_FETCH: '1', GIT_ATTR_NOSYSTEM: '1',
+      ...(options.objects && { GIT_OBJECT_DIRECTORY: options.objects }),
+      ...(options.index && { GIT_INDEX_FILE: options.index }),
+    },
+  })
+}
+
+async function readGitAbsolutePath(scratch: string, cwd: string, option: string): Promise<string> {
+  const value = (await readWorktreeGit(scratch, cwd, ['rev-parse', '--path-format=absolute', option])).replace(/\n$/u, '')
+  if (!path.isAbsolute(value)) throw new Error('Git metadata path is not absolute')
+  return value
+}
+
+async function readWorktreeGit(scratch: string, cwd: string, args: readonly string[]): Promise<string> {
+  const result = await runWorktreeGit(scratch, cwd, args)
+  if (result.kind !== 'exit' || result.code !== 0) throw new Error('bounded Git worktree read failed')
+  return decoder.decode(result.stdout)
 }
 
 async function correlateRuneUsage(
@@ -210,8 +418,8 @@ async function correlateRuneUsage(
     const profile = path.resolve(selectedProfile)
     const desktop = path.join(profile, 'desktop')
     const catalog = path.join(desktop, 'projects.json')
-    const profileIdentity = await runeDirectoryIdentity(profile, true)
-    const desktopIdentity = await runeDirectoryIdentity(desktop, true)
+    const profileIdentity = await directoryIdentity(profile, true)
+    const desktopIdentity = await directoryIdentity(desktop, true)
     const fileIdentity = await runeCatalogIdentity(catalog)
     const bytes = await readBounded(catalog, MAX_OUTPUT_BYTES)
     if (!bytes || await runeCatalogIdentity(catalog) !== fileIdentity) return
@@ -221,28 +429,28 @@ async function correlateRuneUsage(
       if (row.prunable || row.bare) continue
       if (!boundProjects.some(project => containsPath(row.path, project.root))) continue
       try {
-        matched.push({ row, identity: await runeDirectoryIdentity(row.path) })
+        matched.push({ row, identity: await directoryIdentity(row.path) })
       } catch { /* A missing or aliased worktree has no verified binding. */ }
     }
     if (!matched.length) return
     for (const project of boundProjects) {
-      if (await runeDirectoryIdentity(project.root) !== project.identity) return
+      if (await directoryIdentity(project.root) !== project.identity) return
     }
     const verified = []
     for (const match of matched) {
-      if (await runeDirectoryIdentity(match.row.path) !== match.identity) return
+      if (await directoryIdentity(match.row.path) !== match.identity) return
       if (await currentWorktree(match.row).catch(() => false)) verified.push(match.row)
     }
 
     // Rune publishes catalogs by rename. Check identity and bytes so a reader
     // cannot attribute an older copy to the current selected profile.
-    if (await runeDirectoryIdentity(profile, true) !== profileIdentity
-      || await runeDirectoryIdentity(desktop, true) !== desktopIdentity
+    if (await directoryIdentity(profile, true) !== profileIdentity
+      || await directoryIdentity(desktop, true) !== desktopIdentity
       || await runeCatalogIdentity(catalog) !== fileIdentity) return
     const current = await readBounded(catalog, MAX_OUTPUT_BYTES)
     if (!current?.equals(bytes) || await runeCatalogIdentity(catalog) !== fileIdentity
-      || await runeDirectoryIdentity(desktop, true) !== desktopIdentity
-      || await runeDirectoryIdentity(profile, true) !== profileIdentity) return
+      || await directoryIdentity(desktop, true) !== desktopIdentity
+      || await directoryIdentity(profile, true) !== profileIdentity) return
     for (const row of verified) row.usage = { state: 'bound', source: 'selected-rune-profile', protected: true }
   } catch { /* Missing, malformed, and changing catalogs convey no usage fact. */ }
 }
@@ -265,7 +473,7 @@ async function readRuneProjects(value: unknown): Promise<Array<{ root: string; i
       || /[\u0000-\u001f\u007f]/u.test(root)) {
       throw new Error('invalid Rune project')
     }
-    const identity = await runeDirectoryIdentity(root)
+    const identity = await directoryIdentity(root)
     if (seen.has(identity)) throw new Error('duplicate Rune project root')
     seen.add(identity)
     projects.set(id, { root, identity })
@@ -293,10 +501,10 @@ function ownerControlled(stat: BigIntStats): boolean {
   return (uid === undefined || stat.uid === BigInt(uid)) && (stat.mode & 0o022n) === 0n
 }
 
-async function runeDirectoryIdentity(directory: string, requireOwner = false): Promise<string> {
+async function directoryIdentity(directory: string, requireOwner = false): Promise<string> {
   const stat = await fs.lstat(directory, { bigint: true })
   if (!stat.isDirectory() || (requireOwner && !ownerControlled(stat)) || await fs.realpath(directory) !== directory) {
-    throw new Error('invalid Rune catalog directory')
+    throw new Error('directory is missing, aliased, or lacks the required ownership')
   }
   return `${stat.dev}:${stat.ino}`
 }

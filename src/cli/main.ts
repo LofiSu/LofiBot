@@ -39,7 +39,7 @@ import { dreamMemory } from '../memory/dream.ts'
 import { SessionMemory, supportsSessionMemory } from '../memory/tools.ts'
 import type { LongTermMemoryEntry } from '../memory/long-term.ts'
 import { Runtime, type RuntimeOptions } from '../runtime.ts'
-import { auditLocalWorktrees } from '../env/workflow-worktree-audit.ts'
+import { auditLocalWorktrees, removeAuditedWorktree } from '../env/workflow-worktree-audit.ts'
 import { createLocalBugFixProfile } from '../env/native-workflow-config.ts'
 import { visibleTickets } from '../speculate/index.ts'
 import { threadKey, type JobRow, type Role, type SessionRow, type Ticket, type Trigger } from '../shared/types.ts'
@@ -201,6 +201,7 @@ function help(): void {
   pnpm lofibot init
   pnpm lofibot tasks
   pnpm lofibot panel            # Panel · Execution (tickets, mandate, executor, outbox)
+  pnpm lofibot workflow worktree-remove <repo> --audit <report> --target <path> --expect-head <sha> --base <sha> --apply --ack-coverage <path>
   pnpm lofibot workflow worktree-audit <repo> --base <sha|local-ref> [--github-repo <owner/name>] [--rune-usage] # inspect registered Git worktrees
   pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
   pnpm lofibot receipt <ticketId> [--json] # read-only execution evidence from local state
@@ -1175,6 +1176,20 @@ async function main(): Promise<void> {
   }
   if (cmd === 'desktop-bridge') {
     await runWithEmbeddedGateway(home, () => runDesktopChat(home))
+    return
+  }
+  if (cmd === 'workflow' && sub === 'worktree-remove') {
+    const [repository, auditFlag, report, targetFlag, target, headFlag, head, baseFlag, base, applyFlag,
+      coverageFlag, acknowledgeCoverage, githubFlag, githubRepository, ...rest] = process.argv.slice(4)
+    if (!repository || auditFlag !== '--audit' || !report || targetFlag !== '--target' || !target
+      || headFlag !== '--expect-head' || !head || baseFlag !== '--base' || !base || applyFlag !== '--apply'
+      || coverageFlag !== '--ack-coverage' || !acknowledgeCoverage || rest.length
+      || (githubFlag !== undefined && (githubFlag !== '--github-repo' || !githubRepository))) {
+      throw new Error('usage: lofibot workflow worktree-remove <repo> --audit <report> --target <path> --expect-head <sha> --base <sha> --apply --ack-coverage <path> [--github-repo <owner/name>]')
+    }
+    console.log(JSON.stringify(await removeAuditedWorktree({
+      repository, report, target, head, base, acknowledgeCoverage, runeProfile: home, githubRepository,
+    }), null, 2))
     return
   }
   if (cmd === 'workflow' && sub === 'worktree-audit') {

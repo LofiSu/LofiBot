@@ -80,3 +80,36 @@ catalog observations leave usage unknown. A binding records an assignment in
 this profile. Conversation activity and pin state require separate evidence.
 
 Both options can be used together. The audit leaves cleanup eligibility unknown.
+
+## Remove one audited Git worktree
+
+First save a fresh audit report. Use the exact primary repository and target
+paths from its JSON, plus the target’s full `head` and the resolved
+`base.commit`. Use an absolute path for the repository and target.
+
+```sh
+lofibot workflow worktree-audit "$repo" --base refs/remotes/origin/main --rune-usage > audit.json
+lofibot workflow worktree-remove "$repo" --audit audit.json --target "$target" \
+  --expect-head "$head_commit" --base "$base_commit" --apply --ack-coverage "$target"
+```
+
+`--ack-coverage` confirms that you reviewed other profiles, chats, pin and
+activity state, and pull requests outside the audit’s same-repository head
+scope for this exact target. An observed Rune binding or open pull request
+blocks removal even with that confirmation. If the saved report used
+`--github-repo owner/name`, repeat that option to recheck the same scope.
+The command rechecks the currently selected Rune profile in every removal.
+
+The command revalidates the saved worktree token, HEAD, base, Git registration,
+and local status. It accepts a secondary attached worktree with a merged HEAD,
+a clean tracked, untracked, and ignored status, and no lock, pruning marker
+or active Git operation. It rejects custom Git settings that may run hooks
+or filters or affect the clean check. It asks Git to remove just that
+worktree without force and preserves its branch ref. Simulator and cache
+cleanup are outside this command.
+
+**Pause editors and other processes that can write to the target.** The
+filesystem checks and Git removal are separate operations. Unmanaged writes
+can race the final check. Git can delete ignored files created after
+LofiBot’s final check even without force. If Git reports an interrupted
+or incomplete removal, inspect the repository and target before retrying.

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -26,12 +26,43 @@ function fixture() {
   return { root, repo, git }
 }
 
-function command(repo: string, base: string, overrides: NodeJS.ProcessEnv = {}, preload?: string, extra: string[] = []) {
-  return spawnSync(process.execPath, ['--import', 'tsx', ...(preload ? ['--import', preload] : []), 'src/cli/main.ts',
-    'workflow', 'worktree-audit', repo, '--base', base, ...extra], {
-    cwd: process.cwd(), encoding: 'utf8', timeout: 20_000,
-    env: { ...process.env, NODE_NO_WARNINGS: '1', ...overrides },
+function cli(args: string[], overrides: NodeJS.ProcessEnv = {}, preload?: string) {
+  return new Promise<{ status: number | null; stdout: string; stderr: string }>(resolve => {
+    execFile(process.execPath, ['--import', 'tsx', ...(preload ? ['--import', preload] : []),
+      'src/cli/main.ts', 'workflow', ...args], {
+      cwd: process.cwd(), encoding: 'utf8', timeout: 25_000,
+      env: { ...process.env, NODE_NO_WARNINGS: '1', ...overrides },
+    }, (error, stdout, stderr) => {
+      resolve({ status: error ? (typeof error.code === 'number' ? error.code : null) : 0, stdout, stderr })
+    })
   })
+}
+
+function command(repo: string, base: string, overrides: NodeJS.ProcessEnv = {}, preload?: string, extra: string[] = []) {
+  return cli(['worktree-audit', repo, '--base', base, ...extra], overrides, preload)
+}
+
+function removalFixture() {
+  const { root, repo, git } = fixture()
+  const repository = fs.realpathSync(repo)
+  const target = path.join(fs.realpathSync(root), 'disposable')
+  const home = path.join(fs.realpathSync(root), 'profile')
+  git(repo, 'worktree', 'add', '-qb', 'disposable', target)
+  const head = git(repo, 'rev-parse', 'HEAD')
+  const base = head
+  const audit = path.join(fs.realpathSync(root), 'audit.json')
+  const env = { LOFIBOT_HOME: home, GH_TOKEN: 'local-remove-fixture' }
+  const saveAudit = async (flags: string[] = [], preload?: string) => {
+    const result = await command(repository, base, env, preload, flags)
+    expect(result.status, result.stderr).toBe(0)
+    fs.writeFileSync(audit, result.stdout)
+    return JSON.parse(result.stdout)
+  }
+  const remove = (
+    targetPath = target, acknowledge = targetPath, repositoryPath = repository, extra: string[] = [], preload?: string,
+  ) => cli(['worktree-remove', repositoryPath, '--audit', audit, '--target', targetPath,
+    '--expect-head', head, '--base', base, '--apply', '--ack-coverage', acknowledge, ...extra], env, preload)
+  return { root, repo: repository, git, target, home, head, base, saveAudit, remove }
 }
 
 function digest(file: string) {
@@ -39,7 +70,7 @@ function digest(file: string) {
 }
 
 describe('read-only worktree audit', () => {
-  it('pins the base and distinguishes primary, linked, dirty, detached, locked and missing registrations', () => {
+  it('pins the base and distinguishes primary, linked, dirty, detached, locked and missing registrations', async () => {
     const { root, repo, git } = fixture()
     const linked = path.join(root, 'work tree')
     const detached = path.join(root, 'detached')
@@ -70,7 +101,7 @@ describe('read-only worktree audit', () => {
     const before = digest(index)
     const base = git(repo, 'rev-parse', 'HEAD')
 
-    const result = command(linked, 'refs/remotes/origin/main', {
+    const result = await command(linked, 'refs/remotes/origin/main', {
       GIT_DIR: '/wrong-repo', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: hook,
     })
     expect(result.status, result.stderr).toBe(0)
@@ -88,7 +119,7 @@ describe('read-only worktree audit', () => {
     expect(fs.existsSync(marker)).toBe(false)
   }, 30_000)
 
-  it('reports unknown status when the registered index changes during inspection', () => {
+  it('reports unknown status when the registered index changes during inspection', async () => {
     const { root, repo, git } = fixture()
     const head = git(repo, 'rev-parse', 'HEAD')
     const index = git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'index')
@@ -113,7 +144,7 @@ describe('read-only worktree audit', () => {
       }
       syncBuiltinESMExports()
     `)
-    const result = command(repo, head, { AUDIT_LIVE_INDEX: index, AUDIT_REPLACEMENT_INDEX: replacement }, shim)
+    const result = await command(repo, head, { AUDIT_LIVE_INDEX: index, AUDIT_REPLACEMENT_INDEX: replacement }, shim)
     expect(result.status, result.stderr).toBe(0)
     expect(JSON.parse(result.stdout).worktrees).toMatchObject([
       { head, ancestry: 'merged', status: null, eligibility: 'unknown' },
@@ -122,7 +153,7 @@ describe('read-only worktree audit', () => {
     expect(digest(index)).toBe(digest(replacement))
   }, 30_000)
 
-  it('correlates only opt-in same-repository pull requests and fails closed on incomplete reads', () => {
+  it('correlates only opt-in same-repository pull requests and fails closed on incomplete reads', async () => {
     const { root, repo, git } = fixture()
     const head = git(repo, 'rev-parse', 'HEAD')
     const branches = ['feature/login', 'forked', 'wrong-base', 'redirected', 'unauthorized', 'rate-limited', 'paginated', 'oversized']
@@ -158,11 +189,11 @@ describe('read-only worktree audit', () => {
       }
     `)
     const env = { LOFIBOT_HOME: path.join(root, 'missing-profile'), AUDIT_REQUESTS: requests, GH_TOKEN: 'unit-fixture', GH_HOST: 'unrelated.invalid' }
-    const local = command(repo, head, env, shim)
+    const local = await command(repo, head, env, shim)
     expect(local.status, local.stderr).toBe(0)
     expect(fs.existsSync(requests)).toBe(false)
 
-    const result = command(repo, head, env, shim, ['--rune-usage', '--github-repo', 'Owner/Project'])
+    const result = await command(repo, head, env, shim, ['--rune-usage', '--github-repo', 'Owner/Project'])
     expect(result.status, result.stderr).toBe(0)
     const report = JSON.parse(result.stdout)
     expect(report.worktrees).toEqual(expect.arrayContaining([
@@ -183,12 +214,12 @@ describe('read-only worktree audit', () => {
     })
     expect(result.stdout).not.toContain('unit-fixture')
 
-    const invalid = command(repo, head, env, shim, ['--github-repo', 'Owner/../Project'])
+    const invalid = await command(repo, head, env, shim, ['--github-repo', 'Owner/../Project'])
     expect(invalid.status).toBe(1)
     expect(fs.readFileSync(requests, 'utf8').trim().split('\n')).toHaveLength(sent.length)
   }, 35_000)
 
-  it('protects bound Rune projects in the selected profile and keeps other observations unknown', () => {
+  it('protects bound Rune projects in the selected profile and keeps other observations unknown', async () => {
     const { root, repo, git } = fixture()
     const head = git(repo, 'rev-parse', 'HEAD')
     const linked = path.join(root, 'linked')
@@ -212,10 +243,10 @@ describe('read-only worktree audit', () => {
     const selected = catalog(home, path.join(linked, 'nested'), 'private_conversation_1')
     catalog(otherHome, sibling, 'private_conversation_2')
     const before = digest(selected)
-    const local = command(repo, head, { LOFIBOT_HOME: home })
+    const local = await command(repo, head, { LOFIBOT_HOME: home })
     expect(local.status, local.stderr).toBe(0)
     expect(JSON.parse(local.stdout).worktrees.every((row: { usage: string }) => row.usage === 'unknown')).toBe(true)
-    const result = command(repo, head, { LOFIBOT_HOME: home }, undefined, ['--rune-usage'])
+    const result = await command(repo, head, { LOFIBOT_HOME: home }, undefined, ['--rune-usage'])
     expect(result.status, result.stderr).toBe(0)
     expect(JSON.parse(result.stdout).worktrees).toEqual(expect.arrayContaining([
       expect.objectContaining({ branch: 'refs/heads/main', usage: 'unknown' }),
@@ -228,7 +259,7 @@ describe('read-only worktree audit', () => {
     expect(digest(selected)).toBe(before)
   }, 30_000)
 
-  it('leaves Rune usage unknown for aliased, malformed or concurrently replaced catalogs', () => {
+  it('leaves Rune usage unknown for aliased, malformed or concurrently replaced catalogs', async () => {
     const { root, repo, git } = fixture()
     const head = git(repo, 'rev-parse', 'HEAD')
     const home = path.join(fs.realpathSync(root), 'selected')
@@ -240,23 +271,23 @@ describe('read-only worktree audit', () => {
     })
     const replacement = path.join(desktop, 'replacement.json')
     fs.writeFileSync(replacement, valid)
-    const inspect = (preload?: string) => {
-      const result = command(repo, head, { LOFIBOT_HOME: home, AUDIT_CATALOG: file, AUDIT_REPLACEMENT: replacement },
+    const inspect = async (preload?: string) => {
+      const result = await command(repo, head, { LOFIBOT_HOME: home, AUDIT_CATALOG: file, AUDIT_REPLACEMENT: replacement },
         preload, ['--rune-usage'])
       expect(result.status, result.stderr).toBe(0)
       expect(JSON.parse(result.stdout).worktrees).toMatchObject([{ usage: 'unknown', eligibility: 'unknown' }])
       expect(result.stdout + result.stderr).not.toContain('private_bound')
     }
-    inspect()
+    await inspect()
     fs.symlinkSync(replacement, file)
-    inspect()
+    await inspect()
     fs.unlinkSync(file)
     const alias = path.join(root, 'alias')
     fs.symlinkSync(repo, alias)
     fs.writeFileSync(file, valid.replace(fs.realpathSync(repo), path.join(fs.realpathSync(root), 'alias')))
-    inspect()
+    await inspect()
     fs.writeFileSync(file, valid.replace('"private_bound":1', '"private_bound":42'))
-    inspect()
+    await inspect()
     fs.writeFileSync(file, valid)
     const shim = path.join(root, 'replace-project-catalog.mjs')
     fs.writeFileSync(shim, `
@@ -271,19 +302,117 @@ describe('read-only worktree audit', () => {
         return handle
       }
     `)
-    inspect(shim)
+    await inspect(shim)
     expect(fs.existsSync(replacement)).toBe(false)
     expect(fs.readFileSync(file, 'utf8')).toBe(valid)
   }, 30_000)
 
-  it('rejects abbreviated, missing and unrelated Git objects', () => {
+  it('rejects abbreviated, missing and unrelated Git objects', async () => {
     const { repo, git } = fixture()
     const head = git(repo, 'rev-parse', 'HEAD')
     const blob = git(repo, 'rev-parse', 'HEAD:tracked.txt')
     const tree = git(repo, 'rev-parse', 'HEAD^{tree}')
     const unrelated = git(repo, 'commit-tree', tree, '-m', 'unrelated root')
     for (const base of ['HEAD', 'main', head.slice(0, 12), blob, unrelated, 'refs/remotes/origin/main', 'f'.repeat(head.length)]) {
-      expect(command(repo, base).status, base).toBe(1)
+      expect((await command(repo, base)).status, base).toBe(1)
     }
   }, 30_000)
+})
+
+
+describe('owner worktree removal', () => {
+  it('removes only the exact audited clean linked worktree and keeps its branch', async () => {
+    const { repo, git, target, head, saveAudit, remove } = removalFixture()
+    const audit = await saveAudit()
+    expect(audit.worktrees).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: target, revalidationToken: expect.stringMatching(/^[a-f0-9]{64}$/u) }),
+    ]))
+    const result = await remove()
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({ path: target, head, branch: 'refs/heads/disposable' })
+    expect(fs.existsSync(target)).toBe(false)
+    expect(git(repo, 'rev-parse', 'refs/heads/disposable')).toBe(head)
+    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(target)
+    expect(fs.readFileSync(path.join(repo, 'tracked.txt'), 'utf8')).toBe('initial\n')
+  }, 35_000)
+
+  it('preserves ignored and untracked files that appear after audit and rejects aliases and wrong acknowledgment', async () => {
+    const { root, repo, target, saveAudit, remove } = removalFixture()
+    await saveAudit()
+    expect((await remove(target, repo)).status).toBe(1)
+    const alias = path.join(fs.realpathSync(root), 'alias')
+    fs.symlinkSync(repo, alias)
+    expect((await remove(target, target, alias)).status).toBe(1)
+    const ignored = path.join(target, 'secret.scratch')
+    const untracked = path.join(target, 'new.txt')
+    fs.writeFileSync(ignored, 'keep ignored')
+    expect((await remove()).status).toBe(1)
+    expect(fs.readFileSync(ignored, 'utf8')).toBe('keep ignored')
+    fs.unlinkSync(ignored)
+    fs.writeFileSync(untracked, 'keep untracked')
+    expect((await remove()).status).toBe(1)
+    fs.writeFileSync(ignored, 'keep ignored')
+    expect(fs.readFileSync(ignored, 'utf8')).toBe('keep ignored')
+    expect(fs.readFileSync(untracked, 'utf8')).toBe('keep untracked')
+  }, 35_000)
+
+  it('preserves known recent or prior Rune protection and rejects executable Git settings', async () => {
+    const { repo, git, target, home, saveAudit, remove } = removalFixture()
+    await saveAudit()
+    const desktop = path.join(home, 'desktop')
+    fs.mkdirSync(desktop, { recursive: true })
+    const projects = path.join(desktop, 'projects.json')
+    fs.writeFileSync(projects, JSON.stringify({
+      version: 1, projects: [{ id: 1, root: target }], conversations: { previously_bound: 1 },
+    }))
+    expect((await remove()).status).toBe(1)
+    await saveAudit(['--rune-usage'])
+    fs.unlinkSync(projects)
+    expect((await remove()).status).toBe(1)
+    await saveAudit()
+    git(repo, 'config', 'filter.unsafe.clean', '/usr/bin/false')
+    const unsafeConfig = await remove()
+    expect(unsafeConfig.status).toBe(1)
+    expect(unsafeConfig.stderr).toContain('Git configuration')
+    expect(fs.existsSync(target)).toBe(true)
+  }, 35_000)
+  it('rejects a stale audit token even when the worktree is still clean', async () => {
+    const { repo, git, target, saveAudit, remove } = removalFixture()
+    await saveAudit()
+    const index = git(target, 'rev-parse', '--path-format=absolute', '--git-path', 'index')
+    const before = digest(index)
+    git(target, 'update-index', '--index-version', '4')
+    expect(digest(index)).not.toBe(before)
+    const result = await remove()
+    expect(result.status).toBe(1)
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(target)
+    expect(fs.existsSync(path.join(target, 'tracked.txt'))).toBe(true)
+  }, 35_000)
+
+  it('keeps a target with a fresh or saved open PR in the audited GitHub scope', async () => {
+    const { repo, target, root, saveAudit, remove } = removalFixture()
+    const shim = path.join(root, 'remove-pr-fixture.mjs')
+    fs.writeFileSync(shim, `
+      globalThis.fetch = async input => {
+        const branch = new URL(input).searchParams.get('head')?.split(':')[1]
+        if (branch !== 'disposable') return Response.json([])
+        return Response.json([{
+          number: 19, state: 'open',
+          head: { ref: branch, sha: 'f'.repeat(40), repo: { full_name: 'Owner/Project' } },
+          base: { repo: { full_name: 'Owner/Project' } },
+        }])
+      }
+    `)
+    const scope = ['--github-repo', 'Owner/Project']
+    await saveAudit()
+    expect((await remove(target, target, repo, scope, shim)).status).toBe(1)
+    const prior = await saveAudit(scope, shim)
+    expect(prior.worktrees).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: target, pullRequest: expect.objectContaining({ state: 'open' }) }),
+    ]))
+    expect((await remove(target, target, repo, scope, shim)).status).toBe(1)
+    expect((await remove()).status).toBe(1)
+    expect(fs.existsSync(target)).toBe(true)
+  }, 35_000)
+
 })
