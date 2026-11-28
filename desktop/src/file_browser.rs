@@ -4,7 +4,8 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use rune::Waker;
 
-use crate::project_files::{DirectoryEntry, DirectoryPage, Preview, ProjectDirectory, ProjectFiles};
+use crate::inspection_preview::{InspectionPreview, PreparedPreview};
+use crate::project_files::{DirectoryEntry, DirectoryPage, ProjectDirectory, ProjectFiles};
 
 enum Command {
     Directory(PathBuf),
@@ -15,7 +16,7 @@ enum Command {
 enum Reply {
     Directory(PathBuf, io::Result<DirectoryPage>),
     More(io::Result<DirectoryPage>),
-    Preview(PathBuf, io::Result<Preview>),
+    Preview(PathBuf, io::Result<PreparedPreview>),
 }
 
 pub(crate) struct FileBrowser {
@@ -26,7 +27,7 @@ pub(crate) struct FileBrowser {
     pub(crate) has_more: bool,
     pub(crate) loading: bool,
     pub(crate) error: Option<String>,
-    pub(crate) preview: Option<(PathBuf, io::Result<Preview>)>,
+    pub(crate) preview: Option<(PathBuf, io::Result<InspectionPreview>)>,
 }
 
 impl FileBrowser {
@@ -53,6 +54,7 @@ impl FileBrowser {
                             Ok(files) => files.preview(&path),
                             Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
                         };
+                        let preview = preview.map(|data| PreparedPreview::source(&path, data));
                         Reply::Preview(path, preview)
                     }
                 };
@@ -134,7 +136,10 @@ impl FileBrowser {
             Reply::Directory(_, Err(error)) | Reply::More(Err(error)) => {
                 self.error = Some(error.to_string());
             }
-            Reply::Preview(path, result) => self.preview = Some((path, result)),
+            Reply::Preview(path, result) => {
+                let result = result.map(|data| data.mount(&path));
+                self.preview = Some((path, result));
+            }
         }
         true
     }

@@ -6,12 +6,13 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use rune::Waker;
 
+use crate::inspection_preview::{InspectionPreview, PreparedPreview};
 use crate::project_files::{Preview, ProjectFiles};
 use crate::project_git::{DiffSide, GitChange, ProjectGit};
 
 const PAGE_SIZE: usize = 100;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ChangeView {
     Staged,
     Unstaged,
@@ -28,15 +29,15 @@ impl ChangeView {
     }
 }
 
-pub(crate) struct ChangePreview {
+pub(crate) struct ChangePreview<T = InspectionPreview> {
     pub(crate) path: PathBuf,
     pub(crate) side: ChangeView,
-    pub(crate) contents: io::Result<Preview>,
+    pub(crate) contents: io::Result<T>,
 }
 
 enum Reply {
     Status(io::Result<Vec<GitChange>>),
-    Preview(ChangePreview),
+    Preview(ChangePreview<PreparedPreview>),
 }
 
 pub(crate) struct GitBrowser {
@@ -83,12 +84,13 @@ impl GitBrowser {
     pub(crate) fn show(&mut self, path: PathBuf, side: ChangeView) {
         if self.load(move |root, approved, cancelled| {
             let contents = match side {
-                ChangeView::Untracked => ProjectFiles::open(&root).and_then(|files| files.preview(&path)),
+                ChangeView::Untracked => ProjectFiles::open(&root).and_then(|files| files.preview(&path))
+                    .map(|data| PreparedPreview::source(&path, data)),
                 ChangeView::Staged | ChangeView::Unstaged => ProjectGit::open_cancellable(&root, &approved, cancelled).and_then(|git| {
                     let side = if side == ChangeView::Staged { DiffSide::Staged } else { DiffSide::Unstaged };
                     git.diff(&path, side).map(|bytes| match String::from_utf8(bytes) {
-                        Ok(text) => Preview::Text(text),
-                        Err(_) => Preview::Binary,
+                        Ok(text) => PreparedPreview::patch(text),
+                        Err(_) => PreparedPreview::Raw(Preview::Binary),
                     })
                 }),
             };
@@ -141,7 +143,10 @@ impl GitBrowser {
                 self.shown = PAGE_SIZE;
             }
             Some(Reply::Status(Err(error))) => self.error = Some(error.to_string()),
-            Some(Reply::Preview(preview)) => self.preview = Some(preview),
+            Some(Reply::Preview(ChangePreview { path, side, contents })) => {
+                let contents = contents.map(|data| data.mount(&path));
+                self.preview = Some(ChangePreview { path, side, contents });
+            }
             None => self.error = Some("Project Git worker disconnected.".into()),
         }
         true

@@ -3,6 +3,7 @@
 mod bridge;
 mod file_browser;
 mod git_browser;
+mod inspection_preview;
 mod project_files;
 mod project_git;
 mod projects;
@@ -81,6 +82,7 @@ struct Chat {
     selected_project: Option<u64>,
     files: Option<file_browser::FileBrowser>,
     git: Option<git_browser::GitBrowser>,
+    inspection_fallback: inspection_preview::ViewerFallback,
     file_error: Option<String>,
 }
 
@@ -117,6 +119,7 @@ impl Default for Chat {
             selected_project: None,
             files: None,
             git: None,
+            inspection_fallback: inspection_preview::ViewerFallback::default(),
             file_error: None,
         }
     }
@@ -714,7 +717,7 @@ mod tests {
         files.preview("second.txt".into());
         wait(&mut chat, &mut tx);
         assert!(matches!(chat.files.as_ref().unwrap().preview.as_ref(),
-            Some((_, Ok(project_files::Preview::Text(text)))) if text == "第二个项目"));
+            Some((_, Ok(inspection_preview::InspectionPreview::Code(doc)))) if doc.text() == "第二个项目"));
         chat.select_project(None);
         assert!(chat.files.is_none());
     }
@@ -723,7 +726,7 @@ mod tests {
     #[test]
     fn the_changes_pane_previews_selected_checkout_and_discards_stale_replies() {
         use crate::git_browser::ChangeView;
-        use crate::project_files::Preview;
+        use crate::inspection_preview::InspectionPreview;
         use std::path::PathBuf;
         use std::process::Command;
         use std::sync::{Arc, mpsc};
@@ -773,7 +776,7 @@ mod tests {
         git.show("staged.txt".into(), ChangeView::Staged);
         wait(&mut chat);
         assert!(matches!(&chat.git.as_ref().unwrap().preview.as_ref().unwrap().contents,
-            Ok(Preview::Text(patch)) if patch.contains("+Staged content")));
+            Ok(InspectionPreview::Diff(doc)) if doc.files()[0].hunks[0].lines[0].text == "Staged content"));
 
         chat.git.as_mut().unwrap().show("staged.txt".into(), ChangeView::Staged);
         chat.select_project(Some(second_id));
@@ -784,7 +787,7 @@ mod tests {
         git.show("new.txt".into(), ChangeView::Untracked);
         wait(&mut chat);
         assert!(matches!(&chat.git.as_ref().unwrap().preview.as_ref().unwrap().contents,
-            Ok(Preview::Text(text)) if text == "Untracked content\n"));
+            Ok(InspectionPreview::Code(doc)) if doc.text() == "Untracked content\n"));
         chat.select_project(None);
         assert!(chat.git.is_none());
     }

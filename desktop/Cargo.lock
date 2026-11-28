@@ -1806,6 +1806,7 @@ dependencies = [
 name = "lofibot-desktop"
 version = "0.1.0"
 dependencies = [
+ "opencode-code-view",
  "opencode-kit",
  "rune",
  "rune-kit",
@@ -2391,6 +2392,21 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "opencode-code-view"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=b56739b1f6bdcf69701a4201cd0cedfbd108fa09#b56739b1f6bdcf69701a4201cd0cedfbd108fa09"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kit",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit",
+ "rune-theme-opencode",
+ "serde_json",
+]
 
 [[package]]
 name = "opencode-i18n"

@@ -1,5 +1,6 @@
 use super::{Chat, bridge::{ContinuationDecision, ContinuationState, Decision}};
 use crate::git_browser::ChangeView;
+use crate::inspection_preview::{self, InspectionPreview};
 use crate::project_files::{EntryKind, Preview};
 use rune::tok::{self, Theme, type_};
 use rune::{Color, Cx, El, Image, ImageCache, ImageFilter, ScrollSpec, SurfaceFit, Waker, col, el, row, text, text_input};
@@ -366,19 +367,23 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
             }))
             .child(caption(path.to_string_lossy().into_owned()));
         match result {
-            Ok(Preview::Text(contents)) => {
-                const DISPLAY_LIMIT: usize = 64 * 1024;
-                let shown = &contents[..contents.floor_char_boundary(DISPLAY_LIMIT.min(contents.len()))];
-                preview = preview.child(text(shown.to_owned()).key("file-preview-text")
-                    .font(type_::MONO_CAPTION.mono()).color(theme.text).w_full().wrap().selectable(true));
-                if shown.len() < contents.len() {
-                    preview = preview.child(caption("Showing the first 64 KiB.".into()));
-                } else if shown.is_empty() {
-                    preview = preview.child(caption("Empty file".into()));
-                }
+            Ok(InspectionPreview::Code(_)) => {
+                let palette = session_view::palette::pal(true);
+                preview = preview.grow(1.0).min_h(0.0).child(
+                    inspection_preview::view(chat, palette, project_id, path, None)
+                        .grow(1.0).min_h(0.0),
+                );
             }
-            Ok(Preview::Binary) => preview = preview.child(caption("Binary file. Text preview unavailable.".into())),
-            Ok(Preview::TooLarge) => preview = preview.child(caption("File exceeds the 512 KiB preview limit.".into())),
+            Ok(InspectionPreview::Raw(Preview::Text(_))) => {
+                preview = preview.child(caption("Empty file".into()));
+            }
+            Ok(InspectionPreview::Raw(Preview::Binary)) => {
+                preview = preview.child(caption("Binary file. Text preview unavailable.".into()));
+            }
+            Ok(InspectionPreview::Raw(Preview::TooLarge)) => {
+                preview = preview.child(caption("File exceeds the 512 KiB preview limit.".into()));
+            }
+            Ok(InspectionPreview::Diff(_)) => unreachable!("file previews do not produce diffs"),
             Err(error) => preview = preview.child(caption(error.to_string())),
         }
         return panel.child(preview);
@@ -465,8 +470,15 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
             panel = panel.child(caption("Untracked file".into()));
         }
         return panel.child(match &preview.contents {
-            Ok(Preview::Text(contents)) if contents.is_empty() => caption("No changes to display.".into()),
-            Ok(Preview::Text(contents)) => {
+            Ok(InspectionPreview::Code(_) | InspectionPreview::Diff(_)) => {
+                inspection_preview::view(
+                    chat, session_view::palette::pal(true), project_id, path, Some(preview.side),
+                ).grow(1.0).min_h(0.0)
+            }
+            Ok(InspectionPreview::Raw(Preview::Text(contents))) if contents.is_empty() => {
+                caption("No changes to display.".into())
+            }
+            Ok(InspectionPreview::Raw(Preview::Text(contents))) => {
                 const DISPLAY_LIMIT: usize = 64 * 1024;
                 let shown = &contents[..contents.floor_char_boundary(contents.len().min(DISPLAY_LIMIT))];
                 col().w_full().gap(6.0)
@@ -474,8 +486,8 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                         .font(type_::MONO_CAPTION.mono()).color(theme.text).w_full().wrap().selectable(true))
                     .children((shown.len() < contents.len()).then(|| caption("Showing the first 64 KiB.".into())))
             }
-            Ok(Preview::Binary) => caption("Binary or non-UTF-8 content.".into()),
-            Ok(Preview::TooLarge) => caption("File exceeds the 512 KiB preview limit.".into()),
+            Ok(InspectionPreview::Raw(Preview::Binary)) => caption("Binary or non-UTF-8 content.".into()),
+            Ok(InspectionPreview::Raw(Preview::TooLarge)) => caption("File exceeds the 512 KiB preview limit.".into()),
             Err(error) => caption(error.to_string()),
         });
     }
@@ -585,6 +597,21 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     } else {
         "inspector-scroll"
     };
+    let viewer_owns_scroll = match chat.inspector_tab {
+        InspectorTab::Files => chat.files.as_ref()
+            .and_then(|files| files.preview.as_ref())
+            .is_some_and(|(_, content)| content.as_ref().is_ok_and(InspectionPreview::owns_scroll)),
+        InspectorTab::Changes => chat.git.as_ref()
+            .and_then(|git| git.preview.as_ref())
+            .is_some_and(|preview| preview.contents.as_ref().is_ok_and(InspectionPreview::owns_scroll)),
+        _ => false,
+    };
+    let body = body.grow(1.0).min_h(0.0);
+    let body = if viewer_owns_scroll {
+        body.key("inspector-document")
+    } else {
+        body.key(scroll_key).scroll(ScrollSpec::default())
+    };
     col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
         .child(row().w_full().child(el().grow(1.0))
             .child(control("close-details", "Close", theme, false, |chat| chat.inspector = false)))
@@ -593,7 +620,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
         .child(tabs)
         .child(project_tabs)
-        .child(body.key(scroll_key).grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
+        .child(body)
 }
 
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
