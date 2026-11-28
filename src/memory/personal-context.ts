@@ -40,6 +40,14 @@ interface ContextRevision extends ContextRef, Omit<ContextDraft, 'text' | 'sourc
   blobId: string
 }
 
+export interface AgentContextGrantBinding {
+  version: 1
+  peerId: string
+  generation: number
+  endpoint: string
+  credentialBinding: string
+}
+
 interface ContextGrant {
   ownerId: string
   principalId: string
@@ -47,6 +55,7 @@ interface ContextGrant {
   attemptId: string
   expiresAt: string
   allowedRefs: readonly ContextRef[]
+  agent?: AgentContextGrantBinding
 }
 
 export type ContextExcerpt = Omit<ContextRevision, 'blobId'> & {
@@ -133,7 +142,20 @@ export class PersonalContext {
     })
   }
 
-  grant(ownerId: string, grant: Omit<ContextGrant, 'ownerId'>): string {
+  grant(ownerId: string, grant: Omit<ContextGrant, 'ownerId' | 'agent'>): string {
+    return this.persistGrant(ownerId, grant)
+  }
+
+  /** Record owner approval without allowing generic ContextScope reads. */
+  grantAgent(
+    ownerId: string,
+    grant: Omit<ContextGrant, 'ownerId' | 'principalId' | 'agent'>,
+    agent: AgentContextGrantBinding,
+  ): string {
+    return this.persistGrant(ownerId, { ...grant, principalId: `agent:${agent.peerId}`, agent })
+  }
+
+  private persistGrant(ownerId: string, grant: Omit<ContextGrant, 'ownerId'>): string {
     if (!grant.principalId.trim() || grant.principalId === ownerId
       || !grant.ticketId.trim() || !grant.attemptId.trim()
       || !grant.allowedRefs.length || !(Date.parse(grant.expiresAt) > Date.parse(this.now()))) {
@@ -147,10 +169,12 @@ export class PersonalContext {
     })
   }
 
-  revokeGrant(ownerId: string, grantId: string): void {
-    if (this.store.getDoc<ContextGrant>(GRANT, grantId)?.ownerId === ownerId) {
+  revokeGrant(ownerId: string, grantId: string): boolean {
+    return this.store.atomic(() => {
+      if (this.store.getDoc<ContextGrant>(GRANT, grantId)?.ownerId !== ownerId) return false
       this.store.deleteDoc(GRANT, grantId)
-    }
+      return true
+    })
   }
 
   read(scope: ContextScope, ref: ContextRef): ContextExcerpt {
@@ -198,7 +222,7 @@ export class PersonalContext {
       return true
     }
     const grant = scope.grantId && this.store.getDoc<ContextGrant>(GRANT, scope.grantId)
-    return Boolean(grant && grant.ownerId === scope.ownerId && grant.principalId === scope.principalId
+    return Boolean(grant && !grant.agent && grant.ownerId === scope.ownerId && grant.principalId === scope.principalId
       && grant.ticketId === scope.ticketId && grant.attemptId === scope.attemptId
       && Date.parse(grant.expiresAt) > Date.parse(this.now())
       && grant.allowedRefs.some(allowed => allowed.itemId === ref.itemId && allowed.revision === ref.revision))

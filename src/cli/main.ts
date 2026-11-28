@@ -250,6 +250,8 @@ function help(): void {
                             # read-only facts for consumed feature-PR approvals; never retries
   pnpm lofibot context import <connector-id> [project]
   pnpm lofibot context search [query] | show <item-id> [revision] | revoke-source <source-id>
+  pnpm lofibot context grant-agent <ticket> <peer> <attempt> <generation> <item>@<revision> [...]
+  pnpm lofibot context revoke-grant <grant-id>
   pnpm lofibot connectors [status] [--json]  # Google Workspace connector config and index stats
   pnpm lofibot connectors query "invoice" [--service gmail] [--kind message]
                             [--since ISO] [--wake-only] [--limit 10] [--json]

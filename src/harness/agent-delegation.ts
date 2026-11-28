@@ -86,6 +86,35 @@ interface DispatchClaim {
   status: DispatchStatus
 }
 
+/**
+ * Require delivery evidence under the current owner policy. Merely attaching
+ * an attempt to a Ticket does not identify the credential generation that
+ * delivered it.
+ */
+export function confirmedAgentContextPeer(
+  store: Store,
+  ownerId: string,
+  ticketId: string,
+  peerId: string,
+  attemptId: string,
+  generation: number,
+  config: ReturnType<typeof loadAgentDelegations>,
+): { endpoint: string; credentialBinding: string } | undefined {
+  const grant = config?.grants.find(item => item.ticketId === ticketId && item.peerId === peerId)
+  const peer = config?.peers.find(item => item.id === peerId)
+  if (generation !== 1 || !grant || !peer?.url || !peer.outboundSecret || !peer.inboundSecret) return undefined
+  const claim = store.getDoc<DispatchClaim>('main_agent_delegation', JSON.stringify([ownerId, ticketId, peerId]))
+  if (claim?.status !== 'delivered' || claim.attemptId !== attemptId || claim.binding !== grantBinding(grant, peer)) {
+    return undefined
+  }
+  const endpoint = new URL(peer.url).href
+  const credentialBinding = createHmac('sha256', peer.outboundSecret).update(JSON.stringify([
+    'lofibot.agent-context-grant.v1', ownerId, ticketId, peerId, attemptId, generation,
+    endpoint, Buffer.from(peer.inboundSecret).toString('hex'), claim.binding,
+  ])).digest('hex')
+  return { endpoint, credentialBinding }
+}
+
 export class MainAgentDelegation {
   private readonly service: AgentCollaboration
 

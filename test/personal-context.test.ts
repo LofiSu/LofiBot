@@ -1,7 +1,13 @@
 import fs from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { AgentCollaboration } from '../src/channels/agent-collaboration.ts'
+import { A2ARouter } from '../src/channels/a2a.ts'
+import { MainAgentDelegation, loadAgentDelegations } from '../src/harness/agent-delegation.ts'
+import type { Ticket } from '../src/shared/types.ts'
 import { runPersonalContextCommand } from '../src/cli/personal-context.ts'
 import { googleCredentialBinding } from '../src/connectors/config.ts'
 import { ConnectorIndex } from '../src/connectors/index-store.ts'
@@ -190,6 +196,138 @@ it('checks owner, attempt, audience, project, exact revisions and revocation bef
     expect(context.search(scope('other'), 'contest')).toEqual([other])
     expect(context.index('owner', draft)).toBeUndefined()
   } finally {
+    store.close()
+  }
+})
+
+it('issues bounded metadata only for the exact confirmed live outbound Agent attempt', async () => {
+  const home = tempHome()
+  const ownerId = 'owner'
+  const peerId = 'peer'
+  const ticketId = 'ticket_context'
+  const outward = 'context-grant-owner-to-peer-fixture-000001'
+  const inward = 'context-grant-peer-to-owner-fixture-000002'
+  const contextText = 'Private project body must stay in the context database'
+  const env = { CONTEXT_GRANT_OUTWARD: outward, CONTEXT_GRANT_INWARD: inward }
+  configureConnectors(home, ['gmail'])
+  const store = new Store(home)
+  const receivingStore = new Store(tempHome())
+  const receiving = new AgentCollaboration(receivingStore, peerId, new A2ARouter(), [
+    { id: ownerId, inboundSecret: outward, acceptTaskMessages: true },
+  ], redact)
+  const server = createServer((request, response) => { void receiving.handler(request, response) })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    const address = server.address() as AddressInfo
+    const endpoint = `http://127.0.0.1:${address.port}/a2a`
+    const policy = (url: string): void => {
+      fs.writeFileSync(path.join(home, 'agent-peers.json'), JSON.stringify({ peers: [{
+        id: peerId, url, outboundSecretEnv: 'CONTEXT_GRANT_OUTWARD', inboundSecretEnv: 'CONTEXT_GRANT_INWARD',
+      }] }))
+      fs.writeFileSync(path.join(home, 'agent-delegations.json'), JSON.stringify({ grants: [{
+        ticketId, peerId, expectedEndpoint: url, objective: 'Review public fixture',
+        allowedProfiles: [{ harness: 'codex', model: 'analysis' }],
+      }] }))
+    }
+    policy(endpoint)
+    const ticket: Ticket = {
+      id: ticketId, title: 'Fixture title', brief: 'Fixture brief',
+      mandate: {
+        strength: 'explicit', policyVersion: 'fixture', scope: 'test',
+        actor: { source: 'cli', id: ownerId }, basis: 'addressed',
+      },
+      threadKeys: [], channels: [], inputs: [], assignments: [], speculative: false,
+      originTriggerId: 'trigger_context', createdAt: '2026-11-29T00:00:00.000Z',
+    }
+    store.putDoc('ticket', ticketId, ticket)
+    const source = new ConnectorIndex(store, {
+      redact, credentialBinding: googleCredentialBinding(firstCredentials),
+    }).upsert([{
+      service: 'gmail', kind: 'message', externalId: 'record', title: 'Private context', text: contextText,
+      occurredAt: '2026-11-29T00:00:00.000Z', updatedAt: '2026-11-29T00:00:00.000Z',
+    }]).records[0]!
+    const cli = (args: string[], owner = ownerId, currentEnv = env) =>
+      runPersonalContextCommand(home, owner, redact, args, currentEnv)
+    const ref = cli(['import', source.id]) as { itemId: string; revision: number }
+    const refArg = `${ref.itemId}@${ref.revision}`
+
+    const config = loadAgentDelegations(home, env)!
+    const attempts = new AgentCollaboration(store, ownerId, new A2ARouter(), config.peers, redact)
+    attempts.prepareSubmission(peerId, {
+      attemptId: 'manual', generation: 1, messageId: 'task', objective: 'Public fixture',
+    }, ticketId)
+    expect(() => cli(['grant-agent', ticketId, peerId, 'manual', '1', refArg])).toThrow(/confirmed delivery/)
+    const delegation = new MainAgentDelegation(config, store, ownerId, new A2ARouter(), redact,
+      () => loadAgentDelegations(home, env))
+    const sent = await delegation.submit(ticketId, peerId)
+    expect(sent.status).toBe('delivered')
+    const args = ['grant-agent', ticketId, peerId, sent.attemptId, '1', refArg]
+    expect(() => cli(['grant-agent', ticketId, 'other', sent.attemptId, '1', refArg])).toThrow(/linked outbound/)
+    expect(() => cli(['grant-agent', ticketId, peerId, sent.attemptId, '2', refArg])).toThrow(/linked outbound/)
+    expect(() => cli(['grant-agent', ticketId, peerId, sent.attemptId, '1', ref.itemId])).toThrow(/exact item@revision/)
+    expect(() => cli(['grant-agent', ticketId, peerId, sent.attemptId, '1', refArg, refArg])).toThrow(/distinct context/)
+    expect(() => cli(args, 'another-owner')).toThrow(/linked outbound/)
+    expect(() => cli(args, ownerId, { ...env, CONTEXT_GRANT_OUTWARD: inward })).toThrow(/confirmed delivery/)
+    policy(endpoint.replace('127.0.0.1', 'localhost'))
+    expect(() => cli(args)).toThrow(/confirmed delivery/)
+    policy(endpoint)
+
+    store.putDoc('ticket', ticketId, { ...ticket, collab: { paused: { at: ticket.createdAt } } })
+    expect(() => cli(args)).toThrow(/live authorized Ticket/)
+    store.putDoc('ticket', ticketId, { ...ticket, collab: { approvals: [{ status: 'pending' }] } })
+    expect(() => cli(args)).toThrow(/live authorized Ticket/)
+    store.putDoc('ticket', ticketId, ticket)
+
+    const before = Date.now()
+    const issued = cli(args) as { grantId: string; expiresAt: string }
+    expect(issued).toMatchObject({
+      ticketId, peerId, attemptId: sent.attemptId, generation: 1, endpoint, allowedRefs: [ref],
+    })
+    expect(Date.parse(issued.expiresAt)).toBeGreaterThanOrEqual(before + 15 * 60_000)
+    expect(Date.parse(issued.expiresAt)).toBeLessThanOrEqual(Date.now() + 15 * 60_000)
+    const data = store.getDoc('personal_context_grant', issued.grantId)
+    expect(data).toMatchObject({
+      ownerId, principalId: `agent:${peerId}`, ticketId, attemptId: sent.attemptId,
+      expiresAt: issued.expiresAt, allowedRefs: [ref], agent: {
+        version: 1, peerId, generation: 1, endpoint, credentialBinding: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    })
+    for (const forbidden of [outward, inward, contextText]) {
+      expect(JSON.stringify(data)).not.toContain(forbidden)
+      expect(JSON.stringify(issued)).not.toContain(forbidden)
+      expect(JSON.stringify(receiving.listAttempts())).not.toContain(forbidden)
+    }
+    expect(JSON.stringify(issued)).not.toContain('credentialBinding')
+    const memory = new PersonalContext(store, redact, () => true)
+    expect(() => memory.read({
+      ownerId, principalId: `agent:${peerId}`, ticketId, attemptId: sent.attemptId, grantId: issued.grantId,
+    }, ref)).toThrow(/unavailable/)
+    expect(() => cli(['revoke-grant', issued.grantId], 'another-owner')).toThrow(/unavailable/)
+    expect(cli(['revoke-grant', issued.grantId])).toEqual({ grantId: issued.grantId, revoked: true })
+    expect(store.getDoc('personal_context_grant', issued.grantId)).toBeUndefined()
+
+    configureConnectors(home, ['gmail'], { ...firstCredentials, refreshToken: 'rotated-fixture-token' })
+    expect(() => cli(args)).toThrow(/context reference is unavailable/)
+    configureConnectors(home, ['gmail'])
+    const attemptKey = JSON.stringify([ownerId, 'outgoing', peerId, sent.attemptId])
+    const active = store.getDoc<Record<string, unknown>>('agent_collaboration_attempt', attemptKey)!
+    store.putDoc('agent_collaboration_attempt', attemptKey, {
+      ...active, lastEvent: { kind: 'completed' },
+    })
+    expect(() => cli(args)).toThrow(/linked outbound/)
+    store.putDoc('agent_collaboration_attempt', attemptKey, active)
+    attempts.prepareSubmission(peerId, {
+      attemptId: sent.attemptId, generation: 2, messageId: 'task-2', objective: 'Public fixture',
+      allowedProfiles: [{ harness: 'codex', model: 'analysis' }],
+    })
+    expect(() => cli(args)).toThrow(/linked outbound/)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    receivingStore.close()
     store.close()
   }
 })

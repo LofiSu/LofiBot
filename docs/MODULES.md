@@ -247,6 +247,15 @@ and pending wake events. Restart the runtime after changing credentials.
 The new generation backfills quietly and overlapping historical revisions
 stay silent.
 
+Use `lofibot context grant-agent <ticket> <peer> <attempt> <generation>
+<item>@<revision> [...]` to record local owner approval for up to eight exact
+context revisions for 15 minutes. Issuance requires a live linked outbound
+generation and confirmed Main Agent delivery under the current peer policy
+and outbound credential. The grant binds the current endpoint and both peer
+credentials. `lofibot context revoke-grant <grant-id>` removes the approval.
+These commands record grant metadata locally. The current collaboration
+protocol exchanges public task correspondence.
+
 Direct-chat Router sessions and Workers can use the `memory` tool to manage
 text notes in a virtual `/memories` directory backed by SQLite. Router scopes
 follow the direct-chat shard. A Worker can reuse notes from other tickets
