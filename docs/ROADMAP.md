@@ -1,5 +1,7 @@
 # Plan audit and living roadmap
 
+> Historical reference: [November 2026 live review snapshot](https://github.com/LofiSu/LofiBot/blob/7793fca/docs/LIVE_CODE_REVIEW_2026-11-01.md).
+
 > Status: living document · First audit: 2026-11-02 against `8f8e104` ·
 > Revised: 2026-11-03 against `8fa3a79` · **Current baseline:** `origin/main` `840386e` (2026-11-27, Asia/Shanghai) · Repo: `LofiSu/LofiBot`
 >
