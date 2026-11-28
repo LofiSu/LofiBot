@@ -53,7 +53,7 @@ import {
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
-import { loadRoutines, normalizeRoutines, RoutineScheduler, type RoutineSpec } from './harness/routines.ts'
+import { loadRoutines, normalizeRoutines, RoutineScheduler, type RoutineCheckpoint, type RoutineSpec } from './harness/routines.ts'
 import {
   loadProactiveConfig,
   normalizeProactiveConfig,
@@ -797,11 +797,11 @@ export class Runtime {
     const routines = routineSpecs.length
       ? new RoutineScheduler(routineSpecs, {
         now: () => Date.parse(now()),
-        lastRun: id => store.getDoc<{ lastRunAt?: number }>('routine', id)?.lastRunAt,
-        saveLastRun: (id, at) => store.putDoc('routine', id, {
+        checkpoint: id => store.getDoc<RoutineCheckpoint>('routine', id),
+        saveCheckpoint: (id, checkpoint) => store.putDoc('routine', id, {
           id,
-          lastRunAt: at,
-          updatedAt: new Date(at).toISOString(),
+          ...checkpoint,
+          updatedAt: now(),
         }),
         fire: trigger => fireRoutine(trigger),
         log: line => log.info(line),

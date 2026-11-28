@@ -135,9 +135,12 @@ describe('routine scheduling', () => {
     const fired = options.fired ?? []
     const runner = new RoutineScheduler(options.specs ?? [spec()], {
       now: () => 0,
-      lastRun: id => lastRun.get(id),
-      saveLastRun: (id, at) => { lastRun.set(id, at) },
-      fire: trigger => { fired.push(trigger) },
+      checkpoint: id => lastRun.has(id) ? { lastRunAt: lastRun.get(id)! } : undefined,
+      saveCheckpoint: (id, checkpoint) => { lastRun.set(id, checkpoint.lastRunAt) },
+      fire: trigger => {
+        fired.push(trigger)
+        return 'stored'
+      },
     })
     return { scheduler: runner, lastRun, fired }
   }
@@ -148,6 +151,31 @@ describe('routine scheduling', () => {
     expect(fired).toEqual([])
     expect(lastRun.get('deploy-check')).toBe(1_000_000)
   })
+
+  it.each(['stored', 'duplicate', 'filtered'] as const)(
+    'retries the same trigger after incomplete ingress until it is %s',
+    status => {
+      const start = 1_000_000
+      const due = start + 60 * 60_000
+      let lastRun = start
+      const triggers: ReturnType<typeof routineTrigger>[] = []
+      const runner = new RoutineScheduler([spec()], {
+        now: () => 0,
+        checkpoint: () => ({ lastRunAt: lastRun }),
+        saveCheckpoint: (_id, checkpoint) => { lastRun = checkpoint.lastRunAt },
+        fire: trigger => {
+          triggers.push(trigger)
+          return triggers.length === 1 ? 'incomplete' : status
+        },
+      })
+      runner.tick(due)
+      expect(lastRun).toBe(start)
+      runner.tick(due + 1)
+      expect(triggers).toHaveLength(2)
+      expect(triggers[1]?.id).toBe(triggers[0]?.id)
+      expect(lastRun).toBe(due + 1)
+    },
+  )
 
   it('fires once when the interval has elapsed', () => {
     const { scheduler: runner, fired, lastRun } = makeScheduler()
@@ -202,11 +230,12 @@ describe('routine scheduling', () => {
     const fired: ReturnType<typeof routineTrigger>[] = []
     const runner = new RoutineScheduler([broken, working], {
       now: () => 0,
-      lastRun: id => lastRun.get(id),
-      saveLastRun: () => {},
+      checkpoint: id => ({ lastRunAt: lastRun.get(id)! }),
+      saveCheckpoint: () => {},
       fire: trigger => {
         fired.push(trigger)
         if (trigger.meta.routine === 'broken') throw new Error('boom')
+        return 'stored'
       },
     })
     expect(runner.tick(1_000_000 + 61 * 60_000).sort()).toEqual(['broken', 'working'])
@@ -243,12 +272,39 @@ describe('daily routine scheduling', () => {
     const fired: ReturnType<typeof routineTrigger>[] = []
     const runner = new RoutineScheduler([spec], {
       now: () => 0,
-      lastRun: id => lastRun.get(id),
-      saveLastRun: (id, at) => { lastRun.set(id, at) },
-      fire: trigger => { fired.push(trigger) },
+      checkpoint: id => lastRun.has(id) ? { lastRunAt: lastRun.get(id)! } : undefined,
+      saveCheckpoint: (id, checkpoint) => { lastRun.set(id, checkpoint.lastRunAt) },
+      fire: trigger => {
+        fired.push(trigger)
+        return 'stored'
+      },
     })
     return { runner, fired, lastRun }
   }
+
+  it('retries a previously attempted daily slot after a restart beyond the next slot', () => {
+    let saved = { lastRunAt: THURSDAY_0800, pendingAt: undefined as number | undefined }
+    const transcripts: string[] = []
+    const makeRunner = (first: boolean) => new RoutineScheduler([daily()], {
+      now: () => 0,
+      checkpoint: () => saved,
+      saveCheckpoint: (_id, checkpoint) => {
+        saved = { lastRunAt: checkpoint.lastRunAt, pendingAt: checkpoint.pendingAt }
+      },
+      fire: trigger => {
+        transcripts.push(trigger.id)
+        return first ? 'incomplete' : 'stored'
+      },
+    })
+    makeRunner(true).tick(FRIDAY_0800)
+    expect(saved).toEqual({ lastRunAt: THURSDAY_0800, pendingAt: FRIDAY_0800 })
+    const restarted = makeRunner(false)
+    restarted.tick(SATURDAY_1200)
+    expect(transcripts[1]).toBe(transcripts[0])
+    expect(saved).toEqual({ lastRunAt: FRIDAY_0800, pendingAt: undefined })
+    restarted.tick(SATURDAY_1200)
+    expect(transcripts[2]).not.toBe(transcripts[1])
+  })
 
   it('parses a daily routine, defaults to every day, and sorts days', () => {
     const home = tempHome()

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
-import type { Trigger } from '../shared/types.ts'
+import type { ReceiveResult, Trigger } from '../shared/types.ts'
 
 /**
  * Owner-defined routines: "every N minutes, do this". The owner writes
@@ -49,13 +49,18 @@ export interface DailyRoutine extends RoutineBase {
 /** Exactly one schedule: an interval or a daily time. */
 export type RoutineSpec = IntervalRoutine | DailyRoutine
 
+export interface RoutineCheckpoint {
+  lastRunAt: number
+  pendingAt?: number
+}
+
 export interface RoutineSchedulerOptions {
   now: () => number
   /** Persisted time of the last fire (or arm) for this routine. */
-  lastRun: (id: string) => number | undefined
-  saveLastRun: (id: string, at: number) => void
+  checkpoint: (id: string) => RoutineCheckpoint | undefined
+  saveCheckpoint: (id: string, checkpoint: RoutineCheckpoint) => void
   /** Ingress the trigger. Must be the Runtime path, not Engine.receive directly. */
-  fire: (trigger: Trigger) => void
+  fire: (trigger: Trigger) => ReceiveResult
   log?: (line: string) => void
 }
 
@@ -246,28 +251,39 @@ export class RoutineScheduler {
       // escape this loop: an exception in the daemon timer would kill the
       // process, and skipping the try would also stop later routines.
       try {
-        const last = this.opts.lastRun(spec.id)
+        const checkpoint = this.opts.checkpoint(spec.id)
+        const last = checkpoint?.lastRunAt
+        const pendingAt = checkpoint?.pendingAt
+        const save = (lastRunAt: number, pendingAt?: number): void => {
+          this.opts.saveCheckpoint(spec.id, {
+            lastRunAt,
+            ...(pendingAt === undefined ? {} : { pendingAt }),
+          })
+        }
         const daily = isDaily(spec)
         const arm = (): number => daily ? latestDailySlot(at, spec) ?? at : at
         if (last === undefined) {
           // Arm at the latest due slot, so a first tick after 08:00 does not
           // fire immediately and a first tick before it still catches 08:00.
-          this.opts.saveLastRun(spec.id, arm())
+          save(arm())
           this.opts.log?.(`[routine] armed id=${spec.id} ${scheduleLabel(spec)}`)
           continue
         }
         if (typeof last !== 'number' || !Number.isFinite(last)) {
-          this.opts.saveLastRun(spec.id, arm())
+          save(arm())
           this.opts.log?.(`[routine] invalid lastRun id=${spec.id}; re-armed`)
           continue
         }
-        if (at < last) {
+        const pending = typeof pendingAt === 'number' && Number.isFinite(pendingAt) && pendingAt > last
+          ? pendingAt
+          : undefined
+        if (pending === undefined && at < last) {
           // A small backward step is usually NTP settling; keep the schedule.
           // A large one (bad RTC, restored snapshot) would otherwise stall the
           // routine until wall time re-reached the bogus value.
           const interval = daily ? DAY_MS : spec.everyMinutes * 60_000
           if (last - at > Math.max(2 * interval, 10 * 60_000)) {
-            this.opts.saveLastRun(spec.id, arm())
+            save(arm())
             this.opts.log?.(`[routine] clock moved backwards id=${spec.id} by=${last - at}ms; re-armed`)
           } else {
             this.opts.log?.(`[routine] clock moved backwards id=${spec.id}; skipping`)
@@ -275,7 +291,10 @@ export class RoutineScheduler {
           continue
         }
         let due: number
-        if (daily) {
+        if (pending !== undefined) {
+          if (at < pending) continue
+          due = pending
+        } else if (daily) {
           const slot = latestDailySlot(at, spec)
           if (slot === undefined || slot <= last) continue
           due = slot
@@ -285,16 +304,20 @@ export class RoutineScheduler {
           due = last + interval
         }
         if (!Number.isFinite(due)) {
-          this.opts.saveLastRun(spec.id, at)
+          save(at)
           this.opts.log?.(`[routine] invalid due slot id=${spec.id}; re-armed`)
           continue
         }
         const trigger = routineTrigger(spec, new Date(due).toISOString())
+        if (pending === undefined) save(last, due)
         fired.push(spec.id)
-        this.opts.fire(trigger)
+        if (this.opts.fire(trigger) === 'incomplete') {
+          this.opts.log?.(`[routine] pending ingress id=${spec.id} at=${trigger.at}`)
+          continue
+        }
         // Interval routines save the tick time so missed slots are not
         // replayed; daily routines save the slot so a late tick fires once.
-        this.opts.saveLastRun(spec.id, daily ? due : at)
+        save(daily ? due : at)
         this.opts.log?.(`[routine] fired id=${spec.id} at=${trigger.at} source=${spec.source}`)
       } catch (error) {
         this.opts.log?.(`[routine] failed id=${spec.id}: ${messageOf(error)}`)
