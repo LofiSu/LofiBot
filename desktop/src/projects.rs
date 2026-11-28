@@ -50,6 +50,10 @@ impl ProjectCatalog {
         Ok(Self { path, catalog })
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(crate) fn projects(&self) -> &[Project] {
         &self.catalog.projects
     }

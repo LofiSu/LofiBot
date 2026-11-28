@@ -472,9 +472,14 @@ impl Chat {
         let Some(waker) = self.waker.clone() else {
             return;
         };
+        let path = self.projects.as_ref().map(|catalog| catalog.path().to_owned());
         let (send, receive) = std::sync::mpsc::channel();
         let started = rune::task::spawn("lofibot-projects", move || {
-            let result = projects::ProjectCatalog::open_default().and_then(|mut catalog| {
+            let catalog = match path {
+                Some(path) => projects::ProjectCatalog::open(path),
+                None => projects::ProjectCatalog::open_default(),
+            };
+            let result = catalog.and_then(|mut catalog| {
                 let (selection, conversation) = match operation {
                     ProjectOperation::Load => (None, None),
                     ProjectOperation::Add(root) => (Some(catalog.add_checkout(&root)?.id), None),
@@ -609,6 +614,31 @@ mod tests {
         chat.open_conversation("another".into());
         assert_eq!(chat.conversation, original);
         assert_eq!(chat.approvals.pending.as_deref(), Some("approval1"));
+    }
+
+    #[test]
+    fn opening_a_conversation_reloads_a_binding_created_by_another_window() {
+        use std::{fs, time::{Duration, SystemTime, UNIX_EPOCH}};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("lofibot-project-switch-{}-{stamp}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(dir);
+        let path = temp.0.join("projects.json");
+        let first = projects::ProjectCatalog::open(path.clone()).unwrap();
+        let mut second = projects::ProjectCatalog::open(path).unwrap();
+        let project = second.add_project(&temp.0).unwrap();
+        second.assign_conversation("other-window", project.id).unwrap();
+        assert!(first.project_for("other-window").is_none());
+
+        let mut chat = Chat { projects: Some(first), waker: Some(std::sync::Arc::new(|| {})), ..Default::default() };
+        chat.open_conversation("other-window".into());
+        let update = chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(update.conversation.as_deref(), Some("other-window"));
+        assert_eq!(update.catalog.project_for("other-window"), Some(&project));
     }
 
     #[test]
