@@ -622,7 +622,7 @@ mod tests {
         assert!(std::env::var_os("LOFIBOT_HOME").is_some());
         let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into(), None);
         let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
-        assert!(matches!(next(), Event::Hello(hello) if hello.supports("approvals")));
+        assert!(matches!(next(), Event::Hello(hello) if hello.supports("approvals") && hello.supports("history.page")));
         assert!(matches!(next(), Event::History(entries) if entries.is_empty()));
         assert!(matches!(next(), Event::Catalog(entries) if entries.iter().any(|entry| entry.id == "smoke")));
         assert!(matches!(next(), Event::Model(label) if label == "Offline fixture"));
@@ -648,6 +648,24 @@ mod tests {
             }
         }
         assert!(title_refreshed);
+        drop(requests);
+        shutdown.request();
+
+        let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into(), None);
+        let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        assert!(matches!(next(), Event::Hello(_)));
+        let Event::History(history) = next() else { panic!("expected saved desktop history") };
+        let before = history.last().expect("saved reply").id.clone();
+        assert!(matches!(next(), Event::Catalog(_)));
+        assert!(matches!(next(), Event::Model(_)));
+        requests.send(Request::History(HistoryRequest::Page {
+            request_id: "smoke-history".into(),
+            before,
+        })).unwrap();
+        assert!(matches!(next(), Event::HistoryPage(HistoryResponse::Page {
+            request_id, entries, has_more: false, before: None,
+        }) if request_id == "smoke-history"
+            && entries.iter().any(|entry| entry.text == prompt)));
         drop(requests);
         shutdown.request();
     }
