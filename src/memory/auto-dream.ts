@@ -1,3 +1,4 @@
+import { dreamFocusInstruction } from './dream-focus.ts'
 import { randomUUID } from 'node:crypto'
 import type { Model } from '../harness/model.ts'
 import type { Role } from '../shared/types.ts'
@@ -62,6 +63,7 @@ export class AutoDream {
     private readonly redact: (text: string) => string,
     private readonly log: (line: string) => void,
     private readonly reviewRequired = false,
+    private readonly focus?: string,
   ) {}
 
   async tick(now: number): Promise<void> {
@@ -199,7 +201,8 @@ export class AutoDream {
           + 'Keep at most 3000 characters. Return only JSON with page (full Markdown string or null if unchanged) '
           + 'and evidence_ids (IDs from this batch supporting the change). Use headings for topics. '
           + 'Optional edits gives up to four {path,text} replacements of supplied notes, at most 1100 characters each. '
-          + 'Only edit a supplied note to resolve an explicit contradiction or update. Preserve its unrelated contents.' },
+          + 'Only edit a supplied note to resolve an explicit contradiction or update. Preserve its unrelated contents.'
+          + dreamFocusInstruction(this.focus, this.redact) },
         { role: 'user', content: JSON.stringify({
           previous: this.redact(withoutEvidenceFooter(work.previous ?? '').slice(0, MAX_PAGE)),
           evidence: work.entries,

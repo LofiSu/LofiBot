@@ -206,7 +206,7 @@ function help(): void {
   pnpm lofibot metrics
   pnpm lofibot memory [--session <id>] [--limit 10]   # current memory scopes and index
   pnpm lofibot memory archive [--limit 10]  # old Ticket and Decision snapshots
-  pnpm lofibot memory dream --session <id> [--draft]  # consolidate or prepare a reviewable draft
+  pnpm lofibot memory dream --session <id> [--draft] [--focus <text>]  # consolidate or prepare a reviewable draft
   pnpm lofibot memory drafts --session <id>  # list Dreaming drafts
   pnpm lofibot memory draft --session <id> --id <draft-id> [--action <show|accept|discard|restore>]
   pnpm lofibot a2a [--limit 10]      # persisted A2A envelopes
@@ -665,7 +665,7 @@ async function main(): Promise<void> {
         }
         await runWithEmbeddedGateway(home, async () => {
           console.log(JSON.stringify(await dreamMemory(
-            requireLiveModelFromEnv(), memory, session, redact, process.argv.includes('--draft'),
+            requireLiveModelFromEnv(), memory, session, redact, process.argv.includes('--draft'), option('focus'),
           ), null, 2))
         })
       } catch (error) {

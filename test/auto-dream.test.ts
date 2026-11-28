@@ -428,3 +428,15 @@ it('keeps unreviewed evidence retryable when a pending automatic draft becomes s
   await auto.tick(now + 120_000)
   expect(seen).toEqual([1, 1])
 })
+
+it('applies owner focus as selection guidance without permitting unsupported citations', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  const model = stub(async request => {
+    expect(request.messages[0]?.content).toContain('prioritize release [redacted]')
+    expect(request.messages[1]?.content).not.toContain('prioritize')
+    return { text: '{"page":"Unsupported release rule.","evidence_ids":[99]}' }
+  })
+  await new AutoDream(store, memory, () => model, redact, () => {}, false, 'prioritize release private-token').tick(now)
+  expect(memory.index(session)).toBeUndefined()
+})
