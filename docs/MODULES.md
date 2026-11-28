@@ -416,10 +416,19 @@ correspondence for the configured peers and instance without signing
 credentials. Use `lofibot agents submit <peer> <task.json>` and
 `lofibot agents answer <peer> <answer.json>` with the message fields above.
 Use `lofibot agents event <peer> <event.json>` to send a typed event manually.
-Use the same attempt and generation, plus a message ID, event `kind` and
-`message`. Supported kinds are `accepted`, `progress`, `needs_input`,
-`completed`, `failed`, and `cancelled`. For a negotiated task, its
-`accepted` event must include the selected `profile`.
+Use the same attempt and generation, plus a message ID and event `kind`.
+Events `accepted`, `progress`, `needs_input`, `completed`, `failed`,
+and `cancelled` carry a `message`. For a negotiated task, its `accepted`
+event must include the selected `profile`.
+
+An `artifact` event carries `artifact: { id, label, mediaType, sizeBytes,
+sha256 }` after the peer selects a profile. The caller computes the byte
+count and SHA-256 digest over the original file. The event records a
+declaration and leaves pending questions open. URLs, file paths, and
+inline bytes are outside the message schema. The receiving instance lists
+the declaration as `peer_declared`; the reporting instance lists it as
+`local_declared`.
+
 Save the message in a local JSON file and reuse its ID for a retry.
 `lofibot agents listen <port>` starts an explicit loopback-only receiver
 at `127.0.0.1`. Port `0` chooses an available port and prints its URL.
