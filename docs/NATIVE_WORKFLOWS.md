@@ -38,3 +38,18 @@ View progress with `lofibot receipt <ticketId>`. A repair without an
 implementation adapter waits after baseline verification. An interrupted
 implementation with an unknown result waits for reconciliation, since another
 implementation attempt could duplicate its effect.
+
+## Inspect CPU profiles
+
+Run \`lofibot workflow trace-forensics <file.cpuprofile>\` to inspect a saved
+Chrome or Node CPU profile. Add \`--compare <file.cpuprofile>\` to show changes
+from the first capture to the second. The command reads local JSON profiles
+up to 8 MiB and prints JSON with hot self time, inclusive stack time, and
+unattributed time, in microseconds.
+
+Source locations come from the capture's local file and zero-based line
+metadata, which the command displays as one-based lines. Frames without a
+safe local location still contribute timing. The comparison matches
+located frames by file, line, and symbol. Share changes are fractions of
+sampled time. Capture the same workload under comparable conditions before
+interpreting a difference. A single capture supplies hotspot evidence.
