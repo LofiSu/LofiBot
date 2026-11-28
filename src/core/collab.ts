@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
-import type { ApprovalRequest, Collaboration, DeferredPublishCall, Guidance, Ticket } from '../shared/types.ts'
+import type { ApprovalRequest, Collaboration, DeferredClarificationCall, DeferredPublishCall, Guidance, Ticket } from '../shared/types.ts'
 import type { Host } from './host.ts'
 
 export interface PauseInput {
@@ -45,6 +45,7 @@ export interface RequestApprovalInput {
   reason?: string
   publish?: ApprovalRequest['publish']
   deferredPublish?: DeferredPublishCall
+  deferredClarification?: DeferredClarificationCall
   /** Session id that asked. Derived from the assignment when omitted. */
   requestedBy?: string
 }
@@ -235,6 +236,7 @@ export class Collaborations {
       throw new UserError(`approval action is longer than ${MAX_APPROVAL_ACTION_CHARS} characters`)
     }
     if (input.deferredPublish && !input.publish) throw new UserError('deferred publishing needs a bound publish action')
+    if (input.deferredClarification && input.publish) throw new UserError('clarification cannot authorize a publish')
     const reason = sanitizeApprovalText(input.reason ?? '').slice(0, MAX_APPROVAL_REASON_CHARS)
     const approval: ApprovalRequest = {
       id: this.host.repo.nextId('appr'),
@@ -246,6 +248,7 @@ export class Collaborations {
       ...(input.deferredPublish && input.publish ? {
         deferredPublish: { ...input.deferredPublish, argsDigest: deferredPublishArgsDigest(input.publish) },
       } : {}),
+      ...(input.deferredClarification ? { deferredClarification: { ...input.deferredClarification } } : {}),
       requestedBy: input.requestedBy
         || ticket.assignments.at(-1)?.workerSessionId
         || 'worker',
@@ -260,8 +263,9 @@ export class Collaborations {
       action: approval.action,
       requestedBy: approval.requestedBy,
     })
+    const requestKind = approval.deferredClarification ? 'kind=clarification' : `action=${approval.action}`
     this.host.log(
-      `[approval] requested ticketId=${ticket.id} approvalId=${approval.id} actionId=${approval.actionId} action=${approval.action}`,
+      `[approval] requested ticketId=${ticket.id} approvalId=${approval.id} actionId=${approval.actionId} ${requestKind}`,
     )
     return { ticket, approval }
   }
@@ -310,16 +314,25 @@ export class Collaborations {
     if (!approval.actionId) approval.actionId = actionId
     const at = this.host.now()
     const by = input.by ?? 'human'
-    const note = sanitizeApprovalText(input.note ?? '').slice(0, MAX_APPROVAL_NOTE_CHARS)
+    const answer = sanitizeApprovalText(input.note ?? '')
+    if (approval.deferredClarification && decision === 'approved'
+      && (by !== 'human' || !answer || answer.length > MAX_APPROVAL_NOTE_CHARS)) {
+      throw new UserError(`clarification requires an owner answer of 1 to ${MAX_APPROVAL_NOTE_CHARS} characters in --note`)
+    }
+    const note = answer.slice(0, MAX_APPROVAL_NOTE_CHARS)
     approval.status = decision
     approval.decidedAt = at
     approval.decidedBy = by
     if (note) approval.note = note
-    const text = decision === 'approved'
-      ? `Approval ${approval.id} approved: ${approval.action}.${note ? ` Note: ${note}.` : ''} Proceed with exactly that action.`
-      : decision === 'denied'
-        ? `Approval ${approval.id} denied: ${approval.action}. Do not perform it; report what you did instead and what you need.`
-        : `Approval ${approval.id} dismissed: ${approval.action}. Do not perform it; report where you stopped and what you need.`
+    const text = approval.deferredClarification
+      ? decision === 'approved'
+        ? `Owner answered clarification ${approval.id}: ${note}`
+        : `Owner ${decision} clarification ${approval.id} without answering.`
+      : decision === 'approved'
+        ? `Approval ${approval.id} approved: ${approval.action}.${note ? ` Note: ${note}.` : ''} Proceed with exactly that action.`
+        : decision === 'denied'
+          ? `Approval ${approval.id} denied: ${approval.action}. Do not perform it; report what you did instead and what you need.`
+          : `Approval ${approval.id} dismissed: ${approval.action}. Do not perform it; report where you stopped and what you need.`
     const guidance: Guidance = {
       id: this.host.repo.nextId('guide'),
       at,

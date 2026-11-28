@@ -1132,14 +1132,14 @@ export class Store {
     ).run(error, id)
   }
 
-  markOwnedOutboxUnknownOutcome(id: string, externalId: string): void {
+  markOwnedOutboxUnknownOutcome(id: string, externalId?: string): void {
     this.assertWritable()
     this.db.prepare(`
       UPDATE outbox SET status = 'unknown_outcome', sending_pid = NULL,
-        error = 'provider acceptance could not be recorded',
+        error = 'provider outcome could not be confirmed',
         external_id = COALESCE(external_id, ?)
       WHERE id = ? AND status = 'sending' AND sending_pid = ?
-    `).run(externalId, id, process.pid)
+    `).run(externalId ?? null, id, process.pid)
   }
 
   /** Mid-send rows after a crash: unknown outcome until the owner releases retry. */

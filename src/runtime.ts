@@ -72,6 +72,7 @@ import { directChatRouterShard, SessionJournal, workerSessionId, type DeferredTo
 import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
 import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
 import { SkillRegistry } from './env/skills.ts'
+import { persistToolPermissions, preflightToolPermissions, storedRestrictedToolPermissions } from './harness/tool-permissions.ts'
 import { ToolRegistry } from './harness/tools.ts'
 import {
   loadConnectorConfig,
@@ -532,6 +533,7 @@ export class Runtime {
   readonly workerMesh: WorkerMeshRegistry
   /** Local + optional remote mesh placement (T47 runtime path). */
   readonly placement: WorkerPlacement
+  readonly restrictedToolPermissions: boolean
   readonly longTermMemory: SpillBackedLongTermMemory
   /** Read-model lifecycle events for panels and CLI views. */
   readonly lifecycle: LifecycleBus
@@ -608,6 +610,7 @@ export class Runtime {
     routerShards: RouterShardRegistry
     workerMesh: WorkerMeshRegistry
     placement: WorkerPlacement
+    restrictedToolPermissions: boolean
     longTermMemory: SpillBackedLongTermMemory
     lifecycle: LifecycleBus
     a2aRouter: A2ARouter
@@ -646,6 +649,7 @@ export class Runtime {
     this.routerShards = parts.routerShards
     this.workerMesh = parts.workerMesh
     this.placement = parts.placement
+    this.restrictedToolPermissions = parts.restrictedToolPermissions
     this.longTermMemory = parts.longTermMemory
     this.lifecycle = parts.lifecycle
     this.a2aRouter = parts.a2aRouter
@@ -664,16 +668,29 @@ export class Runtime {
   static create(opts: RuntimeOptions): Runtime {
     const baseEnv = opts.env ?? process.env
     rejectLegacyConfig(baseEnv)
+    const restrictedTools = preflightToolPermissions(opts.home, baseEnv)
+    if (restrictedTools && (baseEnv.LOFIBOT_REMOTE_MESH?.trim() || requiredMeshCapabilities(baseEnv).length > 0)) {
+      throw new UserError('restricted tool permissions do not support remote mesh execution')
+    }
+    if (restrictedTools && baseEnv.LOFIBOT_GITHUB_WEBHOOK_PORT?.trim()) {
+      throw new UserError('restricted tool permissions do not support resident channel delivery')
+    }
     // Owner-gated and off when `connectors.json` is absent. A malformed file
     // fails here, before SQLite or a network client is opened. Credentials are
     // read only after an explicit enable.
     const connectorConfig = opts.connectors === undefined
       ? loadConnectorConfig(opts.home, baseEnv)
       : normalizeConnectorConfig(opts.connectors)
+    if (restrictedTools && connectorConfig.enabled) {
+      throw new UserError('restricted tool permissions do not support connectors')
+    }
+    const mcpConfig = mcpServersFromConfig(opts.mcpServers, baseEnv)
+    if (restrictedTools && (mcpConfig.configs.length > 0 || mcpConfig.error)) {
+      throw new UserError('restricted tool permissions do not support MCP servers')
+    }
     const googleCredentials = opts.connectorApi === undefined
       ? resolveGoogleCredentials(connectorConfig, opts.home, baseEnv)
       : undefined
-    const mcpConfig = mcpServersFromConfig(opts.mcpServers, baseEnv)
     // Fill-vault values never enter the environment or the Store. Redaction is
     // defense in depth only: when a vault loads, worker shell filesystem reads
     // are strictly confined so the source file is not readable by the worker.
@@ -741,6 +758,17 @@ export class Runtime {
       )
     }
     const store = new Store(opts.home)
+    try {
+      persistToolPermissions(store, restrictedTools)
+    } catch (error) {
+      store.close()
+      throw error
+    }
+    const assertCurrentToolPermissions = (): void => {
+      if (!restrictedTools && storedRestrictedToolPermissions(store)) {
+        throw new UserError('tool permissions changed; restart this process')
+      }
+    }
     const metrics = new Metrics(opts.home)
     const configuredSource = baseEnv.LOFIBOT_WORKSPACE_SOURCE_REPO?.trim()
     // An explicitly configured source is kept verbatim so a bad value remains
@@ -878,7 +906,9 @@ export class Runtime {
     }
     for (const shard of opts.routerShards ?? []) routerShards.register(shard)
     const workerMesh = new WorkerMeshRegistry([{ id: instanceId, capacity: meshCapacity }])
-    const placement = WorkerPlacement.fromEnv(baseEnv, instanceId, workerMesh, line => log.info(line))
+    const placement = restrictedTools
+      ? new WorkerPlacement(instanceId, workerMesh, undefined, false)
+      : WorkerPlacement.fromEnv(baseEnv, instanceId, workerMesh, line => log.info(line))
     // Retention keeps the durable index bounded: 1000 entries / 90 days by
     // default, with 0 disabling either dimension.
     const memory = new SessionMemory(store, redact)
@@ -1914,7 +1944,7 @@ export class Runtime {
       const effective = models[role] ?? model
       return effective instanceof HttpOpenAI || effective instanceof HttpAnthropic ? effective : undefined
     }
-    const autoDream = baseEnv.LOFIBOT_AUTO_DREAM !== '0'
+    const autoDream = !restrictedTools && baseEnv.LOFIBOT_AUTO_DREAM !== '0'
       && (memoryModelFor('router') || memoryModelFor('worker'))
       ? new AutoDream(
         store, memory, memoryModelFor, redact, line => log.info(line),
@@ -1933,6 +1963,8 @@ export class Runtime {
       }
     }
     const tools = new ToolRegistry({
+      restrictedToolPermissions: restrictedTools,
+      assertCurrentToolPermissions,
       store,
       memory,
       scheduleFollowUp: (ticketId, dueAt, instruction) => runtime.scheduleFollowUp(ticketId, dueAt, instruction),
@@ -2024,6 +2056,8 @@ export class Runtime {
       },
       isRemoteNode: nodeId => placement.isRemote(nodeId),
       dispatchRemote: async (ticket, node) => {
+        assertCurrentToolPermissions()
+        if (restrictedTools) throw new UserError('restricted tool permissions do not support remote mesh execution')
         // Cancel targets this dispatch has already attempted, keyed by owning
         // Ticket + Assignment. The drain below may start a *new* orphan that
         // appeared while the body was held, but a target this dispatch already
@@ -2297,6 +2331,7 @@ export class Runtime {
       routerShards,
       workerMesh,
       placement,
+      restrictedToolPermissions: restrictedTools,
       longTermMemory,
       lifecycle,
       a2aRouter,
@@ -3285,7 +3320,7 @@ export class Runtime {
                 || approvalActionId(saved.action) !== approval.actionId || saved.status !== approval.decision) continue
             if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
             else {
-              await this.resumeDeferredPublish(ticket, saved)
+              await this.resumeDeferredApproval(ticket, saved)
               const current = this.store.getDoc<Ticket>('ticket', ticket.id)
               if (current && !current.ended) await this.harness.resume(current)
             }
@@ -3329,47 +3364,63 @@ export class Runtime {
     }
   }
 
-  private async resumeDeferredPublish(ticket: Ticket, approval: ApprovalRequest): Promise<void> {
-    const call = approval.deferredPublish
+  private async resumeDeferredApproval(ticket: Ticket, approval: ApprovalRequest): Promise<void> {
+    const { deferredPublish, deferredClarification } = approval
+    const call = deferredPublish ?? deferredClarification
     if (!call) return
     const receiptId = JSON.stringify([ticket.id, approval.id])
     if (this.store.getDoc('deferred_tool_result', receiptId)) return
-    const binding = approval.publish
-    let outcome: string
-    if (approval.status !== 'approved') {
-      outcome = approval.status
-    } else if (approval.decidedBy !== 'human' || !binding || call.toolName !== 'publish_feature_pr'
+
+    const resolution: DeferredToolResolution = { approvalId: approval.id, outcome: approval.status }
+    if (approval.status === 'approved') {
+      if (approval.decidedBy !== 'human'
         || call.sessionId !== workerSessionId(ticket.id)
-        || call.argsDigest !== deferredPublishArgsDigest(binding)) {
-      outcome = 'binding rejected'
-    } else {
-      const existing = this.store.listPublishAdmissions(ticket.id).find(item => item.approvalId === approval.id)
-      if (existing && existing.observationState !== 'admitted') {
-        outcome = existing.observationState === 'returned' ? 'completed' : 'operator verification required'
+        || (deferredPublish && deferredClarification)) {
+        resolution.outcome = 'binding rejected'
+      } else if (deferredPublish) {
+        resolution.outcome = await this.executeDeferredPublish(ticket, approval, deferredPublish)
+      } else if (call.toolName === 'request_approval' && approval.note && !approval.publish) {
+        resolution.outcome = 'answered'
+        resolution.answer = approval.note
       } else {
-        try {
-          await withSessionRole('worker', () => this.tools.invoke({
-            id: call.requestCallId,
-            name: call.toolName,
-            args: { approvalId: approval.id, title: binding.title, body: binding.body, branch: binding.branch },
-          }, { role: 'worker', sessionId: call.sessionId, ticketId: ticket.id, deferredApprovalId: approval.id }))
-          outcome = 'completed'
-        } catch (error) {
-          this.log.info(`[approval] deferred publish did not complete ticketId=${ticket.id} approvalId=${approval.id}: ${error instanceof Error ? error.message : String(error)}`)
-          outcome = 'operator verification required'
-        }
+        resolution.outcome = 'binding rejected'
       }
     }
+
     this.store.atomic(() => {
-      this.store.putDoc('deferred_tool_result', receiptId, { ...call, outcome })
+      this.store.putDoc('deferred_tool_result', receiptId, { ...call, ...resolution })
       const session = this.store.getDoc<Record<string, DeferredToolResolution>>('deferred_tool_session', call.sessionId) ?? {}
-      this.store.putDoc('deferred_tool_session', call.sessionId, {
-        ...session, [call.requestCallId]: { approvalId: approval.id, outcome },
-      })
-      if (!this.store.getDoc<Ticket>('ticket', ticket.id)?.ended) {
-        this.engine.intervene(ticket.id, `Deferred publish ${approval.id}: ${outcome}.`, { actor: 'runtime', pause: false })
+      this.store.putDoc('deferred_tool_session', call.sessionId, { ...session, [call.requestCallId]: resolution })
+      if (deferredPublish && !this.store.getDoc<Ticket>('ticket', ticket.id)?.ended) {
+        this.engine.intervene(ticket.id, `Deferred publish ${approval.id}: ${resolution.outcome}.`, { actor: 'runtime', pause: false })
       }
     })
+  }
+
+  private async executeDeferredPublish(
+    ticket: Ticket,
+    approval: ApprovalRequest,
+    call: NonNullable<ApprovalRequest['deferredPublish']>,
+  ): Promise<string> {
+    const binding = approval.publish
+    if (!binding || call.toolName !== 'publish_feature_pr' || call.argsDigest !== deferredPublishArgsDigest(binding)) {
+      return 'binding rejected'
+    }
+    const existing = this.store.listPublishAdmissions(ticket.id).find(item => item.approvalId === approval.id)
+    if (existing && existing.observationState !== 'admitted') {
+      return existing.observationState === 'returned' ? 'completed' : 'operator verification required'
+    }
+    try {
+      await withSessionRole('worker', () => this.tools.invoke({
+        id: call.requestCallId,
+        name: call.toolName,
+        args: { approvalId: approval.id, title: binding.title, body: binding.body, branch: binding.branch },
+      }, { role: 'worker', sessionId: call.sessionId, ticketId: ticket.id, deferredApprovalId: approval.id }))
+      return 'completed'
+    } catch (error) {
+      this.log.info(`[approval] deferred publish did not complete ticketId=${ticket.id} approvalId=${approval.id}: ${error instanceof Error ? error.message : String(error)}`)
+      return 'operator verification required'
+    }
   }
 
   private async deliverInboxHandoff(triggerId: string, eventId: number): Promise<void> {

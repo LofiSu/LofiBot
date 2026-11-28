@@ -2,6 +2,8 @@ import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
+import { createGithubWebhookOutboxAdapter, resolveGithubWebhookConfig, startGithubWebhook } from '../channels/github-webhook.ts'
+import { Outbox } from '../channels/outbox-adapter.ts'
 import { cliTrigger } from '../channels/cli.ts'
 import { imTrigger } from '../channels/im.ts'
 import { formatApprovalCard } from '../core/approval-card.ts'
@@ -44,6 +46,7 @@ import { startEmbeddedGateway } from '../gateway/embedded.ts'
 import { defaultHome, runDemo } from './demo.ts'
 import { runGatewayCommand } from './gateway.ts'
 import { runImessageCommand } from './imessage.ts'
+import { preflightToolPermissions } from '../harness/tool-permissions.ts'
 import { resolveServeChannelConfigs, runChannelsCheck, startServeChannels } from './channels.ts'
 import { backupUsage, runBackupCli } from './backup.ts'
 import { runUi } from './ui.ts'
@@ -448,7 +451,12 @@ async function serve(home: string): Promise<void> {
   // opens SQLite (and long before ChatDbImessageApi opens chat.db or a Feishu
   // client makes a network call). A missing allowlist or app credential must
   // leave every permissioned resource untouched.
-  const configs = resolveServeChannelConfigs()
+  const restricted = preflightToolPermissions(home, process.env)
+  if (restricted && process.env.LOFIBOT_GITHUB_WEBHOOK_PORT?.trim()) {
+    throw new Error('restricted tool permissions do not support resident channel delivery')
+  }
+  const configs = resolveServeChannelConfigs(process.argv, process.env, restricted)
+  const githubConfig = resolveGithubWebhookConfig()
 
   const runtime = Runtime.create({
     home,
@@ -459,6 +467,9 @@ async function serve(home: string): Promise<void> {
   // Independent loops: each channel owns its AbortController and Outbox, but
   // both run over this one Runtime and SQLite store.
   let channels: ReturnType<typeof startServeChannels> | undefined
+  let githubAdapter: Awaited<ReturnType<typeof createGithubWebhookOutboxAdapter>> | undefined
+  let github: ReturnType<typeof startGithubWebhook> | undefined
+  let githubOutbox: Outbox | undefined
   let stopping = false
   const shutdown = (signal: NodeJS.Signals): void => {
     if (stopping) {
@@ -472,6 +483,9 @@ async function serve(home: string): Promise<void> {
     void (async () => {
       // The loops own their outbox and cursor writes; let both finish before
       // the iMessage API closes and Runtime.finish() closes SQLite.
+      await github?.close()
+      githubOutbox?.stop()
+      await githubOutbox?.flush()
       if (channels) {
         await channels.wait()
         channels.close()
@@ -489,6 +503,7 @@ async function serve(home: string): Promise<void> {
         // Runtime.finish() releases both on its own, but keep shutdown safe if
         // a future finish() path rejects before it reaches that block.
         channels?.close()
+        githubOutbox?.stop()
         runtime.daemon.stop()
         if (runtime.store.isOpen) {
           try {
@@ -504,6 +519,8 @@ async function serve(home: string): Promise<void> {
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
   try {
+    if (githubConfig) githubAdapter = await createGithubWebhookOutboxAdapter(githubConfig)
+    if (stopping) return
     // Only the long-lived serving process ticks owner routines, the
     // owner-gated idle wake, and connector polling. One-shot commands
     // (approve, retry, chat, resume, emit) must not fire them.
@@ -534,13 +551,30 @@ async function serve(home: string): Promise<void> {
   if (!stopping) {
     try {
       channels = startServeChannels({ runtime, ...configs })
+      if (githubConfig && githubAdapter) {
+        github = startGithubWebhook(githubConfig, (trigger, namespace) => runtime.acceptInboxTrigger(trigger, namespace))
+        const port = await github.ready
+        if (!stopping) {
+          githubOutbox = new Outbox(runtime.store, [githubAdapter], {
+            channels: ['github'],
+            log: line => runtime.log.info(line),
+          })
+          githubOutbox.start()
+          runtime.log.info(`[github] Webhook listening on 127.0.0.1:${port}`)
+        }
+      }
     } catch (error) {
+      if (stopping) return
       channels?.abort()
+      await github?.close()
+      githubOutbox?.stop()
+      await channels?.wait()
       channels?.close()
       await runtime.finish().catch(() => undefined)
       throw error
     }
   }
+  if (stopping) return
   runtime.log.info(`lofibot serve ready home=${home} pid=${process.pid} model=${runtime.model.name}`)
   // Keep the CLI promise pending; the daemon timer keeps the process alive and a
   // signal handler exits after the drain.
@@ -1134,6 +1168,9 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'imessage') {
+    if (preflightToolPermissions(home, process.env)) {
+      throw new Error('restricted tool permissions do not support resident channel delivery')
+    }
     await runWithEmbeddedGateway(home, () => runImessageCommand(home))
     return
   }

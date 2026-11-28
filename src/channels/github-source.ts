@@ -269,7 +269,9 @@ export class GithubOutboxAdapter implements OutboundAdapter {
   readonly channel = 'github'
 
   constructor(
-    private readonly api: GithubApi,
+    private readonly api: {
+      createIssueComment(issue: number, body: string): Promise<Pick<GithubComment, 'id' | 'html_url'>>
+    },
     private readonly log: (line: string) => void = () => undefined,
   ) {}
 
