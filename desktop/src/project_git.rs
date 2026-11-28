@@ -28,6 +28,7 @@ pub(crate) struct GitChange {
     pub(crate) staged: Option<u8>,
     pub(crate) unstaged: Option<u8>,
     pub(crate) untracked: bool,
+    pub(crate) conflicted: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -64,16 +65,29 @@ impl ProjectGit {
 
     pub(crate) fn diff(&self, relative: &Path, side: DiffSide) -> io::Result<Vec<u8>> {
         self.check_root()?;
-        let path = self.checked_path(relative)?;
+        let staged = matches!(side, DiffSide::Staged);
+        let path = self.checked_path(relative, !staged)?;
         let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--ignore-submodules=all"];
-        if matches!(side, DiffSide::Staged) {
-            args.push("--cached");
+        if staged {
+            args.extend(["--cached", "--raw", "--patch", "-z"]);
         }
         args.push("--");
         // Git can apply clean filters when comparing working tree content.
-        // Neutralize configured drivers for this read-only inspection.
-        let overrides = self.filter_overrides()?;
-        self.run(&args, &[path], &overrides, false)
+        let overrides = if staged { Vec::new() } else { self.filter_overrides()? };
+        let output = self.run(&args, &[path], &overrides, false)?;
+        if !staged || output.is_empty() {
+            return Ok(output);
+        }
+        // The literal pathspec can still match directory descendants. Verify the
+        // exact path in the raw part of the same invocation before exposing the patch.
+        let mut fields = output.splitn(4, |byte| *byte == 0);
+        let exact = fields.next().is_some_and(|record| record.starts_with(b":"))
+            && fields.next().map(os_string).transpose()?.as_deref() == Some(path)
+            && fields.next() == Some(b"");
+        if !exact {
+            return Err(invalid("The selected staged file changed. Refresh Changes and try again."));
+        }
+        Ok(fields.next().unwrap_or_default().to_vec())
     }
 
     fn check_root(&self) -> io::Result<()> {
@@ -88,7 +102,7 @@ impl ProjectGit {
         Ok(())
     }
 
-    fn checked_path<'a>(&self, path: &'a Path) -> io::Result<&'a OsStr> {
+    fn checked_path<'a>(&self, path: &'a Path, check_working_tree: bool) -> io::Result<&'a OsStr> {
         if path.as_os_str().is_empty() {
             return Err(invalid("Expected a project-relative file path"));
         }
@@ -101,6 +115,7 @@ impl ProjectGit {
             if name.eq_ignore_ascii_case(".git") {
                 return Err(invalid("Git metadata cannot be previewed"));
             }
+            if !check_working_tree { continue; }
             absolute.push(name);
             match fs::symlink_metadata(&absolute) {
                 Ok(info) if if components.peek().is_some() { info.is_dir() } else { info.is_file() } => {}
@@ -304,11 +319,14 @@ fn parse_status(output: &[u8]) -> io::Result<Vec<GitChange>> {
             return Err(invalid("Invalid Git status record"));
         }
         let untracked = [*staged, *unstaged] == *b"??";
+        let conflicted = matches!([*staged, *unstaged], [b'D', b'D'] | [b'A', b'U']
+            | [b'U', b'D'] | [b'U', b'A'] | [b'D', b'U'] | [b'A', b'A'] | [b'U', b'U']);
         Ok(GitChange {
             path: PathBuf::from(os_string(path)?),
-            staged: (!untracked && *staged != b' ').then_some(*staged),
-            unstaged: (!untracked && *unstaged != b' ').then_some(*unstaged),
+            staged: (!untracked && !conflicted && *staged != b' ').then_some(*staged),
+            unstaged: (!untracked && !conflicted && *unstaged != b' ').then_some(*unstaged),
             untracked,
+            conflicted,
         })
     }).collect()
 }
@@ -410,6 +428,31 @@ mod tests {
         assert!(read(&other.0).is_err());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn staged_deletion_can_be_previewed_after_the_path_becomes_a_directory() {
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("entry"), "old content\n").unwrap();
+        fixture.git(&["add", "entry"]);
+        fixture.git(&["commit", "-qm", "fixture"]);
+        fixture.git(&["rm", "-q", "entry"]);
+        fs::create_dir(fixture.0.join("entry")).unwrap();
+        let git = ProjectGit::open(&fixture.0).unwrap();
+        let patch = git.diff(Path::new("entry"), DiffSide::Staged).unwrap();
+        assert!(String::from_utf8(patch).unwrap().contains("-old content"));
+        fs::write(fixture.0.join("entry/child"), "new content\n").unwrap();
+        fixture.git(&["add", "entry/child"]);
+        assert!(git.diff(Path::new("entry"), DiffSide::Staged).is_err());
+    }
+
+    #[test]
+    fn classifies_unmerged_status_as_a_conflict() {
+        let entries = parse_status(b"UU contested\0AA added-by-both\0M  staged\0").unwrap();
+        assert!(entries[0].conflicted && entries[1].conflicted);
+        assert!(entries[0].staged.is_none() && entries[0].unstaged.is_none());
+        assert_eq!(entries[2].staged, Some(b'M'));
+    }
+
     #[cfg(unix)]
     #[test]
     fn cancels_a_child_waiting_to_produce_output() {
@@ -443,8 +486,8 @@ mod tests {
         let git = ProjectGit::open(&repo.0).unwrap();
 
         assert_eq!(git.status().unwrap(), [
-            GitChange { path: tracked.into(), staged: Some(b'M'), unstaged: Some(b'M'), untracked: false },
-            GitChange { path: "new file.txt".into(), staged: None, unstaged: None, untracked: true },
+            GitChange { path: tracked.into(), staged: Some(b'M'), unstaged: Some(b'M'), untracked: false, conflicted: false },
+            GitChange { path: "new file.txt".into(), staged: None, unstaged: None, untracked: true, conflicted: false },
         ]);
         let staged = String::from_utf8(git.diff(Path::new(tracked), DiffSide::Staged).unwrap()).unwrap();
         let unstaged = String::from_utf8(git.diff(Path::new(tracked), DiffSide::Unstaged).unwrap()).unwrap();

@@ -47,6 +47,7 @@ pub(crate) struct GitBrowser {
     pending: Option<(Receiver<Reply>, Arc<AtomicBool>)>,
     pub(crate) changes: Vec<GitChange>,
     pub(crate) shown: usize,
+    pub(crate) raw_offset: usize,
     pub(crate) preview: Option<ChangePreview>,
     pub(crate) error: Option<String>,
 }
@@ -60,6 +61,7 @@ impl GitBrowser {
             pending: None,
             changes: Vec::new(),
             shown: PAGE_SIZE,
+            raw_offset: 0,
             preview: None,
             error: None,
         };
@@ -144,6 +146,7 @@ impl GitBrowser {
             }
             Some(Reply::Status(Err(error))) => self.error = Some(error.to_string()),
             Some(Reply::Preview(ChangePreview { path, side, contents })) => {
+                self.raw_offset = 0;
                 let contents = contents.map(|data| data.mount(&path));
                 self.preview = Some(ChangePreview { path, side, contents });
             }

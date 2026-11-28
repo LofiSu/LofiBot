@@ -556,7 +556,10 @@ impl Chat {
             return;
         };
         match file_browser::FileBrowser::start(root, waker) {
-            Ok(files) => self.files = Some(files),
+            Ok(files) => {
+                self.file_error = None;
+                self.files = Some(files);
+            }
             Err(error) => self.file_error = Some(error.to_string()),
         }
     }
@@ -596,7 +599,14 @@ impl Chat {
             let initial_load = self.requests.is_none();
             match projects {
                 Ok(update) => {
+                    let roots_changed = self.projects.as_ref().map(|catalog| catalog.projects()) != Some(update.catalog.projects());
                     self.projects = Some(update.catalog);
+                    if roots_changed && self.git.is_some() {
+                        self.git = None;
+                        if update.selection.is_none() || update.selection == self.selected_project {
+                            self.open_project_changes();
+                        }
+                    }
                     if update.selection.is_some() {
                         self.select_project(update.selection);
                     }

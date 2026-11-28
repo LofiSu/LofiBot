@@ -436,6 +436,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     if git.loading() {
         return panel.child(caption("Reading Git changes…".into()));
     }
+    panel = panel.child(caption("Working-tree status and diffs are approximate when the repository uses clean filters.".into()));
     if let Some(error) = &git.error {
         panel = panel.child(caption(error.clone()));
     }
@@ -480,11 +481,30 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
             }
             Ok(InspectionPreview::Raw(Preview::Text(contents))) => {
                 const DISPLAY_LIMIT: usize = 64 * 1024;
-                let shown = &contents[..contents.floor_char_boundary(contents.len().min(DISPLAY_LIMIT))];
-                col().w_full().gap(6.0)
-                    .child(text(shown.to_owned()).key("git-preview-text")
-                        .font(type_::MONO_CAPTION.mono()).color(theme.text).w_full().wrap().selectable(true))
-                    .children((shown.len() < contents.len()).then(|| caption("Showing the first 64 KiB.".into())))
+                let start = contents.floor_char_boundary(git.raw_offset.min(contents.len()));
+                let end = contents.floor_char_boundary(start.saturating_add(DISPLAY_LIMIT).min(contents.len()));
+                let mut page = col().w_full().gap(6.0)
+                    .child(text(contents[start..end].to_owned()).key("git-preview-text")
+                        .font(type_::MONO_CAPTION.mono()).color(theme.text).w_full().wrap().selectable(true));
+                if end < contents.len() || start > 0 {
+                    page = page.child(caption(format!("Bytes {}–{} of {}.", start + 1, end, contents.len())));
+                }
+                if start > 0 {
+                    let previous = contents.ceil_char_boundary(start.saturating_sub(DISPLAY_LIMIT));
+                    page = page.child(control("previous-git-patch-page", "Previous patch section", theme, false, move |chat| {
+                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                            git.raw_offset = previous;
+                        }
+                    }));
+                }
+                if end < contents.len() {
+                    page = page.child(control("next-git-patch-page", "Next patch section", theme, false, move |chat| {
+                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                            git.raw_offset = end;
+                        }
+                    }));
+                }
+                page
             }
             Ok(InspectionPreview::Raw(Preview::Binary)) => caption("Binary or non-UTF-8 content.".into()),
             Ok(InspectionPreview::Raw(Preview::TooLarge)) => caption("File exceeds the 512 KiB preview limit.".into()),
@@ -502,7 +522,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     for change in git.changes.iter().take(git.shown) {
         let name = change.path.to_string_lossy();
         let side = if change.untracked { ChangeView::Untracked }
-            else if change.unstaged.is_some() { ChangeView::Unstaged }
+            else if change.unstaged.is_some() || change.conflicted { ChangeView::Unstaged }
             else { ChangeView::Staged };
         let mut flags = Vec::new();
         if let Some(code) = change.staged {
@@ -513,6 +533,9 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
         }
         if change.untracked {
             flags.push("Untracked".into());
+        }
+        if change.conflicted {
+            flags.push("Conflict".into());
         }
         let label = format!("{name} · {}", flags.join(" · "));
         let path = change.path.clone();

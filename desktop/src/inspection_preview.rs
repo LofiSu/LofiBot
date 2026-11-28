@@ -30,7 +30,7 @@ impl PreparedPreview {
     }
 
     pub(crate) fn patch(path: &Path, patch: String) -> Self {
-        if patch.contains('\r') {
+        if patch.contains('\r') || patch.lines().any(|line| line.starts_with("old mode ") || line.starts_with("new mode ")) {
             return Self::Raw(Preview::Text(patch));
         }
         let mut files = parse(&patch);
@@ -234,6 +234,7 @@ mod tests {
 
         for patch in [
             "diff --git a/main.rs b/main.rs\nold mode 100644\nnew mode 100755\n",
+            "diff --git a/main.rs b/main.rs\nold mode 100644\nnew mode 100755\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-old\n+new\n",
             "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n",
             "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-old\r\n+old\n",
             "diff --cc main.rs\n@@@ -4 -4 +4 @@@\n",

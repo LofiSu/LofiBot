@@ -46,9 +46,14 @@ impl FileBrowser {
                         };
                         Reply::Directory(path, page)
                     }
-                    Command::More => Reply::More(folder.as_mut()
-                        .ok_or_else(|| io::Error::other("Directory is unavailable"))
-                        .and_then(ProjectDirectory::next_page)),
+                    Command::More => {
+                        let page = folder.as_mut().ok_or_else(|| io::Error::other("Directory is unavailable"))
+                            .and_then(ProjectDirectory::next_page);
+                        if page.is_err() {
+                            folder = None;
+                        }
+                        Reply::More(page)
+                    }
                     Command::Preview(path) => {
                         let preview = match &files {
                             Ok(files) => files.preview(&path),
@@ -133,7 +138,11 @@ impl FileBrowser {
                 self.entries.extend(page.entries);
                 self.has_more = page.has_more;
             }
-            Reply::Directory(_, Err(error)) | Reply::More(Err(error)) => {
+            Reply::More(Err(error)) => {
+                self.has_more = false;
+                self.error = Some(format!("{error}. Reopen the folder to reload the list."));
+            }
+            Reply::Directory(_, Err(error)) => {
                 self.error = Some(error.to_string());
             }
             Reply::Preview(path, result) => {
