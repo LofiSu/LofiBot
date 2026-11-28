@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { cliTrigger } from '../channels/cli.ts'
 import { approvalActionId, type ApprovalDecision } from '../core/collab.ts'
+import { executionState, ticketStage } from '../core/stage.ts'
 import type { Runtime } from '../runtime.ts'
 import { UserError } from '../shared/errors.ts'
 import type { Disposition, Thread, Ticket, Trigger } from '../shared/types.ts'
@@ -97,12 +98,6 @@ export function readLocalInboxTrigger(store: Store, event: InboxEvent): Trigger 
   return { ...trigger, threads: [{ source: 'cli', id: thread }], channel: { source: 'cli', thread } }
 }
 
-export function localInboxTicketIds(runtimeStore: Store, eventId: string, triggerId: string): string[] {
-  const disposition = runtimeStore.getDoc<Disposition>('disposition', triggerId)
-  const thread = runtimeStore.getDoc<Thread>('thread', `cli:inbox/${eventId}`)
-  return [...new Set([...(disposition?.fanout ?? []), ...(thread?.subscriptions ?? [])])]
-}
-
 type LocalInboxDecision = {
   eventId: string
   approvalId: string
@@ -122,18 +117,89 @@ export function isLocalInboxDecision(event: InboxEvent, inboxId: string): boolea
     && event.routeKey === APPROVAL_ROUTE
 }
 
+type InboxExecutionState =
+  | 'pending' | 'active' | 'approval' | 'ready' | 'failed' | 'stopped' | 'filtered' | 'unknown'
+
+type InboxObservation = {
+  execution: { state: InboxExecutionState; reason?: string }
+  handoff?: LocalInboxHandoff
+  ticketStages?: { ticketId: string; stage: string }[]
+}
+
+function linkedInboxTickets(execution: Store, event: InboxEvent, handoff: LocalInboxHandoff) {
+  const expectedTriggerId = localInboxTriggerId(event)
+  if (handoff.triggerId !== expectedTriggerId || !Array.isArray(handoff.ticketIds)) return undefined
+  const trigger = execution.getDoc<Trigger>('trigger', expectedTriggerId)
+  const disposition = execution.getDoc<Disposition>('disposition', expectedTriggerId)
+  const threadId = `inbox/${event.id}`
+  if (trigger?.id !== expectedTriggerId || trigger.source !== 'cli' || trigger.human !== true
+    || !Array.isArray(trigger.threads) || !trigger.threads.some(ref => ref.source === 'cli' && ref.id === threadId)
+    || !disposition || !Array.isArray(disposition.fanout)) return undefined
+  const filtered = typeof disposition.filtered === 'string' && disposition.filtered.length > 0
+  if (handoff.state === 'filtered' && filtered) return { tickets: [], unresolved: false }
+  if (handoff.state !== 'waiting' || filtered) return undefined
+  const thread = execution.getDoc<Thread>('thread', `cli:${threadId}`)
+  if (!thread || !Array.isArray(thread.subscriptions)) return undefined
+
+  // The original handoff and disposition are promises of a link. A thread
+  // subscriber is merely a candidate until this exact Trigger appears on it.
+  const expected = new Set([...handoff.ticketIds, ...disposition.fanout])
+  const candidates = new Set([...expected, ...thread.subscriptions])
+  const tickets: Ticket[] = []
+  let unresolved = false
+  for (const id of candidates) {
+    const ticket = execution.getDoc<Ticket>('ticket', id)
+    const exact = ticket?.id === id && (ticket.originTriggerId === expectedTriggerId
+      || (Array.isArray(ticket.inputs) && ticket.inputs.some(input => input?.triggerId === expectedTriggerId)))
+    if (ticket && exact) tickets.push(ticket)
+    else if (expected.has(id)) unresolved = true
+  }
+  return { tickets, unresolved }
+}
+
+/** Project execution from the durable handoff and verified Ticket evidence. */
+export function observeLocalInboxExecution(
+  event: InboxEvent, handoff: LocalInboxHandoff | undefined, execution: Store | undefined,
+): InboxObservation {
+  if (!handoff) {
+    return event.state === 'queued' || event.state === 'running'
+      ? { execution: { state: 'pending', reason: 'awaiting-handoff' } }
+      : { execution: { state: 'unknown', reason: 'missing-handoff' } }
+  }
+  const links = execution && linkedInboxTickets(execution, event, handoff)
+  if (!links) return { execution: { state: 'unknown', reason: 'unverified-handoff' } }
+  const { tickets, unresolved } = links
+  const verified = {
+    handoff: { triggerId: handoff.triggerId, state: handoff.state, ticketIds: tickets.map(ticket => ticket.id) },
+    ticketStages: tickets.map(ticket => ({ ticketId: ticket.id, stage: ticketStage(ticket) })),
+  }
+  if (handoff.state === 'filtered') return { ...verified, execution: { state: 'filtered' } }
+  if (unresolved) return { ...verified, execution: { state: 'unknown', reason: 'unresolved-ticket-link' } }
+  if (tickets.length > 1) return { ...verified, execution: { state: 'unknown', reason: 'multiple-linked-tickets' } }
+  const ticket = tickets[0]
+  if (!ticket) return { ...verified, execution: { state: 'pending', reason: 'awaiting-ticket' } }
+  if (ticket.ended) {
+    const { outcome } = ticket.ended
+    if (outcome === 'ready' || outcome === 'failed' || outcome === 'stopped') {
+      return { ...verified, execution: { state: outcome } }
+    }
+    return { ...verified, execution: { state: 'unknown', reason: 'unrecognized-ticket-outcome' } }
+  }
+  return {
+    ...verified,
+    execution: { state: executionState(ticket) === 'awaiting-approval' ? 'approval' : 'active' },
+  }
+}
+
 export function localInboxApprovalTargets(store: Store, execution: Store, inboxId: string, eventId: string): Ticket[] {
   const event = store.inbox.event(eventId)
   const handoff = event && localInboxHandoff(store, event.id)
-  if (!event || !isLocalInboxTask(event, inboxId) || handoff?.state !== 'waiting'
-    || handoff.triggerId !== localInboxTriggerId(event)) throw new UserError('Inbox task handoff is unavailable')
-  const candidates = new Set([...handoff.ticketIds, ...localInboxTicketIds(execution, event.id, handoff.triggerId)])
-  return [...candidates].flatMap(id => {
-    const ticket = execution.getDoc<Ticket>('ticket', id)
-    if (!ticket || (ticket.originTriggerId !== handoff.triggerId
-      && !ticket.inputs.some(input => input.triggerId === handoff.triggerId))) return []
-    return [ticket]
-  })
+  if (!event || !isLocalInboxTask(event, inboxId) || handoff?.state !== 'waiting') {
+    throw new UserError('Inbox task handoff is unavailable')
+  }
+  const links = linkedInboxTickets(execution, event, handoff)
+  if (!links) throw new UserError('Inbox task handoff is unavailable')
+  return links.tickets
 }
 
 function approvalTarget(store: Store, execution: Store, inboxId: string, input: LocalInboxDecision) {
@@ -251,8 +317,9 @@ function reconcile(
   const handoff: LocalInboxHandoff = {
     triggerId,
     state: disposition.filtered !== undefined ? 'filtered' : 'waiting',
-    ticketIds: localInboxTicketIds(runtimeStore, event.id, triggerId),
+    ticketIds: [],
   }
+  handoff.ticketIds = linkedInboxTickets(runtimeStore, event, handoff)?.tickets.map(ticket => ticket.id) ?? []
   return store.atomic(() => {
     if (!store.inbox.finish(run, now, handoff.state === 'filtered' ? 'completed' : 'waiting')) {
       return false

@@ -76,7 +76,7 @@ it('persists the original instant, deduplicates equivalent timestamps, and consu
       }
     }
     expect(JSON.parse(inbox(home, ['show', eventId]).stdout)).toMatchObject({
-      eventId, state: 'waiting', scheduledAt: canonical, attempts: 1,
+      eventId, state: 'active', ingressState: 'completed', scheduledAt: canonical, attempts: 1,
     })
   } finally {
     rmSync(home, { recursive: true, force: true })

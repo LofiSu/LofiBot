@@ -60,7 +60,8 @@ describe('local durable inbox CLI', () => {
     const shown = inbox(home, ['show', result.eventId])
     expect(shown.status, shown.stderr).toBe(0)
     expect(JSON.parse(shown.stdout)).toEqual({
-      eventId: result.eventId, state: 'queued', attempts: 0, conflictCount: 1, runId: null,
+      eventId: result.eventId, state: 'queued', ingressState: 'queued', attempts: 0, conflictCount: 1, runId: null,
+      execution: { state: 'pending', reason: 'awaiting-handoff' },
     })
     expect(inbox(home, ['show', result.eventId], undefined, 'other-instance').status).toBe(1)
 

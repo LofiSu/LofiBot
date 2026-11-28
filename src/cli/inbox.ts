@@ -1,8 +1,8 @@
-import { readSync } from 'node:fs'
+import { existsSync, readSync } from 'node:fs'
+import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { formatApprovalCard } from '../core/approval-card.ts'
 import type { ApprovalDecision } from '../core/collab.ts'
-import { ticketStage } from '../core/stage.ts'
 import { parseApprovalActionId } from './approval-args.ts'
 import {
   consumeLocalInboxOnce,
@@ -15,7 +15,7 @@ import {
   localInboxScheduleTime,
   localInboxTaskDigest,
   localInboxTextDigest,
-  localInboxTicketIds,
+  observeLocalInboxExecution,
   LOCAL_INBOX_EVENT_ID,
   LOCAL_INBOX_NAMESPACE,
   LOCAL_INBOX_PAYLOAD_LIMIT,
@@ -24,7 +24,6 @@ import {
 import { acquireInboxOwnership, inboxExecutionHome } from '../harness/inbox-ownership.ts'
 import { requireLiveModelFromEnv } from '../harness/model.ts'
 import { configuredIngressRedactor, Runtime } from '../runtime.ts'
-import type { Ticket } from '../shared/types.ts'
 import { Store } from '../store/sqlite.ts'
 
 const REQUEST_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -184,33 +183,36 @@ export async function runInboxCommand(home: string, args: string[]): Promise<voi
     if (!LOCAL_INBOX_EVENT_ID.test(value)) throw new Error('invalid inbox event ID')
     const store = Store.openReadOnly(home)
     try {
-      const event = store.inbox.event(value)
-      if (!event || (!isLocalInboxTask(event, inboxId) && !isLocalInboxDecision(event, inboxId))) {
-        throw new Error('inbox event is unavailable')
-      }
-      const handoff = localInboxHandoff(store, event.id)
-      const scheduledAt = isLocalInboxTask(event, inboxId) ? localInboxScheduleTime(store, event) : undefined
-      const ticketStages: { ticketId: string; stage: string }[] = []
-      if (handoff?.state === 'waiting') {
-        const execution = Store.openReadOnly(inboxExecutionHome(home))
+      const output = store.readSnapshot(() => {
+        const event = store.inbox.event(value)
+        if (!event || (!isLocalInboxTask(event, inboxId) && !isLocalInboxDecision(event, inboxId))) {
+          throw new Error('inbox event is unavailable')
+        }
+        const ingress = {
+          eventId: event.id, ingressState: event.state, attempts: event.attempts,
+          conflictCount: event.conflictCount, runId: event.runId,
+        }
+        if (isLocalInboxDecision(event, inboxId)) {
+          return { ...ingress, state: event.state, kind: 'approval-decision' }
+        }
+        const handoff = localInboxHandoff(store, event.id)
+        const scheduledAt = localInboxScheduleTime(store, event)
+        const executionHome = inboxExecutionHome(home)
+        const execution = handoff && existsSync(join(executionHome, 'lofibot.db'))
+          ? Store.openReadOnly(executionHome) : undefined
         try {
-          const ticketIds = localInboxTicketIds(execution, event.id, handoff.triggerId)
-          handoff.ticketIds = [...new Set([...handoff.ticketIds, ...ticketIds])]
-          for (const ticketId of handoff.ticketIds) {
-            const ticket = execution.getDoc<Ticket>('ticket', ticketId)
-            if (ticket) ticketStages.push({ ticketId, stage: ticketStage(ticket) })
+          const view = execution
+            ? execution.readSnapshot(() => observeLocalInboxExecution(event, handoff, execution))
+            : observeLocalInboxExecution(event, handoff, undefined)
+          return {
+            ...ingress, state: handoff ? view.execution.state : event.state,
+            ...(scheduledAt ? { scheduledAt } : {}), ...view,
           }
         } finally {
-          execution.close()
+          execution?.close()
         }
-      }
-      console.log(JSON.stringify({
-        eventId: event.id, state: handoff?.state === 'waiting' ? 'waiting' : event.state,
-        attempts: event.attempts, conflictCount: event.conflictCount, runId: event.runId,
-        ...(handoff ? { handoff, ticketStages } : {}),
-        ...(scheduledAt ? { scheduledAt } : {}),
-        ...(isLocalInboxDecision(event, inboxId) ? { kind: 'approval-decision' } : {}),
-      }))
+      })
+      console.log(JSON.stringify(output))
     } finally {
       store.close()
     }

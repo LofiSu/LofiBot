@@ -254,7 +254,7 @@ it('reconciles an Intake commit after SIGKILL through the resident CLI entry', a
     const status = start(['src/cli/main.ts', 'inbox', 'show', interrupted])
     expect((await status.exited)[0]).toBe(0)
     expect(JSON.parse(status.output())).toMatchObject({
-      eventId: interrupted, state: 'waiting',
+      eventId: interrupted, ingressState: 'completed', execution: { state: expect.any(String) },
       handoff: { ticketIds: [expect.stringMatching(/^ticket_/)] },
       ticketStages: [expect.objectContaining({ stage: expect.any(String) })],
     })

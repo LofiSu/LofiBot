@@ -34,8 +34,10 @@ as the consumer is available. Use the same request key, instant, and task
 text to retry an uncertain submission. A changed instant or text conflicts
 with the existing receipt. Status shows the original instant in UTC.
 
-This command schedules one local Inbox task. Its status and any linked
-Ticket are available through `inbox show`.
+This command schedules one local Inbox task. `inbox show` reports
+`ingressState` for durable queue delivery and `execution.state` for the
+linked Ticket. When the links are missing or ambiguous, execution status
+is unknown.
 
 ## Configuration
 
