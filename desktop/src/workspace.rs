@@ -266,6 +266,10 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         transcript = transcript.child(messages);
     }
 
+    let conversation_title = chat.conversations.iter()
+        .find(|conversation| conversation.id == chat.conversation)
+        .map(|conversation| conversation.title.as_str())
+        .unwrap_or("LofiBot");
     let input = text_input(&chat.draft, type_::BODY)
         .key("composer")
         .label("Message")
@@ -281,21 +285,27 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .focusable(true).center_y().gap(7.0).px(12.0).h(38.0)
                 .radius(5.0).fill(tone("#f3f3f3"))
                 .child(main_avatar(chat, 22.0))
-                .child(text("LofiBot").font(type_::BODY).color(theme.text))
+                .child(text(conversation_title).key("conversation-title").font(type_::BODY).color(theme.text))
                 .on_press(|state: &mut Chat| state.inspector = !state.inspector)))
         .child(transcript.grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec::stick_bottom()))
         .child(col().w_full().gap(6.0).padding(14.0)
-            .child(text(chat.connection_error.as_ref().unwrap_or(&chat.status).clone())
-                .key("status").font(type_::LABEL).color(theme.text_secondary))
-            .child(col().w_full().min_h(90.0).padding(6.0)
+            .child(col().w_full().min_h(94.0).padding(6.0).gap(4.0)
                 .radius(14.0).fill(tone("#ffffff")).border(1.0, tone("#dddddd"))
                 .child(row().w_full().child(input))
                 .child(row().w_full().center_y().gap(5.0)
+                    .child(text("Replies: LofiBot").font(type_::LABEL).color(theme.text_secondary))
+                    .child(el().grow(1.0))
                     .child(text(chat.model.as_deref().unwrap_or("No active model"))
                         .font(type_::LABEL).color(theme.text_secondary))
-                    .child(el().grow(1.0))
                     .child(control("send", if chat.busy { "Working…" } else { "Send" },
-                        theme, !chat.busy && !chat.checking_model, Chat::send)))))
+                        theme, !chat.busy && !chat.checking_model, Chat::send))))
+            .child(row().w_full().center_y().gap(10.0).px(8.0)
+                .child(text("Local").font(type_::LABEL).color(theme.text_secondary))
+                .child(text(conversation_title).font(type_::LABEL).color(theme.text_secondary))
+                .child(el().grow(1.0))
+                .child(text(chat.connection_error.as_ref().unwrap_or(&chat.status).clone())
+                    .key("status").font(type_::LABEL).color(theme.text_secondary))))
+
 }
 
 fn inspector(chat: &Chat, theme: Theme) -> El {
