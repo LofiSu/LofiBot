@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { wrapSandboxCommand } from './seccomp.ts'
 import { runVerificationProcess } from './workflow-verifier-host.ts'
 
@@ -38,6 +39,7 @@ export async function captureWorkflowRuntimeProfile(request: RuntimeProfileReque
   const destination = path.dirname(output)
   const parent = fs.realpathSync(destination)
   const parentIdentity = ownerDirectoryIdentity(parent)
+  const original = fs.realpathSync(script)
   const source = readBounded(script, SCRIPT_LIMIT, 'runtime script')
   const node = fs.realpathSync(process.execPath)
   const temp = fs.realpathSync(platform === 'linux' ? '/var/tmp' : os.tmpdir())
@@ -70,8 +72,9 @@ export async function captureWorkflowRuntimeProfile(request: RuntimeProfileReque
     if (result.kind !== 'exit') throw new Error('runtime profiling process failed or exceeded its output limit')
     if (result.code !== 0) throw new Error(`runtime profiling process returned exit ${result.code}`)
 
-    const profile = readBounded(path.join(capture, PROFILE_NAME), maxProfileBytes, 'runtime profile')
-    validateCapturedRuntimeProfile(profile)
+    assertOriginalScript(script, original, source)
+    const captured = readBounded(path.join(capture, PROFILE_NAME), maxProfileBytes, 'runtime profile')
+    const profile = rewriteSnapshotUrls(captured, entry, original, maxProfileBytes)
     if (fs.realpathSync(destination) !== parent || ownerDirectoryIdentity(parent) !== parentIdentity) {
       throw new Error('runtime profile destination directory changed')
     }
@@ -109,7 +112,11 @@ function readBounded(file: string, limit: number, label: string): Buffer {
   }
 }
 
-export function validateCapturedRuntimeProfile(bytes: Buffer): void {
+interface ProfileWithFrames {
+  nodes: { callFrame: { url: string } }[]
+}
+
+export function validateCapturedRuntimeProfile(bytes: Buffer): ProfileWithFrames {
   const invalid = () => new Error('runtime artifact is not a nonempty V8 CPU profile')
   let profile: unknown
   try {
@@ -125,11 +132,53 @@ export function validateCapturedRuntimeProfile(bytes: Buffer): void {
   const ids = new Set<number>()
   for (const node of nodes) {
     if (!node || !Number.isSafeInteger(node.id) || node.id < 1 || ids.has(node.id)
-      || typeof node.callFrame?.functionName !== 'string') throw invalid()
+      || typeof node.callFrame?.functionName !== 'string' || typeof node.callFrame.url !== 'string') throw invalid()
     ids.add(node.id)
   }
   if (!samples.every(id => ids.has(id)) || !timeDeltas.every(value => finite(value) && value >= 0)) {
     throw invalid()
+  }
+  return profile as ProfileWithFrames
+}
+
+function assertOriginalScript(requested: string, canonical: string, sampled: Buffer): void {
+  try {
+    if (fs.realpathSync(requested) === canonical && readBounded(requested, SCRIPT_LIMIT, 'runtime script').equals(sampled)) {
+      return
+    }
+  } catch {
+    // A missing, aliased or unreadable source cannot back an inspectable location.
+  }
+  throw new Error('runtime script changed during capture')
+}
+
+function rewriteSnapshotUrls(bytes: Buffer, snapshot: string, source: string, limit: number): Buffer {
+  const profile = validateCapturedRuntimeProfile(bytes)
+  const sourceUrl = pathToFileURL(source).href
+  let changed = false
+  let growth = 0
+  for (const { callFrame } of profile.nodes) {
+    const prior = callFrame.url
+    const replacement = prior === snapshot ? source : sameFileUrl(prior, snapshot) ? sourceUrl : undefined
+    if (!replacement) continue
+    changed = true
+    growth += Math.max(0, Buffer.byteLength(JSON.stringify(replacement)) - Buffer.byteLength(JSON.stringify(prior)))
+    if (bytes.length + growth > limit) throw new Error('rewritten runtime profile exceeds the size limit')
+    callFrame.url = replacement
+  }
+  if (!changed) return bytes
+  const rewritten = JSON.stringify(profile)
+  if (Buffer.byteLength(rewritten) > limit) throw new Error('rewritten runtime profile exceeds the size limit')
+  return Buffer.from(rewritten, 'utf8')
+}
+
+function sameFileUrl(value: string, file: string): boolean {
+  if (!value.startsWith('file:')) return false
+  try {
+    const url = new URL(value)
+    return !url.search && !url.hash && fileURLToPath(url) === file
+  } catch {
+    return false
   }
 }
 

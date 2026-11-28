@@ -72,7 +72,10 @@ scope.
 
 A successful run writes the specified profile exactly once and emits its
 SHA-256, the sampled script's SHA-256, the profile size and the Node version
-as JSON. The artifact is a standard V8 CPU profile. A timeout, failed process,
+as JSON. The artifact is a standard V8 CPU profile. Frames for the sampled entry
+refer to its original script path. Runtime and dependency locations are
+preserved. The script must still resolve to the same file path and bytes
+at publication. A timeout, failed process,
 missing sandbox, oversized artifact or preexisting destination prevents
 publication. The default timeout is 30 seconds and the maximum is 120. The
 profile size limit is 8 MiB. Use an existing owner-controlled destination

@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, expect, it } from 'vitest'
 import { captureWorkflowRuntimeProfile, validateCapturedRuntimeProfile } from '../src/env/workflow-runtime-profile.ts'
 
@@ -41,19 +43,41 @@ it('rejects malformed JSON and empty or structurally invalid V8 samples', () => 
 
 it.skipIf(!supported)('captures CPU samples and binds both profile and script to digests', async () => {
   const input = fixture(`
-    const until = Date.now() + 75;
-    function exercise() { return Math.sqrt(364); }
-    while (Date.now() < until) exercise();
+    function sampledHotFunction() {
+      const until = Date.now() + 150;
+      let result = 0;
+      while (Date.now() < until) result += Math.sin(result);
+      return result;
+    }
+    sampledHotFunction();
   `)
   const result = await captureWorkflowRuntimeProfile(input)
   const profile = fs.readFileSync(input.output)
-  expect(JSON.parse(profile.toString('utf8')).samples.length).toBeGreaterThan(0)
+  const parsed = JSON.parse(profile.toString('utf8'))
+  expect(parsed.samples.length).toBeGreaterThan(0)
+  const hot = parsed.nodes.find((node: { callFrame: { functionName: string } }) =>
+    node.callFrame.functionName === 'sampledHotFunction')
+  expect(hot).toBeDefined()
+  const url = hot.callFrame.url as string
+  expect(url.startsWith('file:') ? fileURLToPath(url) : url).toBe(fs.realpathSync(input.script))
+  expect(parsed.nodes.some((node: { callFrame: { url: string } }) =>
+    node.callFrame.url.startsWith('node:'))).toBe(true)
   expect(result).toMatchObject({
     output: input.output, bytes: profile.length,
     sha256: createHash('sha256').update(profile).digest('hex'),
     scriptSha256: createHash('sha256').update(fs.readFileSync(input.script)).digest('hex'),
   })
   expect(fs.readdirSync(input.root).sort()).toEqual(['work.cjs', 'work.cpuprofile'])
+})
+
+it.skipIf(!supported)('rejects source changes during capture instead of citing different bytes', async () => {
+  const input = fixture('setTimeout(() => {}, 300)')
+  const result = captureWorkflowRuntimeProfile(input)
+  const assertion = expect(result).rejects.toThrow('runtime script changed during capture')
+  await delay(75)
+  fs.writeFileSync(input.script, 'process.exit(0)')
+  await assertion
+  expect(fs.existsSync(input.output)).toBe(false)
 })
 
 it.skipIf(!supported)('rejects timeout, excessive profile size and failed script without an output file', async () => {
