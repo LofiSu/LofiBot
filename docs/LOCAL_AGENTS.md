@@ -1,6 +1,6 @@
 # Local specialist agents
 
-DeepSeek Super Agent is a super agent in the literal sense: the Router
+LofiBot coordinates multiple agents: the Router
 coordinates work, Workers execute it, and a Worker can hand a self-contained
 task to a local specialist agent already installed on the machine. The
 specialist is a normal CLI process (Claude Code, Codex, OpenCode, Hermes, or a

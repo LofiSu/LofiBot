@@ -27,17 +27,15 @@ pnpm install
 [docs/RELEASE.md]({{ site.repository_url }}/blob/main/docs/RELEASE.md)，并运行
 `pnpm tsx scripts/package-smoke.ts`。
 
-`pnpm test` 和 `pnpm demo` 都要一个能打通的 OpenAI 兼容模型。这两条路径不用 MockModel。`pnpm demo:local` 是内存 fixture 冒烟，不是验收路径。
+`pnpm test` 运行离线测试。需要连接真实模型时，使用 `pnpm test:live`。
 
-跑 `pnpm test` 之前，先设 `LOFIBOT_API_BASE`、`LOFIBOT_API_KEY`、`LOFIBOT_API_MODEL`。三个里缺哪个，`test` 脚本就填上本机 Magpie 的默认值：地址 `http://127.0.0.1:3425/v1`，密钥 `magpie`，模型 `workbuddy/deepseek-v4.1-flash`。本机没有这个网关，测试就连不上模型。只放一把厂商 Key，比如 `DEEPSEEK_API_KEY`，换不掉这三项。脚本会自己写上 `LOFIBOT_API_BASE` 和 `LOFIBOT_API_KEY`，预设路径看不到那把单独的 Key。
-
-`pnpm demo` 和 `pnpm lofibot chat` 不会填这套 Magpie 默认值。这两条要成对设置 `LOFIBOT_API_BASE` 和 `LOFIBOT_API_KEY`，或者只设一把厂商 Key。这一对只设其中一个，进程会报错退出。成对设置时不写 `LOFIBOT_API_MODEL`，客户端发送 `deepseek-chat`。只设 `DEEPSEEK_API_KEY` 时，默认模型是 `deepseek-flash`。
+连接自定义 OpenAI 兼容端点时，请填写地址、密钥和模型 ID。使用内置供应商预设时，预设可以提供地址和模型。
 
 ```bash
-export LOFIBOT_API_BASE=https://api.deepseek.com
-export LOFIBOT_API_KEY=sk-...
-export LOFIBOT_API_MODEL=deepseek-flash
-pnpm test
+export LOFIBOT_API_BASE=https://models.example/v1
+export LOFIBOT_API_KEY=your-key
+export LOFIBOT_API_MODEL=your-model-id
+pnpm test:live
 ```
 
 `pnpm demo` 只走真实信道：用 `gh` 创建、读取真实 GitHub issue，并把回复发成真实评论。没有假的 IM，也没有假的 GitHub。先 `gh auth login`，再把 `LOFIBOT_GH_REPO` 指到这个账号能写的仓库，然后再跑 demo。不设的话，demo 用 `LofiSu/LofiBot`。
@@ -54,7 +52,7 @@ pnpm lofibot chat "fix the login timeout"
 ```bash
 export LOFIBOT_API_BASE=http://127.0.0.1:3425/v1
 export LOFIBOT_API_KEY=magpie
-export LOFIBOT_API_MODEL=deepseek/deepseek-flash
+export LOFIBOT_API_MODEL=your-gateway-model-id
 export LOFIBOT_GH_REPO=your-account/your-writable-repo
 pnpm demo
 ```

@@ -577,7 +577,7 @@ describe('remote (http) browser driver', () => {
     expect(result).toMatchObject({ action: 'navigate', url: 'https://example.com/page', title: 'Remote' })
     expect(authorization).toBe('Bearer secret-token')
     expect(body).toMatchObject({
-      protocol: BROWSER_PROTOCOL,
+      protocol: 'lofibot-browser-errand/v1',
       action: 'navigate',
       session: 'worker_http',
       url: 'https://example.com/page',

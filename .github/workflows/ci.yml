@@ -72,7 +72,7 @@ jobs:
         run: pnpm typecheck
 
       - name: Test
-        # Offline CI gate: fixture stand-in only. Local default suite uses Magpie live and forbids MockModel.
+        # Offline tests use local fixtures.
         env:
           CI: "true"
           LOFIBOT_ALLOW_MOCK_FIXTURE: "1"
@@ -116,25 +116,24 @@ jobs:
           ANTHROPIC_API_KEY: ""
         run: pnpm test:coverage
 
-      - name: Detect live API key
+      - name: Detect live model configuration
         id: live_key
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          LOFIBOT_API_KEY: ${{ secrets.LOFIBOT_API_KEY || secrets.DS_AGENT_API_KEY }}
+          LOFIBOT_API_BASE: ${{ vars.LOFIBOT_API_BASE }}
+          LOFIBOT_API_MODEL: ${{ vars.LOFIBOT_API_MODEL }}
+          LOFIBOT_API_KEY: ${{ secrets.LOFIBOT_API_KEY }}
         run: |
-          if [ -n "$DEEPSEEK_API_KEY" ] || [ -n "$LOFIBOT_API_KEY" ]; then
+          if [ -n "$LOFIBOT_API_BASE" ] && [ -n "$LOFIBOT_API_MODEL" ] && [ -n "$LOFIBOT_API_KEY" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
 
   demo:
-    name: demo fixture smoke (offline; not real-channel acceptance)
+    name: demo fixture smoke with a live model
     runs-on: ubuntu-latest
     needs: check
-    # Job `if` cannot read `secrets` (allowed: github, needs, vars, inputs).
-    # `if: secrets.DEEPSEEK_API_KEY != ''` is rejected. Skip unless
-    # DEEPSEEK_API_KEY or LOFIBOT_API_KEY is non-empty, and only after the gate passes.
+    # Only run the optional model smoke when all credentials are configured.
     if: ${{ needs.check.result == 'success' && needs.check.outputs.live_demo == 'true' }}
     timeout-minutes: 10
     steps:
@@ -159,13 +158,13 @@ jobs:
 
       - name: Live demo
         env:
-          LOFIBOT_API_BASE: https://api.deepseek.com/v1
-          LOFIBOT_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.LOFIBOT_API_KEY || secrets.DS_AGENT_API_KEY }}
-          LOFIBOT_API_MODEL: deepseek-chat
+          LOFIBOT_API_BASE: ${{ vars.LOFIBOT_API_BASE }}
+          LOFIBOT_API_KEY: ${{ secrets.LOFIBOT_API_KEY }}
+          LOFIBOT_API_MODEL: ${{ vars.LOFIBOT_API_MODEL }}
         run: |
           set -o pipefail
           if [ -z "$LOFIBOT_API_KEY" ]; then
-            echo "::error::Live demo requires DEEPSEEK_API_KEY or LOFIBOT_API_KEY; refusing MockModel."
+            echo "::error::Live demo requires LOFIBOT_API_KEY; refusing MockModel."
             exit 1
           fi
           # Offline fixture baseline. Real-channel acceptance is `pnpm demo`

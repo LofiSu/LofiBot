@@ -8,13 +8,15 @@ LofiBot is a local TypeScript agent that turns messages and scheduled events int
 
 ## Quick start
 
-Requires Node.js 22+, pnpm, and a model API key.
+Requires Node.js 22+, pnpm, and an OpenAI-compatible model. Replace the example values with your model settings.
 
 ```bash
 git clone https://github.com/LofiSu/LofiBot.git
 cd LofiBot
 pnpm install
-export DEEPSEEK_API_KEY=your-key
+export LOFIBOT_API_BASE=https://models.example/v1
+export LOFIBOT_API_KEY=your-key
+export LOFIBOT_API_MODEL=your-model-id
 pnpm lofibot init
 pnpm lofibot chat "Summarize the open tickets"
 pnpm lofibot tasks

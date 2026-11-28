@@ -10,7 +10,7 @@ import {
 } from '../ingress/policy.ts'
 import type { Role } from '../shared/types.ts'
 import type { Trigger } from '../shared/types.ts'
-import { resolveLiveApi } from './providers.ts'
+import { resolveLiveApi, type LiveApi } from './providers.ts'
 
 export interface ToolSpec {
   name: string
@@ -341,7 +341,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     if (malformed && toolCalls.length === 0) {
       return { text: '[model] malformed tool arguments ignored', toolCalls: [] }
     }
-    // Magpie DeepSeek may return content:null with reasoning_content filled.
+    // Reasoning models may return content:null with reasoning_content filled.
     const text = (message?.content
       ?? message?.reasoning_content
       ?? message?.reasoning
@@ -372,11 +372,15 @@ function gatewayApiFromEnv(env: NodeJS.ProcessEnv): { base: string; apiKey: stri
   return { base, apiKey: token, model }
 }
 
+/** The configured local gateway takes precedence over a direct endpoint. */
+export function resolveLiveModelApi(env: NodeJS.ProcessEnv = process.env): LiveApi | null {
+  const gateway = gatewayApiFromEnv(env)
+  return gateway ? { provider: 'gateway', ...gateway } : resolveLiveApi(env)
+}
+
 /** MockModel when no provider is configured. A partial key/base pair throws instead of returning MockModel. */
 export function createModelFromEnv(env: NodeJS.ProcessEnv = process.env): Model {
-  const gateway = gatewayApiFromEnv(env)
-  if (gateway) return new HttpOpenAI(gateway.base, gateway.apiKey, gateway.model, timeoutFromEnv(env))
-  const live = resolveLiveApi(env)
+  const live = resolveLiveModelApi(env)
   if (!live) return new MockModel()
   return new HttpOpenAI(live.base, live.apiKey, live.model, timeoutFromEnv(env))
 }
@@ -414,9 +418,7 @@ export function roleModelsFromEnv(
 
 /** Live HttpOpenAI (or the local gateway), or an error. Never returns MockModel. */
 export function requireLiveModelFromEnv(env: NodeJS.ProcessEnv = process.env): HttpOpenAI {
-  const gateway = gatewayApiFromEnv(env)
-  if (gateway) return new HttpOpenAI(gateway.base, gateway.apiKey, gateway.model, timeoutFromEnv(env))
-  const live = resolveLiveApi(env)
+  const live = resolveLiveModelApi(env)
   if (!live) throw new Error('No live model configured; refusing MockModel.')
   return new HttpOpenAI(live.base, live.apiKey, live.model, timeoutFromEnv(env))
 }
