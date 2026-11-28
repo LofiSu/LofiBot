@@ -284,8 +284,7 @@ function view(files: Note[], path: string, range: unknown, redact: (text: string
   }
   const rows = [...sizes.entries()].sort(([left], [right]) => left.localeCompare(right))
     .map(([name, size]) => `${sizeLabel(size)}\t${redact(name)}`)
-  return boundedRows(`Memory directory ${path} (up to two levels deep)`, rows, () =>
-    'Listing truncated. View a subdirectory for more entries.')
+  return [`Memory directory ${path} (up to two levels deep)`, ...rows].join('\n')
 }
 
 function sizeLabel(bytes: number): string {

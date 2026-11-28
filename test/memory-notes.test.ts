@@ -53,6 +53,14 @@ describe('memory notes', () => {
     expect(execute('view', { path: '/memories/project' })).toContain('\n1.5K\t/memories/project/topic/deep.md')
   })
 
+  it('keeps all entries reachable in a long flat directory', () => {
+    const names = Array.from({ length: 128 }, (_, i) => String(i).padStart(3, '0') + 'x'.repeat(196))
+    for (const name of names) execute('create', { path: '/memories/' + name, file_text: '' })
+    const listing = execute('view', { path: '/memories' })
+    expect(listing).toContain('/memories/' + names.at(-1))
+    expect(listing.split('\n')).toHaveLength(130)
+  })
+
   it('reads a bounded, redacted index from the current scope only', () => {
     expect(memory.readIndex('owner-a')).toBeUndefined()
     execute('create', { path: '/memories/MEMORY.md', file_text: 'test-secret ' + 'a'.repeat(2500) })
