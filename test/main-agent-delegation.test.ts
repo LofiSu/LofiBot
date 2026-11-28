@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { AgentCollaboration } from '../src/channels/agent-collaboration.ts'
 import { A2ARouter } from '../src/channels/a2a.ts'
 import { MockModel, type CompletionRequest } from '../src/harness/model.ts'
@@ -143,4 +143,31 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   expect(model.results.at(-1)).toMatch(/grant or destination changed/)
   expect(linksBeforeRequests).toEqual([[link]])
   expect(peerStore.listDocs('ticket')).toEqual([])
+})
+
+
+it.each([
+  { peerIds: ['owner'], expected: /invalid or duplicate Agent collaboration peer id/ },
+  { peerIds: ['peer-one', 'peer-two'], expected: /secrets must be unique per peer/ },
+])('closes SQLite when delegation initialization rejects $peerIds', ({ peerIds, expected }) => {
+  const home = createHome()
+  const endpoint = 'http://127.0.0.1:9174/a2a'
+  fs.writeFileSync(path.join(home, 'agent-peers.json'), JSON.stringify({ peers: peerIds.map(id => ({
+    id, url: endpoint, outboundSecretEnv: 'COLLAB_TEST_AUTH',
+  })) }))
+  fs.writeFileSync(path.join(home, 'agent-delegations.json'), JSON.stringify({ grants: peerIds.map(peerId => ({
+    ticketId: 'exact-ticket', peerId, expectedEndpoint: endpoint,
+    objective: 'Compare public documents', allowedProfiles: [{ harness: 'codex', model: 'analysis' }],
+  })) }))
+
+  const close = vi.spyOn(Store.prototype, 'close')
+  try {
+    expect(() => Runtime.create({
+      home, instanceId: 'owner', model: new MockModel(), env: { ...process.env, COLLAB_TEST_AUTH: SIGNING },
+    })).toThrow(expected)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect((close.mock.contexts[0] as Store | undefined)?.isOpen).toBe(false)
+  } finally {
+    close.mockRestore()
+  }
 })

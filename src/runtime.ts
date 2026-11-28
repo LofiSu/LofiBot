@@ -1879,11 +1879,17 @@ export class Runtime {
         baseEnv.LOFIBOT_AUTO_DREAM_REVIEW === '1', baseEnv.LOFIBOT_AUTO_DREAM_FOCUS,
       )
       : undefined
-    const agentDelegation = agentDelegations
-      ? new MainAgentDelegation(
-        agentDelegations, store, instanceId, a2aRouter, redact, () => loadAgentDelegations(opts.home, baseEnv),
-      )
-      : undefined
+    let agentDelegation: MainAgentDelegation | undefined
+    if (agentDelegations) {
+      try {
+        agentDelegation = new MainAgentDelegation(
+          agentDelegations, store, instanceId, a2aRouter, redact, () => loadAgentDelegations(opts.home, baseEnv),
+        )
+      } catch (error) {
+        store.close()
+        throw error
+      }
+    }
     const tools = new ToolRegistry({
       store,
       memory,
