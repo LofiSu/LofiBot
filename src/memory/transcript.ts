@@ -40,7 +40,9 @@ function evidenceText(body: string | null, role: TranscriptEvidence['role'], aut
   try {
     const message = JSON.parse(body) as Record<string, unknown> | null
     if (role === 'verification') return verificationText(message)
-    if (message?.kind !== 'message' || message.role !== role) return undefined
+    if (message?.role !== role || (message.kind !== 'message' && !(role === 'user' && message.kind === 'evidence'))) {
+      return undefined
+    }
     if (role === 'user' && Object.hasOwn(message, 'evidenceText')) {
       return typeof message.evidenceText === 'string' && (!authoredOnly || !RESERVED_EVIDENCE_PREFIX.test(message.evidenceText))
         ? message.evidenceText

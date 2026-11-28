@@ -2,7 +2,7 @@ import type { MemoryImage } from '../memory/image.ts'
 import { withSessionRole } from '../core/session-role.ts'
 import { redactRecord } from '../env/sanitize.ts'
 import type { Metrics } from '../metrics/metrics.ts'
-import { formatRefs } from '../memory/graph.ts'
+import { formatRefs, triggerRef } from '../memory/graph.ts'
 import type { VerificationRecord } from '../memory/verification.ts'
 import type { Assignment, Role, Ticket, Trigger } from '../shared/types.ts'
 import { HttpAnthropic, type Model, type ModelMessage } from './model.ts'
@@ -22,8 +22,20 @@ function scheduledTrigger(id: string | undefined): boolean {
     || id.startsWith(CONNECTOR_TRIGGER_PREFIX) || id.startsWith('trg_routine_'))
 }
 
-function humanEvidence(trigger: Trigger | undefined): string | undefined {
-  return trigger?.human && !scheduledTrigger(trigger.id) ? trigger.text : undefined
+const MAX_SPILLED_EVIDENCE_CHARS = 8_000
+
+function humanEvidence(store: Store, trigger: Trigger | undefined): string | undefined {
+  if (!trigger?.human || scheduledTrigger(trigger.id)) return undefined
+  // Intake owns the persisted spill handle. Match the trigger's own reference
+  // so a neighboring trigger's body is never included as current evidence.
+  const stored = store.getDoc<Trigger>('trigger', trigger.id)
+  const spillId = stored?.meta.spillId
+  const self = triggerRef(trigger.id)
+  if (stored?.human && typeof spillId === 'string'
+    && stored.refs?.some(ref => ref.kind === self.kind && ref.id === self.id && ref.spillId === spillId)) {
+    return store.getSpill(spillId)?.slice(0, MAX_SPILLED_EVIDENCE_CHARS) ?? trigger.text
+  }
+  return trigger.text
 }
 
 export interface HarnessOptions {
@@ -276,7 +288,7 @@ export class Harness {
       'router',
       undefined,
       `${this.withRouterHistory(shard, prompt)}\nshard=${shard}`,
-      humanEvidence(trigger),
+      humanEvidence(this.opts.store, trigger),
     )))
   }
 
@@ -586,7 +598,7 @@ export class Harness {
       async () => {
         if (!this.opts.store.isOpen) return
         const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
-        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node), humanEvidence(trigger))
+        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node), humanEvidence(this.opts.store, trigger))
       },
     ).finally(() => {
       this.activeWorkers.delete(ticket.id)
@@ -640,7 +652,7 @@ export class Harness {
     if (refs) lines.push(refs)
     const sessionId = workerSessionId(ticketId)
     return this.track(this.enqueue(sessionId, () => this.run(
-      sessionId, 'worker', ticketId, lines.join('\n'), humanEvidence(trigger),
+      sessionId, 'worker', ticketId, lines.join('\n'), humanEvidence(this.opts.store, trigger),
     )))
   }
 
@@ -738,13 +750,19 @@ export class Harness {
         return Promise.resolve()
       }
       const guidance = this.opts.takeGuidance?.(ticket.id, role) ?? []
-      const evidence = [...guidance]
+      const evidence: string[] = []
       if (role === 'worker') {
         for (const input of pending) {
-          if (input.human === true && input.text && !scheduledTrigger(input.triggerId)) evidence.push(input.text)
+          if (input.human !== true || !input.text || scheduledTrigger(input.triggerId)) continue
+          const trigger = input.triggerId
+            ? this.opts.store.getDoc<Trigger>('trigger', input.triggerId) : undefined
+          evidence.push(humanEvidence(this.opts.store, trigger) ?? input.text)
         }
       }
-      return this.run(session, role, role === 'worker' ? ticket.id : undefined, build(guidance), evidence.join('\n') || undefined)
+      return this.run(
+        session, role, role === 'worker' ? ticket.id : undefined, build(guidance),
+        guidance.join('\n') || undefined, evidence,
+      )
     }
 
     let chain: Promise<void> = Promise.resolve()
@@ -1000,6 +1018,7 @@ export class Harness {
 
   private async run(
     sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
+    pendingEvidence: string[] = [],
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     // A resident Router owns one stable creation time; a ticket turn must not
@@ -1015,6 +1034,11 @@ export class Harness {
       createdAt,
     })
     try {
+      for (const text of pendingEvidence) {
+        this.opts.journal.append(sessionId, {
+          role: 'user', kind: 'evidence', evidenceText: this.opts.redact(text.slice(0, MAX_SPILLED_EVIDENCE_CHARS)),
+        })
+      }
       await runTurn({
         model: this.modelFor(role),
         tools: this.opts.tools,
@@ -1240,7 +1264,7 @@ function messagesFromJournal(entries: JournalEntry[]): ModelMessage[] {
   // first: applying the cap to the raw journal would let a busy Router's
   // observe.* entries push every real turn out of the replayed transcript.
   const replayable = entries.filter(entry =>
-    entry.role === 'user' || entry.role === 'assistant' || entry.role === 'tool')
+    entry.kind !== 'evidence' && (entry.role === 'user' || entry.role === 'assistant' || entry.role === 'tool'))
   let recent = replayable.length > MAX_HISTORY_ENTRIES
     ? replayable.slice(-MAX_HISTORY_ENTRIES)
     : replayable
