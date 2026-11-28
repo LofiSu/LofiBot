@@ -250,9 +250,8 @@ stay silent.
 Use `lofibot context grant-agent <ticket> <peer> <attempt> <generation>
 <item>@<revision> [...]` to record local owner approval for up to eight exact
 context revisions for 15 minutes. Issuance requires a live linked outbound
-generation and confirmed Main Agent delivery under the current peer policy
-and outbound credential. The grant binds the current endpoint and both peer
-credentials. `lofibot context revoke-grant <grant-id>` removes the approval.
+generation and confirmed Main Agent delivery with the current peer policy,
+endpoint, and both peer credentials pinned at dispatch. `lofibot context revoke-grant <grant-id>` removes the approval.
 These commands record grant metadata locally. The current collaboration
 protocol exchanges public task correspondence.
 

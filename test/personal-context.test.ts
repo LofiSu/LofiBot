@@ -271,6 +271,20 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
     expect(() => cli(['grant-agent', ticketId, peerId, sent.attemptId, '1', refArg, refArg])).toThrow(/distinct context/)
     expect(() => cli(args, 'another-owner')).toThrow(/linked outbound/)
     expect(() => cli(args, ownerId, { ...env, CONTEXT_GRANT_OUTWARD: inward })).toThrow(/confirmed delivery/)
+    expect(() => cli(args, ownerId, {
+      ...env, CONTEXT_GRANT_INWARD: 'context-grant-inbound-only-rotation-000003',
+    })).toThrow(/confirmed delivery/)
+
+    const claimKey = JSON.stringify([ownerId, ticketId, peerId])
+    const pinnedClaim = store.getDoc<Record<string, unknown>>('main_agent_delegation', claimKey)!
+    const { contextCredentialBinding: _pin, ...legacyClaim } = pinnedClaim
+    store.putDoc('main_agent_delegation', claimKey, legacyClaim)
+    expect(() => cli(args)).toThrow(/confirmed delivery/)
+    expect(await delegation.submit(ticketId, peerId)).toEqual(sent)
+    expect(receiving.listAttempts()).toHaveLength(1)
+    expect(store.getDoc('main_agent_delegation', claimKey)).toEqual(legacyClaim)
+    store.putDoc('main_agent_delegation', claimKey, pinnedClaim)
+
     policy(endpoint.replace('127.0.0.1', 'localhost'))
     expect(() => cli(args)).toThrow(/confirmed delivery/)
     policy(endpoint)

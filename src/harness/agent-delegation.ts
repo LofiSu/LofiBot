@@ -84,6 +84,23 @@ interface DispatchClaim {
   attemptId: string
   binding: string
   status: DispatchStatus
+  /** Proof pinned when a new dispatch is prepared. */
+  contextCredentialBinding?: string
+}
+
+function contextCredentialBinding(
+  ownerId: string,
+  ticketId: string,
+  attemptId: string,
+  generation: number,
+  peer: AgentCollaborationPeer,
+  publicBinding: string,
+): string | undefined {
+  if (!peer.url || !peer.outboundSecret || !peer.inboundSecret) return undefined
+  return createHmac('sha256', peer.outboundSecret).update(JSON.stringify([
+    'lofibot.agent-context-grant.v1', ownerId, ticketId, peer.id, attemptId, generation,
+    new URL(peer.url).href, Buffer.from(peer.inboundSecret).toString('hex'), publicBinding,
+  ])).digest('hex')
 }
 
 /**
@@ -107,12 +124,9 @@ export function confirmedAgentContextPeer(
   if (claim?.status !== 'delivered' || claim.attemptId !== attemptId || claim.binding !== grantBinding(grant, peer)) {
     return undefined
   }
-  const endpoint = new URL(peer.url).href
-  const credentialBinding = createHmac('sha256', peer.outboundSecret).update(JSON.stringify([
-    'lofibot.agent-context-grant.v1', ownerId, ticketId, peerId, attemptId, generation,
-    endpoint, Buffer.from(peer.inboundSecret).toString('hex'), claim.binding,
-  ])).digest('hex')
-  return { endpoint, credentialBinding }
+  const credentialBinding = contextCredentialBinding(ownerId, ticketId, attemptId, generation, peer, claim.binding)
+  if (!credentialBinding || claim.contextCredentialBinding !== credentialBinding) return undefined
+  return { endpoint: new URL(peer.url).href, credentialBinding }
 }
 
 export class MainAgentDelegation {
@@ -155,7 +169,13 @@ export class MainAgentDelegation {
         if (prior.binding !== binding) throw new UserError('owner public Agent grant or destination changed for this attempt')
         return { claim: prior }
       }
-      const claim: DispatchClaim = { attemptId: randomUUID(), binding, status: 'delivery_unconfirmed' }
+      const attemptId = randomUUID()
+      const pinned = contextCredentialBinding(this.instanceId, ticketId, attemptId, 1, peer, binding)
+      const currentPin = contextCredentialBinding(this.instanceId, ticketId, attemptId, 1, currentPeer, binding)
+      const claim: DispatchClaim = {
+        attemptId, binding, status: 'delivery_unconfirmed',
+        ...(pinned && pinned === currentPin ? { contextCredentialBinding: pinned } : {}),
+      }
       const dispatch = this.service.prepareSubmission(peerId, {
         attemptId: claim.attemptId,
         generation: 1,
