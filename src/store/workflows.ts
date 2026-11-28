@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { WORKFLOW_SCHEMA_VERSION } from './schema.ts'
 
+export const WORKFLOW_RECONCILIATION_REQUIRED = 'execution-reconciliation-required'
+
 export type WorkflowStatus = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
 type WorkflowStepStatus = 'pending' | 'ready' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled'
 type WorkflowAttemptStatus = Exclude<WorkflowStepStatus, 'pending' | 'ready'> | 'expired'
@@ -136,18 +138,27 @@ export class WorkflowStore {
     })
   }
 
-  claim(ownerId: string, runId: string, options: { now: number; leaseMs: number; executor: string }): WorkflowClaim | undefined {
-    const { now, leaseMs, executor } = options
+  claim(ownerId: string, runId: string, options: {
+    now: number; leaseMs: number; executor: string; expectedStepId?: string; recoverExpired?: boolean
+  }, authorize: () => boolean = () => true): WorkflowClaim | undefined {
+    const { now, leaseMs, executor, expectedStepId, recoverExpired = true } = options
     assertTimestamp(now)
     if (!positiveInteger(leaseMs) || !executor.trim()) throw new Error('invalid workflow lease or executor')
     return this.write(() => {
       const run = this.find(ownerId, runId)
-      if (!run || (run.status !== 'queued' && run.status !== 'running')) return undefined
+      if (!run || (run.status !== 'queued' && run.status !== 'running') || !authorize()) return undefined
       const step = this.db.prepare(`SELECT id, status, attempt_count AS attemptCount, lease_until AS leaseUntil
         FROM workflow_steps WHERE run_id = ? AND status IN ('ready', 'running') ORDER BY position LIMIT 1`)
         .get(runId) as { id: string; status: 'ready' | 'running'; attemptCount: number; leaseUntil: number | null } | undefined
-      if (!step || (step.status === 'running' && step.leaseUntil! > now)) return undefined
-      this.endRunningAttempt(runId, step.id, now, 'expired', 'lease-expired')
+      if (!step || (expectedStepId !== undefined && expectedStepId !== step.id)
+        || (step.status === 'running' && step.leaseUntil! > now)) return undefined
+      this.endRunningAttempt(runId, step.id, now, 'expired', recoverExpired ? 'lease-expired' : WORKFLOW_RECONCILIATION_REQUIRED)
+      if (step.status === 'running' && !recoverExpired) {
+        this.db.prepare("UPDATE workflow_steps SET status = 'waiting', lease_until = NULL, reason = ? WHERE run_id = ? AND id = ?")
+          .run(WORKFLOW_RECONCILIATION_REQUIRED, runId, step.id)
+        this.setStatus(runId, 'waiting', WORKFLOW_RECONCILIATION_REQUIRED)
+        return undefined
+      }
       if (now >= run.deadlineAt || step.attemptCount >= run.maxAttempts) {
         const reason = now >= run.deadlineAt ? 'deadline' : 'attempt-budget'
         this.failRun(runId, step.id, reason)
@@ -217,6 +228,8 @@ export class WorkflowStore {
         this.setStatus(runId, 'paused', null)
       } else {
         if (run.status !== 'paused' && run.status !== 'waiting') return false
+        if (this.db.prepare("SELECT 1 FROM workflow_steps WHERE run_id = ? AND status = 'waiting' AND reason = ?")
+          .get(runId, WORKFLOW_RECONCILIATION_REQUIRED)) return false
         this.db.prepare(`UPDATE workflow_steps SET status = 'ready', reason = NULL
           WHERE run_id = ? AND status = 'waiting'`).run(runId)
         this.setStatus(runId, this.db.prepare("SELECT 1 FROM workflow_steps WHERE run_id = ? AND status = 'running'")
