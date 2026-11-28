@@ -162,6 +162,10 @@ describe('desktop chat bridge', () => {
         expect(events[0]).toEqual({ type: 'model', text: 'desktop-fixture-model' })
         expect(stdout, stderr).toContain('"type":"reply"')
         expect(events[1]?.type).toBe('history')
+        expect(events[2]).toEqual({
+          type: 'catalog',
+          text: expect.arrayContaining([expect.objectContaining({ id: conversation })]),
+        })
         return events[1]?.text
       }
       expect(await run('local', source)).toEqual([])
@@ -236,10 +240,16 @@ describe('desktop chat bridge', () => {
       })
       expect(result.status, result.stderr).toBe(0)
       const events: { type: string; text: string }[] = result.stdout.trim().split('\n').map(line => JSON.parse(line))
-      expect(events.slice(0, 3)).toEqual([
+      expect(events.slice(0, 4)).toEqual([
         { type: 'model', text: 'Offline fixture' },
         { type: 'history', text: [] },
+        { type: 'catalog', text: [{ id: 'local', title: 'New conversation', lastAt: null }] },
         { type: 'status', text: 'Ready' },
+      ])
+      const catalogs = events.filter(event => event.type === 'catalog').map(event => event.text)
+      expect(catalogs.slice(1)).toEqual([
+        [{ id: 'local', title: 'Please investigate and write a note', lastAt: expect.any(String) }],
+        [{ id: 'local', title: 'Please investigate and write a note', lastAt: expect.any(String) }],
       ])
       expect(events.filter(event => event.type === 'error')).toHaveLength(1)
       const statuses = events.filter(event => event.type === 'status').map(event => event.text)
