@@ -120,7 +120,7 @@ export function finishDelegateOperation(
       updatedAt: now,
       outcome,
     })
-  })
+  }, 'immediate')
 }
 
 export function recordOutboxSendStart(store: Store, row: OutboxRow, now: string): void {
@@ -183,7 +183,7 @@ export function finalizeUncertainExternalEffects(
       if (queueUnknownOutcomeApproval(store, ticketId, now)) approvalsQueued += 1
     }
     return { unknownOps, unknownOutbox, approvalsQueued }
-  })
+  }, 'immediate')
 }
 
 function queueUnknownOutcomeApproval(store: Store, ticketId: string, now: string): boolean {

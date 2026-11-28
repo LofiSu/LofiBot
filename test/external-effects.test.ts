@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { approvalActionId } from '../src/core/collab.ts'
 import {
@@ -68,6 +69,39 @@ describe('external-effects lifecycle', () => {
       expect(op?.outcome).toBeUndefined()
       expect(blocksRestartRecovery(saved, store)).toBe(true)
     } finally {
+      store.close()
+    }
+  })
+
+  it('reserves the WAL writer before reading a delegation completion', () => {
+    const home = tempHome()
+    const store = new Store(home)
+    const peer = new DatabaseSync(store.path)
+    peer.exec('PRAGMA busy_timeout = 0')
+    const write = () => peer.exec("INSERT INTO documents VALUES ('test', 'independent', '{}')")
+    try {
+      const now = new Date().toISOString()
+      const operation = beginDelegateOperation({
+        store, ticketId: 'ticket_x', assignmentId: 'asg_1', sessionId: 'worker_x',
+        agent: 'a', task: 'do', now,
+      })
+      const read = store.getDoc.bind(store)
+      store.getDoc = <T>(kind: string, id: string): T | undefined => {
+        const saved = read<T>(kind, id)
+        if (kind === EXTERNAL_OP_KIND && id === operation.id) {
+          expect(write).toThrow(/locked/i)
+        }
+        return saved
+      }
+      finishDelegateOperation(store, operation.id, now, {
+        exitCode: 0, timedOut: false, truncated: false,
+      })
+      const row = peer.prepare('SELECT payload FROM documents WHERE kind = ? AND id = ?')
+        .get(EXTERNAL_OP_KIND, operation.id)
+      expect(JSON.parse(String(row?.payload))).toMatchObject({ phase: 'completed' })
+      expect(write).not.toThrow()
+    } finally {
+      peer.close()
       store.close()
     }
   })
