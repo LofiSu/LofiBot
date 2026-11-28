@@ -430,6 +430,10 @@ inline bytes are outside the message schema. The receiving instance lists
 the declaration as `peer_declared`; the reporting instance lists it as
 `local_declared`.
 
+Upgrade both peers for typed delivery acknowledgments. Older receivers may
+record a request and return an ordinary echo, which updated senders report
+as unconfirmed. Reconcile the receiver's records before retrying.
+
 Save the message in a local JSON file and reuse its ID for a retry.
 `lofibot agents listen <port>` starts an explicit loopback-only receiver
 at `127.0.0.1`. Port `0` chooses an available port and prints its URL.

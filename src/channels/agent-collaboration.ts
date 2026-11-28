@@ -490,7 +490,7 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
     const { allowedProfiles } = record
     return {
       ...base, kind, objective: text,
-      ...(allowedProfiles !== undefined ? { allowedProfiles: parseAgentExecutionProfiles(allowedProfiles) } : {}),
+      ...(allowedProfiles !== undefined ? { allowedProfiles: parseAgentExecutionProfiles(allowedProfiles, redact) } : {}),
     }
   }
   if (kind === 'answer') {
@@ -502,7 +502,7 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
   }
   if (isTextEventKind(kind)) return {
     ...base, kind, message: text,
-    ...(kind === 'accepted' && record.profile !== undefined ? { profile: parseProfile(record.profile) } : {}),
+    ...(kind === 'accepted' && record.profile !== undefined ? { profile: parseProfile(record.profile, redact) } : {}),
   }
   throw new Error('invalid Agent collaboration event kind')
 }
@@ -540,23 +540,23 @@ function sameEvent(left: AgentEventMessage, right: AgentEventMessage): boolean {
   return left.kind === right.kind && left.message === right.message && sameProfile(left.profile, right.profile)
 }
 
-function parseProfile(value: unknown): AgentExecutionProfile {
+function parseProfile(value: unknown, redact: (text: string) => string): AgentExecutionProfile {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid Agent execution profile')
   const profile = value as Record<string, unknown>
   const { harness, model } = profile
   if (Object.keys(profile).length !== 2 || !Object.hasOwn(profile, 'harness') || !Object.hasOwn(profile, 'model')
-    || typeof harness !== 'string' || !PROFILE_ALIAS.test(harness)
-    || typeof model !== 'string' || !PROFILE_ALIAS.test(model)) {
+    || typeof harness !== 'string' || !PROFILE_ALIAS.test(harness) || redact(harness) !== harness
+    || typeof model !== 'string' || !PROFILE_ALIAS.test(model) || redact(model) !== model) {
     throw new Error('invalid Agent execution profile aliases')
   }
   return { harness, model }
 }
 
-export function parseAgentExecutionProfiles(value: unknown): AgentExecutionProfile[] {
+export function parseAgentExecutionProfiles(value: unknown, redact: (text: string) => string = text => text): AgentExecutionProfile[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_PROFILE_OPTIONS) {
     throw new Error('invalid Agent allowed profile options')
   }
-  const profiles = Array.from(value, parseProfile)
+  const profiles = Array.from(value, profile => parseProfile(profile, redact))
   if (new Set(profiles.map(profile => JSON.stringify(profile))).size !== profiles.length) {
     throw new Error('duplicate Agent allowed profile option')
   }

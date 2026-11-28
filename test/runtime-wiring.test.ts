@@ -29,6 +29,10 @@ describe('Runtime services', () => {
         await expect(service.submit('peer', { ...ids, generation: 1, objective: 'Review' }))
           .rejects.toThrow('invalid Agent collaboration message')
       }
+      await expect(service.submit('peer', {
+        attemptId: 'attempt', generation: 1, messageId: 'task', objective: 'Review',
+        allowedProfiles: [{ harness: 'codex', model: credential }],
+      })).rejects.toThrow('invalid Agent execution profile aliases')
       expect(service.listAttempts()).toEqual([])
       expect(fetch).not.toHaveBeenCalled()
       await service.submit('peer', {
