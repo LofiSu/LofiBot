@@ -83,6 +83,29 @@ export class MemoryNotes {
     })
   }
 
+  beginDraft(scope: string) {
+    const id = scopeId(scope)
+    let files = this.load(id)
+    const before = JSON.stringify(files)
+    return {
+      execute: (args: Record<string, unknown>): string => {
+        if (args.command === 'view') return view(files, this.path(args.path), args.view_range, this.redact)
+        const next = files.map(file => ({ ...file }))
+        const result = this.mutate(next, args)
+        validateLimits(next)
+        files = next
+        return result
+      },
+      publish: (): void => {
+        const after = JSON.stringify(files)
+        if (before === after) return
+        if (JSON.stringify(this.load(id)) !== before) throw new UserError('Memory changed while Dreaming; rerun consolidation')
+        if (files.length === 0) this.store.deleteDoc(DOCUMENT_KIND, id)
+        else this.store.putDoc(DOCUMENT_KIND, id, { files })
+      },
+    }
+  }
+
   private load(id: string): Note[] {
     return this.store.getDoc<NotesDocument>(DOCUMENT_KIND, id)?.files ?? []
   }

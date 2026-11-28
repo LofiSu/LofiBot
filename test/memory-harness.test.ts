@@ -149,3 +149,53 @@ it('shares Worker notes across tickets with identical thread sets and rejects sp
   })
   expect(() => state.memory.execute(speculative, create)).toThrow(/speculative/i)
 })
+
+it('leaves published memory untouched when manual Dreaming fails after a proposed edit', async () => {
+  const state = open(tempHome())
+  const session = { id: 'router:thread:draft', role: 'router' as const }
+  const context = { sessionId: session.id, role: session.role }
+  const path = '/memories/MEMORY.md'
+  state.journal.append(session.id, {
+    role: 'user', kind: 'message', content: 'Use pnpm', evidenceText: 'Use pnpm',
+  })
+  let step = 0
+  const model = scripted(async request => {
+    step++
+    if (step === 1) return { toolCalls: [{ name: 'memory_transcript', id: 'evidence', args: {} }] }
+    if (step === 2) {
+      const evidence = JSON.parse(request.messages.at(-1)!.content) as { entries: { id: number }[] }
+      return { toolCalls: [{ name: 'memory', id: 'write', args: {
+        command: 'create', path, file_text: 'Use pnpm', evidence_ids: [evidence.entries[0]!.id],
+      } }] }
+    }
+    throw new Error('model interrupted')
+  })
+  await expect(dreamMemory(model, state.memory, session, redact)).rejects.toThrow('model interrupted')
+  expect(state.memory.index(context)).toBeUndefined()
+})
+
+it('rejects a stale manual Dreaming draft without dropping a concurrent edit', async () => {
+  const state = open(tempHome())
+  const session = { id: 'router:thread:draft-conflict', role: 'router' as const }
+  const context = { sessionId: session.id, role: session.role }
+  const path = '/memories/MEMORY.md'
+  state.journal.append(session.id, {
+    role: 'user', kind: 'message', content: 'Use pnpm', evidenceText: 'Use pnpm',
+  })
+  let step = 0
+  const model = scripted(async request => {
+    step++
+    if (step === 1) return { toolCalls: [{ name: 'memory_transcript', id: 'evidence', args: {} }] }
+    if (step === 2) {
+      const evidence = JSON.parse(request.messages.at(-1)!.content) as { entries: { id: number }[] }
+      return { toolCalls: [{ name: 'memory', id: 'write', args: {
+        command: 'create', path, file_text: 'Use pnpm', evidence_ids: [evidence.entries[0]!.id],
+      } }] }
+    }
+    expect(state.memory.index(context)).toBeUndefined()
+    state.memory.execute(context, { command: 'create', path, file_text: 'Concurrent note' })
+    return { text: 'Ready to publish' }
+  })
+  await expect(dreamMemory(model, state.memory, session, redact)).rejects.toThrow(/changed while Dreaming/)
+  expect(state.memory.index(context)).toBe('Concurrent note')
+})

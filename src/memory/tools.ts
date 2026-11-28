@@ -75,6 +75,21 @@ export class SessionMemory {
     })
   }
 
+  beginDraft(session: MemorySession) {
+    const scope = this.consolidationScope(session)
+    if (!scope) throw new UserError('This session cannot consolidate persistent memory')
+    const draft = this.notes.beginDraft(scope)
+    return {
+      execute: draft.execute,
+      publish: () => this.store.atomic(() => {
+        if (this.consolidationScope(session) !== scope) {
+          throw new UserError('Memory scope changed while Dreaming; rerun consolidation')
+        }
+        draft.publish()
+      }),
+    }
+  }
+
   private workerTicket(session: MemorySession): Ticket | undefined {
     if (session.role !== 'worker' || !session.ticketId || session.sessionId !== workerSessionId(session.ticketId)) {
       return undefined
