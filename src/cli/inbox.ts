@@ -12,6 +12,8 @@ import {
   localInboxApprovalTargets,
   localInboxHandoff,
   localInboxId,
+  localInboxScheduleTime,
+  localInboxTaskDigest,
   localInboxTextDigest,
   localInboxTicketIds,
   LOCAL_INBOX_EVENT_ID,
@@ -26,9 +28,22 @@ import type { Ticket } from '../shared/types.ts'
 import { Store } from '../store/sqlite.ts'
 
 const REQUEST_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const RFC3339_MILLISECONDS = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i
+
+function scheduleTime(value: string): string {
+  const date = RFC3339_MILLISECONDS.exec(value)?.[1]
+  const instant = Date.parse(value)
+  const dayUtc = date === undefined ? NaN : Date.parse(`${date}T00:00:00Z`)
+  if (!date || !Number.isFinite(dayUtc) || new Date(dayUtc).toISOString().slice(0, 10) !== date
+    || !Number.isFinite(instant) || instant < 0) {
+    throw new Error('schedule requires an RFC3339 time on or after the Unix epoch, with a timezone and up to 3 fractional digits')
+  }
+  return new Date(instant).toISOString()
+}
+
 
 function readTask(): string {
-  if (process.stdin.isTTY) throw new Error('pipe the task text to inbox submit on stdin')
+  if (process.stdin.isTTY) throw new Error('pipe the Inbox task text on stdin')
   const buffer = Buffer.alloc(LOCAL_INBOX_PAYLOAD_LIMIT + 1)
   let length = 0
   while (length < buffer.length) {
@@ -148,7 +163,7 @@ ${formatApprovalCard(approval, '  ')}`)
 }
 
 export async function runInboxCommand(home: string, args: string[]): Promise<void> {
-  const [action, value] = args
+  const [action, value, when] = args
   if (args.length === 1 && action === 'serve') return serveInbox(home)
   // The local process runs as the state directory's owner. Callers supply no
   // channel, actor, route, or identity fields that could modify later ingress.
@@ -160,8 +175,9 @@ export async function runInboxCommand(home: string, args: string[]): Promise<voi
     runInboxApproval(home, inboxId, decision, args.slice(1))
     return
   }
-  if (args.length !== 2 || !value || (action !== 'submit' && action !== 'show')) {
-    throw new Error('usage: lofibot inbox submit <request-key> < task.txt | lofibot inbox show <event-id> | lofibot inbox serve')
+  if (!value || args.length !== (action === 'schedule' ? 3 : 2)
+    || (action !== 'submit' && action !== 'schedule' && action !== 'show')) {
+    throw new Error('usage: lofibot inbox submit <request-key> | schedule <request-key> <RFC3339 time> | show <event-id> | serve')
   }
 
   if (action === 'show') {
@@ -173,6 +189,7 @@ export async function runInboxCommand(home: string, args: string[]): Promise<voi
         throw new Error('inbox event is unavailable')
       }
       const handoff = localInboxHandoff(store, event.id)
+      const scheduledAt = isLocalInboxTask(event, inboxId) ? localInboxScheduleTime(store, event) : undefined
       const ticketStages: { ticketId: string; stage: string }[] = []
       if (handoff?.state === 'waiting') {
         const execution = Store.openReadOnly(inboxExecutionHome(home))
@@ -191,6 +208,7 @@ export async function runInboxCommand(home: string, args: string[]): Promise<voi
         eventId: event.id, state: handoff?.state === 'waiting' ? 'waiting' : event.state,
         attempts: event.attempts, conflictCount: event.conflictCount, runId: event.runId,
         ...(handoff ? { handoff, ticketStages } : {}),
+        ...(scheduledAt ? { scheduledAt } : {}),
         ...(isLocalInboxDecision(event, inboxId) ? { kind: 'approval-decision' } : {}),
       }))
     } finally {
@@ -200,19 +218,24 @@ export async function runInboxCommand(home: string, args: string[]): Promise<voi
   }
 
   if (!REQUEST_KEY.test(value)) throw new Error('invalid inbox request key')
+  const scheduledAt = action === 'schedule' ? scheduleTime(when!) : undefined
   const input = readTask()
   const redact = configuredIngressRedactor(home, process.env)
   if (redact(value) !== value) throw new Error('inbox request key must be an opaque identifier')
   const text = redact(input)
   if (Buffer.byteLength(text) > LOCAL_INBOX_PAYLOAD_LIMIT) throw new Error('redacted inbox task exceeds 16 KiB')
-  const availableAt = Date.now()
+  const acceptedAt = Date.now()
+  const availableAt = scheduledAt ? Date.parse(scheduledAt) : acceptedAt
   const store = new Store(home)
   try {
     const result = store.atomic(() => {
-      const payloadRef = store.putSpill(JSON.stringify({ text, acceptedAt: new Date(availableAt).toISOString() }))
+      const payloadRef = store.putSpill(JSON.stringify({
+        text, acceptedAt: new Date(acceptedAt).toISOString(), ...(scheduledAt ? { scheduledAt } : {}),
+      }))
       const accepted = store.inbox.append({
         inboxId, sourceNamespace: LOCAL_INBOX_NAMESPACE, sourceEventId: localInboxTextDigest(value),
-        routeKey: LOCAL_INBOX_ROUTE, payloadVersion: 1, payloadDigest: localInboxTextDigest(text), payloadRef,
+        routeKey: LOCAL_INBOX_ROUTE, payloadVersion: scheduledAt ? 2 : 1,
+        payloadDigest: localInboxTaskDigest(text, scheduledAt), payloadRef,
         availableAt, maxAttempts: 3,
       })
       if (accepted.status !== 'accepted') store.deleteSpill(payloadRef)

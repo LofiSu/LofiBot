@@ -16,6 +16,27 @@ This is the product shape behind Muse's `HEARTBEAT.md` and Grok Bot's routines,
 implemented as an owner file plus the normal ingress path rather than a second
 execution loop.
 
+## One-time Inbox tasks
+
+Use the local Inbox consumer for work scheduled at a single instant.
+
+```bash
+lofibot inbox schedule release-review 2040-02-29T08:00:00+08:00 < task.txt
+lofibot inbox show <event-id>
+lofibot inbox serve
+```
+
+Supply an RFC3339 timestamp with a timezone, at most millisecond precision,
+and an instant on or after the Unix epoch. The command returns a durable
+receipt. The resident consumer can claim the task when the specified instant
+arrives, including after a restart. An elapsed instant is eligible as soon
+as the consumer is available. Use the same request key, instant, and task
+text to retry an uncertain submission. A changed instant or text conflicts
+with the existing receipt. Status shows the original instant in UTC.
+
+This command schedules one local Inbox task. Its status and any linked
+Ticket are available through `inbox show`.
+
 ## Configuration
 
 `routines.json` in the agent home, or `LOFIBOT_ROUTINES` as a JSON seed. A

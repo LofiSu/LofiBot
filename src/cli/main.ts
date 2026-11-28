@@ -190,6 +190,8 @@ function help(): void {
                             # send capability remains unverified
   pnpm lofibot chat "fix the login timeout"
   pnpm lofibot inbox submit <request-key> < task.txt  # durable local acceptance
+  pnpm lofibot inbox schedule <request-key> <RFC3339 time> < task.txt
+                            # queue one task for the local Inbox consumer at that instant
   pnpm lofibot inbox show <event-id>                  # metadata and linked Ticket stages
   pnpm lofibot inbox approvals <event-id>             # exact cards for linked Tickets
   pnpm lofibot inbox <approve|deny|dismiss> <event-id> <approval-id> --action-id <id> [--ticket <id>]

@@ -45,20 +45,54 @@ export function localInboxTriggerId(event: InboxEvent): string {
   return `trg_inbox_${localInboxTextDigest(identity)}`
 }
 
-export function readLocalInboxTrigger(store: Store, event: InboxEvent): Trigger {
+export function localInboxTaskDigest(text: string, scheduledAt?: string): string {
+  return localInboxTextDigest(scheduledAt === undefined ? text : JSON.stringify([text, scheduledAt]))
+}
+
+function isCanonicalInstant(value: unknown): value is string {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString() === value
+}
+
+function readLocalInboxTask(store: Store, event: InboxEvent): {
+  text: string
+  acceptedAt: string
+  scheduledAt?: string
+} {
   const raw = store.getSpill(event.payloadRef)
-  if (event.payloadVersion !== 1 || !raw || Buffer.byteLength(raw) > LOCAL_INBOX_PAYLOAD_LIMIT * 6 + 1024) {
+  if ((event.payloadVersion !== 1 && event.payloadVersion !== 2)
+    || !raw || Buffer.byteLength(raw) > LOCAL_INBOX_PAYLOAD_LIMIT * 6 + 1024) {
     throw new Error('invalid Inbox payload')
   }
   const payload = JSON.parse(raw) as Record<string, unknown> | null
   const text = payload?.text
-  const at = payload?.acceptedAt
+  const acceptedAt = payload?.acceptedAt
+  const scheduledAt = payload?.scheduledAt
   if (typeof text !== 'string' || !text.trim() || text.includes('\0')
-    || Buffer.byteLength(text) > LOCAL_INBOX_PAYLOAD_LIMIT || localInboxTextDigest(text) !== event.payloadDigest
-    || typeof at !== 'string' || !Number.isFinite(Date.parse(at)) || new Date(at).toISOString() !== at) {
+    || Buffer.byteLength(text) > LOCAL_INBOX_PAYLOAD_LIMIT || !isCanonicalInstant(acceptedAt)) {
     throw new Error('invalid Inbox payload')
   }
-  const trigger = cliTrigger({ id: localInboxTriggerId(event), text, at })
+  if (event.payloadVersion === 1) {
+    if (scheduledAt !== undefined || localInboxTaskDigest(text) !== event.payloadDigest) {
+      throw new Error('invalid Inbox payload')
+    }
+    return { text, acceptedAt }
+  }
+  if (!isCanonicalInstant(scheduledAt) || Date.parse(scheduledAt) > event.availableAt
+    || localInboxTaskDigest(text, scheduledAt) !== event.payloadDigest) {
+    throw new Error('invalid scheduled Inbox payload')
+  }
+  return { text, acceptedAt, scheduledAt }
+}
+
+/** Schedule status preserves the original instant even if retry availability moves. */
+export function localInboxScheduleTime(store: Store, event: InboxEvent): string | undefined {
+  return event.payloadVersion === 2 ? readLocalInboxTask(store, event).scheduledAt : undefined
+}
+
+export function readLocalInboxTrigger(store: Store, event: InboxEvent): Trigger {
+  const { text, acceptedAt, scheduledAt } = readLocalInboxTask(store, event)
+  const trigger = cliTrigger({ id: localInboxTriggerId(event), text, at: scheduledAt ?? acceptedAt })
   const thread = `inbox/${event.id}`
   return { ...trigger, threads: [{ source: 'cli', id: thread }], channel: { source: 'cli', thread } }
 }
