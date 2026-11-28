@@ -1,6 +1,7 @@
 import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
 import type { MemoryImage } from '../memory/image.ts'
 import { APPROVAL_ANSWERS } from '../core/approval-card.ts'
+import { isConversationTicket } from '../core/conversation.ts'
 import { approvalActionId, pendingApproval } from '../core/collab.ts'
 import {
   activeAssignmentId,
@@ -464,6 +465,11 @@ function mainAgentTools(
         if (!conversationTicketId) throw new UserError('dispatch_work needs conversationTicketId')
         if (!title) throw new UserError('dispatch_work needs title')
         assertShardOwner(store, ctx.sessionId, { ticketId: conversationTicketId, triggerId })
+        const envelope = store.getDoc<Ticket>('ticket', conversationTicketId)
+        if (!envelope || !isConversationTicket(envelope) || envelope.ended
+          || !envelope.inputs.some(input => input.triggerId === triggerId)) {
+          throw new UserError('dispatch_work requires the live conversation envelope that received this trigger')
+        }
         const decision = ports.decide(triggerId, {
           kind: 'accept',
           title,

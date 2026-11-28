@@ -207,6 +207,29 @@ describe('resident Router Session', () => {
     expect(routerTurns.every(turn => turn.includes('The message is a preview') && !turn.includes(tail))).toBe(true)
   })
 
+  it('cannot redispatch a work ticket as its own conversation', async () => {
+    const attempts: string[] = []
+    const model = new ScriptedModel(request => {
+      const prompt = lastPrompt(request)
+      if (request.role === 'router' && prompt.startsWith('TICKET_CREATED')
+        && !request.messages.some(message => message.toolCallId === 'self_dispatch')) {
+        attempts.push(field(prompt, 'ticketId'))
+        return { toolCalls: [{
+          id: 'self_dispatch', name: 'dispatch_work',
+          args: { conversationTicketId: field(prompt, 'ticketId'), triggerId: field(prompt, 'triggerId'), title: 'duplicate work' },
+        }] }
+      }
+      return { text: 'ok' }
+    })
+    const runtime = boot({ model })
+    runtime.ingest(cliTrigger({ text: 'Check the deployment' }))
+    await runtime.jobsSettled()
+    expect(attempts).toHaveLength(1)
+    expect(runtime.store.listDocs('ticket')).toHaveLength(1)
+    expect(runtime.store.listMessages('router').some(row =>
+      row.body.includes('dispatch_work requires the live conversation envelope'))).toBe(true)
+  })
+
   it('gives the report turn the resident observations', async () => {
     const routerPrompts: string[] = []
     const model = new ScriptedModel(request => {
