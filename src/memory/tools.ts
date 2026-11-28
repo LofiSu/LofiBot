@@ -7,6 +7,7 @@ import { memoryNoteResult, MemoryNotes, type Note } from './notes.ts'
 import { readMemoryTranscript } from './transcript.ts'
 
 export const memorySpec: ToolSpec = {
+  anthropicType: 'memory_20250818',
   name: 'memory',
   description: 'Read and maintain persistent text notes under /memories for this session. '
     + 'View the directory when past work is relevant. Save durable facts, corrections and reusable lessons. '

@@ -8,6 +8,7 @@ const MAX_STEPS = 8
 const MAX_CALLS_PER_STEP = 4
 const dreamMemorySpec = {
   ...memorySpec,
+  anthropicType: undefined,
   description: memorySpec.description + ' Edits require evidence_ids from earlier transcript results.',
   parameters: {
     ...memorySpec.parameters,
