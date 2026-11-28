@@ -60,6 +60,9 @@ function contextEndpoint(configuredUrl: string): string {
     || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname)))) {
     throw new Error('cached context requires a configured HTTPS or numeric loopback Agent endpoint')
   }
+  if (url.protocol === 'https:' && process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+    throw new Error('cached context HTTPS requires certificate verification')
+  }
   url.pathname = AGENT_CONTEXT_HTTP_PATH
   return url.href
 }
