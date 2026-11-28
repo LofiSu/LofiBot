@@ -324,15 +324,34 @@ a delivered one clears `speculative` and emits `speculate.delivered`.
   Attributing a human identity through this contract is not supported, and an
   adapter must not do it by bypassing ingress through `runtime.ingest` either.
   Peer authentication is external and fail-closed.
-- `runtime.sendA2A(to, body)` is the outbound API. Cross-process delivery uses
-  the same envelope over an external `A2ATransport` implementation; network I/O
-  and peer authentication (mTLS, signed envelopes, bearer tokens, etc.) are
-  external. This repo ships no network transport and no peer authentication, so
-  an adapter must add both and hand inbound bytes back through `A2ARouter.send`
-  (which normalizes identity/timestamps and drops unknown fields). Do not expose
-  the local endpoint over an unauthenticated wire. `test/a2a-transport.test.ts`
-  covers the contract, delivery outcomes, validation/cap, persistence, and the
-  non-human boundary.
+- `runtime.sendA2A(to, body)` is the local outbound API. For cross-process
+  delivery, `a2a-http.ts` provides a signed HTTP transport and handler.
+  The process owner supplies per-peer secrets and mounts the handler.
+  Generic inbound envelopes go through `A2ARouter.send` for normalization
+  and routing. Do not expose the local endpoint over an unauthenticated wire.
+
+The process owner can opt into typed Agent correspondence through
+`runtime.agentCollaboration(peers)`. The embedding process mounts the
+returned `handler` on its own server at `/a2a` and supplies an inbound
+secret for each peer. Configure the outbound URL and signing secret on each
+side that sends. Secrets cannot be shared across peer identities. Follow the
+signed A2A transport requirements for unique verifier-node secrets. Each
+peer must opt into generic A2A separately on this handler.
+
+Call `submit(peerId, { attemptId, generation, messageId, objective })` to send
+an explicit task objective. At the receiving end, it appears in
+`listAttempts()` only when the peer has `acceptTaskMessages`. An operator
+can use `sendEvent` to report progress, request input, or record a terminal
+outcome. Replies must match the signed peer, attempt, and current generation.
+Stable message IDs make matching retries idempotent across restarts. A
+conflicting body or late event for a closed generation is rejected. A higher
+generation replaces the current view while completed events remain in storage.
+
+This API stores correspondence. It does not start work, create a Ticket,
+or attach workspace data, credentials, or personal context. The runtime
+redactor runs before transmission and storage. Submit only material
+authorized for the destination. Delivery acknowledges durable message
+receipt. An operator still controls execution and any shared task context.
 
 ## M9 — env
 

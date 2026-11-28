@@ -98,6 +98,7 @@ import { SessionMemory } from './memory/tools.ts'
 import { SpillBackedLongTermMemory } from './memory/long-term.ts'
 import { Metrics } from './metrics/metrics.ts'
 import { A2ARouter, type A2ADelivery, type A2AEnvelope } from './channels/a2a.ts'
+import { AgentCollaboration, isAgentCollaborationBody, type AgentCollaborationPeer } from './channels/agent-collaboration.ts'
 import { LifecycleBus } from './core/lifecycle.ts'
 import { WorkerMeshRegistry } from './harness/mesh.ts'
 import { WorkerPlacement, requiredMeshCapabilities } from './harness/mesh-runtime.ts'
@@ -2263,6 +2264,7 @@ export class Runtime {
     // Local A2A endpoint: an envelope addressed to this instance becomes a normal,
     // untrusted Trigger and goes through the same ingress filter.
     a2aRouter.register(instanceId, envelope => {
+      if (isAgentCollaborationBody(envelope.body)) return
       const trigger = a2aTrigger(envelope, store, now())
       if (!trigger) {
         log.info(`[a2a] ignored envelope=${envelope.id ?? '-'} reason=no-text`)
@@ -3205,6 +3207,11 @@ export class Runtime {
     this.metrics.increment('a2a.delivery')
     this.log.info(`[a2a] sent id=${delivery.envelope.id ?? '-'} to=${to} status=${delivery.status}`)
     return delivery
+  }
+
+  /** Create the opt-in signed Agent correspondence handler for an embedding host. */
+  agentCollaboration(peers: readonly AgentCollaborationPeer[]): AgentCollaboration {
+    return new AgentCollaboration(this.store, this.instanceId, this.a2aRouter, peers, this.redact)
   }
 
   /** T49 read-model event. A panel subscribes to the bus; it never holds a Session. */
