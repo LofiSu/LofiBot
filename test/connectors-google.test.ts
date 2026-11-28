@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { GoogleInvalidPageTokenError, HttpGoogleWorkspaceApi, type GoogleFetchQuery } from '../src/connectors/google.ts'
 import { RefreshTokenProvider, type FetchLike, type GoogleTokenProvider } from '../src/connectors/oauth.ts'
 import type { GoogleCredentials } from '../src/connectors/config.ts'
@@ -51,6 +51,7 @@ describe('Google OAuth token provider', () => {
     const calls: { url: string; init?: RequestInit }[] = []
     const fetchImpl: FetchLike = async (input, init) => {
       calls.push({ url: String(input), init })
+      expect(init?.redirect).toBe('error')
       return new Response(JSON.stringify({ access_token: 'token-1', expires_in: 3_600 }), { status: 200 })
     }
     const provider = new RefreshTokenProvider(credentials, { fetch: fetchImpl, now: () => now })
@@ -243,6 +244,127 @@ describe('Google Workspace mapping', () => {
     expect(record?.participants).toEqual(['billing@example.com', 'owner@example.com'])
     expect(seen.some(url => url.includes('/gmail/v1/users/me/messages?q=after'))).toBe(true)
     expect(seen.some(url => url.includes('format=metadata'))).toBe(true)
+  })
+
+  it('marks provenance only when fixed-origin indexing returns matching Gmail message metadata', async () => {
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = new URL(String(input))
+      expect(url.origin).toBe('https://www.googleapis.com')
+      if (url.pathname.endsWith('/messages')) {
+        return Response.json({ messages: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }] })
+      }
+      expect(init?.redirect).toBe('error')
+      const id = url.pathname.split('/').at(-1)
+      return Response.json({
+        ...(id === 'm2' ? {} : { id: id === 'm3' ? 'different-id' : id }),
+        labelIds: ['INBOX'], internalDate: String(T0),
+        payload: { headers: [{ name: 'From', value: 'sender@example.test' }] },
+      })
+    }
+    const [exact, missing, replaced] = await new HttpGoogleWorkspaceApi(fixedToken, { fetch: fetchImpl }).fetch('gmail', query())
+    expect(exact?.gmailResourceProof).toBe('exact-metadata-v1')
+    expect(missing?.gmailResourceProof).toBeUndefined()
+    expect(replaced?.gmailResourceProof).toBeUndefined()
+    vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0')
+    try {
+      const api = new HttpGoogleWorkspaceApi(fixedToken, { fetch: fetchImpl })
+      const [unproven] = await api.fetch('gmail', query())
+      expect(unproven?.gmailResourceProof).toBeUndefined()
+      const fetch = vi.fn<FetchLike>()
+      const checker = new HttpGoogleWorkspaceApi(fixedToken, { fetch })
+      await expect(checker.reauthorizeGmailMessage('m1', { title: '', text: '' }, text => text)).resolves.toBe(false)
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('reauthorizes the exact minimized Gmail metadata projection with a refreshed token after one 401', async () => {
+    let calls = 0
+    let invalidations = 0
+    const tokenProvider: GoogleTokenProvider = {
+      accessToken: async () => invalidations ? 'refreshed' : 'initial',
+      invalidate: () => { invalidations += 1 },
+    }
+    const fetchImpl: FetchLike = async (input, init) => {
+      calls += 1
+      const url = new URL(String(input))
+      expect(url.origin + url.pathname).toBe('https://www.googleapis.com/gmail/v1/users/me/messages/m1')
+      expect([...url.searchParams.keys()]).toEqual(['format', 'fields', 'metadataHeaders', 'metadataHeaders'])
+      expect(url.searchParams.get('format')).toBe('metadata')
+      expect(url.searchParams.get('fields')).toBe('id,labelIds,snippet,payload(headers)')
+      expect(url.searchParams.getAll('metadataHeaders')).toEqual(['Subject', 'From'])
+      expect(init?.redirect).toBe('error')
+      expect(init?.cache).toBe('no-store')
+      expect(new Headers(init?.headers).get('authorization')).toBe(calls === 1 ? 'Bearer initial' : 'Bearer refreshed')
+      if (calls === 1) return new Response(null, { status: 401 })
+      return Response.json({
+        id: 'm1', labelIds: ['INBOX'], snippet: 'secret  text',
+        payload: { headers: [{ name: 'Subject', value: '  Reviewed   proposal  ' },
+          { name: 'From', value: 'sender@example.test' }] },
+      })
+    }
+    const api = new HttpGoogleWorkspaceApi(tokenProvider, { fetch: fetchImpl, apiBase: 'https://untrusted-override.test' })
+    await expect(api.reauthorizeGmailMessage('m1', {
+      title: 'Reviewed proposal', text: 'from=sender@example.test [redacted] text',
+    }, text => text.replace('secret', '[redacted]'))).resolves.toBe(true)
+    expect(calls).toBe(2)
+    expect(invalidations).toBe(1)
+  })
+
+  it('denies unavailable, changed or malformed Gmail metadata without disclosing provider errors', async () => {
+    const metadata = {
+      id: 'm1', labelIds: ['INBOX'], snippet: 'reviewed',
+      payload: { headers: [{ name: 'From', value: 'sender@example.test' }] },
+    }
+    let response = (): Response => Response.json(metadata)
+    let calls = 0
+    const api = new HttpGoogleWorkspaceApi(fixedToken, { fetch: async () => { calls += 1; return response() } })
+    const check = (id = 'm1') => api.reauthorizeGmailMessage(id, {
+      title: '(no subject)', text: 'from=sender@example.test reviewed',
+    }, text => text)
+    await expect(check('../m1')).resolves.toBe(false)
+    expect(calls).toBe(0)
+    await expect(check()).resolves.toBe(true)
+    for (const variant of [
+      { ...metadata, id: 'other' }, { ...metadata, snippet: undefined },
+      { ...metadata, snippet: 'changed' }, { ...metadata, labelIds: ['TRASH'] },
+      { ...metadata, labelIds: ['SPAM'] }, { ...metadata, labelIds: ['DRAFT'] },
+      { ...metadata, labelIds: undefined }, { ...metadata, payload: { headers: [] } },
+      { ...metadata, snippet: 'x'.repeat(16_384) },
+    ]) {
+      response = () => Response.json(variant)
+      await expect(check()).resolves.toBe(false)
+    }
+    for (const status of [302, 403, 404, 410, 429, 500]) {
+      response = () => new Response('raw provider details', { status })
+      await expect(check()).resolves.toBe(false)
+    }
+    response = () => new Response('{', { status: 200 })
+    await expect(check()).resolves.toBe(false)
+    response = () => new Response('raw provider details', { status: 401 })
+    const before = calls
+    await expect(check()).resolves.toBe(false)
+    expect(calls - before).toBe(2)
+  })
+
+  it('denies Gmail proof on deadlines and pre-abort', async () => {
+    let fetches = 0
+    const api = new HttpGoogleWorkspaceApi(fixedToken, {
+      requestTimeoutMs: 5,
+      fetch: async (_input, init) => {
+        fetches += 1
+        return await new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      },
+    })
+    const projection = { title: '', text: '' }
+    await expect(api.reauthorizeGmailMessage('m1', projection, text => text, AbortSignal.abort())).resolves.toBe(false)
+    expect(fetches).toBe(0)
+    await expect(api.reauthorizeGmailMessage('m1', projection, text => text)).resolves.toBe(false)
+    expect(fetches).toBe(1)
   })
 
   it('maps an imminent calendar event and leaves a distant event without a wake', async () => {

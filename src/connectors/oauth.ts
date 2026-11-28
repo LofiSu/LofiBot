@@ -61,6 +61,7 @@ export class RefreshTokenProvider implements GoogleTokenProvider {
     })
     const response = await this.fetchImpl(this.tokenUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
         accept: 'application/json',

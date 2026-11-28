@@ -44,6 +44,21 @@ function draft(overrides: Partial<ConnectorDraft> = {}): ConnectorDraft {
 }
 
 describe('connector index', () => {
+  it('never infers Gmail provenance and persists only explicit exact-metadata indexing markers', () => {
+    const { index } = setup()
+    const [legacy] = index.upsert([draft()]).records
+    expect(index.get(legacy!.id)?.gmailResourceProof).toBeUndefined()
+    const proven = index.upsert([draft({ gmailResourceProof: 'exact-metadata-v1' })])
+    expect(proven.updated).toBe(1)
+    expect(index.get(legacy!.id)?.gmailResourceProof).toBe('exact-metadata-v1')
+    const [other] = index.upsert([draft({
+      service: 'calendar', kind: 'event', gmailResourceProof: 'exact-metadata-v1',
+    })]).records
+    expect(index.get(other!.id)?.gmailResourceProof).toBeUndefined()
+    index.upsert([draft()])
+    expect(index.get(legacy!.id)?.gmailResourceProof).toBeUndefined()
+  })
+
   it('stores and queries records without touching long-term memory', () => {
     const { store, index } = setup({ now: () => new Date(T0) })
     const result = index.upsert([

@@ -206,6 +206,9 @@ export class ConnectorIndex {
       service: draft.service,
       kind: draft.kind,
       externalId: draft.externalId.trim(),
+      ...(draft.service === 'gmail' && draft.kind === 'message' && draft.gmailResourceProof === 'exact-metadata-v1'
+        ? { gmailResourceProof: draft.gmailResourceProof }
+        : {}),
       title: this.redact(draft.title),
       text: this.redact(draft.text),
       occurredAt,
@@ -229,6 +232,7 @@ function publicRecord({ credentialBinding: _binding, ...record }: StoredConnecto
 
 function sameRecord(left: StoredConnectorRecord, right: StoredConnectorRecord): boolean {
   return left.credentialBinding === right.credentialBinding
+    && left.gmailResourceProof === right.gmailResourceProof
     && left.updatedAt === right.updatedAt
     && left.title === right.title
     && left.text === right.text
