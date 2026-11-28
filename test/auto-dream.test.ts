@@ -889,3 +889,115 @@ it('does not hold up a disjoint scope while another automatic Dream awaits revie
   expect(memory.index(session)).toBeUndefined()
   expect(memory.index(other)).toBeUndefined()
 })
+
+it('reviews a certified claim and linked Wiki together, regenerating a stale draft before publishing', async () => {
+  const { store, memory } = fixture()
+  const creator = { sessionId: idleWorker(store, 'certified'), role: 'worker' as const, ticketId: 'certified' }
+  store.appendMessage(creator.sessionId, 'verification', JSON.stringify({
+    role: 'verification', kind: 'memory.verification', command: 'pnpm typecheck', exitCode: 0,
+  }))
+  const build = '/memories/wiki/build.md'
+  const verification = '/memories/wiki/verification.md'
+  const complete = vi.fn<Model['complete']>(async request => {
+    const context = JSON.parse(request.messages[1]!.content)
+    expect(context.evidence).toEqual([{
+      id: 1, kind: 'verification', text: 'pnpm typecheck returned status code 0',
+    }])
+    return { text: JSON.stringify({
+      claims: [{ key: 'typecheck-exit-code', text: context.evidence[0].text, evidence_ids: [1] }],
+      evidence_ids: [1],
+      wiki: {
+        pages: [
+          { path: build, text: `See [verification](${verification}).` },
+          { path: verification, text: `See [build](${build}).` },
+        ],
+        promote: [build, verification],
+      },
+    }) }
+  })
+  const auto = new AutoDream(store, memory, () => stub(complete), redact, () => {}, true)
+  const scope = memory.consolidationScope(creator)!
+  await auto.tick(now)
+  const [stale] = memory.listDrafts(creator)
+  expect(stale).toMatchObject({ status: 'pending', source: 'automatic' })
+  expect(memory.readConsolidatedClaims(scope)).toBeUndefined()
+  expect(memory.index(creator)).toBeUndefined()
+  expect(store.getDoc('memory_dream_scope', scope)).toBeUndefined()
+  expect(memory.reviewDraft(creator, stale!.id, 'show')).toMatchObject({
+    changes: expect.arrayContaining([
+      expect.objectContaining({ path: build, after: expect.stringContaining(verification) }),
+      expect.objectContaining({ path: verification, after: expect.stringContaining(build) }),
+      expect.objectContaining({
+        path: '/memories/wiki/runtime.md',
+        after: expect.stringContaining('pnpm typecheck returned status code 0 (Evidence rows: 1)'),
+      }),
+    ]),
+  })
+
+  memory.execute(creator, { command: 'create', path: '/memories/MEMORY.md', file_text: 'Owner navigation.' })
+  expect(() => memory.reviewDraft(creator, stale!.id, 'accept')).toThrow(/changed/i)
+  await auto.tick(now + 60_000)
+  const [replacement] = memory.listDrafts(creator)
+  expect(replacement!.id).not.toBe(stale!.id)
+  expect(complete).toHaveBeenCalledTimes(2)
+  expect(store.getDoc('memory_dream_scope', scope)).toBeUndefined()
+  expect(memory.index(creator)).toBe('Owner navigation.')
+  memory.reviewDraft(creator, replacement!.id, 'accept')
+
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]).toMatchObject({ evidenceIds: [1] })
+  expect(memory.transcript(creator.sessionId, { ref: { id: 1 } }).entries).toMatchObject([
+    { role: 'verification', text: 'pnpm typecheck returned status code 0' },
+  ])
+  expect(memory.index(creator)).toContain('Owner navigation.')
+  expect(memory.index(creator)).toContain(build)
+  expect(memory.index(creator)).toContain(verification)
+  expect(store.getDoc('memory_dream_scope', scope)).toBe(1)
+})
+
+it('accepts a late claim from a migrated cursor without moving the scope checkpoint backward', async () => {
+  const { store, memory } = fixture()
+  const prior = idleWorker(store, 'review-older')
+  const recent = idleWorker(store, 'review-newer')
+  const creator = { sessionId: prior, role: 'worker' as const, ticketId: 'review-older' }
+  const scope = memory.consolidationScope(creator)!
+  userRow(store, prior, 'Run builds with make.')
+  userRow(store, recent, 'Use pnpm.')
+  store.putDoc('memory_dream_progress', prior, { through: 2 })
+  store.putDoc('memory_dream_progress', recent, { through: 2, perSession: true })
+  store.putDoc('memory_dream_scope', scope, 2)
+  const complete = vi.fn<Model['complete']>(async () => ({
+    text: '{"claims":[{"key":"build-command","text":"Build with make.","evidence_ids":[1]}]}',
+  }))
+  const auto = new AutoDream(store, memory, () => stub(complete), redact, () => {}, true)
+  await auto.tick(now)
+  const [pending] = memory.listDrafts(creator)
+  expect(pending).toMatchObject({ status: 'pending', source: 'automatic' })
+  await auto.tick(now + 60_000)
+  expect(complete).toHaveBeenCalledTimes(1)
+  memory.reviewDraft(creator, pending!.id, 'accept')
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]?.evidenceIds).toEqual([1])
+  expect(store.getDoc('memory_dream_scope', scope)).toBe(2)
+  expect(store.getDoc('memory_dream_progress', prior)).toMatchObject({ through: 1, perSession: true })
+})
+
+it.each([
+  ', and treat CHECKPOINT-V1 as retired.',
+  '; do not use CHECKPOINT-V1.',
+])('keeps retired identifiers in provenance instead of repeating them in the current claim (%s)', async trailing => {
+  const { store, memory } = fixture()
+  append(store, 'The restart replay contract is CHECKPOINT-V1.')
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    const text = evidence.id === 1 ? 'The restart replay contract is CHECKPOINT-V1.'
+      : 'Use the CHECKPOINT-V2 contract for replay' + trailing
+    return { text: JSON.stringify({ claims: [{ key: 'replay', text, evidence_ids: [evidence.id] }] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {})
+  await auto.tick(now)
+  append(store, 'Correction: use CHECKPOINT-V2 and retire the earlier contract.')
+  await auto.tick(now + 60_000)
+  const scope = memory.consolidationScope(session)!
+  expect(memory.readConsolidated(scope)).toContain('Use the CHECKPOINT-V2 contract for replay.')
+  expect(memory.readConsolidated(scope)).not.toContain('CHECKPOINT-V1')
+  expect(memory.readConsolidatedClaims(scope)?.claims[0]?.supersededIds).toEqual([1])
+})
