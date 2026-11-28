@@ -256,14 +256,8 @@ export class Store {
     this.depth += 1
     this.afterCommitEffects = []
     let committed = false
-    let busyTimeout: number | undefined
     let effects: (() => void)[] = []
     try {
-      if (mode === 'immediate') {
-        const row = this.db.prepare('PRAGMA busy_timeout').get() as { timeout: number }
-        busyTimeout = row.timeout
-        this.db.exec('PRAGMA busy_timeout = 1000')
-      }
       this.db.exec(mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN')
       const result = work()
       this.db.exec('COMMIT')
@@ -280,7 +274,6 @@ export class Store {
     } finally {
       this.depth -= 1
       this.afterCommitEffects = []
-      if (busyTimeout !== undefined) this.db.exec('PRAGMA busy_timeout = ' + busyTimeout)
       if (committed) for (const effect of effects) effect()
     }
   }
