@@ -401,3 +401,24 @@ it('leaves an unclaimed route pending even when it shares the batch primary thre
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('leaves a deferred inbox trigger for its event claim during startup recovery', async () => {
+  const home = tempHome()
+  const model = new ScriptedModel(() => ({ text: 'Done' }))
+  const runtime = Runtime.create({ home, model, jobDelayMs: 0 })
+  try {
+    const trigger = cliTrigger({ id: 'deferred-inbox-retry', text: 'Check the release status' })
+    runtime.store.putDoc('inbox_trigger_owner', trigger.id, { sourceKey: JSON.stringify(['cli', trigger.id]) })
+    runtime.store.putDoc('trigger', trigger.id, trigger)
+    runtime.store.putDoc('thread', 'cli:local', {
+      key: 'cli:local', ref: trigger.threads[0], createdAt: trigger.at,
+      subscriptions: [], correlated: [], pending: [trigger.id], deferred: true, meta: {},
+    })
+    runtime.start({ inbox: true })
+    await runtime.drainInbox()
+    expect(runtime.store.getDoc('thread', 'cli:local')).toMatchObject({ pending: [trigger.id], deferred: true })
+  } finally {
+    await runtime.finish()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

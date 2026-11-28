@@ -2485,23 +2485,30 @@ export class Runtime {
   private assessmentsEnabled = true
   private foregroundThreadKey: string | undefined
 
-  private assessPending(threadKey = this.foregroundThreadKey, claimedIds?: ReadonlySet<string>): void {
+  private assessPending(
+    threadKey = this.foregroundThreadKey,
+    claimedIds?: ReadonlySet<string>,
+    legacyOnly = false,
+  ): void {
     if (!this.assessmentsEnabled || !this.store.isOpen) return
     const threads = threadKey === undefined
       ? this.store.listDocs<Thread>('thread')
       : [this.store.getDoc<Thread>('thread', threadKey)]
+    const inScope = (id: string) =>
+      (!claimedIds || claimedIds.has(id)) && (!legacyOnly || !this.store.getDoc('inbox_trigger_owner', id))
     for (const thread of threads) {
       if (!thread?.deferred || !thread.pending.length || this.assessingThreads.has(thread.key)) continue
-      if (claimedIds && !thread.pending.some(id => claimedIds.has(id))) continue
+      const scopedPending = thread.pending.filter(inScope)
+      if (!scopedPending.length) continue
       this.assessingThreads.add(thread.key)
       // A deferred assessment belongs to the shard that routed its triggers.
       // Running it on `default` would read the wrong resident history and
       // journal the outcome where that Router never sees it.
-      const shard = this.assessmentShard(thread.pending)
+      const shard = this.assessmentShard(scopedPending)
       const work = this.harness.routerExclusive(shard, async () => {
         // The snapshot is taken when the queued Router turn starts, coalescing same-tick ingress.
         const current = this.store.getDoc<Thread>('thread', thread.key)
-        const pending = (current?.pending ?? []).filter(id => !claimedIds || claimedIds.has(id))
+        const pending = (current?.pending ?? []).filter(inScope)
         if (!pending.length) return
         // Assessment is a second entrypoint to accept; ingress-denied triggers must
         // not survive in the queue. Clear them and persist even if others remain.
@@ -2541,7 +2548,7 @@ export class Runtime {
       }).finally(() => {
         this.assessingThreads.delete(thread.key)
         this.assessments.delete(work)
-        if (this.store.isOpen) this.assessPending(thread.key, claimedIds)
+        if (this.store.isOpen) this.assessPending(thread.key, claimedIds, legacyOnly)
       })
       this.assessments.add(work)
     }
@@ -2593,7 +2600,7 @@ export class Runtime {
       this.armResidentRouters()
       this.recoverInterrupted()
       this.cleanupDirectConversationThreads()
-      if (this.assessmentsEnabled) this.assessPending()
+      this.assessPending(undefined, undefined, true)
     } catch (error) {
       this.store.finishInboxRun(runId, Date.now())
       throw error
