@@ -95,6 +95,7 @@ export interface AgentCollaborationAttempt extends AgentTaskMessage {
   direction: Direction
   eventCount: number
   lastEvent?: AgentTextEventMessage
+  pendingQuestionId?: string | null
   lastAnswer?: AgentAnswerMessage
   artifacts?: AgentCollaborationArtifact[]
   selectedProfile?: AgentExecutionProfile & { assurance: 'peer_declared' }
@@ -344,17 +345,26 @@ export class AgentCollaboration {
         if (previous.inReplyTo === inReplyTo && previous.message === message) return
         throw new Error('Agent collaboration answer id conflicts with a recorded answer')
       }
-      if (attempt.lastEvent?.kind !== 'needs_input' || attempt.lastEvent.messageId !== inReplyTo) {
-        throw new Error('Agent collaboration answer does not match a pending input request')
-      }
+      if (isTerminal(attempt.lastEvent?.kind)) throw new Error('Agent collaboration answer does not match a pending input request')
       if (attempt.lastAnswer?.inReplyTo === inReplyTo) {
         throw new Error('Agent collaboration input request has already been answered')
+      }
+      let pendingQuestionId = attempt.pendingQuestionId
+      if (pendingQuestionId === undefined && !isTerminal(attempt.lastEvent?.kind)) {
+        // Older records only stored the latest event, which may be progress.
+        const question = this.store.listDocsByPrefix<AgentEventMessage>(
+          EVENT_KIND, tuplePrefix([this.instanceId, direction, peerId, attemptId, generation]), MAX_EVENTS_PER_GENERATION,
+        ).find(event => event.kind === 'needs_input')
+        pendingQuestionId = question?.messageId
+      }
+      if (pendingQuestionId !== inReplyTo) {
+        throw new Error('Agent collaboration answer does not match a pending input request')
       }
       // A request has one answer. Only a fresh bounded needs_input event can
       // open another request, and answers do not spend the event budget.
       const cleanAnswer = { attemptId, generation, messageId, inReplyTo, message }
       this.store.putDoc(ANSWER_KIND, answerKey, cleanAnswer)
-      this.store.putDoc(ATTEMPT_KIND, key, { ...attempt, lastAnswer: cleanAnswer })
+      this.store.putDoc(ATTEMPT_KIND, key, { ...attempt, lastAnswer: cleanAnswer, pendingQuestionId: null })
     })
   }
 
@@ -415,13 +425,15 @@ export class AgentCollaboration {
         ...attempt,
         eventCount: attempt.eventCount + 1,
         lastEvent: cleanEvent,
+        ...(kind === 'needs_input' ? { pendingQuestionId: messageId }
+          : isTerminal(kind) ? { pendingQuestionId: null } : {}),
         ...(profile ? { selectedProfile: { ...profile, assurance: 'peer_declared' } } : {}),
       })
     })
   }
 }
 
-function tuplePrefix(fields: readonly string[]): string {
+function tuplePrefix(fields: readonly (string | number)[]): string {
   return JSON.stringify(fields).slice(0, -1) + ','
 }
 

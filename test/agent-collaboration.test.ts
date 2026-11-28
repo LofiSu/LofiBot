@@ -74,6 +74,14 @@ it('correlates authenticated Agent tasks and replies durably without creating a 
   expect((await worker.sendEvent(HOST, needsInput)).status).toBe('delivered')
   expect(host.listAttempts()).toMatchObject([{ direction: 'outgoing', peerId: WORKER, eventCount: 2, lastEvent: needsInput }])
 
+  const laterProgress = { ...progress, messageId: 'progress-2' }
+  expect((await worker.sendEvent(HOST, laterProgress)).status).toBe('delivered')
+  expect(host.listAttempts()[0]).toMatchObject({ lastEvent: laterProgress, pendingQuestionId: 'input-1' })
+  const legacyKey = JSON.stringify([WORKER, 'incoming', HOST, task.attemptId])
+  const legacy = { ...worker.listAttempts()[0] }
+  delete legacy.pendingQuestionId
+  workerRuntime.store.putDoc('agent_collaboration_attempt', legacyKey, legacy)
+
   const answer = { attemptId: task.attemptId, generation: 1, messageId: 'answer-1', inReplyTo: 'input-1', message: 'Use 2025' }
   await expect(host.sendAnswer(WORKER, { ...answer, inReplyTo: 'progress-1' })).rejects.toThrow(/pending/)
   await expect(host.sendAnswer(WORKER, { ...answer, generation: 2 })).rejects.toThrow(/generation/)
@@ -89,12 +97,12 @@ it('correlates authenticated Agent tasks and replies durably without creating a 
   expect((await hostTransport.send({ from: HOST, to: WORKER, body: {
     protocol: 'lofibot.agent', version: 1, kind: 'answer', ...answer, inReplyTo: 'wrong-question', messageId: 'wrong',
   } })).status).toBe('failed')
-  expect(worker.listAttempts()).toMatchObject([{ eventCount: 2, lastAnswer: answer }])
+  expect(worker.listAttempts()).toMatchObject([{ eventCount: 3, lastAnswer: answer }])
   await shutdown(workerRuntime)
   const restartedWorker = trackedRuntime({ home: workerRuntime.home, instanceId: WORKER })
   worker = restartedWorker.agentCollaboration(workerPeers)
   workerEndpoint.holder.handler = worker.handler
-  expect(worker.listAttempts()).toMatchObject([{ eventCount: 2, lastAnswer: answer }])
+  expect(worker.listAttempts()).toMatchObject([{ eventCount: 3, lastAnswer: answer }])
   expect(restartedWorker.store.listDocs('ticket')).toEqual([])
   expect((await host.sendAnswer(WORKER, answer)).status).toBe('delivered')
 
@@ -108,17 +116,17 @@ it('correlates authenticated Agent tasks and replies durably without creating a 
   expect((await workerTransport.send({ from: WORKER, to: HOST, body: { ...wire, generation: 2 } })).status).toBe('failed')
   expect((await workerTransport.send({ from: WORKER, to: HOST, body: { ...wire, version: 2, text: 'fallback must not run' } })).status).toBe('failed')
   expect((await workerTransport.send({ from: WORKER, to: HOST, body: { ...wire, message: 'modified replay' } })).status).toBe('failed')
-  expect(host.listAttempts()).toMatchObject([{ eventCount: 2, lastEvent: needsInput }])
+  expect(host.listAttempts()).toMatchObject([{ eventCount: 3, lastEvent: laterProgress }])
 
   await shutdown(hostRuntime)
   const restarted = trackedRuntime({ home: hostRuntime.home, instanceId: HOST })
   const reopened = restarted.agentCollaboration(hostPeers)
   hostEndpoint.holder.handler = reopened.handler
-  expect(reopened.listAttempts()).toMatchObject([{ eventCount: 2, lastEvent: needsInput }])
+  expect(reopened.listAttempts()).toMatchObject([{ eventCount: 3, lastEvent: laterProgress }])
   const completed = { ...progress, kind: 'completed' as const, messageId: 'completed-1', message: 'Summary prepared' }
   expect((await worker.sendEvent(HOST, completed)).status).toBe('delivered')
   expect((await workerTransport.send({ from: WORKER, to: HOST, body: { ...wire, messageId: 'late' } })).status).toBe('failed')
-  expect(reopened.listAttempts()).toMatchObject([{ eventCount: 3, lastEvent: completed }])
+  expect(reopened.listAttempts()).toMatchObject([{ eventCount: 4, lastEvent: completed }])
   await expect(reopened.sendAnswer(WORKER, { ...answer, messageId: 'terminal-answer' })).rejects.toThrow(/pending/)
   expect((await reopened.sendAnswer(WORKER, answer)).status).toBe('delivered')
   expect((await hostTransport.send({ from: HOST, to: WORKER, body: {
