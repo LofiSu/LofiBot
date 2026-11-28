@@ -22,11 +22,11 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
 })
 
-function runCli(home: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
-  const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', ...args], {
+function runCli(home: string, args: string[], env?: NodeJS.ProcessEnv, preload?: string) {
+  const result = spawnSync(process.execPath, ['--import', 'tsx', ...(preload ? ['--import', preload] : []), 'src/cli/main.ts', ...args], {
     cwd: process.cwd(),
     encoding: 'utf8',
-    env: { ...process.env, LOFIBOT_HOME: home, NODE_NO_WARNINGS: '1' },
+    env: { ...process.env, ...env, LOFIBOT_HOME: home, NODE_NO_WARNINGS: '1' },
   })
   return { status: result.status, stdout: result.stdout, stderr: result.stderr }
 }
@@ -93,6 +93,56 @@ describe('lofibot skills', () => {
     expect(fail.stdout + fail.stderr).not.toContain('private sentinel')
     expect(fs.existsSync(path.join(home, 'lofibot.db'))).toBe(false)
   }, 35_000)
+
+  it('tries the validated skill with a fresh authorized text-only model request', () => {
+    const home = tempHome()
+    const dir = path.join(home, 'skills', 'status')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'),
+      '---\nname: status\ndescription: Return an application status.\n---\nGive the status in uppercase.\n')
+    const shim = path.join(home, 'fixture.mjs')
+    const capture = path.join(home, 'request.json')
+    fs.writeFileSync(shim, `
+      import fs from 'node:fs'
+      globalThis.fetch = async (url, options) => {
+        fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ url, redirect: options.redirect, body: JSON.parse(options.body) }))
+        const content = process.env.SKILL_TRIAL_OVERSIZE === '1' ? 'x'.repeat(70 * 1024) : 'READY'
+        return Response.json({ choices: [{ message: { content } }] })
+      }
+    `)
+    const base = 'https://skill-model.invalid/v1'
+    const run = (expected: string, authorized: string, oversize = false) => runCli(home, [
+      'skills', 'try', 'status', '--expect', expected, 'What is the status?',
+    ], {
+      LOFIBOT_API_BASE: base, LOFIBOT_API_KEY: 'fixture', LOFIBOT_API_MODEL: 'model',
+      LOFIBOT_SKILL_MODEL_BASE: authorized, SKILL_TRIAL_OVERSIZE: oversize ? '1' : '0',
+      LOFIBOT_TOOL_PERMISSIONS: undefined,
+    }, shim)
+    expect(run('READY', 'https://unrelated.invalid').status).toBe(1)
+    expect(fs.existsSync(capture)).toBe(false)
+    const passed = run('READY', base)
+    expect(passed.status, passed.stderr).toBe(0)
+    const result = JSON.parse(passed.stdout)
+    expect(result).toMatchObject({ id: 'status', ok: true, actual: 'READY', digest: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    const request = JSON.parse(fs.readFileSync(capture, 'utf8'))
+    expect(request).toMatchObject({ redirect: 'error', url: base + '/chat/completions', body: {
+      messages: [
+        { role: 'system', content: expect.any(String) },
+        { role: 'system', content: 'Give the status in uppercase.' },
+        { role: 'user', content: 'What is the status?' },
+      ],
+    } })
+    expect(request.body.tools).toEqual([])
+    const failed = run('EXPECTED_OUTPUT_SENTINEL', base)
+    expect(failed.status, failed.stderr).toBe(1)
+    expect(JSON.parse(failed.stdout)).toMatchObject({ ok: false, actual: 'READY', digest: result.digest })
+    expect(fs.readFileSync(capture, 'utf8')).not.toContain('EXPECTED_OUTPUT_SENTINEL')
+    const oversized = run('READY', base, true)
+    expect(oversized.status).toBe(1)
+    expect(oversized.stderr).toContain('skill trial model request failed')
+    expect(oversized.stdout).toBe('')
+    expect(fs.existsSync(path.join(home, 'lofibot.db'))).toBe(false)
+  }, 40_000)
 
   it('includes the skills index in the rendered prompt', () => {
     const home = tempHome()

@@ -25,6 +25,7 @@ import { parseMcpServers } from '../harness/mcp-config.ts'
 import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { rejectLegacyConfig } from '../env/legacy-config.ts'
 import { LOCAL_AGENTS_FILE, loadLocalAgents } from '../env/local-agents.ts'
+import { tryOwnerSkill } from '../env/skill-trial.ts'
 import { validateOwnerSkill } from '../env/skill-validation.ts'
 import { SKILLS_DIR, SKILL_FILE, SkillRegistry } from '../env/skills.ts'
 import { loadRoutines, ROUTINES_ENV, ROUTINES_FILE } from '../harness/routines.ts'
@@ -246,6 +247,7 @@ function help(): void {
   pnpm lofibot agents [--json]  # local specialist agents configured for delegation
   pnpm lofibot skills [--json]  # owner-authored playbooks the agent can load
   pnpm lofibot skills validate <id> # check a skill’s frontmatter and local references
+  pnpm lofibot skills try <id> --expect <text> <task> # exercise a skill in one fresh text-only request
   pnpm lofibot routines [--json]  # owner-defined recurring work and its channel
   pnpm lofibot evolution run|approve|rollback|status  # offline deliver-gate strategy evolution (fixture dataset)
   pnpm lofibot recovery-effects <ticketId> [retry|acknowledge <effectId>] [--json]
@@ -1353,6 +1355,18 @@ async function main(): Promise<void> {
         `${routine.id.padEnd(24)}${schedule}  ${routine.source}:${routine.thread}  ${routine.prompt}`,
       )
     }
+    return
+  }
+  if (cmd === 'skills' && sub === 'try') {
+    const [id, flag, expected, ...input] = process.argv.slice(4)
+    const task = input.join(' ').trim()
+    if (!id || flag !== '--expect' || !expected || !task) {
+      throw new Error('usage: lofibot skills try <id> --expect <text> <task>')
+    }
+    if (preflightToolPermissions(home, process.env)) throw new Error('restricted tool permissions do not support skill trials')
+    const result = await tryOwnerSkill(home, id, task, expected)
+    console.log(JSON.stringify(result, null, 2))
+    if (!result.ok) process.exitCode = 1
     return
   }
   if (cmd === 'skills' && sub === 'validate') {

@@ -133,6 +133,10 @@ function* markdownLinks(body: string) {
 }
 
 export function validateOwnerSkill(home: string, id: string) {
+  return readOwnerSkillValidation(home, id).report
+}
+
+export function readOwnerSkillValidation(home: string, id: string) {
   if (!SKILL_ID_PATTERN.test(id)) throw new Error('invalid skill ID')
   const root = path.resolve(home, SKILLS_DIR)
   const dir = path.join(root, id)
@@ -159,5 +163,8 @@ export function validateOwnerSkill(home: string, id: string) {
       if (code) issues.push({ code, link })
     }
   }
-  return { id, digest: createHash('sha256').update(raw).digest('hex'), ok: issues.length === 0, issues }
+  return {
+    report: { id, digest: createHash('sha256').update(raw).digest('hex'), ok: issues.length === 0, issues },
+    document: parsed,
+  }
 }

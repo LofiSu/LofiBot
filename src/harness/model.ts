@@ -218,6 +218,32 @@ export class MockModel implements Model, SemanticPolicy {
   }
 }
 
+interface HttpModelOptions {
+  rejectRedirects?: boolean
+  maxResponseBytes?: number
+}
+
+async function readModelJson(response: Response, maxBytes?: number): Promise<unknown> {
+  if (maxBytes === undefined) return response.json()
+  if (!response.body) throw new Error('model response has no body')
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let bytes = 0
+  try {
+    for (;;) {
+      const item = await reader.read()
+      if (item.done) break
+      bytes += item.value.byteLength
+      if (bytes > maxBytes) throw new Error('model response exceeded byte limit')
+      chunks.push(item.value)
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
 /** OpenAI-compatible chat completions. Posts to `{base}/chat/completions` with a Bearer token. */
 export class HttpOpenAI implements Model, SemanticPolicy {
   readonly name = 'HttpOpenAI'
@@ -231,6 +257,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     private readonly timeoutMs = 60_000,
     /** Hard bound for the opt-in Slow Path call; the classifier adds its own race. */
     policyTimeoutMs = DEFAULT_POLICY_TIMEOUT_MS,
+    private readonly httpOptions?: HttpModelOptions,
   ) {
     this.policyTimeoutMs = policyTimeoutMs
   }
@@ -253,6 +280,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     const url = `${this.base.replace(/\/$/, '')}/chat/completions`
     const response = await fetch(url, {
       method: 'POST',
+      redirect: this.httpOptions?.rejectRedirects ? 'error' : 'follow',
       signal: AbortSignal.timeout(this.policyTimeoutMs),
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
@@ -282,6 +310,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     const timeout = AbortSignal.timeout(this.timeoutMs)
     const response = await fetch(url, {
       method: 'POST',
+      redirect: this.httpOptions?.rejectRedirects ? 'error' : 'follow',
       signal: request.signal ? AbortSignal.any([timeout, request.signal]) : timeout,
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
@@ -313,10 +342,14 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       }),
     })
     if (!response.ok) {
+      if (this.httpOptions?.maxResponseBytes !== undefined) {
+        await response.body?.cancel().catch(() => undefined)
+        throw new Error(`HttpOpenAI HTTP ${response.status}`)
+      }
       const body = await response.text()
       throw new Error(`HttpOpenAI ${response.status} ${body.slice(0, 200)}`)
     }
-    const json = await response.json() as {
+    const json = await readModelJson(response, this.httpOptions?.maxResponseBytes) as {
       choices?: Array<{
         message?: {
           content?: string | null
@@ -444,6 +477,7 @@ export class HttpAnthropic implements Model, SemanticPolicy {
     private readonly apiKey: string,
     private readonly model: string,
     private readonly timeoutMs = 60_000,
+    private readonly httpOptions?: HttpModelOptions,
   ) {}
 
   classify(trigger: Trigger): SemanticHit {
@@ -493,10 +527,13 @@ export class HttpAnthropic implements Model, SemanticPolicy {
       },
       body: JSON.stringify({ model: this.model, ...body }),
     })
-    if (!response.ok) throw new Error(`HttpAnthropic HTTP ${response.status}`)
+    if (!response.ok) {
+      if (this.httpOptions?.maxResponseBytes !== undefined) await response.body?.cancel().catch(() => undefined)
+      throw new Error(`HttpAnthropic HTTP ${response.status}`)
+    }
     let payload: unknown
     try {
-      payload = await response.json()
+      payload = await readModelJson(response, this.httpOptions?.maxResponseBytes)
     } catch {
       throw new Error('HttpAnthropic returned invalid JSON')
     }
@@ -519,9 +556,11 @@ export class HttpAnthropic implements Model, SemanticPolicy {
   }
 }
 
-function createLiveModel(live: LiveApi, env: NodeJS.ProcessEnv): HttpAnthropic | HttpOpenAI {
-  const Client = live.protocol === 'anthropic-messages' ? HttpAnthropic : HttpOpenAI
-  return new Client(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+export function createLiveModel(live: LiveApi, env: NodeJS.ProcessEnv, options?: HttpModelOptions): HttpAnthropic | HttpOpenAI {
+  const timeout = timeoutFromEnv(env)
+  return live.protocol === 'anthropic-messages'
+    ? new HttpAnthropic(live.base, live.apiKey, live.model, timeout, options)
+    : new HttpOpenAI(live.base, live.apiKey, live.model, timeout, undefined, options)
 }
 
 function timeoutFromEnv(env: NodeJS.ProcessEnv): number {

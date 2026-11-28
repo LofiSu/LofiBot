@@ -47,3 +47,10 @@ that a description and body are present, and that single-line inline Markdown li
 to local files resolve within the owner skills directory. It checks linked
 `SKILL.md` files for a valid name and description. Remote links are not
 fetched. Results include a SHA-256 digest and any structural issues.
+
+Use `lofibot skills try <id> --expect <text> <task>` for a fresh text-only
+trial of a validated skill. Set `LOFIBOT_SKILL_MODEL_BASE` to explicitly
+authorize the configured model endpoint. The request sends the selected
+skill body and task. It has no tools or prior chat history. The expected
+text stays local and is compared after trimming leading and trailing
+whitespace. The result includes the skill digest and actual response.
