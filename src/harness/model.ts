@@ -46,9 +46,18 @@ export interface CompletionRequest {
   signal?: AbortSignal
 }
 
+export interface CompletionUsage {
+  /** All input tokens, including cache reads and writes. */
+  inputTokens: number
+  outputTokens: number
+  cacheReadInputTokens?: number
+  cacheWriteInputTokens?: number
+}
+
 export interface Completion {
   text?: string
   toolCalls?: ToolCall[]
+  usage?: CompletionUsage
 }
 
 export interface Model extends SemanticModel {
@@ -77,6 +86,35 @@ function policyUserContent(trigger: Trigger): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function completionUsage(value: unknown, protocol: 'openai' | 'anthropic'): CompletionUsage | undefined {
+  if (!isRecord(value)) return undefined
+  const native = protocol === 'anthropic'
+  const input = tokenCount(native ? value.input_tokens : value.prompt_tokens)
+  const output = tokenCount(native ? value.output_tokens : value.completion_tokens)
+  if (input === undefined || output === undefined) return undefined
+  const details = isRecord(value.prompt_tokens_details) ? value.prompt_tokens_details : undefined
+  const cached = native ? value.cache_read_input_tokens : details?.cached_tokens
+  const written = native ? value.cache_creation_input_tokens : details?.cache_write_tokens
+  const cacheRead = tokenCount(cached)
+  const cacheWrite = tokenCount(written)
+  if ((cached != null && cacheRead === undefined) || (written != null && cacheWrite === undefined)) return undefined
+  // OpenAI prompt_tokens already includes cache hits and writes. Native
+  // Anthropic reports uncached, cache-read and cache-write input separately.
+  const cachedTotal = (cacheRead ?? 0) + (cacheWrite ?? 0)
+  const inputTokens = native ? input + cachedTotal : input
+  if (!Number.isSafeInteger(inputTokens + output) || cachedTotal > inputTokens) return undefined
+  return {
+    inputTokens,
+    outputTokens: output,
+    ...(cacheRead === undefined ? {} : { cacheReadInputTokens: cacheRead }),
+    ...(cacheWrite === undefined ? {} : { cacheWriteInputTokens: cacheWrite }),
+  }
 }
 
 /**
@@ -315,6 +353,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       throw new Error(`HttpOpenAI ${response.status} ${body.slice(0, 200)}`)
     }
     const json = await response.json() as {
+      usage?: unknown
       choices?: Array<{
         message?: {
           content?: string | null
@@ -324,6 +363,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
         }
       }>
     }
+    const usage = completionUsage(json.usage, 'openai')
     const message = json.choices?.[0]?.message
     const toolCalls: ToolCall[] = []
     let malformed = false
@@ -340,14 +380,14 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       }
     }
     if (malformed && toolCalls.length === 0) {
-      return { text: '[model] malformed tool arguments ignored', toolCalls: [] }
+      return { text: '[model] malformed tool arguments ignored', toolCalls: [], ...(usage ? { usage } : {}) }
     }
     // Reasoning models may return content:null with reasoning_content filled.
     const text = (message?.content
       ?? message?.reasoning_content
       ?? message?.reasoning
       ?? '') || ''
-    return { text, toolCalls }
+    return { text, toolCalls, ...(usage ? { usage } : {}) }
   }
 }
 
@@ -502,7 +542,8 @@ export class HttpAnthropic implements Model, SemanticPolicy {
         toolCalls.push({ id: block.id, name: block.name, args: block.input })
       }
     }
-    return { text: text.join('\n'), toolCalls }
+    const usage = completionUsage(payload.usage, 'anthropic')
+    return { text: text.join('\n'), toolCalls, ...(usage ? { usage } : {}) }
   }
 }
 

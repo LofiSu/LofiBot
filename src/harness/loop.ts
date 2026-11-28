@@ -1133,7 +1133,10 @@ async function runTurnBody(input: {
       args: redactRecord(toolCall.args, redact),
     }))
     messages.push({ role: 'assistant', content: text, toolCalls: calls })
-    input.journal.append(input.session.id, { role: 'assistant', kind: 'message', content: text, toolCalls: calls })
+    input.journal.append(input.session.id, {
+      role: 'assistant', kind: 'message', content: text, toolCalls: calls,
+      ...(out.usage ? { usage: out.usage } : {}),
+    })
     if (calls.length === 0) break
     for (let index = 0; index < calls.length; index += 1) {
       const toolCall = calls[index]!

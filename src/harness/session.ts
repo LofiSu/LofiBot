@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { ToolCall } from './model.ts'
+import type { CompletionUsage, ToolCall } from './model.ts'
 import type { Store } from '../store/sqlite.ts'
 import type { Ticket } from '../shared/types.ts'
 
@@ -11,6 +11,7 @@ export interface JournalEntry {
   name?: string
   toolCallId?: string
   toolCalls?: ToolCall[]
+  usage?: CompletionUsage
 }
 
 export function workerSessionId(ticketId: string): string {

@@ -135,6 +135,14 @@ them. Turn facts (principal, channel, recalled memory, clock, task) stay in the
 turn prompt so the system prefix remains cacheable. `lofibot prompt --layers`
 shows the sections and each one's source; see `docs/PROMPTS.md`.
 
+Provider-reported input and output tokens are saved on the assistant entry in
+the native Router and Worker session journal when the transport supplies a
+valid count. Cache fields remain available for later cost accounting. Native
+Claude Messages includes cache reads and writes in the normalized input
+total. OpenAI-compatible prompt totals already include cache hits. A reply
+without usable counts has no usage record. These fields are not replayed as
+prompt content. They describe reported token use and do not enforce a budget.
+
 ## M2 — store
 
 `sqlite.ts` provides atomic document/spill operations, `replaceSpill` upsert,

@@ -26,9 +26,28 @@ it('opts into native Messages without changing existing Anthropic presets or gat
     .toBeInstanceOf(HttpOpenAI)
 })
 
+it('preserves OpenAI-compatible reported usage and leaves invalid usage unknown', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({
+      usage: { prompt_tokens: 11, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 4 } },
+      choices: [{ message: { content: 'first' } }],
+    }))
+    .mockResolvedValueOnce(Response.json({
+      usage: { prompt_tokens: 11, completion_tokens: -3 },
+      choices: [{ message: { content: 'second' } }],
+    }))
+  vi.stubGlobal('fetch', fetcher)
+  const model = new HttpOpenAI('https://fixture.invalid/v1', 'fixture-key', 'openai-fixture')
+  const request = { role: 'worker' as const, messages: [], tools: [] }
+  expect(await model.complete(request)).toMatchObject({
+    text: 'first', usage: { inputTokens: 11, outputTokens: 3, cacheReadInputTokens: 4 },
+  })
+  expect(await model.complete(request)).toEqual({ text: 'second', toolCalls: [] })
+})
+
 it('advertises native memory, round-trips native IDs and sends results in assistant-call order', async () => {
   const fetcher = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(Response.json({ content: [
+    .mockResolvedValueOnce(Response.json({ usage: { input_tokens: 12, output_tokens: 8, cache_read_input_tokens: 4, cache_creation_input_tokens: 2 }, content: [
       { type: 'text', text: 'I will inspect memory.' },
       { type: 'tool_use', id: 'toolu_write', name: 'memory', input: { command: 'create', path: '/memories/p.md', file_text: 'Preference' } },
       { type: 'tool_use', id: 'toolu_bad', name: 'memory', input: { command: 'view', path: '/outside' } },
@@ -51,6 +70,8 @@ it('advertises native memory, round-trips native IDs and sends results in assist
     const session = { id: 'router:thread:fixture', role: 'router' as const }
     const journal = new SessionJournal(join(home, 'sessions'), store, log)
     await runTurn({ metrics, model, tools, journal, redact, log, session, prompt: 'Remember this preference.' })
+    expect(store.listMessages(session.id).map(row => JSON.parse(row.body)).filter(entry => entry.usage))
+      .toMatchObject([{ role: 'assistant', usage: { inputTokens: 18, outputTokens: 8, cacheReadInputTokens: 4 } }])
     expect(memory.execute({ sessionId: session.id, role: session.role }, { command: 'view', path: '/memories/p.md' }))
       .toContain('Preference')
 
