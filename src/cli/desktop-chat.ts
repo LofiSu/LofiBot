@@ -7,6 +7,7 @@ import { cliTrigger } from '../channels/cli.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
 import { listDesktopConversations, readDesktopHistory, validDesktopConversationId } from './desktop-history.ts'
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
+import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
 
@@ -130,6 +131,9 @@ function resolveDesktopModel(): { model: Model; label: string } {
 function desktopWorkspaceSource(): string | undefined {
   const project = process.env.LOFIBOT_DESKTOP_PROJECT_ROOT
   if (project === undefined) return undefined
+  if (requiredMeshCapabilities(process.env).length) {
+    throw new Error('Local desktop projects cannot run with required remote worker capabilities.')
+  }
   try {
     const root = realpathSync(project)
     const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {

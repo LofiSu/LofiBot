@@ -369,7 +369,8 @@ it.each([false, true])('seeds the selected Git checkout even when another runtim
         home,
         model: new MockModel(),
         jobDelayMs: 20,
-        env: { ...process.env, LOFIBOT_MESH_REQUIRED_CAPABILITIES: 'desktop-fixture-remote' },
+        meshCapacity: 1,
+        env: { ...process.env, LOFIBOT_MESH_REQUIRED_CAPABILITIES: '' },
       })
       try {
         resident.placement.registerRemoteNode({
@@ -378,8 +379,19 @@ it.each([false, true])('seeds the selected Git checkout even when another runtim
           capabilities: ['desktop-fixture-remote'],
         })
         expect(resident.store.finishInboxRun(active.id, Date.now())).toBe(true)
+        expect(resident.placement.local.pickNode('fixture-held-capacity')).toBeDefined()
+        const picks = vi.spyOn(resident.placement.local, 'pickNode')
         resident.start({ inbox: true, assessPending: false })
-        await resident.drainInbox()
+        const drained = resident.drainInbox()
+        try {
+          await vi.waitFor(() => expect(picks).toHaveBeenCalled(), { timeout: 5_000 })
+          const ticketId = picks.mock.calls[0]![0]
+          expect(resident.placement.remoteHasTicket(ticketId)).toBe(false)
+        } finally {
+          resident.placement.release('fixture-held-capacity')
+          resident.harness.pumpQueue()
+        }
+        await drained
       } finally {
         await resident.finish()
       }

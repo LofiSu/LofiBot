@@ -2075,9 +2075,11 @@ export class Runtime {
       },
       pickNode: (ticketId, ticket) => {
         const need = requiredMeshCapabilities(baseEnv)
-        const nodeId = desktopProjectForWorker(workerSessionId(ticketId))
-          ? placement.local.pickNode(ticketId)?.id
-          : placement.pickNode(ticketId, need)
+        const desktopProject = desktopProjectForWorker(workerSessionId(ticketId))
+        if (desktopProject && need.length) {
+          throw new UserError('Local desktop projects cannot run with required remote worker capabilities.')
+        }
+        const nodeId = desktopProject ? placement.local.pickNode(ticketId)?.id : placement.pickNode(ticketId, need)
         if (nodeId) {
           metrics.increment('mesh.assigned')
           // Local placement chosen (the returned id is the in-process node).
