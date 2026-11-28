@@ -467,7 +467,7 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
     const live = liveGrant()
     expect(live.liveGmailExport).toBe('owner-approved-v1')
     const livePull = (grantId: string, selectedRef = liveRef) => pullAgentContext({
-      configuredUrl: endpoint, secret: inward, mode: 'live-gmail', request: { ...request, grantId, ref: selectedRef },
+      configuredUrl: endpoint, secret: inward, mode: 'live-gmail', recipientOwnerId: ownerId, request: { ...request, grantId, ref: selectedRef },
     })
     expect(await livePull(live.grantId)).toEqual({
       text: 'Reviewed Gmail\nfrom=sender@example.test [redacted] first version', truncated: false,
@@ -483,7 +483,14 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
       request: { ...request, grantId: live.grantId, ref: liveRef },
     })).rejects.toThrow('cached context unavailable')
 
-    const liveBody = JSON.stringify({ protocol: AGENT_LIVE_GMAIL_CONTEXT_PROTOCOL, ...request, grantId: live.grantId, ref: liveRef })
+    const liveBody = JSON.stringify({ protocol: AGENT_LIVE_GMAIL_CONTEXT_PROTOCOL, ...request, grantId: live.grantId, ref: liveRef, to: ownerId })
+    const readsBeforeWrongOwner = providerReads
+    const wrongOwnerBody = JSON.stringify({ ...JSON.parse(liveBody), to: 'other-owner' })
+    const wrongOwnerSigned = signA2ARequest({ peerId, secret: inward, body: wrongOwnerBody })
+    const wrongOwnerResponse = await requestHttp(wrongOwnerBody, wrongOwnerSigned.headers, AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH)
+    expect(wrongOwnerResponse.status).toBe(403)
+    await wrongOwnerResponse.body?.cancel()
+    expect(providerReads).toBe(readsBeforeWrongOwner)
     const liveSigned = signA2ARequest({ peerId, secret: inward, body: liveBody })
     const liveResponse = await requestHttp(liveBody, liveSigned.headers, AGENT_LIVE_GMAIL_CONTEXT_HTTP_PATH)
     expect(liveResponse.headers.get('cache-control')).toBe('no-store')

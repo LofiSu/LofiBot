@@ -277,8 +277,9 @@ To require current access to a Gmail message, issue the grant with
 `--allow-live-gmail-context`. The receiving Agent adds `--require-live-gmail`
 to its pull command. This mode accepts only exact revisions imported from a
 successful Gmail metadata lookup. Reindex and reimport older messages to create
-a proven revision. Each pull checks that current Gmail metadata reproduces the
-approved projection, then rechecks local peer, Ticket, source and grant
+a proven revision. The signed pull names its destination owner. Each pull
+checks that current Gmail metadata reproduces the approved projection, then
+rechecks local peer, Ticket, source and grant
 authorization. A failed live check denies release, including when Gmail omits
 part of the original projection. Cached grants require their own explicit
 owner permission and use a separate endpoint.

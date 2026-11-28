@@ -153,7 +153,7 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
     const ref = /^([a-f0-9]{64})@([1-9]\d*)$/.exec(rawRef)
     if (!ref) throw new Error(USAGE)
     const result = await pullAgentContext({
-      mode: liveGmailPull ? 'live-gmail' : 'cached',
+      mode: liveGmailPull ? 'live-gmail' : 'cached', recipientOwnerId: peer.id,
       configuredUrl: peer.url, secret: peer.outboundSecret,
       request: {
         peerId: instanceId, ticketId, attemptId, generation: boundedNumber(rawGeneration, 1, 4), grantId,

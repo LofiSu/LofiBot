@@ -30,12 +30,14 @@ export function agentContextProtocol(mode: AgentContextReleaseMode): string {
   return mode === 'cached' ? AGENT_CACHED_CONTEXT_PROTOCOL : AGENT_LIVE_GMAIL_CONTEXT_PROTOCOL
 }
 
-export function parseAgentCachedContextRequest(body: A2ABodyBytes, mode: AgentContextReleaseMode = 'cached'): AgentContextRequest | undefined {
+export function parseAgentCachedContextRequest(body: A2ABodyBytes, mode: AgentContextReleaseMode = 'cached'): (AgentContextRequest & { to?: string }) | undefined {
   const error = 'invalid Agent cached context request'
   try {
     const value: unknown = JSON.parse(typeof body === 'string' ? body : new TextDecoder('utf-8', { fatal: true }).decode(body))
-    const { protocol, ticketId, peerId, attemptId, generation, grantId, ref } = exactAgentObject(value,
-      ['protocol', 'ticketId', 'peerId', 'attemptId', 'generation', 'grantId', 'ref'], error)
+    const fields = ['protocol', 'ticketId', 'peerId', 'attemptId', 'generation', 'grantId', 'ref']
+    if (mode === 'live-gmail') fields.push('to')
+    const { protocol, ticketId, peerId, attemptId, generation, grantId, ref, to } = exactAgentObject(value, fields, error)
+    if (mode === 'live-gmail' && (typeof to !== 'string' || !identity.test(to))) return undefined
     const { itemId, revision } = exactAgentObject(ref, ['itemId', 'revision'], error)
     if (protocol !== agentContextProtocol(mode) || typeof ticketId !== 'string' || !identity.test(ticketId)
       || typeof peerId !== 'string' || !identity.test(peerId) || typeof attemptId !== 'string' || !identity.test(attemptId)
@@ -43,7 +45,7 @@ export function parseAgentCachedContextRequest(body: A2ABodyBytes, mode: AgentCo
       || typeof grantId !== 'string' || !/^context_grant_[0-9a-z]+$/.test(grantId)
       || typeof itemId !== 'string' || !/^[a-f0-9]{64}$/.test(itemId)
       || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return undefined
-    return { ticketId, peerId, attemptId, generation, grantId, ref: { itemId, revision } }
+    return { ticketId, peerId, attemptId, generation, grantId, ref: { itemId, revision }, ...(typeof to === 'string' ? { to } : {}) }
   } catch {
     return undefined
   }
@@ -86,7 +88,7 @@ function signedContextRequest(input: AgentContextResolverInput, mode: AgentConte
   if ((typeof submitted === 'string' ? Buffer.byteLength(submitted) : submitted.byteLength) > AGENT_CONTEXT_MAX_REQUEST_BYTES) return undefined
   const body = typeof submitted === 'string' ? submitted : Buffer.from(submitted)
   const request = parseAgentCachedContextRequest(body, mode)
-  if (!request) return undefined
+  if (!request || (mode === 'live-gmail' && request.to !== input.ownerId)) return undefined
   const authenticate = (secret: A2ASecret) => verifyA2ARequest({
     headers, body, replayCache, resolveSecret: id => id === request.peerId ? secret : undefined,
   }).peerId === request.peerId

@@ -88,10 +88,14 @@ export async function pullAgentContext(input: {
   request: AgentContextRequest
   fetch?: typeof globalThis.fetch
   mode?: AgentContextReleaseMode
+  recipientOwnerId?: string
 }): Promise<{ text: string; truncated: boolean }> {
-  const { configuredUrl, secret, request, fetch = globalThis.fetch, mode = 'cached' } = input
+  const { configuredUrl, secret, request, fetch = globalThis.fetch, mode = 'cached', recipientOwnerId } = input
   const endpoint = contextEndpoint(configuredUrl, mode)
-  const body = JSON.stringify({ protocol: agentContextProtocol(mode), ...request })
+  const body = JSON.stringify({
+    protocol: agentContextProtocol(mode), ...request,
+    ...(mode === 'live-gmail' ? { to: recipientOwnerId } : {}),
+  })
   if (!parseAgentCachedContextRequest(body, mode)) throw new Error('invalid cached context request')
   const failure = mode === 'cached' ? 'cached context unavailable' : 'live Gmail context unavailable'
   try {
