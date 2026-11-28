@@ -1,15 +1,15 @@
+import { dreamFocusInstruction } from './dream-focus.ts'
 import { randomUUID } from 'node:crypto'
 import type { Model } from '../harness/model.ts'
 import type { Role } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { sharedWorkerThreads, type MemorySession, type SessionMemory } from './tools.ts'
+import { evidenceId, renderClaims, reviseClaims, type ConsolidatedClaims } from './claims.ts'
 import { CONSOLIDATED_MEMORY_PATH, type Note, type WikiChange } from './notes.ts'
 import { readPendingMemoryEvidence, type PendingMemoryEvidence } from './transcript.ts'
-import { evidenceId, renderClaims, reviseClaims, type ConsolidatedClaims } from './claims.ts'
 
-const STATE_KIND = 'memory_dream_progress'
+import { advanceDreamCheckpoint, STATE_KIND, SCOPE_KIND, type DreamProgress } from './progress.ts'
 const LEASE_KIND = 'memory_dream_lease'
-const SCOPE_KIND = 'memory_dream_scope'
 const SCAN_KIND = 'memory_dream_scan'
 const SESSION_SCAN_LIMIT = 32
 const IDLE_MS = 30_000
@@ -17,12 +17,6 @@ const INTERVAL_MS = 60_000
 const LEASE_MS = 180_000
 const RETRY_MS = 300_000
 const MAX_PAGE = 3_000
-
-interface Progress {
-  through: number
-  retryAt?: number
-  perSession?: true
-}
 
 interface Lease {
   token: string
@@ -119,6 +113,8 @@ export class AutoDream {
     private readonly modelFor: (role: Role) => Model | undefined,
     private readonly redact: (text: string) => string,
     private readonly log: (line: string) => void,
+    private readonly reviewRequired = false,
+    private readonly focus?: string,
   ) {}
 
   async tick(now: number, thread?: string): Promise<void> {
@@ -184,14 +180,17 @@ export class AutoDream {
     }
   }
 
-  private progress(sessionId: string): Progress {
-    const progress = this.store.getDoc<Progress>(STATE_KIND, sessionId) ?? { through: 0 }
-    // Older versions could save an unrelated scope's row as this session's cursor.
+  private progress(sessionId: string): DreamProgress {
+    return this.store.getDoc<DreamProgress>(STATE_KIND, sessionId) ?? { through: 0 }
+  }
+
+  private reconciledThrough(sessionId: string, progress: DreamProgress): number {
+    // Older versions could save another session's row as this session's cursor.
     if (!progress.perSession && progress.through > 0
       && this.store.listTranscriptAfter(sessionId, progress.through - 1, 1)[0]?.id !== progress.through) {
-      return { ...progress, through: 0 }
+      return 0
     }
-    return progress
+    return progress.through
   }
 
   private claim(now: number, idleMs: number, thread?: string): Work | undefined {
@@ -211,11 +210,12 @@ export class AutoDream {
         const model = this.modelFor(session.role)
         if (!scope || !model) continue
         if (thread !== undefined && !this.memory.belongsToThread(session, scope, thread)) continue
+        if (this.memory.hasPendingAutomaticDream(scope)) continue
         const held = this.store.getDoc<Lease>(LEASE_KIND, scope)
         if (held && held.expires > now) continue
         const scopeThrough = this.store.getDoc<number>(SCOPE_KIND, scope) ?? 0
         const batch = readPendingMemoryEvidence(
-          this.store, row.id, progress.through, this.redact,
+          this.store, row.id, this.reconciledThrough(row.id, progress), this.redact,
         )
         if (!batch.entries.length) {
           if (batch.through > progress.through || !progress.perSession) {
@@ -293,7 +293,8 @@ export class AutoDream {
           + 'When promote is supplied, list up to twelve topic links worth loading each session. Do not also edit MEMORY.md. '
           + 'Supply root evidence_ids for Wiki proposals, or cite their evidence in the accompanying claims. '
           + 'Only replace or remove an existing topic if its entire text was supplied. '
-          + 'Never modify unrelated notes. Preserve existing index promotions by omitting promote when no change is needed.' },
+          + 'Never modify unrelated notes. Preserve existing index promotions by omitting promote when no change is needed.'
+          + dreamFocusInstruction(this.focus, this.redact) },
         { role: 'user', content: JSON.stringify({
           previous: this.redact(withoutEvidenceFooter(work.claims?.legacy ?? (work.claims ? '' : work.previous ?? '')).slice(0, MAX_PAGE)),
           claims: work.claims?.claims,
@@ -397,11 +398,20 @@ export class AutoDream {
         || (this.store.getDoc<number>(SCOPE_KIND, work.scope) ?? 0) !== work.scopeThrough
         || this.memory.consolidationScope(work.session) !== work.scope
         || this.memory.revision(work.scope) !== work.revision) return
-      if (plan.page !== undefined || plan.edits.length || plan.wiki) {
-        this.memory.applyConsolidation(work.scope, work.session.sessionId, plan.page, plan.edits, plan.wiki, plan.claims)
+      const id = work.session.sessionId
+      const checkpoint = {
+        sessionThrough: this.progress(id).through, scopeThrough: work.scopeThrough,
+        nextSessionThrough: work.through,
+        nextScopeThrough: Math.max(work.scopeThrough, work.entries.at(-1)!.id),
       }
-      this.store.putDoc(STATE_KIND, work.session.sessionId, { through: work.through, perSession: true })
-      this.store.putDoc(SCOPE_KIND, work.scope, Math.max(work.scopeThrough, work.entries.at(-1)!.id))
+      const changed = plan.page !== undefined || plan.edits.length > 0 || plan.wiki !== undefined
+      const pending = changed && this.reviewRequired
+      if (changed) {
+        this.memory.applyConsolidation(
+          work.scope, id, plan.page, plan.edits, plan.wiki, plan.claims, pending ? checkpoint : undefined,
+        )
+      }
+      if (!pending) advanceDreamCheckpoint(this.store, work.scope, id, checkpoint)
     })
   }
 

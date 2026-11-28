@@ -1,4 +1,5 @@
 import type { ConsolidatedClaims } from './claims.ts'
+import type { DreamCheckpoint } from './progress.ts'
 import type { ToolSpec } from '../harness/model.ts'
 import { workerSessionId } from '../harness/session.ts'
 import { UserError } from '../shared/errors.ts'
@@ -201,11 +202,20 @@ export class SessionMemory {
     return this.notes.readWikiSnapshot(scope)
   }
 
+  hasPendingAutomaticDream(scope: string): boolean {
+    const id = this.notes.pendingAutomaticDreamOwner(scope)
+    if (!id) return false
+    const session = this.store.getSessionIdentity(id)
+    return session !== undefined && this.consolidationScope({
+      sessionId: id, role: session.role, ticketId: session.ticketId,
+    }) === scope
+  }
+
   applyConsolidation(
     scope: string, sessionId: string, page: string | undefined, edits: Note[],
-    wiki?: WikiChange, claims?: ConsolidatedClaims,
+    wiki?: WikiChange, claims?: ConsolidatedClaims, checkpoint?: DreamCheckpoint,
   ): void {
-    this.notes.applyConsolidation(scope, sessionId, page, edits, wiki, claims)
+    this.notes.applyConsolidation(scope, sessionId, page, edits, wiki, claims, checkpoint)
   }
 
   transcript(sessionId: string, args: Record<string, unknown>) {
