@@ -215,6 +215,10 @@ const MAX_INBOX_ATTEMPTS = 5
 
 export type InboxEventKey = Pick<InboxEventInput, 'source' | 'sourceEventId'>
 
+export function approvalInboxEventKey(ticketId: string, approvalId: string): InboxEventKey {
+  return { source: 'approval-decision', sourceEventId: JSON.stringify([ticketId, approvalId]) }
+}
+
 export interface InboxRun {
   id: number
   events: Array<{
@@ -236,6 +240,7 @@ export class Store {
   private closed = false
   private schemaVersionValue = 0
   private readonly activeInboxRun = new AsyncLocalStorage<number>()
+  private readonly activeApprovalContinuation = new AsyncLocalStorage<{ ticketId: string; approvalId: string }>()
   private readonly ownedRecoveryRuns = new Set<number>()
 
   static openReadOnly(home: string): Store {
@@ -423,17 +428,23 @@ export class Store {
   }
 
   inboxEventState(inboxId: string, key: InboxEventKey): 'queued' | 'running' | 'finished' | 'failed' | undefined {
+    const progress = this.inboxEventProgress(inboxId, key)
+    return progress === 'retrying' ? 'queued' : progress
+  }
+
+  inboxEventProgress(inboxId: string, key: InboxEventKey): 'queued' | 'retrying' | 'running' | 'finished' | 'failed' | undefined {
     const row = this.db.prepare(`
       SELECT CASE
         WHEN e.failed_at IS NOT NULL THEN 'failed'
         WHEN r.finished_at IS NOT NULL THEN 'finished'
         WHEN r.id IS NOT NULL THEN 'running'
+        WHEN e.attempts > 0 THEN 'retrying'
         ELSE 'queued'
       END AS state
       FROM inbox_events e LEFT JOIN inbox_runs r ON r.id = e.run_id
       WHERE e.inbox_id = ? AND e.source = ? AND e.source_event_id = ?
     `).get(inboxId, key.source, key.sourceEventId) as {
-      state: 'queued' | 'running' | 'finished' | 'failed'
+      state: 'queued' | 'retrying' | 'running' | 'finished' | 'failed'
     } | undefined
     return row?.state
   }
@@ -903,12 +914,39 @@ export class Store {
     ).run(keep)
   }
 
+  withApprovalContinuation<T>(ticketId: string, approvalId: string, work: () => T): T {
+    return this.activeApprovalContinuation.run({ ticketId, approvalId }, work)
+  }
+
   addReply(row: ReplyRow): void {
     this.assertWritable()
-    this.db.prepare(
-      `INSERT INTO replies(id, ticket_id, channel, purpose, text, status, created_at)
-       VALUES(?, ?, ?, ?, ?, ?, ?)`,
-    ).run(row.id, row.ticketId, row.channel, row.purpose, row.text, row.status, row.createdAt)
+    const continuation = this.activeApprovalContinuation.getStore()
+    const insert = () => {
+      this.db.prepare(
+        `INSERT INTO replies(id, ticket_id, channel, purpose, text, status, created_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?)`,
+      ).run(row.id, row.ticketId, row.channel, row.purpose, row.text, row.status, row.createdAt)
+    }
+    if (continuation?.ticketId !== row.ticketId || row.channel !== 'cli') {
+      insert()
+      return
+    }
+    this.atomic(() => {
+      insert()
+      this.putDoc('approval_continuation_reply', row.id, { approvalId: continuation.approvalId })
+    })
+  }
+
+  listApprovalContinuationReplies(ticketId: string, approvalId: string): Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[] {
+    return this.db.prepare(`
+      SELECT r.id, r.text, r.created_at AS createdAt
+      FROM replies r
+      JOIN documents d ON d.kind = 'approval_continuation_reply' AND d.id = r.id
+      WHERE r.ticket_id = ? AND r.channel = 'cli' AND r.status = 'sent'
+        AND r.purpose <> 'acknowledgement' AND r.purpose NOT LIKE 'acknowledgement %'
+        AND json_extract(d.payload, '$.approvalId') = ?
+      ORDER BY r.rowid
+    `).all(ticketId, approvalId) as Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[]
   }
 
   markReplySent(id: string): void {

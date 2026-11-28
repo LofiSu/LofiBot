@@ -1,7 +1,7 @@
 import { approvalActionId, MAX_APPROVAL_NOTE_CHARS, sanitizeApprovalText } from '../core/collab.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Ticket } from '../shared/types.ts'
-import type { Store } from '../store/sqlite.ts'
+import { approvalInboxEventKey, OWNER_INBOX_ID, type Store } from '../store/sqlite.ts'
 
 type ApprovalErrorCode =
   | 'invalid_request' | 'approval_not_found' | 'approval_stale'
@@ -20,19 +20,37 @@ function belongsToSession(ticket: Ticket | undefined, session: string): ticket i
 }
 
 function snapshot(store: Store, session: string) {
-  return store.listDocs<Ticket>('ticket').flatMap(ticket => {
-    if (ticket.ended || !belongsToSession(ticket, session)) return []
-    return (ticket.collab?.approvals ?? []).filter(approval => approval.status === 'pending').map(approval => ({
-      taskId: ticket.id,
-      taskTitle: ticket.title,
-      approvalId: approval.id,
-      question: approval.reason || approval.action,
-      action: approval.action,
-      actionId: approvalActionId(approval.action),
-      requestedAt: approval.at,
-      paused: Boolean(ticket.collab?.paused),
-      requiresNote: Boolean(approval.deferredClarification),
-    }))
+  return store.readSnapshot(() => {
+    const tickets = store.listDocs<Ticket>('ticket').filter(ticket => belongsToSession(ticket, session))
+    const approvals = tickets.flatMap(ticket => {
+      if (ticket.ended) return []
+      return (ticket.collab?.approvals ?? []).filter(approval => approval.status === 'pending').map(approval => ({
+        taskId: ticket.id,
+        taskTitle: ticket.title,
+        approvalId: approval.id,
+        question: approval.reason || approval.action,
+        action: approval.action,
+        actionId: approvalActionId(approval.action),
+        requestedAt: approval.at,
+        paused: Boolean(ticket.collab?.paused),
+        requiresNote: Boolean(approval.deferredClarification),
+      }))
+    })
+    const continuations = tickets.flatMap(ticket =>
+      (ticket.collab?.approvals ?? []).flatMap(approval => {
+        if (approval.status === 'pending') return []
+        const progress = store.inboxEventProgress(OWNER_INBOX_ID, approvalInboxEventKey(ticket.id, approval.id))
+        if (!progress) return []
+        return [{
+          taskId: ticket.id,
+          approvalId: approval.id,
+          decision: approval.status,
+          state: progress === 'finished' ? 'completed' : progress,
+          replies: store.listApprovalContinuationReplies(ticket.id, approval.id),
+        }]
+      }),
+    )
+    return { approvals, continuations }
   })
 }
 
@@ -51,7 +69,7 @@ export async function runDesktopApprovalRequest(
   try {
     if (requestId === null) throw new ApprovalRequestError('invalid_request', 'Invalid request ID.')
     if (request.type === 'approvals.list') {
-      emit({ type: 'approvals.snapshot', requestId, approvals: snapshot(runtime.store, session) })
+      emit({ type: 'approvals.snapshot', requestId, ...snapshot(runtime.store, session) })
       return
     }
 
@@ -110,7 +128,7 @@ export async function runDesktopApprovalRequest(
 
     emit({
       type: 'approval.decided', requestId, taskId, approvalId, decision,
-      approvals: snapshot(runtime.store, session), resumeFailed,
+      ...snapshot(runtime.store, session), resumeFailed,
     })
   } catch (error) {
     const failure = error instanceof ApprovalRequestError ? error : undefined

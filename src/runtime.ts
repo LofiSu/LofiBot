@@ -115,7 +115,7 @@ import type { WorkerReport } from './shared/ports.ts'
 import { Logger } from './shared/log.ts'
 import { isLocalProcessAlive } from './shared/process-alive.ts'
 import { threadKey, type ApprovalRequest, type Assignment, type Disposition, type ObjectRef, type ReceiveResult, type Role, type Thread, type Ticket, type Trigger, type TriggerTrust } from './shared/types.ts'
-import { OWNER_INBOX_ID, Store, type FollowUpTimer, type InboxEventKey, type InboxRun } from './store/sqlite.ts'
+import { approvalInboxEventKey, OWNER_INBOX_ID, Store, type FollowUpTimer, type InboxEventKey, type InboxRun } from './store/sqlite.ts'
 import { Watchdog } from './watchdog/watchdog.ts'
 import { settleSpeculation } from './speculate/silent.ts'
 
@@ -3341,17 +3341,19 @@ export class Runtime {
             const saved = ticket?.collab?.approvals?.find(item => item.id === approval.approvalId)
             if (!ticket || ticket.ended || !saved || saved.actionId !== approval.actionId
                 || approvalActionId(saved.action) !== approval.actionId || saved.status !== approval.decision) continue
-            if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
-            else if (this.store.workflows.ticketProgress(ticket.id)) {
-              if (approval.decision === 'approved') {
-                if (this.workflowDispatch?.canContinue(ticket.id)) await this.workflowDispatch.kick(ticket.id)
-                else deferred.push(event.id)
+            await this.store.withApprovalContinuation(ticket.id, saved.id, async () => {
+              if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
+              else if (this.store.workflows.ticketProgress(ticket.id)) {
+                if (approval.decision === 'approved') {
+                  if (this.workflowDispatch?.canContinue(ticket.id)) await this.workflowDispatch.kick(ticket.id)
+                  else deferred.push(event.id)
+                }
+              } else {
+                await this.resumeDeferredApproval(ticket, saved)
+                const current = this.store.getDoc<Ticket>('ticket', ticket.id)
+                if (current && !current.ended) await this.harness.resume(current)
               }
-            } else {
-              await this.resumeDeferredApproval(ticket, saved)
-              const current = this.store.getDoc<Ticket>('ticket', ticket.id)
-              if (current && !current.ended) await this.harness.resume(current)
-            }
+            })
             continue
           }
           if (event.source === 'follow-up') {
@@ -3789,7 +3791,7 @@ export class Runtime {
       ...(note ? { note } : {}),
       ...(expectedActionId ? { expectedActionId } : {}),
     })
-    const target = { source: 'approval-decision', sourceEventId: JSON.stringify([ticketId, approvalId]) }
+    const target = approvalInboxEventKey(ticketId, approvalId)
     const outcome = this.store.atomic(() => {
       if (assertTicket) assertTicket(this.store.getDoc<Ticket>('ticket', ticketId))
       const result = decide()

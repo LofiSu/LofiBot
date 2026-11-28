@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { expect, it } from 'vitest'
 import { approvalActionId } from '../src/core/collab.ts'
-import type { Ticket } from '../src/shared/types.ts'
+import type { Disposition, Ticket } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
 
 it('scopes desktop decisions, requires the displayed action and deduplicates after a bridge restart', () => {
@@ -73,7 +73,7 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
       list('after'),
     )
     expect(listed).toEqual({
-      type: 'approvals.snapshot', requestId: 'list',
+      type: 'approvals.snapshot', requestId: 'list', continuations: [],
       approvals: [{
         taskId: 'ticket_local', taskTitle: 'ticket_local', approvalId: 'ap_fixture',
         action, question: action, actionId, requestedAt: at, paused: false, requiresNote: false,
@@ -83,11 +83,16 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
       expect(frame).toMatchObject({ type: 'request.error', requestId, code: 'approval_not_found' })
     }
     expect(stale).toMatchObject({ type: 'request.error', requestId: 'stale', code: 'approval_stale' })
+    const retrying = {
+      taskId: 'ticket_local', approvalId: 'ap_fixture', decision: 'approved', state: 'retrying', replies: [],
+    }
     expect(approved).toEqual({
       type: 'approval.decided', requestId: 'approve', taskId: 'ticket_local',
-      approvalId: 'ap_fixture', decision: 'approved', approvals: [], resumeFailed: false,
+      approvalId: 'ap_fixture', decision: 'approved', approvals: [], resumeFailed: false, continuations: [retrying],
     })
-    expect(after).toEqual({ type: 'approvals.snapshot', requestId: 'after', approvals: [] })
+    expect(after).toEqual({
+      type: 'approvals.snapshot', requestId: 'after', approvals: [], continuations: [retrying],
+    })
 
     const [retried, conflict] = run('local',
       decide('retry', 'ticket_local', 'approved'), decide('conflict', 'ticket_local', 'denied'),
@@ -98,7 +103,10 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
     expect(other).toMatchObject({
       type: 'approvals.snapshot', requestId: 'other', approvals: [{ taskId: 'ticket_other' }],
     })
-    expect(denied).toEqual({ ...approved, requestId: 'deny', taskId: 'ticket_other', decision: 'denied' })
+    expect(denied).toEqual({
+      ...approved, requestId: 'deny', taskId: 'ticket_other', decision: 'denied',
+      continuations: [{ ...retrying, taskId: 'ticket_other', decision: 'denied' }],
+    })
     const inspect = new Store(home)
     try {
       const collaboration = inspect.getDoc<Ticket>('ticket', 'ticket_local')?.collab
@@ -106,10 +114,55 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
       expect(collaboration?.guidance.filter(item => item.text.includes('ap_fixture approved'))).toHaveLength(1)
       expect(inspect.getDoc<Ticket>('ticket', 'ticket_other')?.collab?.approvals?.[0]?.status).toBe('denied')
       expect(inspect.getDoc<Ticket>('ticket', 'ticket_shared')?.collab?.approvals?.[0]?.status).toBe('pending')
+      const ready = task('ticket_ready', 'desktop-ready')
+      ready.assignments.push({ id: 'asg_ready', state: 'running', speculative: false, startedAt: at })
+      inspect.putDoc('ticket', ready.id, ready)
+      inspect.putDoc('disposition', ready.originTriggerId, { fanout: [ready.id], shards: ['default'], at } satisfies Disposition)
+
+      inspect.addReply({
+        id: 'reply_prior', ticketId: ready.id, channel: 'cli', purpose: 'result',
+        text: 'A previously sent reply.', status: 'sent', createdAt: at,
+      })
+      inspect.setInboxClaimsPaused(true)
+      inspect.putDoc('ticket', 'ticket_queued', task('ticket_queued', 'desktop-queued'))
     } finally {
       inspect.close()
     }
+    const [queued] = run('queued', decide('queued', 'ticket_queued', 'approved'))
+    expect(queued).toMatchObject({
+      type: 'approval.decided',
+      continuations: [{
+        taskId: 'ticket_queued', approvalId: 'ap_fixture', decision: 'approved', state: 'queued', replies: [],
+      }],
+    })
+    const unpause = new Store(home)
+    try {
+      unpause.setInboxClaimsPaused(false)
+    } finally {
+      unpause.close()
+    }
+    const [completed] = run('ready', decide('ready', 'ticket_ready', 'approved'))
+    expect(completed).toMatchObject({
+      type: 'approval.decided',
+      continuations: [{
+        taskId: 'ticket_ready', approvalId: 'ap_fixture', decision: 'approved', state: 'completed',
+        replies: [{ id: expect.any(String), text: 'ready: investigation recorded', createdAt: expect.any(String) }],
+      }],
+    })
+    const unrelated = new Store(home)
+    try {
+      unrelated.addReply({
+        id: 'reply_later', ticketId: 'ticket_ready', channel: 'cli', purpose: 'result',
+        text: 'An independently sent reply.', status: 'sent', createdAt: new Date().toISOString(),
+      })
+    } finally {
+      unrelated.close()
+    }
+    const [afterRestart] = run('ready', list('after-restart'))
+    expect(afterRestart).toMatchObject({
+      type: 'approvals.snapshot', requestId: 'after-restart', continuations: completed.continuations,
+    })
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }
-}, 35_000)
+}, 60_000)
