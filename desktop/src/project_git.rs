@@ -130,13 +130,29 @@ impl ProjectGit {
             (deny process-exec)
             (allow process-exec (literal (param "GIT_BINARY")))
             (deny network*)
+            (deny file-read-data)
+            (allow file-read-data
+                (literal "/")
+                (subpath (param "PROJECT_ROOT"))
+                (literal (param "GIT_BINARY"))
+                (subpath "/System/Library")
+                (subpath "/System/Cryptexes/OS")
+                (subpath "/usr/lib")
+                (literal "/dev/null")
+                (literal "/dev/urandom"))
             (deny file-write*)
             (allow file-write* (literal "/dev/null"))
         "#;
         let mut binary_param = OsString::from("GIT_BINARY=");
         binary_param.push(&self.git_binary);
+        let mut root_param = OsString::from("PROJECT_ROOT=");
+        root_param.push(&self.root);
         let mut command = Command::new("/usr/bin/sandbox-exec");
-        command.env_clear().arg("-D").arg(binary_param).args(["-p", PROFILE]).arg(&self.git_binary);
+        command.env_clear()
+            .arg("-D").arg(binary_param)
+            .arg("-D").arg(root_param)
+            .args(["-p", PROFILE])
+            .arg(&self.git_binary);
         command.current_dir(&self.root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
@@ -295,6 +311,27 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test]
+    fn git_can_read_fixture_config_only_inside_the_selected_checkout() {
+        let selected = Fixture::new();
+        let other = Fixture::new();
+        let git = ProjectGit::open(&selected.0).unwrap();
+        for root in [&selected.0, &other.0] {
+            fs::write(root.join("preview.config"), "[preview]\nmarker = fixture\n").unwrap();
+        }
+        let read = |root: &Path| {
+            let path = root.join("preview.config");
+            git.run(
+                &["config", "--list", "--file"],
+                &[path.as_os_str()],
+                &[],
+                false,
+            )
+        };
+        assert_eq!(read(&selected.0).unwrap(), b"preview.marker=fixture\n");
+        assert!(read(&other.0).is_err());
+    }
+
     #[test]
     fn cancels_a_child_waiting_to_produce_output() {
         let cancelled = AtomicBool::new(false);
