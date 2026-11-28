@@ -157,12 +157,12 @@ describe('read-only worktree audit', () => {
         }])
       }
     `)
-    const env = { AUDIT_REQUESTS: requests, GH_TOKEN: 'unit-fixture', GH_HOST: 'unrelated.invalid' }
+    const env = { LOFIBOT_HOME: path.join(root, 'missing-profile'), AUDIT_REQUESTS: requests, GH_TOKEN: 'unit-fixture', GH_HOST: 'unrelated.invalid' }
     const local = command(repo, head, env, shim)
     expect(local.status, local.stderr).toBe(0)
     expect(fs.existsSync(requests)).toBe(false)
 
-    const result = command(repo, head, env, shim, ['--github-repo', 'Owner/Project'])
+    const result = command(repo, head, env, shim, ['--rune-usage', '--github-repo', 'Owner/Project'])
     expect(result.status, result.stderr).toBe(0)
     const report = JSON.parse(result.stdout)
     expect(report.worktrees).toEqual(expect.arrayContaining([
@@ -187,6 +187,94 @@ describe('read-only worktree audit', () => {
     expect(invalid.status).toBe(1)
     expect(fs.readFileSync(requests, 'utf8').trim().split('\n')).toHaveLength(sent.length)
   }, 35_000)
+
+  it('protects bound Rune projects in the selected profile and keeps other observations unknown', () => {
+    const { root, repo, git } = fixture()
+    const head = git(repo, 'rev-parse', 'HEAD')
+    const linked = path.join(root, 'linked')
+    const sibling = path.join(root, 'linked-sibling')
+    git(repo, 'worktree', 'add', '-qb', 'linked', linked)
+    git(repo, 'worktree', 'add', '-qb', 'sibling', sibling)
+    fs.mkdirSync(path.join(linked, 'nested'))
+    const home = path.join(fs.realpathSync(root), 'selected')
+    const otherHome = path.join(fs.realpathSync(root), 'other')
+    const catalog = (profile: string, project: string, conversation: string) => {
+      const desktop = path.join(profile, 'desktop')
+      fs.mkdirSync(desktop, { recursive: true })
+      const file = path.join(desktop, 'projects.json')
+      fs.writeFileSync(file, JSON.stringify({
+        version: 1,
+        projects: [{ id: 1, root: fs.realpathSync(project) }],
+        conversations: { [conversation]: 1 },
+      }))
+      return file
+    }
+    const selected = catalog(home, path.join(linked, 'nested'), 'private_conversation_1')
+    catalog(otherHome, sibling, 'private_conversation_2')
+    const before = digest(selected)
+    const local = command(repo, head, { LOFIBOT_HOME: home })
+    expect(local.status, local.stderr).toBe(0)
+    expect(JSON.parse(local.stdout).worktrees.every((row: { usage: string }) => row.usage === 'unknown')).toBe(true)
+    const result = command(repo, head, { LOFIBOT_HOME: home }, undefined, ['--rune-usage'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout).worktrees).toEqual(expect.arrayContaining([
+      expect.objectContaining({ branch: 'refs/heads/main', usage: 'unknown' }),
+      expect.objectContaining({ branch: 'refs/heads/linked', usage: {
+        state: 'bound', source: 'selected-rune-profile', protected: true,
+      }, eligibility: 'unknown' }),
+      expect.objectContaining({ branch: 'refs/heads/sibling', usage: 'unknown' }),
+    ]))
+    expect(result.stdout).not.toMatch(/private_conversation|\/selected|\/other|\/nested/u)
+    expect(digest(selected)).toBe(before)
+  }, 30_000)
+
+  it('leaves Rune usage unknown for aliased, malformed or concurrently replaced catalogs', () => {
+    const { root, repo, git } = fixture()
+    const head = git(repo, 'rev-parse', 'HEAD')
+    const home = path.join(fs.realpathSync(root), 'selected')
+    const desktop = path.join(home, 'desktop')
+    const file = path.join(desktop, 'projects.json')
+    fs.mkdirSync(desktop, { recursive: true })
+    const valid = JSON.stringify({
+      version: 1, projects: [{ id: 1, root: fs.realpathSync(repo) }], conversations: { private_bound: 1 },
+    })
+    const replacement = path.join(desktop, 'replacement.json')
+    fs.writeFileSync(replacement, valid)
+    const inspect = (preload?: string) => {
+      const result = command(repo, head, { LOFIBOT_HOME: home, AUDIT_CATALOG: file, AUDIT_REPLACEMENT: replacement },
+        preload, ['--rune-usage'])
+      expect(result.status, result.stderr).toBe(0)
+      expect(JSON.parse(result.stdout).worktrees).toMatchObject([{ usage: 'unknown', eligibility: 'unknown' }])
+      expect(result.stdout + result.stderr).not.toContain('private_bound')
+    }
+    inspect()
+    fs.symlinkSync(replacement, file)
+    inspect()
+    fs.unlinkSync(file)
+    const alias = path.join(root, 'alias')
+    fs.symlinkSync(repo, alias)
+    fs.writeFileSync(file, valid.replace(fs.realpathSync(repo), path.join(fs.realpathSync(root), 'alias')))
+    inspect()
+    fs.writeFileSync(file, valid.replace('"private_bound":1', '"private_bound":42'))
+    inspect()
+    fs.writeFileSync(file, valid)
+    const shim = path.join(root, 'replace-project-catalog.mjs')
+    fs.writeFileSync(shim, `
+      import fs from 'node:fs'
+      import promises from 'node:fs/promises'
+      const open = promises.open
+      promises.open = async (file, ...args) => {
+        const handle = await open(file, ...args)
+        if (file === process.env.AUDIT_CATALOG && fs.existsSync(process.env.AUDIT_REPLACEMENT)) {
+          fs.renameSync(process.env.AUDIT_REPLACEMENT, file)
+        }
+        return handle
+      }
+    `)
+    inspect(shim)
+    expect(fs.existsSync(replacement)).toBe(false)
+    expect(fs.readFileSync(file, 'utf8')).toBe(valid)
+  }, 30_000)
 
   it('rejects abbreviated, missing and unrelated Git objects', () => {
     const { repo, git } = fixture()

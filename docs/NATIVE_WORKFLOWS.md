@@ -71,4 +71,12 @@ scope. Auth failures, redirects, incomplete responses, and API limits
 produce an unknown pull request state. Detached and prunable worktrees
 also report unknown.
 
-This read-only audit leaves chat usage and cleanup eligibility unknown.
+Add `--rune-usage` to check the selected LofiBot profile’s
+`desktop/projects.json` for Rune conversation bindings. Set `LOFIBOT_HOME` to
+the profile used by Rune. A binding protects a registered worktree when the
+project root is that worktree or a directory inside it. The report omits
+conversation IDs and content. Missing, invalid, changing, and unmatched
+catalog observations leave usage unknown. A binding records an assignment in
+this profile. Conversation activity and pin state require separate evidence.
+
+Both options can be used together. The audit leaves cleanup eligibility unknown.

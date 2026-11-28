@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises'
-import { constants, existsSync } from 'node:fs'
+import { constants, existsSync, type BigIntStats } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { isWorkflowCommit, runVerificationProcess } from './workflow-verifier-host.ts'
@@ -10,6 +10,8 @@ const MAX_OUTPUT_BYTES = 512 * 1024
 const MAX_INDEX_BYTES = 8 * 1024 * 1024
 const MAX_WORKTREES = 64
 const MAX_PULL_REQUESTS = 25
+const MAX_RUNE_PROJECTS = 256
+const MAX_RUNE_BINDINGS = 4_096
 const GITHUB_TIMEOUT_MS = 4_000
 const GITHUB_API = 'https://api.github.com'
 const HOST_GH = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh']
@@ -41,7 +43,7 @@ interface WorktreeAuditRow extends WorktreeRegistration {
   primary: boolean
   ancestry: Ancestry
   status: WorktreeStatus | null
-  usage: 'unknown'
+  usage: 'unknown' | { state: 'bound'; source: 'selected-rune-profile'; protected: true }
   pullRequest: PullRequestCorrelation
   eligibility: 'unknown'
 }
@@ -53,7 +55,10 @@ const GIT_OPTIONS = [
   '-c', 'core.attributesFile=/dev/null', '-c', 'protocol.allow=never',
 ]
 
-export async function auditLocalWorktrees(repository: string, baseInput: string, githubRepository?: string) {
+export async function auditLocalWorktrees(
+  repository: string, baseInput: string, options: { githubRepository?: string; runeProfile?: string } = {},
+) {
+  const { githubRepository, runeProfile } = options
   if (githubRepository !== undefined && !isGithubRepository(githubRepository)) {
     throw new Error('GitHub repository must be owner/name')
   }
@@ -184,6 +189,10 @@ export async function auditLocalWorktrees(repository: string, baseInput: string,
     if (worktrees.every(item => item.ancestry === 'unrelated' || item.ancestry === 'unknown')) {
       throw new Error('the pinned base has no verified relationship to any registered worktree HEAD')
     }
+    if (runeProfile !== undefined) await correlateRuneUsage(worktrees, runeProfile, async row => {
+      const binding = await worktreeBinding(row.path)
+      return binding.common === commonDir && binding.top === binding.checkout && binding.head === row.head
+    })
     if (githubRepository) await correlatePullRequests(worktrees, githubRepository, scratch, async ref => {
       const result = await git(scratch, ['check-ref-format', ref])
       return result.kind === 'exit' && result.code === 0
@@ -192,6 +201,112 @@ export async function auditLocalWorktrees(repository: string, baseInput: string,
   } finally {
     await fs.rm(scratch, { recursive: true, force: true })
   }
+}
+
+async function correlateRuneUsage(
+  worktrees: WorktreeAuditRow[], selectedProfile: string, currentWorktree: (row: WorktreeAuditRow) => Promise<boolean>,
+) {
+  try {
+    const profile = path.resolve(selectedProfile)
+    const desktop = path.join(profile, 'desktop')
+    const catalog = path.join(desktop, 'projects.json')
+    const profileIdentity = await runeDirectoryIdentity(profile, true)
+    const desktopIdentity = await runeDirectoryIdentity(desktop, true)
+    const fileIdentity = await runeCatalogIdentity(catalog)
+    const bytes = await readBounded(catalog, MAX_OUTPUT_BYTES)
+    if (!bytes || await runeCatalogIdentity(catalog) !== fileIdentity) return
+    const boundProjects = await readRuneProjects(JSON.parse(decoder.decode(bytes)))
+    const matched: Array<{ row: WorktreeAuditRow; identity: string }> = []
+    for (const row of worktrees) {
+      if (row.prunable || row.bare) continue
+      if (!boundProjects.some(project => containsPath(row.path, project.root))) continue
+      try {
+        matched.push({ row, identity: await runeDirectoryIdentity(row.path) })
+      } catch { /* A missing or aliased worktree has no verified binding. */ }
+    }
+    if (!matched.length) return
+    for (const project of boundProjects) {
+      if (await runeDirectoryIdentity(project.root) !== project.identity) return
+    }
+    const verified = []
+    for (const match of matched) {
+      if (await runeDirectoryIdentity(match.row.path) !== match.identity) return
+      if (await currentWorktree(match.row).catch(() => false)) verified.push(match.row)
+    }
+
+    // Rune publishes catalogs by rename. Check identity and bytes so a reader
+    // cannot attribute an older copy to the current selected profile.
+    if (await runeDirectoryIdentity(profile, true) !== profileIdentity
+      || await runeDirectoryIdentity(desktop, true) !== desktopIdentity
+      || await runeCatalogIdentity(catalog) !== fileIdentity) return
+    const current = await readBounded(catalog, MAX_OUTPUT_BYTES)
+    if (!current?.equals(bytes) || await runeCatalogIdentity(catalog) !== fileIdentity
+      || await runeDirectoryIdentity(desktop, true) !== desktopIdentity
+      || await runeDirectoryIdentity(profile, true) !== profileIdentity) return
+    for (const row of verified) row.usage = { state: 'bound', source: 'selected-rune-profile', protected: true }
+  } catch { /* Missing, malformed, and changing catalogs convey no usage fact. */ }
+}
+
+async function readRuneProjects(value: unknown): Promise<Array<{ root: string; identity: string }>> {
+  const catalog = jsonObject(value)
+  const conversations = jsonObject(catalog?.conversations)
+  if (!catalog || Object.keys(catalog).length !== 3 || catalog.version !== 1 || !conversations
+    || !Array.isArray(catalog.projects) || catalog.projects.length > MAX_RUNE_PROJECTS) {
+    throw new Error('invalid Rune project catalog')
+  }
+  const projects = new Map<number, { root: string; identity: string }>()
+  const seen = new Set<string>()
+  for (const value of catalog.projects) {
+    const project = jsonObject(value)
+    const id = project?.id
+    const root = project?.root
+    if (!project || Object.keys(project).length !== 2 || typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1
+      || projects.has(id) || typeof root !== 'string' || Buffer.byteLength(root) > 4096 || !path.isAbsolute(root)
+      || /[\u0000-\u001f\u007f]/u.test(root)) {
+      throw new Error('invalid Rune project')
+    }
+    const identity = await runeDirectoryIdentity(root)
+    if (seen.has(identity)) throw new Error('duplicate Rune project root')
+    seen.add(identity)
+    projects.set(id, { root, identity })
+  }
+  const bindings = Object.entries(conversations)
+  if (bindings.length > MAX_RUNE_BINDINGS) throw new Error('too many Rune conversation bindings')
+  const bound = new Set<{ root: string; identity: string }>()
+  for (const [conversation, id] of bindings) {
+    const project = typeof id === 'number' ? projects.get(id) : undefined
+    if (!project || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(conversation) || /[\r\n]/u.test(conversation)) {
+      throw new Error('invalid Rune conversation binding')
+    }
+    bound.add(project)
+  }
+  return [...bound]
+}
+
+function containsPath(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child)
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
+}
+
+function ownerControlled(stat: BigIntStats): boolean {
+  const uid = process.getuid?.()
+  return (uid === undefined || stat.uid === BigInt(uid)) && (stat.mode & 0o022n) === 0n
+}
+
+async function runeDirectoryIdentity(directory: string, requireOwner = false): Promise<string> {
+  const stat = await fs.lstat(directory, { bigint: true })
+  if (!stat.isDirectory() || (requireOwner && !ownerControlled(stat)) || await fs.realpath(directory) !== directory) {
+    throw new Error('invalid Rune catalog directory')
+  }
+  return `${stat.dev}:${stat.ino}`
+}
+
+async function runeCatalogIdentity(catalog: string): Promise<string> {
+  const stat = await fs.lstat(catalog, { bigint: true })
+  if (!stat.isFile() || !ownerControlled(stat) || stat.nlink !== 1n || stat.size > BigInt(MAX_OUTPUT_BYTES)) {
+    throw new Error('invalid Rune project catalog')
+  }
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
 }
 
 function isGithubRepository(value: string): boolean {
