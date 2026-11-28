@@ -105,7 +105,22 @@ stops at the first gap. Only the bottom remaining PR can appear as
 merged prefix must have landed on main. After any merge, capture the updated
 main commit, retargeted base, and fresh evidence before planning again.
 
-The JSON output is scoped to `owner-manifest`. The command classifies
-evidence supplied by the owner. It performs no live forge observation,
-acceptance run, merge, PR edit, or message delivery. Review current forge
-state and the referenced artifacts before acting on the plan. [Upstream shipping playbook](https://github.com/cursor/plugins/blob/b7b93c36be9bcc36a74db438e0fd385d660bc559/pstack/skills/poteto-mode/playbooks/shipping.md)
+The JSON output is scoped to `owner-manifest`. By default, the command
+classifies the owner’s evidence offline. [Upstream shipping playbook](https://github.com/cursor/plugins/blob/b7b93c36be9bcc36a74db438e0fd385d660bc559/pstack/skills/poteto-mode/playbooks/shipping.md)
+
+```sh
+lofibot workflow shipping-plan shipping.json --verify-github
+```
+
+This option reads the declared repository, current main commit, and each PR
+in the declared merged prefix and contiguous verified run from GitHub.com.
+It uses `GH_TOKEN`, then `GITHUB_TOKEN`, or credentials from a local
+`gh` login for GitHub.com. GitHub must confirm the same state, draft flag,
+author, head and base repositories, branches, and commits. The planner
+reads main again after checking the PRs. An unavailable or mismatched
+observation produces `github.status: "unknown"` and clears `nextCandidate`.
+A plan without a candidate makes no requests even with this option.
+
+`github.status: "confirmed"` covers the observed forge metadata. CI and
+user-path verdicts remain owner-supplied evidence. Shipping planning is
+read-only, and forge state can change after the observation.

@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { observeGithubShipping } from './workflow-shipping-github.ts'
 
 const MAX_MANIFEST_BYTES = 128 * 1024
 const MAX_PULL_REQUESTS = 64
@@ -49,6 +50,10 @@ interface VerifiedPull {
 }
 
 export function planShipping(value: unknown) {
+  return classifyShipping(parseShippingManifest(value))
+}
+
+function parseShippingManifest(value: unknown) {
   const input = record(value, ['version', 'repository', 'target', 'pullRequests'], 'root')
   if (input.version !== 1) throw new Error('unsupported shipping manifest version')
   const repository = readRepository(input.repository)
@@ -72,6 +77,10 @@ export function planShipping(value: unknown) {
     headCommits.add(pull.head.sha)
   }
 
+  return { repository, main, pulls }
+}
+
+function classifyShipping({ repository, main, pulls }: ReturnType<typeof parseShippingManifest>) {
   const merged = []
   const verifiedRun: VerifiedPull[] = []
   let blockedAt: { number: number; reason: string } | null = null
@@ -230,6 +239,19 @@ function record(value: unknown, keys: string[], field: string): Record<string, u
 }
 
 export function readShippingPlan(file: string) {
+  return classifyShipping(readShippingManifest(file))
+}
+
+export async function readGithubShippingPlan(file: string) {
+  const manifest = readShippingManifest(file)
+  const plan = classifyShipping(manifest)
+  if (!plan.nextCandidate) return { ...plan, github: { status: 'not-needed' as const } }
+  const count = plan.merged.length + plan.verifiedRun.length
+  const github = await observeGithubShipping(manifest.repository, manifest.main, manifest.pulls.slice(0, count))
+  return { ...plan, nextCandidate: github.status === 'confirmed' ? plan.nextCandidate : null, github }
+}
+
+function readShippingManifest(file: string) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
   try {
     const start = fs.fstatSync(fd, { bigint: true })
@@ -253,7 +275,7 @@ export function readShippingPlan(file: string) {
     } catch {
       throw new Error('shipping manifest is not valid UTF-8 JSON')
     }
-    return planShipping(value)
+    return parseShippingManifest(value)
   } finally {
     fs.closeSync(fd)
   }

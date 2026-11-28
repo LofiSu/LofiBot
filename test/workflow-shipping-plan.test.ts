@@ -112,10 +112,11 @@ afterEach(() => {
   for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
 })
 
-function cli(file: string, home: string) {
+function cli(file: string, home: string, options: string[] = [], env: NodeJS.ProcessEnv = {}, preload?: string) {
   return new Promise<{ status: number | null; stdout: string; stderr: string }>(resolve => {
-    execFile(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'workflow', 'shipping-plan', file], {
-      cwd: process.cwd(), env: { ...process.env, LOFIBOT_HOME: home, NODE_NO_WARNINGS: '1' },
+    execFile(process.execPath, ['--import', 'tsx', ...(preload ? ['--import', preload] : []),
+      'src/cli/main.ts', 'workflow', 'shipping-plan', file, ...options], {
+      cwd: process.cwd(), env: { ...process.env, LOFIBOT_HOME: home, NODE_NO_WARNINGS: '1', ...env },
       encoding: 'utf8', timeout: 20_000,
     }, (error, stdout, stderr) => {
       resolve({ status: !error ? 0 : typeof error.code === 'number' ? error.code : null, stdout, stderr })
@@ -143,4 +144,142 @@ it('reads a bounded owner manifest from the CLI without creating runtime state',
   fs.chmodSync(file, 0o600)
   fs.writeFileSync(file, ' '.repeat(128 * 1024 + 1))
   expect((await cli(file, home)).status).toBe(1)
+}, 30_000)
+
+
+function githubFixture(failure?: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-shipping-github-'))
+  temporary.push(dir)
+  const file = path.join(dir, 'shipping.json')
+  const log = path.join(dir, 'observed.ndjson')
+  const shim = path.join(dir, 'fixture.mjs')
+  const merged = { ...pull(1, null), state: 'merged' }
+  const bottom = pull(2, 1)
+  const next = pull(3, 2, bottom.head)
+  const gap = pull(4, 3, next.head)
+  const candidate = failure === 'manifest-gap' ? { ...bottom, verification: null } : bottom
+  fs.writeFileSync(file, JSON.stringify(manifest(merged, candidate, next, { ...gap, verification: null })), { mode: 0o600 })
+  fs.writeFileSync(shim, `
+    import fs from 'node:fs'
+    import childProcess from 'node:child_process'
+    import path from 'node:path'
+    import { syncBuiltinESMExports } from 'node:module'
+    const append = value => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(value) + '\\n')
+    const failure = ${JSON.stringify(failure ?? '')}
+    const pulls = ${JSON.stringify([merged, bottom, next])}
+    const spawn = childProcess.spawn
+    childProcess.spawn = (program, args, options) => {
+      if (path.basename(program) !== 'gh') return spawn(program, args, options)
+      append({ gh: args, host: options.env.GH_HOST })
+      const stdout = failure === 'gh-oversize' ? 'x'.repeat(5500) : 'fixture-token'
+      const script = 'process.stdout.write(' + JSON.stringify(stdout) + ')' +
+        (failure === 'gh-nonzero' ? '; process.exit(7)' : '')
+      return spawn(process.execPath, ['-e', script], options)
+    }
+    syncBuiltinESMExports()
+    let mainReads = 0
+    globalThis.fetch = async (url, request) => {
+      const destination = new URL(url)
+      append({ host: destination.host, path: destination.pathname, method: request.method, redirect: request.redirect,
+        authenticated: request.headers.Authorization === 'Bearer fixture-token' })
+      if (destination.pathname === '/repos/owner/project') {
+        if (failure === 'redirect') return new Response('', { status: 302 })
+        return Response.json({ full_name: failure === 'repository' ? 'Other/Project' : 'Owner/Project' })
+      }
+      if (destination.pathname.endsWith('/git/ref/heads/main')) {
+        mainReads += 1
+        const changed = failure === 'main' || (failure === 'late-main' && mainReads === 2)
+        return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha: changed ? 'f'.repeat(40) : 'a'.repeat(40) } })
+      }
+      const number = Number(destination.pathname.split('/').at(-1))
+      const row = pulls.find(pull => pull.number === number)
+      if (!row) throw new Error('fixture requested an unverified PR')
+      if (number === 3 && failure === 'truncated') {
+        return new Response('[{"number":3', { headers: { 'content-type': 'application/json' } })
+      }
+      if (number === 3 && failure === 'oversize') {
+        return Response.json({ filler: 'x'.repeat(600 * 1024) })
+      }
+      const changed = number === 3 ? failure : ''
+      const observation = revision => ({
+        repo: { full_name: revision.repository }, ref: revision.ref.slice('refs/heads/'.length), sha: revision.sha,
+      })
+      const head = observation(row.head)
+      const base = observation(row.base)
+      if (changed === 'head') head.sha = 'f'.repeat(40)
+      if (changed === 'base') base.sha = 'f'.repeat(40)
+      if (changed === 'fork') head.repo.full_name = 'Other/Fork'
+      if (changed === 'base-repo') base.repo.full_name = 'Other/Project'
+      if (changed === 'head-ref') head.ref = 'unrelated'
+      if (changed === 'base-ref') base.ref = 'unrelated'
+      return Response.json({
+        number: changed === 'number' ? number + 1 : number,
+        state: row.state === 'merged' || changed === 'closed' ? 'closed' : 'open',
+        merged: row.state === 'merged' && failure !== 'unmerged-prefix',
+        draft: changed === 'draft',
+        user: { login: changed === 'author' ? 'reviewer' : row.author },
+        head, base,
+      })
+    }
+  `)
+  const run = (verify: boolean) => cli(file, path.join(dir, 'absent-home'), verify ? ['--verify-github'] : [], {
+    GH_TOKEN: undefined, GITHUB_TOKEN: undefined, GH_HOST: 'unrelated.invalid',
+  }, shim)
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+  return { run, calls }
+}
+
+it('leaves the default offline and confirms only the scoped stack when requested', async () => {
+  const fixture = githubFixture()
+  const offline = await fixture.run(false)
+  expect(offline.status, offline.stderr).toBe(0)
+  expect(JSON.parse(offline.stdout)).not.toHaveProperty('github')
+  expect(fixture.calls()).toEqual([])
+  const verified = await fixture.run(true)
+  expect(verified.status, verified.stderr).toBe(0)
+  expect(JSON.parse(verified.stdout)).toMatchObject({
+    scope: 'owner-manifest', nextCandidate: { number: 2 }, ceiling: 3,
+    github: { status: 'confirmed', repository: 'owner/project', main: main.sha, observedPullRequests: [1, 2, 3] },
+  })
+  expect(fixture.calls()[0]).toEqual({ gh: ['auth', 'token', '--hostname', 'github.com'], host: 'github.com' })
+  const requests = fixture.calls().slice(1)
+  expect(requests.map(request => request.path)).toEqual([
+    '/repos/owner/project', '/repos/owner/project/git/ref/heads/main',
+    '/repos/owner/project/pulls/1', '/repos/owner/project/pulls/2', '/repos/owner/project/pulls/3',
+    '/repos/owner/project/git/ref/heads/main',
+  ])
+  for (const request of requests) expect(request).toMatchObject({
+    host: 'api.github.com', method: 'GET', redirect: 'error', authenticated: true,
+  })
+  expect(verified.stdout).not.toContain('fixture-token')
+}, 30_000)
+
+it('does not ask GitHub to promote an unverified manifest', async () => {
+  const fixture = githubFixture('manifest-gap')
+  const result = await fixture.run(true)
+  expect(result.status, result.stderr).toBe(0)
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    nextCandidate: null, blockedAt: { number: 2, reason: 'missing-user-verdict' }, github: { status: 'not-needed' },
+  })
+  expect(fixture.calls()).toEqual([])
+}, 30_000)
+
+it.each([
+  ['main', 'main-mismatch'], ['late-main', 'main-mismatch'], ['repository', 'repository-mismatch'],
+  ['fork', 'pull-request-mismatch'], ['base-repo', 'pull-request-mismatch'],
+  ['head', 'pull-request-mismatch'], ['base', 'pull-request-mismatch'],
+  ['head-ref', 'pull-request-mismatch'], ['base-ref', 'pull-request-mismatch'], ['number', 'pull-request-mismatch'],
+  ['draft', 'pull-request-mismatch'], ['closed', 'pull-request-mismatch'], ['author', 'pull-request-mismatch'],
+  ['unmerged-prefix', 'pull-request-mismatch'],
+  ['truncated', 'unavailable'], ['oversize', 'unavailable'], ['redirect', 'unavailable'],
+  ['gh-nonzero', 'unavailable'], ['gh-oversize', 'unavailable'],
+])('withholds the candidate for a %s observation failure', async (failure, reason) => {
+  const fixture = githubFixture(failure)
+  const result = await fixture.run(true)
+  expect(result.status, result.stderr).toBe(0)
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    scope: 'owner-manifest', nextCandidate: null, github: { status: 'unknown', reason },
+  })
+  expect(result.stdout + result.stderr).not.toContain('fixture-token')
+  if (failure.startsWith('gh-')) expect(fixture.calls()).toHaveLength(1)
 }, 30_000)
