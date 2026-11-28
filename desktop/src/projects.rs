@@ -23,7 +23,7 @@ pub(crate) fn load_worktrees() -> Vec<ProjectWorktree> {
         return Vec::new();
     }
     let result = String::from_utf8_lossy(&output.stdout);
-    parse_worktrees(&result)
+    parse_worktrees(&result).into_iter().filter(|worktree| worktree.path.is_dir()).collect()
 }
 
 fn parse_worktrees(data: &str) -> Vec<ProjectWorktree> {
