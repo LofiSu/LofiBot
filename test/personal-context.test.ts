@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { runPersonalContextCommand } from '../src/cli/personal-context.ts'
+import { googleCredentialBinding } from '../src/connectors/config.ts'
 import { ConnectorIndex } from '../src/connectors/index-store.ts'
 import { PersonalContext } from '../src/memory/personal-context.ts'
 import { Store } from '../src/store/sqlite.ts'
@@ -11,10 +12,10 @@ const homes: string[] = []
 const redact = (text: string) => text.replaceAll('private-secret', '[redacted]')
 const scope = (ownerId: string) => ({ ownerId, principalId: ownerId })
 
-function configureConnectors(home: string, services: string[]): void {
-  fs.writeFileSync(path.join(home, 'connector-test-credentials.json'), JSON.stringify({
-    clientId: 'fixture-client', clientSecret: 'fixture-secret', refreshToken: 'fixture-refresh',
-  }))
+const firstCredentials = { clientId: 'fixture-client', clientSecret: 'fixture-secret', refreshToken: 'fixture-refresh' }
+
+function configureConnectors(home: string, services: string[], credentials = firstCredentials): void {
+  fs.writeFileSync(path.join(home, 'connector-test-credentials.json'), JSON.stringify(credentials))
   fs.writeFileSync(path.join(home, 'connectors.json'), JSON.stringify({
     enabled: true, google: { services, credentialsFile: 'connector-test-credentials.json' },
   }))
@@ -34,7 +35,8 @@ it('uses the existing connector index for two source imports and preserves revis
   const home = tempHome()
   configureConnectors(home, ['gmail', 'calendar'])
   const store = new Store(home)
-  const connectors = new ConnectorIndex(store, { redact })
+  const binding = googleCredentialBinding(firstCredentials)
+  const connectors = new ConnectorIndex(store, { redact, credentialBinding: binding })
   const initial = {
     service: 'gmail',
     kind: 'message',
@@ -58,7 +60,7 @@ it('uses the existing connector index for two source imports and preserves revis
   expect(cli('search', 'contest')).toHaveLength(2)
   expect(cli('search', 'private-secret')).toEqual([])
   const updateStore = new Store(home)
-  new ConnectorIndex(updateStore, { redact }).upsert([
+  new ConnectorIndex(updateStore, { redact, credentialBinding: binding }).upsert([
     { ...initial, text: 'Deadline moved', updatedAt: '2026-11-22T00:00:00Z' },
   ])
   updateStore.close()
@@ -81,6 +83,58 @@ it('uses the existing connector index for two source imports and preserves revis
   expect(cli('search', 'contest')).toHaveLength(1)
   expect(() => cli('show', itemId, '1')).toThrow(/unavailable/)
   expect(() => cli('import', mail!.id, 'contest')).toThrow(/revoked/)
+})
+
+it('requires a fresh source sync after credential rotation and isolates context histories', () => {
+  const home = tempHome()
+  configureConnectors(home, ['gmail'])
+  const draft = {
+    service: 'gmail', kind: 'message', externalId: 'same-provider-id', title: 'Results',
+    text: 'First account evidence',
+    occurredAt: '2026-11-21T00:00:00Z', updatedAt: '2026-11-21T00:00:00Z',
+  } as const
+  const cli = (...args: string[]) => runPersonalContextCommand(home, 'owner', redact, args)
+  const synced = (text: string, credentialBinding?: string) => {
+    const store = new Store(home)
+    try {
+      const index = new ConnectorIndex(store, { redact, ...(credentialBinding ? { credentialBinding } : {}) })
+      const result = index.upsert([{ ...draft, text }])
+      expect(index.query({ service: 'gmail' })).toHaveLength(1)
+      expect(index.query({ service: 'gmail' })[0]).not.toHaveProperty('credentialBinding')
+      return result.records[0]!.id
+    } finally {
+      store.close()
+    }
+  }
+  const legacyStore = new Store(home)
+  const legacyContext = new PersonalContext(legacyStore, redact, () => true)
+  const legacy = legacyContext.index('owner', {
+    sourceId: 'google:gmail', externalKey: draft.externalId, sourceVersion: 'legacy',
+    observedAt: draft.updatedAt, kind: draft.kind, text: 'Results from an unbound context',
+  })!
+  legacyStore.close()
+  const legacyId = synced(draft.text)
+  expect(() => cli('show', legacy.itemId)).toThrow(/unavailable/)
+  expect(() => cli('import', legacyId)).toThrow(/requires a sync/)
+  expect(cli('search', 'Results')).toEqual([])
+  const firstId = synced(draft.text, googleCredentialBinding(firstCredentials))
+  expect(firstId).toBe(legacyId)
+  const first = cli('import', firstId) as { itemId: string }
+  expect(cli('show', first.itemId)).toMatchObject({ text: 'Results\nFirst account evidence' })
+
+  const nextCredentials = { ...firstCredentials, refreshToken: 'fixture-rotated-refresh' }
+  configureConnectors(home, ['gmail'], nextCredentials)
+  expect(() => cli('import', firstId)).toThrow(/requires a sync/)
+  expect(() => cli('show', first.itemId)).toThrow(/unavailable/)
+  expect(cli('search', 'Results')).toEqual([])
+  expect(synced('Second account evidence', googleCredentialBinding(nextCredentials))).toBe(firstId)
+  const second = cli('import', firstId) as { itemId: string; revision: number }
+  expect(second.itemId).not.toBe(first.itemId)
+  expect(second.revision).toBe(1)
+  expect(cli('show', second.itemId)).toMatchObject({ text: 'Results\nSecond account evidence' })
+  expect(cli('search', 'First')).toEqual([])
+  expect(() => cli('show', first.itemId, '1')).toThrow(/unavailable/)
+  expect(JSON.stringify(cli('show', second.itemId))).not.toContain(googleCredentialBinding(nextCredentials))
 })
 
 it('checks owner, attempt, audience, project, exact revisions and revocation before search or read', () => {

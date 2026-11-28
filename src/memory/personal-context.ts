@@ -18,6 +18,7 @@ export interface ContextScope {
 
 export interface ContextDraft {
   sourceId: string
+  sourceBinding?: string
   externalKey: string
   sourceVersion: string
   observedAt: string
@@ -31,10 +32,11 @@ interface ContextItem {
   id: string
   ownerId: string
   sourceId: string
+  sourceBinding?: string
   currentRevision: number
 }
 
-interface ContextRevision extends ContextRef, Omit<ContextDraft, 'text'> {
+interface ContextRevision extends ContextRef, Omit<ContextDraft, 'text' | 'sourceBinding'> {
   blobId: string
 }
 
@@ -72,7 +74,7 @@ export class PersonalContext {
   constructor(
     private readonly store: Store,
     private readonly redact: (text: string) => string,
-    private readonly isSourceAuthorized: (ownerId: string, sourceId: string) => boolean,
+    private readonly isSourceAuthorized: (ownerId: string, sourceId: string, sourceBinding?: string) => boolean,
     private readonly now: () => string = () => new Date().toISOString(),
   ) {}
 
@@ -81,8 +83,10 @@ export class PersonalContext {
       || !Number.isFinite(Date.parse(draft.observedAt))) {
       throw new UserError('invalid personal context source metadata')
     }
-    if (!this.isSourceAuthorized(ownerId, draft.sourceId)) return undefined
-    const itemId = key(ownerId, draft.sourceId, draft.externalKey)
+    if (!this.isSourceAuthorized(ownerId, draft.sourceId, draft.sourceBinding)) return undefined
+    const itemId = draft.sourceBinding === undefined
+      ? key(ownerId, draft.sourceId, draft.externalKey)
+      : key(ownerId, draft.sourceId, draft.externalKey, draft.sourceBinding)
     const sourceKey = key(ownerId, draft.sourceId)
     const versionKey = key(itemId, draft.sourceVersion)
     return this.store.atomic(() => {
@@ -95,7 +99,7 @@ export class PersonalContext {
       const revision = this.store.getDoc<{ latest: number }>(SEQUENCE, itemId)?.latest ?? 0
       const ref = { itemId, revision: revision + 1 }
       const blobId = this.store.putSpill(this.redact(draft.text))
-      const { text: _text, ...metadata } = draft
+      const { text: _text, sourceBinding, ...metadata } = draft
       const record: ContextRevision = {
         ...metadata,
         ...ref,
@@ -110,6 +114,7 @@ export class PersonalContext {
           id: itemId,
           ownerId,
           sourceId: draft.sourceId,
+          ...(sourceBinding === undefined ? {} : { sourceBinding }),
           currentRevision: ref.revision,
         })
       }
@@ -185,7 +190,7 @@ export class PersonalContext {
   }
 
   private canRead(scope: ContextScope, item: ContextItem, ref: ContextRef): boolean {
-    if (item.ownerId !== scope.ownerId || !this.isSourceAuthorized(scope.ownerId, item.sourceId)
+    if (item.ownerId !== scope.ownerId || !this.isSourceAuthorized(scope.ownerId, item.sourceId, item.sourceBinding)
       || this.store.getDoc(REVOKED, key(item.ownerId, item.sourceId))) {
       return false
     }

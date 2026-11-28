@@ -71,6 +71,7 @@ import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/
 import { SkillRegistry } from './env/skills.ts'
 import { ToolRegistry } from './harness/tools.ts'
 import {
+  googleCredentialBinding,
   loadConnectorConfig,
   normalizeConnectorConfig,
   resolveGoogleCredentials,
@@ -751,7 +752,11 @@ export class Runtime {
       },
     })
     const now = opts.now ?? (() => new Date().toISOString())
-    const connectorIndex = new ConnectorIndex(store, { redact, now: () => new Date(now()) })
+    const connectorIndex = new ConnectorIndex(store, {
+      redact,
+      now: () => new Date(now()),
+      ...(googleCredentials ? { credentialBinding: googleCredentialBinding(googleCredentials) } : {}),
+    })
     let connectorApi = opts.connectorApi
     if (!connectorApi && connectorConfig.enabled) {
       if (!googleCredentials) {

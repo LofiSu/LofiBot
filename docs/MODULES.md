@@ -234,12 +234,15 @@ source provenance and immutable revisions. Removing a Google service from
 the active connector configuration hides its imported context in this CLI.
 `lofibot context revoke-source google:<service>` durably stops new imports
 and detaches existing items from context search and reads. It does not
-modify the connector's own index. The local connector index tracks service
-permissions and currently has no Google account binding. Use a fresh
-`LOFIBOT_HOME` when switching Google accounts so snapshots from the previous
-account stay in their original home. This path is available to the local
-owner through the CLI. Worker and remote access require verified account
-binding and rejection of snapshots from previous accounts.
+modify the connector's own index. Each successful Google sync stamps records
+with an opaque OAuth credential generation. Unbound records and records
+from another generation require a new sync before context import.
+Reimporting the same provider ID with new credentials starts a separate
+context history. Changing any configured OAuth credential, including
+refresh-token rotation within an account, hides the previous history.
+Local context reads check the configured credential generation and enabled
+services. Upstream consent is validated when syncing. This path is available
+to the local owner through the CLI.
 
 Direct-chat Router sessions and Workers can use the `memory` tool to manage
 text notes in a virtual `/memories` directory backed by SQLite. Router scopes
