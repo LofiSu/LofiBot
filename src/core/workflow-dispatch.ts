@@ -83,6 +83,11 @@ export class WorkflowDispatch {
     }
   }
 
+  canContinue(ticketId: string): boolean {
+    const run = this.runForTicket(ticketId)
+    return run !== undefined && this.authorized(run, true)
+  }
+
   kick(ticketId: string): Promise<void> {
     const active = this.active.get(ticketId)
     if (active) return active.task

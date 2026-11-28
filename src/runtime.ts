@@ -3344,7 +3344,7 @@ export class Runtime {
             if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
             else if (this.store.workflows.ticketProgress(ticket.id)) {
               if (approval.decision === 'approved') {
-                if (this.workflowDispatch) await this.workflowDispatch.kick(ticket.id)
+                if (this.workflowDispatch?.canContinue(ticket.id)) await this.workflowDispatch.kick(ticket.id)
                 else deferred.push(event.id)
               }
             } else {

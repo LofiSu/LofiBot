@@ -158,7 +158,7 @@ describe('Runtime native workflow dispatch', () => {
     ])
   })
 
-  it.each([true, false])('keeps an approval continuation native with profile present=%s', async hasProfile => {
+  it.each(['authorized', 'absent', 'revoked'] as const)('keeps an approval continuation native with profile %s', async profile => {
     const initial = start(configuration()).runtime
     initial.engine.receive(trigger())
     initial.engine.evaluateDue()
@@ -166,15 +166,16 @@ describe('Runtime native workflow dispatch', () => {
     const { approval } = initial.engine.requestApproval(original.id, { action: 'continue the authorized repair' })
     await initial.finish()
 
-    const config = hasProfile ? configuration() : undefined
+    const config = profile === 'absent' ? undefined : configuration()
+    if (config && profile === 'revoked') config.authorize = () => false
     const { runtime, worker } = start(config, initial.home)
     const genericResume = vi.spyOn(runtime.harness, 'resume')
     await runtime.decideApproval(original.id, approval.id, 'approved')
     await runtime.jobsSettled()
     expect(genericResume).not.toHaveBeenCalled()
     expect(worker).not.toHaveBeenCalled()
-    expect(runtime.store.workflows.findByTicket('alex', original.id)?.status).toBe(hasProfile ? 'succeeded' : 'queued')
-    if (config) expect(config.implementation.implement).toHaveBeenCalledOnce()
+    expect(runtime.store.workflows.findByTicket('alex', original.id)?.status).toBe(profile === 'authorized' ? 'succeeded' : 'queued')
+    if (config) expect(config.implementation.implement).toHaveBeenCalledTimes(profile === 'authorized' ? 1 : 0)
   })
 
   it('keeps the Ticket paused when the native profile is unavailable', async () => {
