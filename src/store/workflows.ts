@@ -263,6 +263,14 @@ export class WorkflowStore {
     })
   }
 
+  pauseForTicket(ticketId: string): void {
+    if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return
+    this.write(() => {
+      this.db.prepare(`UPDATE workflow_runs SET status = 'paused', reason = NULL WHERE ticket_id = ?
+        AND status NOT IN ('succeeded', 'failed', 'cancelled')`).run(ticketId)
+    })
+  }
+
   cancelForTicket(ticketId: string, now: number): void {
     if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return
     assertTimestamp(now)

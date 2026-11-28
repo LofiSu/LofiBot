@@ -1039,10 +1039,11 @@ async function main(): Promise<void> {
     }
     const note = option('note')
     const expectedActionId = parseApprovalActionId(process.argv.slice(3))
-    const resolved = (() => {
+    const { resolved, native } = (() => {
       const store = openInspectStore(home)
       try {
-        return resolveTicket(store, ticketRef)
+        const resolved = resolveTicket(store, ticketRef)
+        return { resolved, native: Boolean(store.workflows.ticketProgress(resolved.id)) }
       } finally {
         store.close()
       }
@@ -1060,7 +1061,8 @@ async function main(): Promise<void> {
       console.log(formatApprovalCard(outcome.approval, '  '))
       if (note) console.log(`  note: ${note}`)
       console.log(`  stage: ${ticketStage(outcome.ticket)}`)
-    }, requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`)
+    }, native ? undefined : requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`,
+    native ? createLocalBugFixProfile(home) : undefined)
     return
   }
   if (cmd === 'pause') {

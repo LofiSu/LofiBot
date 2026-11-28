@@ -96,10 +96,8 @@ export class WorkflowDispatch {
     return task
   }
 
-  hold(ticketId: string): void {
+  clearPendingWake(ticketId: string): void {
     this.clearTimer(ticketId)
-    const run = this.runForTicket(ticketId)
-    if (run) this.opts.store.workflows.control(run.ownerId, run.id, 'pause', this.opts.now())
   }
 
   release(ticketId: string): boolean {

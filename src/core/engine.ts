@@ -136,12 +136,20 @@ export class Engine {
 
   /** Freeze a live ticket. Router turns, Worker turns, reports, and replies stop. */
   pause(ticketId: string, input: PauseInput = {}): PauseOutcome {
-    return this.host.repo.atomic(() => this.collaborations.pause(ticketId, input))
+    return this.host.repo.atomic(() => {
+      const outcome = this.collaborations.pause(ticketId, input)
+      this.host.repo.workflows.pauseForTicket(ticketId)
+      return outcome
+    }, 'immediate')
   }
 
   /** Record human guidance. By default the ticket pauses so the note lands before more work. */
   intervene(ticketId: string, text: string, input: InterveneInput = {}): InterveneOutcome {
-    return this.host.repo.atomic(() => this.collaborations.intervene(ticketId, text, input))
+    return this.host.repo.atomic(() => {
+      const outcome = this.collaborations.intervene(ticketId, text, input)
+      if (outcome.paused) this.host.repo.workflows.pauseForTicket(ticketId)
+      return outcome
+    }, 'immediate')
   }
 
   /** Clear the pause. The Harness resumes the Router/Worker turns after this commit. */

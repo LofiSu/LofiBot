@@ -3343,7 +3343,10 @@ export class Runtime {
                 || approvalActionId(saved.action) !== approval.actionId || saved.status !== approval.decision) continue
             if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
             else if (this.store.workflows.ticketProgress(ticket.id)) {
-              if (approval.decision === 'approved') await this.workflowDispatch?.kick(ticket.id)
+              if (approval.decision === 'approved') {
+                if (this.workflowDispatch) await this.workflowDispatch.kick(ticket.id)
+                else deferred.push(event.id)
+              }
             } else {
               await this.resumeDeferredApproval(ticket, saved)
               const current = this.store.getDoc<Ticket>('ticket', ticket.id)
@@ -3722,11 +3725,8 @@ export class Runtime {
 
   /** Freeze a live ticket. Persisted in SQLite; the Harness reads it before each step. */
   pause(ticketId: string, input: PauseInput = {}): PauseOutcome {
-    const outcome = this.store.workflows.ticketProgress(ticketId) ? this.store.atomic(() => {
-      const paused = this.engine.pause(ticketId, input)
-      if (paused.changed) this.workflowDispatch?.hold(ticketId)
-      return paused
-    }, 'immediate') : this.engine.pause(ticketId, input)
+    const outcome = this.engine.pause(ticketId, input)
+    this.workflowDispatch?.clearPendingWake(ticketId)
     if (outcome.changed) {
       this.publish('ticket.paused', {
         ticketId,
@@ -3739,11 +3739,8 @@ export class Runtime {
 
   /** Record human guidance (and pause by default) for the next Router/Worker turn. */
   intervene(ticketId: string, text: string, input: InterveneInput = {}): InterveneOutcome {
-    const outcome = this.store.workflows.ticketProgress(ticketId) ? this.store.atomic(() => {
-      const guidance = this.engine.intervene(ticketId, text, input)
-      if (guidance.paused) this.workflowDispatch?.hold(ticketId)
-      return guidance
-    }, 'immediate') : this.engine.intervene(ticketId, text, input)
+    const outcome = this.engine.intervene(ticketId, text, input)
+    if (outcome.paused) this.workflowDispatch?.clearPendingWake(ticketId)
     this.publish('ticket.guidance', {
       ticketId,
       guidanceId: outcome.guidance.id,
