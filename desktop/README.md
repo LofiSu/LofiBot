@@ -2,6 +2,8 @@
 
 The desktop client uses Rune for native GPU drawing, text shaping, layout, animations, and headless rendering. It launches the existing Node Agent over a private standard-input/output pipe when the window opens. Responses appear as the Agent produces complete reply messages. Task status and approval notices appear within the turn.
 
+The native window has a bot state rail, a scrollable conversation with a fixed composer, and a collapsible details panel. Its activity tab lists events from the current process. The app embeds five pixel avatars, with LofiBot as the main identity and four status faces for idle, working, approval, and completion.
+
 ## Run from source
 
 Install Node 22+, pnpm, and Rust 1.99.1 or later. From the repository root:

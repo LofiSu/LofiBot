@@ -26,3 +26,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Desktop artwork
+
+Desktop avatar images come from [LofiBot Design](https://github.com/LofiSu/lofibot-design). The four band characters are fan-art examples from *Bocchi the Rock!* and their underlying character rights belong to their respective rights holders.
