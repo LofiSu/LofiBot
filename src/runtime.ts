@@ -3783,6 +3783,7 @@ export class Runtime {
     decision: ApprovalDecision,
     note?: string,
     expectedActionId?: string,
+    assertTicket?: (ticket: Ticket | undefined) => void,
   ): Promise<DecideApprovalOutcome> {
     const decide = () => this.engine.decideApproval(ticketId, approvalId, decision, {
       ...(note ? { note } : {}),
@@ -3790,6 +3791,7 @@ export class Runtime {
     })
     const target = { source: 'approval-decision', sourceEventId: JSON.stringify([ticketId, approvalId]) }
     const outcome = this.store.atomic(() => {
+      if (assertTicket) assertTicket(this.store.getDoc<Ticket>('ticket', ticketId))
       const result = decide()
       const accepted = this.store.appendInboxEvent({
         ...target,

@@ -2,6 +2,7 @@ import { Console } from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
+import { runDesktopApprovalRequest } from './desktop-approvals.ts'
 import { listDesktopConversations, readDesktopHistory, validDesktopConversationId } from './desktop-history.ts'
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { Runtime } from '../runtime.ts'
@@ -10,16 +11,14 @@ import { threadKey, type Ticket } from '../shared/types.ts'
 type EventType = 'model' | 'status' | 'delta' | 'reply' | 'error'
 
 function emit(type: EventType | 'history' | 'catalog', text: unknown): void {
-  if (!process.stdout.destroyed) process.stdout.write(JSON.stringify({ type, text }) + '\n')
+  emitFrame({ type, text })
 }
 
-function requestText(line: string): string {
-  let request: unknown
-  try {
-    request = JSON.parse(line)
-  } catch {
-    throw new Error('Expected a JSON message.')
-  }
+function emitFrame(frame: object): void {
+  if (!process.stdout.destroyed) process.stdout.write(JSON.stringify(frame) + '\n')
+}
+
+function requestText(request: unknown): string {
   if (request === null || typeof request !== 'object' || !('text' in request)
     || typeof request.text !== 'string' || !request.text.trim() || request.text.length > 65_536) {
     throw new Error('Enter a message of 1 to 65,536 characters.')
@@ -188,8 +187,19 @@ export async function runDesktopChat(home: string): Promise<void> {
     for await (const line of input) {
       if (closing) break
       try {
+        let request: unknown
+        try {
+          request = JSON.parse(line)
+        } catch {
+          throw new Error('Expected a JSON message.')
+        }
+        if (request && typeof request === 'object' && 'type' in request
+          && (request.type === 'approvals.list' || request.type === 'approval.decide')) {
+          await runDesktopApprovalRequest(runtime, session, request, emitFrame)
+          continue
+        }
         const store = runtime.store
-        await chatTurn(runtime, session, requestText(line), (type, text) => {
+        await chatTurn(runtime, session, requestText(request), (type, text) => {
           if (type === 'reply') emit('catalog', listDesktopConversations(store, conversation))
           emit(type, text)
         })
