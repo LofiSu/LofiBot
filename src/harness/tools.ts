@@ -691,7 +691,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         ticketId: { type: 'string' },
         text: { type: 'string' },
         deliver: { type: 'boolean' },
-        kind: { type: 'string', enum: WORKER_REPORT_KINDS },
+        kind: { type: 'string', description: `One of: ${WORKER_REPORT_KINDS.join(', ')}.` },
       }),
       roles: ['worker'],
       run: guard('worker', 'report_to_router', async (args, ctx) => {
