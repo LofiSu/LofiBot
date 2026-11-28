@@ -12,8 +12,7 @@ import {
 } from '../../channels/github-source.ts'
 import { FeishuClient, FeishuOutboxAdapter, feishuConfigFromEnv } from '../../channels/feishu.ts'
 import { Outbox, type OutboundAdapter } from '../../channels/outbox-adapter.ts'
-import { requireLiveModelFromEnv, type Model } from '../../harness/model.ts'
-import { resolveLiveApi } from '../../harness/providers.ts'
+import { requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../../harness/model.ts'
 import { Runtime } from '../../runtime.ts'
 import type { DomainEventName } from '../../shared/events.ts'
 import type { JobRow, OutboxRow, ReplyRow, SessionRow, Ticket, Trigger } from '../../shared/types.ts'
@@ -34,15 +33,14 @@ export function demoLogDir(): string {
 }
 
 export function demoModel(): Model {
-  const live = resolveLiveApi()
+  const live = resolveLiveModelApi()
   if (!live) {
     throw new Error(
-      'These demos require a live OpenAI-compatible model. Set LOFIBOT_API_BASE and '
-      + 'LOFIBOT_API_KEY (Magpie: http://127.0.0.1:3425/v1 + magpie). MockModel is forbidden.',
+      'These demos require LOFIBOT_API_BASE, LOFIBOT_API_KEY and LOFIBOT_API_MODEL, a provider preset, or a LofiBot gateway.',
     )
   }
   const model = requireLiveModelFromEnv()
-  // requireLiveModelFromEnv is typed to HttpOpenAI; this guard keeps the contract explicit.
+  // These real-channel scenarios verify the OpenAI-compatible transport.
   if ((model as { name?: string }).name !== 'HttpOpenAI') {
     throw new Error(`demoModel must be HttpOpenAI, got ${String((model as { name?: string }).name)}`)
   }
@@ -280,7 +278,7 @@ export async function runDemo(
   const startedAt = new Date().toISOString()
   const startedMs = Date.now()
   const runId = options.runId ?? `${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 6)}`
-  const live = resolveLiveApi()
+  const live = resolveLiveModelApi()
   if (!live) throw new Error('live model configuration vanished before demo start')
 
   // Channel auth is checked before a Runtime exists so a misconfigured run fails fast.

@@ -2,13 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
 import { imTrigger } from '../channels/im.ts'
-import { requireLiveModelFromEnv, type Model } from '../harness/model.ts'
-import { resolveLiveApi } from '../harness/providers.ts'
+import { requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { Runtime } from '../runtime.ts'
 import type { Ticket } from '../shared/types.ts'
 import { Store } from '../store/sqlite.ts'
 
-/** Engine-side markers required for the live Magpie/DeepSeek demo. */
+/** Engine-side markers required for the live model demo. */
 export const LIVE_DEMO_PROOFS = [
   'model=HttpOpenAI',
   'two-level',
@@ -31,10 +30,10 @@ export function defaultHome(): string {
  * Always returns a live HttpOpenAI. Refuses MockModel when no provider is configured.
  */
 export function demoModel(env: NodeJS.ProcessEnv = process.env): { model: Model; provider: string | null } {
-  const live = resolveLiveApi(env)
+  const live = resolveLiveModelApi(env)
   if (!live) {
     throw new Error(
-      'pnpm demo requires a live model (set LOFIBOT_API_BASE + LOFIBOT_API_KEY, or a provider key). MockModel is forbidden.',
+      'pnpm demo requires a live model (set LOFIBOT_API_BASE, LOFIBOT_API_KEY and LOFIBOT_API_MODEL, a provider preset, or a LofiBot gateway). MockModel is forbidden.',
     )
   }
   const model: Model = requireLiveModelFromEnv(env)
@@ -56,9 +55,8 @@ export async function runDemo(home = defaultHome()): Promise<void> {
     stuckMs: 60_000,
   })
   runtime.log.info('lofibot demo')
-  runtime.log.info('not an official DeepSeek product')
   runtime.log.info(
-    `demo model=${model.name} provider=${selected.provider} (live Magpie/DeepSeek; MockModel forbidden)`,
+    `demo model=${model.name} provider=${selected.provider} (live model; MockModel forbidden)`,
   )
   runtime.start()
   try {

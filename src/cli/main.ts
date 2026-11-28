@@ -331,14 +331,14 @@ webhook servers and long-connection/WebSocket delivery are not implemented.
 
 State lives in LOFIBOT_HOME or ./.lofibot (SQLite).
 Section 7 counters are written to <stateDir>/metrics.json and printed by metrics.
-Cloud model: LOFIBOT_API_BASE + LOFIBOT_API_KEY (optional LOFIBOT_API_MODEL),
+Cloud model: LOFIBOT_API_BASE + LOFIBOT_API_KEY + LOFIBOT_API_MODEL,
 or one provider key: DEEPSEEK_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY,
 XAI_API_KEY / GROK_API_KEY, MOONSHOT_API_KEY / KIMI_API_KEY, ZHIPU_API_KEY / GLM_API_KEY,
 GEMINI_API_KEY / GOOGLE_API_KEY, ANTHROPIC_API_KEY.
 Optional LOFIBOT_PROVIDER picks a preset when several keys are set.
 pnpm demo always requires a live model and authenticated gh (MockModel/fake IM/GitHub forbidden).
 Real GitHub repo: LOFIBOT_GH_REPO (default LofiSu/LofiBot).
-A half-set LOFIBOT_API_BASE/KEY fails instead of falling back.`)
+Incomplete explicit model configuration fails instead of falling back.`)
 }
 
 async function withRuntime(

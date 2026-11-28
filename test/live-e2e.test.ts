@@ -32,7 +32,7 @@ afterEach(async () => {
   runtime = undefined
 })
 
-describe.skipIf(!hasLive)('live Magpie DeepSeek E2E', () => {
+describe.skipIf(!hasLive)('live model E2E', () => {
   it('refuses MockModel in fixtures', () => {
     const model = requireLiveModelFromEnv()
     expect(model.name).toBe('HttpOpenAI')
