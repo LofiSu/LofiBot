@@ -1,0 +1,41 @@
+name: Native desktop
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - desktop/**
+      - .github/workflows/desktop.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Native Rune desktop
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Run desktop tests
+        run: cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml
+      - name: Verify the native workspace
+        run: |
+          cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --snap /tmp/lofibot.png --tree /tmp/lofibot.json
+          cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --script desktop/scripts/chat-smoke.json --at 0.5 --tree /tmp/lofibot-chat.json
+          grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lofibot-native-workspace
+          path: |
+            /tmp/lofibot.png
+            /tmp/lofibot.json
+            /tmp/lofibot-chat.json
