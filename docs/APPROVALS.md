@@ -45,6 +45,20 @@ the existing one-use publisher admission. A denied or dismissed decision
 records an outcome without invoking the publisher. An uncertain publisher
 result requires verification before further action.
 
+A Worker can ask an owner question with `request_approval` by setting
+`clarification: true` and putting the question in `action`. Answer with
+`lofibot approve <ticketId> <approvalId> --note "answer"`. The host accepts a
+non-empty answer of at most 300 characters and carries it into the original
+tool result when the session resumes. Deny and dismiss resume without an
+answer. A clarification grants no capability permission. Use the existing
+vault flow for credentials.
+
+Only supported continuations run from the inbox. Shell, local agent, MCP and
+credential fill tools retain their current manual approval and execution
+boundaries. In particular a credential write could have partially changed a
+live target before a crash. A later process also needs to verify it has the same
+live target before it can safely use any existing UI plan.
+
 ## CLI
 
 ```bash
@@ -109,3 +123,29 @@ lofibot collab <ticketId>             # pending and decided requests on one tick
   or readable by group/world.
 - A routine, local specialist agent, or team does not get its own approval
   channel; if the Work needs one, it goes through the same Worker path.
+
+## Restricted tool mode
+
+Stop instances sharing the same state, including channel and mesh services,
+before enabling restricted mode. Start the serving process with
+`LOFIBOT_TOOL_PERMISSIONS=restricted`. The setting is saved in SQLite and
+applies when any LofiBot Runtime opens that state, including CLI and desktop
+processes without the variable. The environment can enable the restriction,
+and omitting it does not disable a saved policy. State with no saved policy
+and no opt-in keeps the existing defaults.
+
+Restricted mode allows scoped workspace file reads, memory and
+transcript reads, local ticket controls, follow-ups, owner clarification, and
+the host's exact deferred publisher after owner approval. Role checks, workspace
+boundaries, ACLs, and the one-use publisher admission still apply. The model
+cannot run Bash or local specialists, write files, modify long-term notes through the memory
+tool, execute MCP commands, use browser or vault tools, or invoke the publisher
+directly. Unsupported tool calls fail before tool execution. Automatic
+Dreaming is disabled in this mode because it can change durable memory.
+
+The policy applies to LofiBot Runtimes and prevents their Outbox from starting
+remote sends. It cannot cancel already-running external effects or constrain
+commands the owner runs directly. Restricted mode refuses remote mesh,
+Google connectors, MCP servers, and resident iMessage, Feishu, or GitHub
+Webhook delivery. Provider traffic for inference and the exact approved
+publisher operation remains possible.

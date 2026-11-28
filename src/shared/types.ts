@@ -242,10 +242,17 @@ export interface PublishApprovalBinding {
   body?: string
 }
 
-export interface DeferredPublishCall {
-  toolName: 'publish_feature_pr'
+interface DeferredCallIdentity {
   requestCallId: string
   sessionId: string
+}
+
+export interface DeferredPublishCall extends DeferredCallIdentity {
+  toolName: 'publish_feature_pr'
+}
+
+export interface DeferredClarificationCall extends DeferredCallIdentity {
+  toolName: 'request_approval'
 }
 
 export interface ApprovalRequest {
@@ -258,6 +265,7 @@ export interface ApprovalRequest {
   /** Structured, immutable publish intent when this approval covers a PR publish. */
   publish?: PublishApprovalBinding
   deferredPublish?: DeferredPublishCall & { argsDigest: string }
+  deferredClarification?: DeferredClarificationCall
   reason?: string
   /** Session id that asked. */
   requestedBy: string
