@@ -195,7 +195,9 @@ describe('resident Router Session', () => {
     const runtime = boot({
       routerShards: [{ id: 'one', filter: 'source:cli' }, { id: 'two', filter: 'source:cli' }],
       model: new ScriptedModel(request => {
-        if (request.role === 'router') routerTurns.push(request.messages.map(message => message.content).join('\n'))
+        if (request.role === 'router' && lastPrompt(request).startsWith('TICKET_CREATED')) {
+          routerTurns.push(request.messages.map(message => message.content).join('\n'))
+        }
         return { text: 'ok' }
       }),
     })
