@@ -507,6 +507,7 @@ function requireApprovedFillAction(
   if (!approvalId.trim()) throw new UserError('fill needs the id of an approved request')
   const approval = ticket.collab?.approvals?.find(item => item.id === approvalId)
   if (!approval) throw new UserError(`unknown approval ${approvalId} on ticket ${ticket.id}`)
+  if (approval.deferredClarification) throw new UserError('a clarification answer cannot authorize a fill')
   if (approval.status !== 'approved') {
     throw new UserError(`approval ${approvalId} is ${approval.status}; owner approval is required before a fill`)
   }
@@ -688,14 +689,20 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
       name: 'request_approval',
       description: 'Ask the owner to approve one exact outward, destructive, or expensive action. For PR publication, pass publish with title/body/branch; the host binds approval to the configured repo and current commit. Stops this ticket until the owner decides.',
       parameters: schema({
-        action: { type: 'string', description: 'The exact action you will perform if approved, one line.' },
+        action: { type: 'string', description: 'One line with the proposed action or, in clarification mode, the owner question.' },
         reason: { type: 'string', description: 'Why it needs the owner, one short line.' },
         publish: { type: 'object', description: 'Optional exact PR publish intent; the host binds the approval to the current commit and configured repository.' },
+        clarification: { type: 'boolean', description: 'Treat action as a question and wait for an owner answer in --note. Grants no permission to act.' },
         resume_publish: { type: 'boolean', description: 'Run the exact bound publish operation when the owner approves.' },
       }),
       roles: ['worker'],
       run: guard('worker', 'request_approval', async (args, ctx) => {
         if (!ctx.ticketId) throw new UserError('request_approval needs a ticket')
+        const clarification = args.clarification === true
+        if (clarification && (args.publish != null || args.resume_publish === true || !ctx.callId
+          || ctx.sessionId !== workerSessionId(ctx.ticketId))) {
+          throw new UserError('clarification requires a question from the current worker without a publish action')
+        }
         const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim()
         let publish: PublishApprovalBinding | undefined
         let action: string
@@ -733,6 +740,9 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
           action,
           ...(reason ? { reason } : {}),
           ...(publish ? { publish } : {}),
+          ...(clarification ? {
+            deferredClarification: { toolName: 'request_approval' as const, sessionId: ctx.sessionId, requestCallId: ctx.callId! },
+          } : {}),
           ...(resumePublish ? {
             deferredPublish: { toolName: 'publish_feature_pr' as const, sessionId: ctx.sessionId, requestCallId: ctx.callId! },
           } : {}),
@@ -745,7 +755,9 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
           `action=${action}`,
           ...(reason ? [`reason=${reason}`] : []),
           `answers=${APPROVAL_ANSWERS.join(',')}`,
-          'The Worker stopped. Tell the owner the exact action and action id in one short message and wait. The card is bound to that exact action text; if it changes, a new approval is required. You cannot answer the card yourself; the owner runs lofibot approve, deny, or dismiss.',
+          clarification
+            ? 'The Worker stopped with a question. Tell the owner to answer it using approve with --note, or deny or dismiss to continue without an answer. Answering grants no permission for any action.'
+            : 'The Worker stopped. Tell the owner the exact action and action id in one short message and wait. The card is bound to that exact action text; if it changes, a new approval is required. You cannot answer the card yourself; the owner runs lofibot approve, deny, or dismiss.',
         ].join('\n')
         try {
           await deps.routerTurn(prompt)
@@ -762,7 +774,9 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
           approvalId: result.approvalId,
           actionId: result.actionId,
           status: result.status,
-          note: 'The ticket is waiting for the owner. Do not perform the action; stop this turn.',
+          note: clarification
+            ? 'The ticket is waiting for the owner to answer. Stop this turn.'
+            : 'The ticket is waiting for the owner. Do not perform the action; stop this turn.',
         }
       }),
     },

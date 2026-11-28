@@ -45,6 +45,20 @@ the existing one-use publisher admission. A denied or dismissed decision
 records an outcome without invoking the publisher. An uncertain publisher
 result requires verification before further action.
 
+A Worker can ask an owner question with `request_approval` by setting
+`clarification: true` and putting the question in `action`. Answer with
+`lofibot approve <ticketId> <approvalId> --note "answer"`. The host accepts a
+non-empty answer of at most 300 characters and carries it into the original
+tool result when the session resumes. Deny and dismiss resume without an
+answer. A clarification grants no capability permission. Use the existing
+vault flow for credentials.
+
+Only supported continuations run from the inbox. Shell, local agent, MCP and
+credential fill tools retain their current manual approval and execution
+boundaries. In particular a credential write could have partially changed a
+live target before a crash. A later process also needs to verify it has the same
+live target before it can safely use any existing UI plan.
+
 ## CLI
 
 ```bash

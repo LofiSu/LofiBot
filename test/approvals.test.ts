@@ -1010,6 +1010,74 @@ it.each(['approved', 'denied'] as const)('resolves a bound deferred publish on %
   })
 })
 
+it.each(['approved', 'denied', 'dismissed'] as const)('resolves a deferred owner question on %s', async decision => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  const ticketId = 'ticket_1'
+  const sessionId = workerSessionId(ticketId)
+  runtime.store.putDoc('ticket', ticketId, fabricate())
+  const result = await runtime['tools'].invoke({
+    id: 'question-1', name: 'request_approval', args: { action: 'Which project should I summarize?', clarification: true },
+  }, { role: 'worker', sessionId, ticketId }) as { approvalId: string }
+  const journal = new SessionJournal(path.join(home, 'sessions'), runtime.store, () => {})
+  journal.append(sessionId, {
+    role: 'tool', kind: 'tool', name: 'request_approval',
+    toolCallId: 'question-1', content: JSON.stringify({ approvalId: result.approvalId, status: 'pending' }),
+  })
+  const invoke = vi.spyOn(runtime['tools'], 'invoke')
+  runtime.harness.resume = async () => {}
+  if (decision === 'approved') {
+    await expect(runtime.decideApproval(ticketId, result.approvalId, decision, '   ')).rejects.toThrow('requires an owner answer')
+    await expect(runtime.decideApproval(ticketId, result.approvalId, decision, 'a'.repeat(301))).rejects.toThrow('requires an owner answer')
+    expect(runtime.collaboration(ticketId).collaboration.approvals?.[0]?.status).toBe('pending')
+  }
+  await runtime.decideApproval(ticketId, result.approvalId, decision, decision === 'approved' ? '  LofiBot  ' : 'ignore')
+  const outcome = decision === 'approved' ? 'answered' : decision
+  const resolution = journal.history(sessionId).find(entry => entry.toolCallId === 'question-1')
+  const content = JSON.parse(String(resolution?.content))
+  expect(content).toMatchObject({ approvalId: result.approvalId, deferredOutcome: outcome })
+  expect(content.answer).toBe(decision === 'approved' ? 'LofiBot' : undefined)
+  expect(invoke).not.toHaveBeenCalled()
+})
+
+it('retains the exact clarification receipt when recovery retries the decision event', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const model = new ScriptedModel(() => ({ text: 'Done' }))
+  const runtime = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(runtime)
+  const ticketId = 'ticket_1'
+  const sessionId = workerSessionId(ticketId)
+  runtime.store.putDoc('ticket', ticketId, fabricate())
+  const { approval } = runtime.engine.requestApproval(ticketId, {
+    action: 'Which project should I summarize?',
+    deferredClarification: { toolName: 'request_approval', requestCallId: 'question-1', sessionId },
+  })
+  runtime.harness.resume = async () => { throw new Error('interrupted after writing the receipt') }
+  await runtime.decideApproval(ticketId, approval.id, 'approved', 'LofiBot')
+  const receiptId = JSON.stringify([ticketId, approval.id])
+  const receipt = runtime.store.getDoc('deferred_tool_result', receiptId)
+  expect(receipt).toMatchObject({ requestCallId: 'question-1', outcome: 'answered', answer: 'LofiBot' })
+  await runtime.finish()
+
+  const reopened = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(reopened)
+  const putDoc = vi.spyOn(reopened.store, 'putDoc')
+  const resume = vi.spyOn(reopened.harness, 'resume').mockResolvedValue(undefined)
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_000)
+  try {
+    reopened.start({ inbox: true })
+    await reopened.drainInbox()
+  } finally {
+    now.mockRestore()
+  }
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(putDoc.mock.calls.some(([kind]) => kind === 'deferred_tool_result')).toBe(false)
+  expect(reopened.store.getDoc('deferred_tool_result', receiptId)).toEqual(receipt)
+})
+
 it('continues unrelated inbox work during an approval hold and resumes it once after reopen', async () => {
   const home = tempHome()
   dirs.push(home)

@@ -70,6 +70,7 @@ export function routerOwnerShard(ticket: Ticket, dispositionShard?: string): str
 export interface DeferredToolResolution {
   approvalId: string
   outcome: string
+  answer?: string
 }
 
 /** Append-only JSONL plus a SQLite copy so a restart can still read the session. */
@@ -118,7 +119,11 @@ export class SessionJournal {
           try {
             const prior = JSON.parse(String(parsed.content)) as { approvalId?: string }
             if (prior?.approvalId === result.approvalId) {
-              parsed.content = JSON.stringify({ ...prior, deferredOutcome: result.outcome })
+              parsed.content = JSON.stringify({
+                ...prior,
+                deferredOutcome: result.outcome,
+                ...(result.answer !== undefined ? { answer: result.answer } : {}),
+              })
             }
           } catch {
             // Preserve raw legacy tool results.

@@ -3254,7 +3254,7 @@ export class Runtime {
                 || approvalActionId(saved.action) !== approval.actionId || saved.status !== approval.decision) continue
             if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
             else {
-              await this.resumeDeferredPublish(ticket, saved)
+              await this.resumeDeferredApproval(ticket, saved)
               const current = this.store.getDoc<Ticket>('ticket', ticket.id)
               if (current && !current.ended) await this.harness.resume(current)
             }
@@ -3298,47 +3298,63 @@ export class Runtime {
     }
   }
 
-  private async resumeDeferredPublish(ticket: Ticket, approval: ApprovalRequest): Promise<void> {
-    const call = approval.deferredPublish
+  private async resumeDeferredApproval(ticket: Ticket, approval: ApprovalRequest): Promise<void> {
+    const { deferredPublish, deferredClarification } = approval
+    const call = deferredPublish ?? deferredClarification
     if (!call) return
     const receiptId = JSON.stringify([ticket.id, approval.id])
     if (this.store.getDoc('deferred_tool_result', receiptId)) return
-    const binding = approval.publish
-    let outcome: string
-    if (approval.status !== 'approved') {
-      outcome = approval.status
-    } else if (approval.decidedBy !== 'human' || !binding || call.toolName !== 'publish_feature_pr'
+
+    const resolution: DeferredToolResolution = { approvalId: approval.id, outcome: approval.status }
+    if (approval.status === 'approved') {
+      if (approval.decidedBy !== 'human'
         || call.sessionId !== workerSessionId(ticket.id)
-        || call.argsDigest !== deferredPublishArgsDigest(binding)) {
-      outcome = 'binding rejected'
-    } else {
-      const existing = this.store.listPublishAdmissions(ticket.id).find(item => item.approvalId === approval.id)
-      if (existing && existing.observationState !== 'admitted') {
-        outcome = existing.observationState === 'returned' ? 'completed' : 'operator verification required'
+        || (deferredPublish && deferredClarification)) {
+        resolution.outcome = 'binding rejected'
+      } else if (deferredPublish) {
+        resolution.outcome = await this.executeDeferredPublish(ticket, approval, deferredPublish)
+      } else if (call.toolName === 'request_approval' && approval.note && !approval.publish) {
+        resolution.outcome = 'answered'
+        resolution.answer = approval.note
       } else {
-        try {
-          await withSessionRole('worker', () => this.tools.invoke({
-            id: call.requestCallId,
-            name: call.toolName,
-            args: { approvalId: approval.id, title: binding.title, body: binding.body, branch: binding.branch },
-          }, { role: 'worker', sessionId: call.sessionId, ticketId: ticket.id, deferredApprovalId: approval.id }))
-          outcome = 'completed'
-        } catch (error) {
-          this.log.info(`[approval] deferred publish did not complete ticketId=${ticket.id} approvalId=${approval.id}: ${error instanceof Error ? error.message : String(error)}`)
-          outcome = 'operator verification required'
-        }
+        resolution.outcome = 'binding rejected'
       }
     }
+
     this.store.atomic(() => {
-      this.store.putDoc('deferred_tool_result', receiptId, { ...call, outcome })
+      this.store.putDoc('deferred_tool_result', receiptId, { ...call, ...resolution })
       const session = this.store.getDoc<Record<string, DeferredToolResolution>>('deferred_tool_session', call.sessionId) ?? {}
-      this.store.putDoc('deferred_tool_session', call.sessionId, {
-        ...session, [call.requestCallId]: { approvalId: approval.id, outcome },
-      })
-      if (!this.store.getDoc<Ticket>('ticket', ticket.id)?.ended) {
-        this.engine.intervene(ticket.id, `Deferred publish ${approval.id}: ${outcome}.`, { actor: 'runtime', pause: false })
+      this.store.putDoc('deferred_tool_session', call.sessionId, { ...session, [call.requestCallId]: resolution })
+      if (deferredPublish && !this.store.getDoc<Ticket>('ticket', ticket.id)?.ended) {
+        this.engine.intervene(ticket.id, `Deferred publish ${approval.id}: ${resolution.outcome}.`, { actor: 'runtime', pause: false })
       }
     })
+  }
+
+  private async executeDeferredPublish(
+    ticket: Ticket,
+    approval: ApprovalRequest,
+    call: NonNullable<ApprovalRequest['deferredPublish']>,
+  ): Promise<string> {
+    const binding = approval.publish
+    if (!binding || call.toolName !== 'publish_feature_pr' || call.argsDigest !== deferredPublishArgsDigest(binding)) {
+      return 'binding rejected'
+    }
+    const existing = this.store.listPublishAdmissions(ticket.id).find(item => item.approvalId === approval.id)
+    if (existing && existing.observationState !== 'admitted') {
+      return existing.observationState === 'returned' ? 'completed' : 'operator verification required'
+    }
+    try {
+      await withSessionRole('worker', () => this.tools.invoke({
+        id: call.requestCallId,
+        name: call.toolName,
+        args: { approvalId: approval.id, title: binding.title, body: binding.body, branch: binding.branch },
+      }, { role: 'worker', sessionId: call.sessionId, ticketId: ticket.id, deferredApprovalId: approval.id }))
+      return 'completed'
+    } catch (error) {
+      this.log.info(`[approval] deferred publish did not complete ticketId=${ticket.id} approvalId=${approval.id}: ${error instanceof Error ? error.message : String(error)}`)
+      return 'operator verification required'
+    }
   }
 
   private async deliverInboxHandoff(triggerId: string, eventId: number): Promise<void> {
