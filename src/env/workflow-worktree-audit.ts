@@ -9,6 +9,10 @@ const GIT = process.platform === 'darwin' && existsSync(DARWIN_GIT) ? DARWIN_GIT
 const MAX_OUTPUT_BYTES = 512 * 1024
 const MAX_INDEX_BYTES = 8 * 1024 * 1024
 const MAX_WORKTREES = 64
+const MAX_PULL_REQUESTS = 25
+const GITHUB_TIMEOUT_MS = 4_000
+const GITHUB_API = 'https://api.github.com'
+const HOST_GH = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh']
 const decoder = new TextDecoder('utf-8', { fatal: true })
 
 interface WorktreeRegistration {
@@ -29,6 +33,19 @@ interface WorktreeStatus {
 
 type Ancestry = 'merged' | 'unmerged' | 'unrelated' | 'unknown'
 
+type PullRequestCorrelation = 'unknown'
+  | { state: 'no-open-in-scope'; repository: string; head: string }
+  | { state: 'open'; repository: string; head: string; protected: true; numbers: number[] }
+
+interface WorktreeAuditRow extends WorktreeRegistration {
+  primary: boolean
+  ancestry: Ancestry
+  status: WorktreeStatus | null
+  usage: 'unknown'
+  pullRequest: PullRequestCorrelation
+  eligibility: 'unknown'
+}
+
 const GIT_OPTIONS = [
   '--no-pager', '--no-optional-locks', '--no-replace-objects',
   '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
@@ -36,7 +53,10 @@ const GIT_OPTIONS = [
   '-c', 'core.attributesFile=/dev/null', '-c', 'protocol.allow=never',
 ]
 
-export async function auditLocalWorktrees(repository: string, baseInput: string) {
+export async function auditLocalWorktrees(repository: string, baseInput: string, githubRepository?: string) {
+  if (githubRepository !== undefined && !isGithubRepository(githubRepository)) {
+    throw new Error('GitHub repository must be owner/name')
+  }
   if (Buffer.byteLength(baseInput) > 1024
     || (!isWorkflowCommit(baseInput) && !/^refs\/(?:heads|tags|remotes)\/.+$/u.test(baseInput))) {
     throw new Error('worktree base must be a full Git commit ID or fully qualified local ref')
@@ -149,25 +169,161 @@ export async function auditLocalWorktrees(repository: string, baseInput: string)
       }
     }
 
-    const worktrees = []
+    const worktrees: WorktreeAuditRow[] = []
     for (const [ordinal, record] of records.entries()) {
       const ancestry = await compare(record.head)
       worktrees.push({
         ...record, primary: ordinal === 0, ancestry,
         status: await inspect(record, ordinal),
-        usage: 'unknown' as const,
-        pullRequest: 'unknown' as const,
-        eligibility: 'unknown' as const,
+        usage: 'unknown',
+        pullRequest: 'unknown',
+        eligibility: 'unknown',
       })
       await fs.rm(path.join(scratch, `index-${ordinal}`), { force: true })
     }
     if (worktrees.every(item => item.ancestry === 'unrelated' || item.ancestry === 'unknown')) {
       throw new Error('the pinned base has no verified relationship to any registered worktree HEAD')
     }
+    if (githubRepository) await correlatePullRequests(worktrees, githubRepository, scratch, async ref => {
+      const result = await git(scratch, ['check-ref-format', ref])
+      return result.kind === 'exit' && result.code === 0
+    })
     return { repository: records[0]!.path, commonGitDirectory: commonDir, base: { input: baseInput, commit: base }, worktrees }
   } finally {
     await fs.rm(scratch, { recursive: true, force: true })
   }
+}
+
+function isGithubRepository(value: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9_.-]{1,100}$/u.test(value)
+    && !/[\r\n]/u.test(value)
+    && !value.endsWith('/.') && !value.endsWith('/..')
+}
+
+async function correlatePullRequests(
+  worktrees: WorktreeAuditRow[], repository: string, cwd: string, validRef: (ref: string) => Promise<boolean>,
+) {
+  const branches = new Map<string, WorktreeAuditRow[]>()
+  for (const row of worktrees) {
+    const ref = row.branch
+    if (!row.head || row.bare || row.detached || row.prunable || !ref?.startsWith('refs/heads/')) continue
+    if (Buffer.byteLength(ref) > 256 || !(await validRef(ref).catch(() => false))) continue
+    const branch = ref.slice('refs/heads/'.length)
+    const existing = branches.get(branch)
+    if (existing) existing.push(row)
+    else branches.set(branch, [row])
+  }
+  if (branches.size === 0) return
+  const deadline = AbortSignal.timeout(30_000)
+  const token = await readGithubToken(cwd, deadline)
+  if (!token) return
+  const owner = repository.split('/')[0]
+  for (const [branch, rows] of branches) {
+    if (deadline.aborted) break
+    const result = await readPullRequests(repository, owner + ':' + branch, branch, token, deadline)
+    for (const row of rows) row.pullRequest = result
+  }
+}
+
+async function readGithubToken(cwd: string, signal: AbortSignal): Promise<string | undefined> {
+  try {
+    const configured = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN
+    if (configured !== undefined) return validToken(configured) ? configured : undefined
+    const gh = HOST_GH.find(existsSync)
+    if (!gh) return
+    const env: NodeJS.ProcessEnv = {
+      PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
+      HOME: process.env.HOME ?? os.homedir(), GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1',
+      GH_NO_UPDATE_NOTIFIER: '1', GH_NO_EXTENSION_UPDATE_NOTIFIER: '1',
+    }
+    for (const key of ['XDG_CONFIG_HOME', 'GH_CONFIG_DIR']) {
+      if (process.env[key]) env[key] = process.env[key]
+    }
+    const result = await runVerificationProcess(gh, ['auth', 'token', '--hostname', 'github.com'], {
+      cwd, env, signal, timeoutMs: GITHUB_TIMEOUT_MS, maxOutputBytes: 4096,
+    })
+    if (result.kind !== 'exit' || result.code !== 0) return
+    const token = decoder.decode(result.stdout).trim()
+    return validToken(token) ? token : undefined
+  } catch { return undefined }
+}
+
+function validToken(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,2048}$/u.test(value) && !/[\r\n]/u.test(value)
+}
+
+async function readPullRequests(
+  repository: string, head: string, branch: string, token: string, deadline: AbortSignal,
+): Promise<PullRequestCorrelation> {
+  try {
+    const url = new URL(`/repos/${repository}/pulls`, GITHUB_API)
+    url.search = new URLSearchParams({ state: 'open', head, per_page: String(MAX_PULL_REQUESTS) }).toString()
+    const response = await fetch(url, {
+      method: 'GET',
+      redirect: 'error',
+      signal: AbortSignal.any([deadline, AbortSignal.timeout(GITHUB_TIMEOUT_MS)]),
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'lofibot-worktree-audit',
+      },
+    })
+    if (response.status !== 200 || response.redirected || (response.url && response.url !== url.href)
+      || response.headers.has('link') || response.headers.has('retry-after')
+      || !/^application\/(?:vnd\.github\+)?json(?:;|$)/iu.test(response.headers.get('content-type') ?? '')) {
+      void response.body?.cancel().catch(() => {})
+      return 'unknown'
+    }
+    const content = await readGithubResponse(response)
+    if (!Array.isArray(content) || content.length >= MAX_PULL_REQUESTS) return 'unknown'
+    const numbers = new Set<number>()
+    for (const item of content) {
+      const number = matchingPullNumber(item, repository.toLowerCase(), branch)
+      if (number === undefined || numbers.has(number)) return 'unknown'
+      numbers.add(number)
+    }
+    return numbers.size === 0
+      ? { state: 'no-open-in-scope', repository, head }
+      : { state: 'open', repository, head, protected: true, numbers: [...numbers].sort((a, b) => a - b) }
+  } catch { return 'unknown' }
+}
+
+async function readGithubResponse(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader()
+  if (!reader) return
+  const chunks: Buffer[] = []
+  let bytes = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > MAX_OUTPUT_BYTES) return
+      chunks.push(Buffer.from(value))
+    }
+    return JSON.parse(decoder.decode(Buffer.concat(chunks, bytes)))
+  } finally {
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+function matchingPullNumber(value: unknown, repository: string, branch: string): number | undefined {
+  const pull = jsonObject(value)
+  const head = jsonObject(pull?.head)
+  const base = jsonObject(pull?.base)
+  const headRepo = jsonObject(head?.repo)?.full_name
+  const baseRepo = jsonObject(base?.repo)?.full_name
+  const number = pull?.number
+  if (pull?.state === 'open' && head?.ref === branch && typeof head.sha === 'string' && isWorkflowCommit(head.sha)
+    && typeof headRepo === 'string' && headRepo.toLowerCase() === repository
+    && typeof baseRepo === 'string' && baseRepo.toLowerCase() === repository
+    && typeof number === 'number' && Number.isSafeInteger(number) && number > 0) return number
+}
+
+function jsonObject(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
 }
 
 function parseRegistrations(raw: string): WorktreeRegistration[] {

@@ -26,9 +26,9 @@ function fixture() {
   return { root, repo, git }
 }
 
-function command(repo: string, base: string, overrides: NodeJS.ProcessEnv = {}, preload?: string) {
+function command(repo: string, base: string, overrides: NodeJS.ProcessEnv = {}, preload?: string, extra: string[] = []) {
   return spawnSync(process.execPath, ['--import', 'tsx', ...(preload ? ['--import', preload] : []), 'src/cli/main.ts',
-    'workflow', 'worktree-audit', repo, '--base', base], {
+    'workflow', 'worktree-audit', repo, '--base', base, ...extra], {
     cwd: process.cwd(), encoding: 'utf8', timeout: 20_000,
     env: { ...process.env, NODE_NO_WARNINGS: '1', ...overrides },
   })
@@ -121,6 +121,72 @@ describe('read-only worktree audit', () => {
     expect(digest(index)).not.toBe(before)
     expect(digest(index)).toBe(digest(replacement))
   }, 30_000)
+
+  it('correlates only opt-in same-repository pull requests and fails closed on incomplete reads', () => {
+    const { root, repo, git } = fixture()
+    const head = git(repo, 'rev-parse', 'HEAD')
+    const branches = ['feature/login', 'forked', 'wrong-base', 'redirected', 'unauthorized', 'rate-limited', 'paginated', 'oversized']
+    for (const [index, branch] of branches.entries()) git(repo, 'worktree', 'add', '-qb', branch, path.join(root, 'tree-' + index))
+    git(repo, 'worktree', 'add', '-q', '--detach', path.join(root, 'detached'))
+    const missing = path.join(root, 'missing')
+    git(repo, 'worktree', 'add', '-qb', 'missing', missing)
+    fs.renameSync(missing, path.join(root, 'moved'))
+    const requests = path.join(root, 'requests.ndjson')
+    const shim = path.join(root, 'mock-fetch.mjs')
+    fs.writeFileSync(shim, `
+      import fs from 'node:fs'
+      globalThis.fetch = async (url, options) => {
+        const request = new URL(url)
+        const head = request.searchParams.get('head')
+        const branch = head?.slice('Owner:'.length)
+        fs.appendFileSync(process.env.AUDIT_REQUESTS, JSON.stringify({
+          host: request.host, path: request.pathname, head, state: request.searchParams.get('state'),
+          method: options.method, redirect: options.redirect,
+          authenticated: options.headers.Authorization === 'Bearer unit-fixture',
+        }) + '\\n')
+        if (branch === 'main') return Response.json([])
+        if (branch === 'redirected') return new Response('', { status: 301 })
+        if (branch === 'unauthorized') return Response.json({ message: 'unauthorized' }, { status: 401 })
+        if (branch === 'rate-limited') return Response.json({ message: 'limit' }, { status: 403 })
+        if (branch === 'paginated') return Response.json([], { headers: { link: '<next>; rel="next"' } })
+        if (branch === 'oversized') return Response.json(['x'.repeat(600 * 1024)])
+        return Response.json([{
+          number: 17, state: 'open',
+          head: { ref: branch, sha: 'f'.repeat(40), repo: { full_name: branch === 'forked' ? 'Owner/Fork' : 'OWNER/PROJECT' } },
+          base: { repo: { full_name: branch === 'wrong-base' ? 'Other/Project' : 'Owner/Project' } },
+        }])
+      }
+    `)
+    const env = { AUDIT_REQUESTS: requests, GH_TOKEN: 'unit-fixture', GH_HOST: 'unrelated.invalid' }
+    const local = command(repo, head, env, shim)
+    expect(local.status, local.stderr).toBe(0)
+    expect(fs.existsSync(requests)).toBe(false)
+
+    const result = command(repo, head, env, shim, ['--github-repo', 'Owner/Project'])
+    expect(result.status, result.stderr).toBe(0)
+    const report = JSON.parse(result.stdout)
+    expect(report.worktrees).toEqual(expect.arrayContaining([
+      expect.objectContaining({ branch: 'refs/heads/main', pullRequest: { state: 'no-open-in-scope', repository: 'Owner/Project', head: 'Owner:main' } }),
+      expect.objectContaining({ branch: 'refs/heads/feature/login', pullRequest: {
+        state: 'open', repository: 'Owner/Project', head: 'Owner:feature/login', protected: true, numbers: [17],
+      } }),
+      expect.objectContaining({ branch: null, detached: true, pullRequest: 'unknown' }),
+      expect.objectContaining({ branch: 'refs/heads/missing', prunable: true, pullRequest: 'unknown' }),
+      ...branches.slice(1).map(branch => expect.objectContaining({ branch: 'refs/heads/' + branch, pullRequest: 'unknown' })),
+    ]))
+    expect(report.worktrees.every((item: { eligibility: string }) => item.eligibility === 'unknown')).toBe(true)
+    const sent = fs.readFileSync(requests, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    expect(sent).toHaveLength(branches.length + 1)
+    expect(sent).toContainEqual({
+      host: 'api.github.com', path: '/repos/Owner/Project/pulls', head: 'Owner:feature/login', state: 'open',
+      method: 'GET', redirect: 'error', authenticated: true,
+    })
+    expect(result.stdout).not.toContain('unit-fixture')
+
+    const invalid = command(repo, head, env, shim, ['--github-repo', 'Owner/../Project'])
+    expect(invalid.status).toBe(1)
+    expect(fs.readFileSync(requests, 'utf8').trim().split('\n')).toHaveLength(sent.length)
+  }, 35_000)
 
   it('rejects abbreviated, missing and unrelated Git objects', () => {
     const { repo, git } = fixture()

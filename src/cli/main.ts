@@ -201,7 +201,7 @@ function help(): void {
   pnpm lofibot init
   pnpm lofibot tasks
   pnpm lofibot panel            # Panel · Execution (tickets, mandate, executor, outbox)
-  pnpm lofibot workflow worktree-audit <repo> --base <sha|local-ref> # inspect registered Git worktrees
+  pnpm lofibot workflow worktree-audit <repo> --base <sha|local-ref> [--github-repo <owner/name>] # inspect registered Git worktrees
   pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
   pnpm lofibot receipt <ticketId> [--json] # read-only execution evidence from local state
   pnpm lofibot retry <ticketId> # new Assignment on the same Ticket
@@ -1178,11 +1178,12 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'workflow' && sub === 'worktree-audit') {
-    const [repository, flag, base, ...rest] = process.argv.slice(4)
-    if (!repository || flag !== '--base' || !base || rest.length) {
-      throw new Error('usage: lofibot workflow worktree-audit <repo> --base <sha|local-ref>')
+    const [repository, flag, base, githubFlag, githubRepository, ...rest] = process.argv.slice(4)
+    if (!repository || flag !== '--base' || !base || rest.length
+      || (githubFlag !== undefined && (githubFlag !== '--github-repo' || !githubRepository))) {
+      throw new Error('usage: lofibot workflow worktree-audit <repo> --base <sha|local-ref> [--github-repo <owner/name>]')
     }
-    console.log(JSON.stringify(await auditLocalWorktrees(repository, base), null, 2))
+    console.log(JSON.stringify(await auditLocalWorktrees(repository, base, githubRepository), null, 2))
     return
   }
   if (cmd === 'workflow') {

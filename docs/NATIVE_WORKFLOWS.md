@@ -58,6 +58,17 @@ normalizes machine-specific configuration. Status is unknown when Git omits
 changes for special index entries, the checkout cannot be inspected, or the
 HEAD, worktree mapping, or index changes during inspection.
 
-This is a read-only inventory. Chat usage, pull request state, and cleanup
-eligibility are unknown. Review those signals before making a cleanup
-decision.
+Add `--github-repo owner/name` after the base to check open pull requests
+on GitHub.com for attached branches. The audit uses `GH_TOKEN`, then
+`GITHUB_TOKEN`, or a local `gh` login for GitHub.com. Without this option,
+the audit makes no GitHub requests.
+
+An open pull request from the same repository protects its matching branch
+even when the remote head has a different commit. An empty, complete result
+means there are no open pull requests in the checked repository from that
+same-repository branch. Forks and other repositories are outside that
+scope. Auth failures, redirects, incomplete responses, and API limits
+produce an unknown pull request state. Detached and prunable worktrees
+also report unknown.
+
+This read-only audit leaves chat usage and cleanup eligibility unknown.
