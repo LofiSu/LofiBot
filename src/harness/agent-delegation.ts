@@ -7,7 +7,7 @@ import {
   type AgentCollaborationPeer,
   type AgentExecutionProfile,
 } from '../channels/agent-collaboration.ts'
-import { exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
+import { exactAgentObject, isAgentPeerUrl, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
 import type { A2ARouter } from '../channels/a2a.ts'
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
@@ -20,6 +20,7 @@ const MAX_OBJECTIVE_BYTES = 4_000
 interface AgentDelegationGrant {
   ticketId: string
   peerId: string
+  expectedEndpoint: string
   objective: string
   allowedProfiles: AgentExecutionProfile[]
 }
@@ -39,22 +40,29 @@ export function loadAgentDelegations(home: string, env: NodeJS.ProcessEnv): Agen
   if (value.grants.length === 0) return undefined
   const known = new Set<string>()
   const grants = value.grants.map(entry => {
-    const record = exactAgentObject(entry, ['ticketId', 'peerId', 'objective', 'allowedProfiles'], invalid)
-    const { ticketId, peerId, objective, allowedProfiles } = record
+    const record = exactAgentObject(entry, ['ticketId', 'peerId', 'expectedEndpoint', 'objective', 'allowedProfiles'], invalid)
+    const { ticketId, peerId, expectedEndpoint, objective, allowedProfiles } = record
     if (typeof ticketId !== 'string' || !IDENTIFIER.test(ticketId)
       || typeof peerId !== 'string' || !IDENTIFIER.test(peerId)
+      || !isAgentPeerUrl(expectedEndpoint)
       || typeof objective !== 'string' || !objective.trim() || Buffer.byteLength(objective) > MAX_OBJECTIVE_BYTES) {
       throw new UserError(invalid)
     }
     const key = JSON.stringify([ticketId, peerId])
     if (known.has(key)) throw new UserError('duplicate public Agent delegation grant')
     known.add(key)
-    return { ticketId, peerId, objective, allowedProfiles: parseAgentExecutionProfiles(allowedProfiles) }
+    return { ticketId, peerId, expectedEndpoint: new URL(expectedEndpoint).href, objective, allowedProfiles: parseAgentExecutionProfiles(allowedProfiles) }
   })
   const references = readAgentPeers(home)
   const peerIds = new Set(grants.map(grant => grant.peerId))
   const selected = references.filter(peer => peerIds.has(peer.id) && peer.outboundSecretEnv)
   if (selected.length !== peerIds.size) throw new UserError('public Agent delegation requires configured outbound peers')
+  for (const grant of grants) {
+    const url = selected.find(peer => peer.id === grant.peerId)?.url
+    if (!url || new URL(url).href !== grant.expectedEndpoint) {
+      throw new UserError('public Agent delegation expected endpoint must match the configured peer')
+    }
+  }
   const peers = resolveAgentPeers(selected, env)
   const secrets = peers.flatMap(peer => [peer.outboundSecret, peer.inboundSecret])
     .filter((secret): secret is string => typeof secret === 'string')
@@ -65,7 +73,7 @@ function grantBinding(grant: AgentDelegationGrant, peer: AgentCollaborationPeer)
   if (!peer.url || !peer.outboundSecret) return undefined
   return createHmac('sha256', peer.outboundSecret).update(JSON.stringify([
     'lofibot.public-agent-delegation.v1',
-    new URL(peer.url).href,
+    grant.expectedEndpoint, new URL(peer.url).href,
     grant.ticketId, grant.peerId, grant.objective, grant.allowedProfiles,
   ])).digest('hex')
 }
@@ -116,21 +124,22 @@ export class MainAgentDelegation {
       const prior = this.store.getDoc<DispatchClaim>('main_agent_delegation', key)
       if (prior) {
         if (prior.binding !== binding) throw new UserError('owner public Agent grant or destination changed for this attempt')
-        return { claim: prior, dispatch: false }
+        return { claim: prior }
       }
       const claim: DispatchClaim = { attemptId: randomUUID(), binding, status: 'delivery_unconfirmed' }
+      const dispatch = this.service.prepareSubmission(peerId, {
+        attemptId: claim.attemptId,
+        generation: 1,
+        messageId: 'task',
+        objective: grant.objective,
+        allowedProfiles: grant.allowedProfiles,
+      }, ticketId)
       this.store.putDoc('main_agent_delegation', key, claim)
-      return { claim, dispatch: true }
+      return { claim, dispatch }
     })
     const receipt = { ticketId, peerId, attemptId: claim.attemptId, generation: 1 }
     if (!dispatch) return { ...receipt, status: claim.status }
-    const delivery = await this.service.submit(peerId, {
-      attemptId: claim.attemptId,
-      generation: 1,
-      messageId: 'task',
-      objective: grant.objective,
-      allowedProfiles: grant.allowedProfiles,
-    }, ticketId)
+    const delivery = await dispatch()
     if (delivery.status !== 'delivered') return { ...receipt, status: claim.status }
     this.store.putDoc('main_agent_delegation', key, { ...claim, status: 'delivered' } satisfies DispatchClaim)
     return { ...receipt, status: 'delivered' }

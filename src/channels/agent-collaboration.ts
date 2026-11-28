@@ -218,7 +218,12 @@ export class AgentCollaboration {
     return listAgentCollaborationAttempts(this.store, this.instanceId, peer => this.peers.has(peer))
   }
 
-  async submit(peerId: string, task: AgentTaskMessage, ticketId?: string): Promise<A2ADelivery> {
+  async submit(peerId: string, task: AgentTaskMessage): Promise<A2ADelivery> {
+    return this.prepareSubmission(peerId, task)()
+  }
+
+  /** Record the exact task before returning a function that performs network I/O. */
+  prepareSubmission(peerId: string, task: AgentTaskMessage, ticketId?: string): () => Promise<A2ADelivery> {
     const transport = this.transportFor(peerId)
     const body = parseWire({ ...task, version: 1, protocol: PROTOCOL, kind: 'task' }, this.redact)
     if (body.kind !== 'task') throw new Error('invalid Agent task message')
@@ -233,7 +238,7 @@ export class AgentCollaboration {
         linkAgentCollaborationToTicket(this.store, this.instanceId, peerId, body.attemptId, body.generation, ticketId)
       }
     })
-    return this.sendWire(transport, peerId, body)
+    return () => this.sendWire(transport, peerId, body)
   }
 
   async sendEvent(peerId: string, event: AgentEventMessage): Promise<A2ADelivery> {

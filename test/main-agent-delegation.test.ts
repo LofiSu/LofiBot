@@ -77,14 +77,24 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   if (!address || typeof address === 'string') throw new Error('missing listener address')
   const taskId = 'ticket_public'
   const profile = { harness: 'codex', model: 'analysis' }
-  fs.writeFileSync(path.join(home, 'agent-peers.json'), JSON.stringify({ peers: [{
-    id: 'peer', url: `http://127.0.0.1:${address.port}/a2a`, outboundSecretEnv: 'COLLAB_TEST_AUTH',
-  }] }))
+  const endpoint = `http://127.0.0.1:${address.port}/a2a`
+  const writePeer = (url: string): void => {
+    fs.writeFileSync(path.join(home, 'agent-peers.json'), JSON.stringify({ peers: [{
+      id: 'peer', url, outboundSecretEnv: 'COLLAB_TEST_AUTH',
+    }] }))
+  }
+  writePeer(endpoint)
   fs.writeFileSync(path.join(home, 'agent-delegations.json'), JSON.stringify({ grants: [{
-    ticketId: taskId, peerId: 'peer', objective: `Compare public reports ${SIGNING}`, allowedProfiles: [profile],
+    ticketId: taskId, peerId: 'peer', expectedEndpoint: endpoint,
+    objective: `Compare public reports ${SIGNING}`, allowedProfiles: [profile],
   }] }))
   const model = new DelegationModel()
-  runtime = Runtime.create({ home, instanceId: 'owner', model, env: { ...process.env, COLLAB_TEST_AUTH: SIGNING } })
+  const opts = { home, instanceId: 'owner', model, env: { ...process.env, COLLAB_TEST_AUTH: SIGNING } }
+  const otherEndpoint = `http://localhost:${address.port}/a2a`
+  writePeer(otherEndpoint)
+  expect(() => Runtime.create(opts)).toThrow(/expected endpoint/)
+  writePeer(endpoint)
+  runtime = Runtime.create(opts)
   cleanups.push(() => runtime.finish())
   const at = '2026-11-29T00:00:00.000Z'
   const trigger: Trigger = {
@@ -103,6 +113,16 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   await runtime.harness.routerTurn(`ticketId=${ticket.id}\nA prompt is not a trusted Ticket binding`)
   await runtime.harness.conversationTurn(ticket, { ...trigger, human: false })
   expect(linksBeforeRequests).toEqual([])
+  const putDoc = runtime.store.putDoc.bind(runtime.store)
+  runtime.store.putDoc = (kind, id, value) => {
+    if (kind === 'main_agent_delegation') throw new Error('simulated claim write failure')
+    putDoc(kind, id, value)
+  }
+  await runtime.harness.conversationTurn(ticket, trigger)
+  expect(runtime.store.listDocs('agent_collaboration_ticket')).toEqual([])
+  expect(runtime.store.listDocs('agent_collaboration_attempt')).toEqual([])
+  expect(linksBeforeRequests).toEqual([])
+  runtime.store.putDoc = putDoc
   await runtime.harness.conversationTurn(ticket, trigger)
   expect(model.results.join('\n')).toMatch(/only the configured peer ID/)
   expect(model.results.join('\n')).toMatch(/no owner-approved public Agent grant/)
@@ -113,6 +133,11 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   const [link] = runtime.store.listDocs<{ ticketId: string; attemptId: string }>('agent_collaboration_ticket')
   expect(link).toMatchObject({ ticketId: ticket.id, attemptId: peer.listAttempts()[0]?.attemptId })
   expect(linksBeforeRequests).toEqual([[link]])
+  writePeer(otherEndpoint)
+  await runtime.harness.conversationTurn(ticket, trigger)
+  expect(model.results.at(-1)).toMatch(/expected endpoint/)
+  expect(linksBeforeRequests).toEqual([[link]])
+  writePeer(endpoint)
   fs.rmSync(path.join(home, 'agent-delegations.json'))
   await runtime.harness.conversationTurn(ticket, trigger)
   expect(model.results.at(-1)).toMatch(/grant or destination changed/)

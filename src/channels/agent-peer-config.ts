@@ -42,7 +42,7 @@ export function exactAgentObject(value: unknown, keys: readonly string[], error:
   return value as Record<string, unknown>
 }
 
-function isPeerUrl(value: unknown): value is string {
+export function isAgentPeerUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 2048) return false
   try {
     const url = new URL(value)
@@ -65,7 +65,7 @@ export function readAgentPeers(home: string): PeerReference[] {
     if (typeof id !== 'string' || !ID.test(id) || ids.has(id)
       || (inboundSecretEnv !== undefined && (typeof inboundSecretEnv !== 'string' || !ENV_NAME.test(inboundSecretEnv)))
       || (outboundSecretEnv !== undefined && (typeof outboundSecretEnv !== 'string' || !ENV_NAME.test(outboundSecretEnv)))
-      || (url !== undefined && !isPeerUrl(url))
+      || (url !== undefined && !isAgentPeerUrl(url))
       || (url === undefined) !== (outboundSecretEnv === undefined)
       || (!inboundSecretEnv && !outboundSecretEnv)
       || (acceptTaskMessages !== undefined && typeof acceptTaskMessages !== 'boolean')
