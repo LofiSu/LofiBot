@@ -42,6 +42,14 @@ it('binds an owner decision to an exact event/card, applies via Runtime, and set
     const ticket = runtime.store.listDocs<Ticket>('ticket')[0]!
     const { approval } = runtime.engine.requestApproval(ticket.id, { action: 'Save the private draft' })
     const target = { eventId: first, approvalId: approval.id, actionId: approval.actionId, decision: 'approved' as const }
+    await expect(runtime.decideApproval(ticket.id, approval.id, 'approved', undefined, approval.actionId))
+      .rejects.toThrow(/requires the active owner/)
+    await expect(runtime.decideApproval(ticket.id, approval.id, 'approved', undefined, approval.actionId, { ...owner }))
+      .rejects.toThrow(/owner does not match/)
+    await expect(runtime.decideApproval(ticket.id, approval.id, 'approved', undefined, undefined, owner))
+      .rejects.toThrow(/requires an action ID/)
+    expect(runtime.store.getDoc<Ticket>('ticket', ticket.id)?.collab?.approvals?.[0]?.status).toBe('pending')
+    expect(resume).not.toHaveBeenCalled()
     expect(() => enqueueLocalInboxDecision(store, runtime.store, inboxId, { ...target, eventId: other }, now))
       .toThrow(/not found/)
     expect(() => enqueueLocalInboxDecision(store, runtime.store, inboxId, { ...target, actionId: 'act_0000000000000000' }, now))
@@ -65,7 +73,7 @@ it('binds an owner decision to an exact event/card, applies via Runtime, and set
       eventId: other, ticketId: otherTicket.id, approvalId: replay.id, actionId: replay.actionId, decision: 'denied',
     }, now)
     store.inbox.claim(inboxId, now)
-    await runtime.decideApproval(otherTicket.id, replay.id, 'denied', undefined, replay.actionId)
+    await runtime.decideApproval(otherTicket.id, replay.id, 'denied', undefined, replay.actionId, owner)
     expect(resume).toHaveBeenCalledTimes(2)
     expect(await consumeLocalInboxOnce(store, runtime, owner, inboxId, now)).toBe(true)
     expect(store.inbox.event(repeated.eventId)).toMatchObject({ state: 'completed', attempts: 1 })

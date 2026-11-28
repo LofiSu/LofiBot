@@ -50,6 +50,21 @@ lofibot collab <ticketId>             # pending and decided requests on one tick
 
 `ticketId` accepts an exact id, a unique prefix, or `latest`.
 
+## Private Inbox approvals
+
+For a task handled by the experimental local `lofibot inbox serve` consumer,
+run `lofibot inbox approvals <event-id>` to inspect its cards. Use
+`lofibot inbox approve|deny|dismiss <event-id> <approval-id> --action-id <id>`
+from an interactive local terminal. Include `--ticket <id>` when the event
+links to multiple Tickets. The command queues the decision. Use
+`lofibot inbox show <decision-event-id>` to check delivery.
+
+The terminal check confirms an interactive local command. Caller trust comes
+from the operating-system account that owns the Inbox state. A process running
+under the owner's UID with access to that state or the ability to allocate a
+PTY can cross the command boundary. Run untrusted specialists under a separate
+OS account or in a sandbox that blocks access to both.
+
 ## Safety semantics
 
 - **One pending request per ticket.** A second request is refused; the Worker

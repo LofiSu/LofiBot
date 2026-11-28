@@ -3384,8 +3384,11 @@ export class Runtime {
     decision: ApprovalDecision,
     note?: string,
     expectedActionId?: string,
+    inboxOwner?: InboxOwnership,
   ): Promise<DecideApprovalOutcome> {
-    this.assertInboxIngressOpen()
+    if (this.inboxOwnership && !inboxOwner) throw new Error('private Inbox approval requires the active owner')
+    this.assertInboxIngressOpen(inboxOwner)
+    if (this.inboxOwnership && !expectedActionId) throw new Error('private Inbox approval requires an action ID')
     const outcome = this.engine.decideApproval(ticketId, approvalId, decision, {
       ...(note ? { note } : {}),
       ...(expectedActionId ? { expectedActionId } : {}),

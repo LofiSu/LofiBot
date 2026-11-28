@@ -190,7 +190,9 @@ async function consumeDecision(
   if (state !== 'pending') return store.inbox.finish(run, now, state === 'recorded' ? 'completed' : 'failed')
   if (interrupted) return store.inbox.recoverAbandoned(run, now)
   try {
-    await runtime.decideApproval(decision.ticketId, decision.approvalId, decision.decision, undefined, decision.actionId)
+    await runtime.decideApproval(
+      decision.ticketId, decision.approvalId, decision.decision, undefined, decision.actionId, owner,
+    )
   } catch {
     // Commit happens before RESUME. Inspect the authoritative card even if a
     // later turn fails, and never call RESUME again for an already decided card.
