@@ -125,7 +125,7 @@ it('consolidates with scoped evidence and exposes only memory tools', async () =
     return { text: 'Saved' }
   })
   expect(await dreamMemory(model, state.memory, session, redact)).toEqual({
-    summary: 'Saved', writes: 1, limitReached: false,
+    summary: 'Saved', writes: 1, limitReached: false, draftId: expect.any(String),
   })
   expect(state.memory.index({ sessionId: session.id, role: session.role })).toContain('Use pnpm')
   expect(state.memory.index({ sessionId: 'router:thread:b', role: 'router' })).toBeUndefined()
@@ -158,4 +158,119 @@ it('shares Worker notes across tickets with identical thread sets and rejects sp
     threadKeys: ['thread-A', 'thread-B'], memoryThreadKeys: ['thread-A', 'thread-B'],
   })
   expect(() => state.memory.execute(speculative, create)).toThrow(/speculative/i)
+})
+
+it('leaves published memory untouched when manual Dreaming fails after a proposed edit', async () => {
+  const state = open(tempHome())
+  const session = { id: 'router:thread:draft', role: 'router' as const }
+  const context = { sessionId: session.id, role: session.role }
+  const path = '/memories/MEMORY.md'
+  state.journal.append(session.id, {
+    role: 'user', kind: 'message', content: 'Use pnpm', evidenceText: 'Use pnpm',
+  })
+  let step = 0
+  const model = scripted(async request => {
+    step++
+    if (step === 1) return { toolCalls: [{ name: 'memory_transcript', id: 'evidence', args: {} }] }
+    if (step === 2) {
+      const evidence = JSON.parse(request.messages.at(-1)!.content) as { entries: { id: number }[] }
+      return { toolCalls: [{ name: 'memory', id: 'write', args: {
+        command: 'create', path, file_text: 'Use pnpm', evidence_ids: [evidence.entries[0]!.id],
+      } }] }
+    }
+    throw new Error('model interrupted')
+  })
+  await expect(dreamMemory(model, state.memory, session, redact)).rejects.toThrow('model interrupted')
+  expect(state.memory.index(context)).toBeUndefined()
+})
+
+it('rejects a stale manual Dreaming draft without dropping a concurrent edit', async () => {
+  const state = open(tempHome())
+  const session = { id: 'router:thread:draft-conflict', role: 'router' as const }
+  const context = { sessionId: session.id, role: session.role }
+  const path = '/memories/MEMORY.md'
+  state.journal.append(session.id, {
+    role: 'user', kind: 'message', content: 'Use pnpm', evidenceText: 'Use pnpm',
+  })
+  let step = 0
+  const model = scripted(async request => {
+    step++
+    if (step === 1) return { toolCalls: [{ name: 'memory_transcript', id: 'evidence', args: {} }] }
+    if (step === 2) {
+      const evidence = JSON.parse(request.messages.at(-1)!.content) as { entries: { id: number }[] }
+      return { toolCalls: [{ name: 'memory', id: 'write', args: {
+        command: 'create', path, file_text: 'Use pnpm', evidence_ids: [evidence.entries[0]!.id],
+      } }] }
+    }
+    expect(state.memory.index(context)).toBeUndefined()
+    state.memory.execute(context, { command: 'create', path, file_text: 'Concurrent note' })
+    return { text: 'Ready to publish' }
+  })
+  await expect(dreamMemory(model, state.memory, session, redact)).rejects.toThrow(/changed while Dreaming/)
+  expect(state.memory.index(context)).toBe('Concurrent note')
+})
+
+it('preserves a reviewable draft across reopen and can restore its input version', () => {
+  const home = tempHome()
+  const original = open(home)
+  const session = { sessionId: 'router:thread:preview', role: 'router' as const }
+  const different = { ...session, sessionId: 'router:thread:other' }
+  const path = '/memories/MEMORY.md'
+  const draft = original.memory.beginDraft(session)
+  draft.execute({ command: 'create', path, file_text: 'Use pnpm' })
+  const id = draft.save(false)
+  original.store.close()
+
+  const { memory } = open(home)
+  expect(memory.index(session)).toBeUndefined()
+  expect(() => memory.reviewDraft(different, id, 'show')).toThrow(/not found/)
+  expect(memory.reviewDraft(session, id, 'show')).toEqual({
+    id, status: 'pending', changes: [{ path, before: null, after: 'Use pnpm' }],
+  })
+  expect(memory.reviewDraft(session, id, 'accept')).toEqual({ id, status: 'published' })
+  expect(memory.index(session)).toBe('Use pnpm')
+  expect(memory.reviewDraft(session, id, 'restore')).toEqual({ id, status: 'restored' })
+  expect(memory.index(session)).toBeUndefined()
+  expect(() => memory.reviewDraft(session, id, 'accept')).toThrow(/pending/)
+
+  const discard = memory.beginDraft(session)
+  discard.execute({ command: 'create', path, file_text: 'Discard this' })
+  const discardedId = discard.save(false)
+  expect(memory.reviewDraft(session, discardedId, 'discard')).toEqual({ id: discardedId, status: 'discarded' })
+  expect(memory.index(session)).toBeUndefined()
+})
+
+it('stops a manual Dream from reading shared snapshot notes when its thread membership changes', async () => {
+  const state = open(tempHome())
+  const ticketId = 'draft-revoke'
+  const session = { id: 'worker_' + ticketId, role: 'worker' as const, ticketId }
+  const context = { sessionId: session.id, role: session.role, ticketId }
+  const ticket = { id: ticketId, threadKeys: ['thread-a', 'thread-b'], memoryThreadKeys: ['thread-a', 'thread-b'] }
+  state.store.putDoc('ticket', ticketId, ticket)
+  state.memory.execute(context, {
+    command: 'create', path: '/memories/MEMORY.md', file_text: 'Shared draft-only sensitive text',
+  })
+  let calls = 0
+  const model = scripted(async request => {
+    expect(JSON.stringify(request.messages)).not.toContain('Shared draft-only sensitive text')
+    calls++
+    state.store.putDoc('ticket', ticketId, { ...ticket, threadKeys: ['thread-a'] })
+    return { toolCalls: [{ name: 'memory', id: 'read', args: { command: 'view', path: '/memories/MEMORY.md' } }] }
+  })
+  await expect(dreamMemory(model, state.memory, session, redact)).rejects.toThrow(/scope changed/)
+  expect(calls).toBe(1)
+})
+
+it('rejects draft acceptance after intervening writes restore identical text', () => {
+  const { memory } = open(tempHome())
+  const session = { sessionId: 'router:thread:revision', role: 'router' as const }
+  const path = '/memories/MEMORY.md'
+  memory.execute(session, { command: 'create', path, file_text: 'Original' })
+  const draft = memory.beginDraft(session)
+  draft.execute({ command: 'str_replace', path, old_str: 'Original', new_str: 'Proposed' })
+  const id = draft.save(false)
+  memory.execute(session, { command: 'str_replace', path, old_str: 'Original', new_str: 'Intervening' })
+  memory.execute(session, { command: 'str_replace', path, old_str: 'Intervening', new_str: 'Original' })
+  expect(() => memory.reviewDraft(session, id, 'accept')).toThrow(/changed while Dreaming/)
+  expect(memory.index(session)).toBe('Original')
 })

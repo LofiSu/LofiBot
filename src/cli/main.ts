@@ -207,7 +207,9 @@ function help(): void {
   pnpm lofibot metrics
   pnpm lofibot memory [--session <id>] [--limit 10]   # current memory scopes and index
   pnpm lofibot memory archive [--limit 10]  # old Ticket and Decision snapshots
-  pnpm lofibot memory dream --session <id>  # consolidate notes for one session
+  pnpm lofibot memory dream --session <id> [--draft]  # consolidate or prepare a reviewable draft
+  pnpm lofibot memory drafts --session <id>  # list Dreaming drafts
+  pnpm lofibot memory draft --session <id> --id <draft-id> [--action <show|accept|discard|restore>]
   pnpm lofibot a2a [--limit 10]      # persisted A2A envelopes
   pnpm lofibot prompt [--role router|worker|watchdog] [--layers] [--json]
                             # the layered system prompt and where each layer comes from
@@ -635,20 +637,39 @@ async function main(): Promise<void> {
     console.log(formatMetricsJson(home))
     return
   }
-  if (cmd === 'memory' && sub === 'dream') {
+  if (cmd === 'memory' && (sub === 'dream' || sub === 'draft' || sub === 'drafts')) {
     const sessionId = option('session')
-    if (!sessionId || sessionId.startsWith('--')) throw new Error('memory dream requires --session <id>')
-    const store = new Store(home)
+    if (!sessionId || sessionId.startsWith('--')) throw new Error(`memory ${sub} requires --session <id>`)
+    const draftId = sub === 'draft' ? option('id') : undefined
+    const action = sub === 'draft' ? option('action') ?? 'show' : 'show'
+    if (sub === 'draft' && (!draftId || !/^[0-9a-f-]{36}$/i.test(draftId))) {
+      throw new Error('memory draft requires --id <draft-id>')
+    }
+    if (action !== 'show' && action !== 'accept' && action !== 'discard' && action !== 'restore') {
+      throw new Error('Unknown memory draft action')
+    }
+    const store = sub === 'drafts' || (draftId && action === 'show') ? openInspectStore(home) : new Store(home)
     try {
       const session = store.listSessions().find(row => row.id === sessionId)
       if (!session || !supportsSessionMemory(session.role, session.id)) {
         throw new Error('No direct-chat Router or Worker session with that ID')
       }
       try {
+        const redact = promptRedactor(process.env)
+        const memory = new SessionMemory(store, redact)
+        const scope = { sessionId: session.id, role: session.role, ticketId: session.ticketId ?? undefined }
+        if (sub === 'drafts') {
+          console.log(JSON.stringify(memory.listDrafts(scope), null, 2))
+          return
+        }
+        if (draftId) {
+          console.log(JSON.stringify(memory.reviewDraft(scope, draftId, action), null, 2))
+          return
+        }
         await runWithEmbeddedGateway(home, async () => {
-          const redact = promptRedactor(process.env)
-          const memory = new SessionMemory(store, redact)
-          console.log(JSON.stringify(await dreamMemory(requireLiveModelFromEnv(), memory, session, redact), null, 2))
+          console.log(JSON.stringify(await dreamMemory(
+            requireLiveModelFromEnv(), memory, session, redact, process.argv.includes('--draft'),
+          ), null, 2))
         })
       } catch (error) {
         const redact = promptRedactor(process.env)

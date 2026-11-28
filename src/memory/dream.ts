@@ -24,7 +24,8 @@ export async function dreamMemory(
   memory: SessionMemory,
   session: Pick<SessionRow, 'id' | 'role' | 'ticketId'>,
   redact: (text: string) => string,
-): Promise<{ summary: string; writes: number; limitReached: boolean }> {
+  preview = false,
+): Promise<{ summary: string; writes: number; limitReached: boolean; draftId?: string }> {
   if (!supportsSessionMemory(session.role, session.id)) throw new Error('This session has no agent memory')
   const messages: ModelMessage[] = [
     {
@@ -40,9 +41,11 @@ export async function dreamMemory(
     { role: 'user', content: 'Review and consolidate this session’s persistent memory.' },
   ]
   const scope = { sessionId: session.id, role: session.role, ticketId: session.ticketId }
+  const draft = memory.beginDraft(scope)
   let writes = 0
   const evidence = new Map<number, 'user' | 'assistant'>()
   for (let step = 0; step < MAX_STEPS; step++) {
+    draft.assertCurrentScope()
     const result = await model.complete({
       role: session.role, messages, tools: [dreamMemorySpec, transcriptSpec],
     })
@@ -50,7 +53,10 @@ export async function dreamMemory(
       ...call, args: redactRecord(call.args, redact),
     }))
     const summary = redact(result.text ?? '').slice(0, 2_000)
-    if (!calls.length) return { summary, writes, limitReached: false }
+    if (!calls.length) {
+      const draftId = writes ? draft.save(!preview) : undefined
+      return { summary, writes: preview ? 0 : writes, limitReached: false, ...(draftId ? { draftId } : {}) }
+    }
     if (calls.length > MAX_CALLS_PER_STEP) throw new Error('Memory consolidation requested too many calls')
     messages.push({ role: 'assistant', content: summary, toolCalls: calls })
     const readThisStep: [number, 'user' | 'assistant'][] = []
@@ -72,7 +78,7 @@ export async function dreamMemory(
               throw new Error('Consolidation permits create and edits only')
             }
           }
-          output = memory.execute(scope, { ...args, command })
+          output = draft.execute({ ...args, command })
           if (command !== 'view') writes++
         } else {
           throw new Error('Unknown memory consolidation tool')
@@ -88,5 +94,5 @@ export async function dreamMemory(
     }
     for (const [id, role] of readThisStep) evidence.set(id, role)
   }
-  return { summary: '', writes, limitReached: true }
+  return { summary: '', writes: 0, limitReached: true }
 }
