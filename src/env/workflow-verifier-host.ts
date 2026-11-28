@@ -14,6 +14,10 @@ interface LocalWorkflowVerifierOptions {
   /** Owner-supplied version of the installed tools and dependencies. */
   environmentRevision: string
   timeoutMs?: number
+  candidateTransfer?: {
+    baseline: string
+    resolve(commit: string, signal?: AbortSignal): Promise<Buffer | undefined>
+  }
 }
 
 type Outcome = VerificationEvidence['outcome']
@@ -21,7 +25,12 @@ type Outcome = VerificationEvidence['outcome']
 const GIT_TIMEOUT_MS = 30_000
 const MAX_OUTPUT_BYTES = 256 * 1024
 const MAX_TOOL_BYTES = 512n * 1024n * 1024n
-const GIT = '/usr/bin/git'
+// The macOS /usr/bin/git shim needs xcode-select's host state, which the
+// strict sandbox does not expose. Pin the installed toolchain executable.
+const SYSTEM_GIT = '/usr/bin/git'
+const DARWIN_GIT = '/Library/Developer/CommandLineTools/usr/bin/git'
+const GIT = process.platform === 'darwin' && fs.existsSync(DARWIN_GIT) ? DARWIN_GIT : SYSTEM_GIT
+export const MAX_WORKFLOW_BUNDLE_BYTES = 32 * 1024 * 1024
 
 // Only this process writes the private status pipe. Tool output is drained
 // separately, so a wrapper error or a tool's stdout cannot impersonate an exit.
@@ -50,6 +59,7 @@ command.on('close', (code, signal) => {
 
 export function createLocalWorkflowVerifier(options: LocalWorkflowVerifierOptions) {
   const { repository, argv, environmentRevision } = options
+  const candidateTransfer = options.candidateTransfer && { ...options.candidateTransfer }
   const executable = argv[0]
   const timeoutMs = options.timeoutMs ?? 30_000
   if (!executable || !path.isAbsolute(executable) || argv.some(arg => arg.includes('\0'))) {
@@ -60,6 +70,10 @@ export function createLocalWorkflowVerifier(options: LocalWorkflowVerifierOption
   }
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600_000) {
     throw new Error('verification timeout must be between 1 and 600000 milliseconds')
+  }
+
+  if (candidateTransfer && !isWorkflowCommit(candidateTransfer.baseline)) {
+    throw new Error('candidate transfer requires a full baseline commit ID')
   }
 
   const platform = process.platform
@@ -101,20 +115,17 @@ export function createLocalWorkflowVerifier(options: LocalWorkflowVerifierOption
       try {
         fs.mkdirSync(scratch, { mode: 0o700 })
         const env = privateEnvironment(scratch)
-        const git = async (cwd: string, ...args: string[]) => {
-          const result = await runVerificationProcess(GIT, [
-            '-c', 'core.hooksPath=/dev/null',
-            '-c', 'core.fsmonitor=false',
-            '-c', 'uploadpack.packObjectsHook=',
-            '-c', 'protocol.allow=never',
-            '-c', 'protocol.file.allow=always',
-            ...args,
-          ], { cwd, env, signal, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: MAX_OUTPUT_BYTES })
-          if (result.kind !== 'exit' || result.code !== 0) throw new Error('verification Git step failed')
-          return result.stdout.trim()
-        }
+        const git = async (cwd: string, ...args: string[]) =>
+          (await runWorkflowGit(args, { cwd, scratch, signal })).toString('utf8').trim()
 
         await git(root, 'clone', '--no-local', '--no-checkout', '--template=', '--', canonicalSource, checkout)
+        if (candidateTransfer && commit !== candidateTransfer.baseline) {
+          const bundle = await candidateTransfer.resolve(commit, signal)
+          if (!bundle) throw new Error('authorized candidate bundle is unavailable')
+          await applyWorkflowCandidateBundle({
+            checkout, scratch, baseline: candidateTransfer.baseline, commit, bundle, signal,
+          })
+        }
         await git(checkout, 'checkout', '--detach', commit)
         return {
           async inspect() {
@@ -138,7 +149,7 @@ export function createLocalWorkflowVerifier(options: LocalWorkflowVerifierOption
             const outcome: Outcome = result.kind === 'timeout'
               ? { kind: 'timeout' }
               : result.kind === 'exit' && result.code === 0
-                ? readOutcome(result.stdout)
+                ? readOutcome(result.stdout.toString('utf8'))
                 : { kind: 'execution-error' }
             assertEnvironment()
             return { environmentFingerprint, outcome }
@@ -211,6 +222,105 @@ function privateEnvironment(scratch: string): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: '1',
+  }
+}
+
+export function isWorkflowCommit(value: string): boolean {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)
+}
+
+export async function runWorkflowGit(
+  args: readonly string[],
+  options: {
+    cwd: string; scratch: string; signal?: AbortSignal; maxOutputBytes?: number
+    readOnlyObjects?: string
+  },
+): Promise<Buffer> {
+  const { cwd, scratch, signal, maxOutputBytes = MAX_OUTPUT_BYTES, readOnlyObjects } = options
+  const gitArgs = [
+    '-c', 'core.hooksPath=/dev/null',
+    '-c', 'core.fsmonitor=false',
+    '-c', 'core.commitGraph=false',
+    '-c', 'uploadpack.packObjectsHook=',
+    '-c', 'protocol.allow=never',
+    '-c', 'protocol.file.allow=always',
+    ...args,
+  ]
+  const env = privateEnvironment(scratch)
+  const processOptions = { cwd, env, signal, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes }
+  let result: VerificationProcessResult
+  if (readOnlyObjects) {
+    env.GIT_OBJECT_DIRECTORY = readOnlyObjects
+    result = await runWorkflowSandboxProcess([GIT, ...gitArgs], processOptions, scratch, readOnlyObjects)
+  } else {
+    result = await runVerificationProcess(GIT, gitArgs, processOptions)
+  }
+  if (result.kind !== 'exit' || result.code !== 0) throw new Error('verification Git step failed')
+  return result.stdout
+}
+
+/** Read only the selected Git metadata, without invoking Git in the implementation checkout. */
+export async function readWorkflowGitMetadata(
+  file: string, options: { gitDirectory: string; scratch: string; signal?: AbortSignal },
+): Promise<string | undefined> {
+  const { gitDirectory, scratch, signal } = options
+  const result = await runWorkflowSandboxProcess(['/bin/cat', file], {
+    cwd: scratch, env: privateEnvironment(scratch), signal, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: MAX_OUTPUT_BYTES,
+  }, scratch, gitDirectory)
+  return result.kind === 'exit' && result.code === 0 ? result.stdout.toString('utf8').trim() : undefined
+}
+
+function runWorkflowSandboxProcess(
+  command: readonly string[], options: VerificationProcessOptions, scratch: string, readRoot: string,
+): Promise<VerificationProcessResult> {
+  const platform = process.platform
+  if (platform !== 'darwin' && platform !== 'linux') throw new Error('candidate export requires a local filesystem sandbox')
+  const wrapper = platform === 'darwin' ? '/usr/bin/sandbox-exec' : '/usr/bin/bwrap'
+  const { argv } = wrapSandboxCommand(command, {
+    enabled: true, readIsolation: true, allowNetwork: false, writableRoots: [scratch],
+    readRoots: platform === 'darwin' ? [readRoot] : [],
+  }, { platform, available: () => fs.existsSync(wrapper) })
+  const args = argv.slice(1)
+  if (platform === 'linux') {
+    const separator = args.indexOf('--')
+    // Mount after the isolated /tmp so checkout roots under /tmp remain visible.
+    args.splice(separator, 0, '--ro-bind', readRoot, readRoot)
+    args.unshift('--die-with-parent')
+  }
+  return runVerificationProcess(wrapper, args, options)
+}
+
+export async function applyWorkflowCandidateBundle(input: {
+  checkout: string
+  scratch: string
+  baseline: string
+  commit: string
+  bundle: Buffer
+  signal?: AbortSignal
+}): Promise<void> {
+  const { checkout, scratch, baseline, commit, signal, bundle } = input
+  if (!isWorkflowCommit(baseline) || !isWorkflowCommit(commit) || baseline === commit
+    || bundle.length === 0 || bundle.length > MAX_WORKFLOW_BUNDLE_BYTES) {
+    throw new Error('invalid candidate bundle or commit binding')
+  }
+  const file = path.join(scratch, 'candidate.bundle')
+  await fs.promises.writeFile(file, bundle, { flag: 'wx', mode: 0o600, signal })
+  const git = (...args: string[]) => runWorkflowGit(args, { cwd: checkout, scratch, signal })
+  try {
+    await git('cat-file', '-e', `${baseline}^{commit}`)
+    const heads = (await git('bundle', 'list-heads', file)).toString('utf8').trim()
+    if (heads !== `${commit} HEAD`) throw new Error('candidate bundle head does not match the requested commit')
+    await git('bundle', 'unbundle', file)
+    try {
+      await git('merge-base', '--is-ancestor', baseline, commit)
+    } catch {
+      signal?.throwIfAborted()
+      throw new Error('candidate must be a descendant of the configured baseline')
+    }
+  } finally {
+    await fs.promises.rm(file, { force: true })
   }
 }
 
@@ -223,7 +333,7 @@ interface VerificationProcessOptions {
 }
 
 type VerificationProcessResult =
-  | { kind: 'exit'; code: number; stdout: string }
+  | { kind: 'exit'; code: number; stdout: Buffer }
   | { kind: 'timeout' | 'execution-error' }
 
 /** Bound output and stop the group before signaling completion to the checkout owner. */
@@ -267,7 +377,7 @@ export async function runVerificationProcess(
       if (signal?.aborted) reject(signal.reason)
       else if (forced) resolve({ kind: forced })
       else if (code === null) resolve({ kind: 'execution-error' })
-      else resolve({ kind: 'exit', code, stdout: Buffer.concat(output, bytes).toString('utf8') })
+      else resolve({ kind: 'exit', code, stdout: Buffer.concat(output, bytes) })
     })
     signal?.addEventListener('abort', abort, { once: true })
     if (signal?.aborted) abort()
