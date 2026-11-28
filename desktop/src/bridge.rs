@@ -230,6 +230,19 @@ struct Bridge {
     output: Option<BufReader<ChildStdout>>,
 }
 
+pub(crate) fn agent_home() -> io::Result<PathBuf> {
+    let overridden_cli = std::env::var_os("LOFIBOT_DESKTOP_CLI").is_some();
+    let cwd = if overridden_cli {
+        std::env::current_dir()?
+    } else {
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+    };
+    Ok(match std::env::var_os("LOFIBOT_HOME") {
+        Some(home) => cwd.join(home),
+        None => cwd.join(".lofibot"),
+    })
+}
+
 impl Bridge {
     fn start(shutdown: Shutdown, conversation: &OsStr, project: Option<&Path>) -> io::Result<Self> {
         if shutdown.0.requested.load(Ordering::SeqCst) {

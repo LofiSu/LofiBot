@@ -38,9 +38,11 @@ pub(crate) struct ProjectCatalog {
 
 impl ProjectCatalog {
     pub(crate) fn open_default() -> io::Result<Self> {
-        let dirs = rune::dirs::AppDirs::new("com.lofisu.lofibot.desktop")
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No LofiBot config directory"))?;
-        Self::open(dirs.config().join("projects.json"))
+        Self::open_for_profile(&crate::bridge::agent_home()?)
+    }
+
+    fn open_for_profile(profile: &Path) -> io::Result<Self> {
+        Self::open(profile.join("desktop").join("projects.json"))
     }
 
     pub(crate) fn open(path: PathBuf) -> io::Result<Self> {
@@ -183,6 +185,21 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn project_bindings_are_isolated_by_agent_profile() {
+        let root = TestDir::new();
+        let base = &root.0;
+        let mut first = ProjectCatalog::open_for_profile(&base.join("first-profile")).unwrap();
+        let id = first.add_project(base).unwrap().id;
+        first.assign_conversation("local", id).unwrap();
+
+        let other = ProjectCatalog::open_for_profile(&base.join("other-profile")).unwrap();
+        assert!(other.project_for("local").is_none());
+        assert!(other.projects().is_empty());
+        let first = ProjectCatalog::open_for_profile(&base.join("first-profile")).unwrap();
+        assert_eq!(first.project_for("local").unwrap().id, id);
     }
 
     #[test]
