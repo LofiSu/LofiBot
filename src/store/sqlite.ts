@@ -5,6 +5,7 @@ import type { LifecycleEvent } from '../core/lifecycle.ts'
 import type { DomainEventName } from '../shared/events.ts'
 import { UserError } from '../shared/errors.ts'
 import type { JobRow, ObjectRef, OutboxRow, PublishApprovalBinding, ReplyRow, SessionRow } from '../shared/types.ts'
+import { InboxStore } from './inbox.ts'
 import { LATEST_SCHEMA_VERSION, migrate } from './schema.ts'
 
 export type PublishObservationState =
@@ -222,6 +223,10 @@ export class Store {
     // Switch to WAL only after migrating: a database recorded at a newer
     // version must fail closed without touching the file.
     this.db.exec('PRAGMA journal_mode = WAL')
+  }
+
+  get inbox(): InboxStore {
+    return new InboxStore(this.db, work => this.atomic(work))
   }
 
   /** The schema version recorded in this database after migration. */
