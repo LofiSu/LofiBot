@@ -221,14 +221,21 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
   writeJson(peerDir, 'agent-peers.json', { peers: [artifactRecipient] })
   await expect(fetchArtifact(ownerUrl)).rejects.toThrow()
   const requests: string[] = []
-  let fakeMode: 'redirect' | 'corrupt' = 'redirect'
+  let fakeMode: 'redirect' | 'corrupt' | 'revoke' | 'rotate' | 'rebind' = 'redirect'
   const fakePeer = createServer((req, res) => {
     requests.push(req.url ?? '')
     req.resume()
     if (fakeMode === 'redirect') res.writeHead(307, { location: '/redirected' }).end()
-    else res.writeHead(200, {
-      'content-type': 'application/octet-stream', 'content-length': report.length,
-    }).end(Buffer.alloc(report.length))
+    else {
+      if (fakeMode === 'revoke') writeJson(dir, 'agent-peers.json', { peers: [] })
+      if (fakeMode === 'rotate' || fakeMode === 'rebind') writeJson(dir, 'agent-peers.json', { peers: [{
+        ...peerConfig, url: fakeMode === 'rebind' ? peerUrl : fakeUrl,
+        outboundSecretEnv: fakeMode === 'rotate' ? 'COLLAB_INBOUND' : 'COLLAB_OUTBOUND',
+      }] })
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream', 'content-length': report.length,
+      }).end(fakeMode === 'corrupt' ? Buffer.alloc(report.length) : report)
+    }
   })
   await new Promise<void>(resolve => fakePeer.listen(0, '127.0.0.1', resolve))
   cleanups.push(() => new Promise<void>(resolve => fakePeer.close(() => resolve())))
@@ -238,6 +245,13 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
   fakeMode = 'corrupt'
   await expect(fetchArtifact(fakeUrl)).rejects.toThrow()
   expect(requests).toEqual(['/a2a/artifact', '/a2a/artifact'])
+  expect(body('artifact-read').stdout).toHaveLength(0)
+  for (const mode of ['revoke', 'rotate', 'rebind'] as const) {
+    fakeMode = mode
+    await expect(fetchArtifact(fakeUrl)).rejects.toThrow('Agent artifact transfer failed')
+  }
+  expect(requests).toHaveLength(5)
+  writeJson(dir, 'agent-peers.json', { peers: [{ ...peerConfig, url: peerUrl, outboundSecretEnv: 'COLLAB_OUTBOUND' }] })
   expect(body('artifact-read').stdout).toHaveLength(0)
   expect((await fetchArtifact()).stdout).toContain('"status":"stored"')
   expect(body('artifact-read').stdout.equals(report)).toBe(true)
@@ -272,7 +286,7 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
     ...task, generation: 2, messageId: 'task-2', allowedProfiles: [profile],
   })).stdout).toContain('"status":"delivered"')
   await expect(fetchArtifact(fakeUrl)).rejects.toThrow()
-  expect(requests).toEqual(['/a2a/artifact', '/a2a/artifact'])
+  expect(requests).toHaveLength(5)
   expect((await artifactRequest(payload, signature(payload))).status).toBe(404)
   const stale = body('artifact-read')
   expect(stale.status).toBe(1)

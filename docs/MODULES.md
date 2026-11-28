@@ -414,7 +414,8 @@ each request, so an operator can revoke access without restarting the listener. 
 owner's exact Ticket link and current outbound attempt. Each signed request
 binds the peer, recipient, HTTP method and route to the declaration ID, size,
 digest, attempt and generation. Both sides verify the full body before
-responding or storing it, respectively. Fetch uses the configured HTTPS
+responding or storing it, respectively. Registration and fetch recheck the
+configured peer and credentials before committing the body. Fetch uses the configured HTTPS
 endpoint or numeric HTTP loopback. It declines redirects, content encodings,
 and responses with unexpected sizes. The CLI keeps execution and external
 actions under operator control.

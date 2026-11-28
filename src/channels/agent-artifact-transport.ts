@@ -111,7 +111,24 @@ export function createAgentArtifactHandler(store: Store, instanceId: string, rea
   }
 }
 
-export async function fetchAgentArtifactBody(store: Store, scope: AgentArtifactBodyScope, peer: AgentCollaborationPeer) {
+export function assertCurrentArtifactPeer(
+  expected: AgentCollaborationPeer, readPeers: () => AgentCollaborationPeer[], requireServing = false,
+): void {
+  const current = readPeers().find(peer => peer.id === expected.id)
+  if (!current || !isAgentPeerUrl(current.url) || !isAgentPeerUrl(expected.url)
+    || new URL(current.url).href !== new URL(expected.url).href
+    || !current.inboundSecret || !expected.inboundSecret
+    || !current.outboundSecret || !expected.outboundSecret
+    || !Buffer.from(current.inboundSecret).equals(Buffer.from(expected.inboundSecret))
+    || !Buffer.from(current.outboundSecret).equals(Buffer.from(expected.outboundSecret))
+    || (requireServing && (!current.serveArtifacts || !current.acceptTaskMessages))) {
+    throw new UserError('Agent artifact peer authorization changed')
+  }
+}
+
+export async function fetchAgentArtifactBody(
+  store: Store, scope: AgentArtifactBodyScope, peer: AgentCollaborationPeer, readPeers: () => AgentCollaborationPeer[],
+) {
   if (peer.id !== scope.peerId || !peer.inboundSecret || !peer.outboundSecret || !isAgentPeerUrl(peer.url)) {
     throw new UserError('Agent artifact peer needs explicit inbound and outbound configuration')
   }
@@ -148,7 +165,7 @@ export async function fetchAgentArtifactBody(store: Store, scope: AgentArtifactB
     if (response.statusCode !== 200 || response.headers['content-type'] !== CONTENT_TYPE
       || response.headers['content-length'] !== String(declaration.sizeBytes)
       || response.headers['content-encoding'] !== undefined) throw new Error()
-    return await importAgentArtifactBody(store, scope, response)
+    return await importAgentArtifactBody(store, scope, response, () => assertCurrentArtifactPeer(peer, readPeers))
   } catch {
     throw new UserError('Agent artifact transfer failed')
   } finally {

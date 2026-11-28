@@ -192,7 +192,9 @@ function publishChunks(store: Store, binding: Binding, fd: number): void {
   store.putDoc(RECEIPT_KIND, binding.key, binding)
 }
 
-export async function importAgentArtifactBody(store: Store, scope: AgentArtifactBodyScope | ProducerArtifactScope, input: Readable) {
+export async function importAgentArtifactBody(
+  store: Store, scope: AgentArtifactBodyScope | ProducerArtifactScope, input: Readable, authorizePublication?: () => void,
+) {
   let fd: number | undefined
   try {
     const binding = store.readSnapshot(() => bindingFor(store, scope))
@@ -202,6 +204,7 @@ export async function importAgentArtifactBody(store: Store, scope: AgentArtifact
     const status = store.atomic(() => {
       // Reserve a writer before reading scoped evidence and publishing chunks.
       store.nextId('agent_artifact_body_transaction')
+      authorizePublication?.()
       if (!sameBinding(binding, bindingFor(store, scope))) throw new UserError('Agent artifact declaration changed during import')
       const previous = store.getDoc<Binding>(RECEIPT_KIND, binding.key)
       if (previous) {

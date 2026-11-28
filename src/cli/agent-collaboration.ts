@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { createServer } from 'node:http'
 import type { A2AHttpHandler } from '../channels/a2a-http.ts'
-import { AGENT_ARTIFACT_PATH, createAgentArtifactHandler, fetchAgentArtifactBody } from '../channels/agent-artifact-transport.ts'
+import { AGENT_ARTIFACT_PATH, assertCurrentArtifactPeer, createAgentArtifactHandler, fetchAgentArtifactBody } from '../channels/agent-artifact-transport.ts'
 import path from 'node:path'
 import { importAgentArtifactBody, readAgentArtifactBody } from '../channels/agent-artifact-bodies.ts'
 import { exactAgentObject, readAgentJson, readAgentPeers, resolveAgentPeers } from '../channels/agent-peer-config.ts'
@@ -108,6 +108,7 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
   }
 
   const peers = resolveAgentPeers(references, env)
+  const readPeers = () => resolveAgentPeers(readAgentPeers(home), env)
   const knownSecrets = [
     ...secretValues(env),
     ...peers.flatMap(peer => [peer.inboundSecret, peer.outboundSecret])
@@ -123,7 +124,7 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
     const service = new AgentCollaboration(store, instanceId, new A2ARouter(), peers, text => redactSecrets(text, knownSecrets))
     if (port !== undefined) {
       const artifacts = serveArtifacts
-        ? createAgentArtifactHandler(store, instanceId, () => resolveAgentPeers(readAgentPeers(home), env))
+        ? createAgentArtifactHandler(store, instanceId, readPeers)
         : undefined
       await listenOnLoopback(service, port, artifacts)
       return
@@ -138,9 +139,11 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
       if (registerArtifact) {
         if (!peer.serveArtifacts) throw new Error('Agent artifact producer requires an explicitly enabled artifact recipient')
         if (process.stdin.isTTY) throw new Error('redirect the artifact file to stdin')
-        console.log(JSON.stringify(await importAgentArtifactBody(store, scope, process.stdin)))
+        console.log(JSON.stringify(await importAgentArtifactBody(store, scope, process.stdin, () => {
+          assertCurrentArtifactPeer(peer, readPeers, true)
+        })))
       } else {
-        console.log(JSON.stringify(await fetchAgentArtifactBody(store, { ...scope, ticketId: args[4]! }, peer)))
+        console.log(JSON.stringify(await fetchAgentArtifactBody(store, { ...scope, ticketId: args[4]! }, peer, readPeers)))
       }
       return
     }
