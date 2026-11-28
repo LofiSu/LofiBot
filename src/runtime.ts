@@ -52,6 +52,7 @@ import {
 } from './env/browser-errands.ts'
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
+import { assertInboxRuntimeOwnership, type InboxOwnership } from './harness/inbox-ownership.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
 import { loadRoutines, normalizeRoutines, RoutineScheduler, type RoutineSpec } from './harness/routines.ts'
 import {
@@ -116,6 +117,7 @@ import { settleSpeculation } from './speculate/silent.ts'
 
 export interface RuntimeOptions {
   home: string
+  inboxOwnership?: InboxOwnership
   model?: Model
   /** Per-role overrides (T07/T10). Live mode also reads LOFIBOT_ROUTER_MODEL etc. */
   models?: Partial<Record<'router' | 'worker' | 'watchdog', Model>>
@@ -597,8 +599,11 @@ export class Runtime {
    */
   private readonly reservationsRestoredForNodes = new Set<string>()
 
+  private readonly inboxOwnership: InboxOwnership | undefined
+
   private constructor(parts: {
     home: string
+    inboxOwnership?: InboxOwnership
     log: Logger
     store: Store
     engine: Engine
@@ -637,6 +642,7 @@ export class Runtime {
     remoteDispatchBarriers: Map<string, Promise<void>>
   }) {
     this.home = parts.home
+    this.inboxOwnership = parts.inboxOwnership
     this.log = parts.log
     this.store = parts.store
     this.engine = parts.engine
@@ -676,7 +682,12 @@ export class Runtime {
   }
 
   static create(opts: RuntimeOptions): Runtime {
+    assertInboxRuntimeOwnership(opts.home, opts.inboxOwnership)
     const baseEnv = opts.env ?? process.env
+    const instanceId = opts.instanceId?.trim() || baseEnv.LOFIBOT_INSTANCE_ID?.trim() || 'local'
+    if (opts.inboxOwnership && opts.inboxOwnership.instanceId !== instanceId) {
+      throw new Error('private Inbox Runtime instance does not match ownership')
+    }
     rejectLegacyConfig(baseEnv)
     // Owner-gated and off when `connectors.json` is absent. A malformed file
     // fails here, before SQLite or a network client is opened. Credentials are
@@ -838,7 +849,6 @@ export class Runtime {
     const proactiveConfig = opts.proactive === undefined
       ? loadProactiveConfig(opts.home)
       : normalizeProactiveConfig(opts.proactive)
-    const instanceId = opts.instanceId?.trim() || baseEnv.LOFIBOT_INSTANCE_ID?.trim() || 'local'
     const rawCapacity = opts.meshCapacity ?? Number(baseEnv.LOFIBOT_MESH_CAPACITY)
     const meshCapacity = Number.isSafeInteger(rawCapacity) && rawCapacity > 0 ? rawCapacity : 4
     const meshQueue = opts.meshQueue !== undefined
@@ -2234,6 +2244,7 @@ export class Runtime {
     )
     const runtime = new Runtime({
       home: opts.home,
+      ...(opts.inboxOwnership ? { inboxOwnership: opts.inboxOwnership } : {}),
       log,
       store,
       engine,
@@ -2548,6 +2559,7 @@ export class Runtime {
    * stays off unless `connectors.json` enables it.
    */
   start(options: { assessPending?: boolean; routines?: boolean; proactive?: boolean; connectors?: boolean; memoryOnExit?: boolean } = {}): void {
+    if (this.inboxOwnership) throw new Error('use Inbox consumer startup for private Runtime')
     this.assessmentsEnabled = options.assessPending !== false
     this.memoryOnExit = options.memoryOnExit === true
     // The Router layer is resident: every configured shard gets its Session
@@ -2567,8 +2579,20 @@ export class Runtime {
     }
   }
 
+  /** Start only Inbox execution and recovery, without producers or a daemon timer. */
+  startInboxConsumer(): void {
+    if (!this.inboxOwnership) throw new Error('Inbox consumer startup requires exclusive ownership')
+    assertInboxRuntimeOwnership(this.home, this.inboxOwnership)
+    this.assessmentsEnabled = this.model.name !== 'MockModel'
+    this.armResidentRouters()
+    this.recoverInterrupted()
+    this.flushEvals()
+    if (this.assessmentsEnabled) this.assessPending()
+  }
+
   /** Start an interactive session beside a serving process without claiming its work. */
   startForegroundChat(threadKey: string): void {
+    if (this.inboxOwnership) throw new Error('private Inbox Runtime cannot start foreground chat')
     this.foregroundThreadKey = threadKey
     this.memoryOnExit = true
     this.armResidentRouters()
@@ -3047,6 +3071,7 @@ export class Runtime {
    * `ingestAsync` where the opt-in model Slow Path is desired.
    */
   ingest(trigger: Trigger): ReceiveResult {
+    if (this.inboxOwnership) assertInboxRuntimeOwnership(this.home, this.inboxOwnership)
     const duplicate = this.duplicate(trigger)
     if (duplicate) return duplicate
     const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
@@ -3059,6 +3084,7 @@ export class Runtime {
    * falls back to `ruleClassify` on timeout, throw, or invalid output).
    */
   async ingestAsync(trigger: Trigger): Promise<ReceiveResult> {
+    if (this.inboxOwnership) assertInboxRuntimeOwnership(this.home, this.inboxOwnership)
     const duplicate = this.duplicate(trigger)
     if (duplicate) return duplicate
     const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
@@ -3069,6 +3095,7 @@ export class Runtime {
     // committed while this one was waiting on the policy. Without this, the
     // loser would still spill a body, emit metrics/log lines, and only then
     // learn from Engine.receive that it was a duplicate.
+    if (this.inboxOwnership) assertInboxRuntimeOwnership(this.home, this.inboxOwnership)
     const raced = this.duplicate(trigger)
     if (raced) return raced
     return this.commitIngress(safe, verdict)
