@@ -473,12 +473,14 @@ class RedactingLogger extends Logger {
 export function runtimeRedactor(secrets: {
   discovered: readonly string[]
   explicit: readonly string[]
-}): (text: string) => string {
+}): (text: string, additionalSecrets?: readonly string[]) => string {
   // redactKnownSecrets keeps discovered secrets only at the default floor and
   // matches explicit secrets at any non-zero length.
   const explicit = [...new Set(secrets.explicit.filter(secret => secret.length > 0))]
   const discovered = [...new Set(secrets.discovered)]
-  return (text: string) => redactKnownSecrets(text, explicit, discovered)
+  return (text, additionalSecrets) => redactKnownSecrets(
+    text, additionalSecrets?.length ? [...explicit, ...additionalSecrets] : explicit, discovered,
+  )
 }
 
 /** Load a file-backed vault only when strict worker reads can hide its source. */
@@ -539,7 +541,7 @@ export class Runtime {
   /** Classifier used by `ingestAsync`; absent in rules mode. */
   readonly slowPathPolicy?: PolicyClassifier
 
-  private readonly redact: (text: string) => string
+  private readonly redact: ReturnType<typeof runtimeRedactor>
   private readonly batchWindowMs: number
   private readonly admission: AdmissionRules
   /** Kept so finish() can close external MCP server processes. */
@@ -611,7 +613,7 @@ export class Runtime {
     a2aRouter: A2ARouter
     slowPathMode: SlowPathMode
     slowPathPolicy?: PolicyClassifier
-    redact: (text: string) => string
+    redact: ReturnType<typeof runtimeRedactor>
     batchWindowMs: number
     admission: AdmissionRules
     tools: ToolRegistry
@@ -3594,7 +3596,10 @@ export class Runtime {
 
   /** Create the opt-in signed Agent correspondence handler for an embedding host. */
   agentCollaboration(peers: readonly AgentCollaborationPeer[]): AgentCollaboration {
-    return new AgentCollaboration(this.store, this.instanceId, this.a2aRouter, peers, this.redact)
+    const credentials = peers.flatMap(peer => [peer.inboundSecret, peer.outboundSecret])
+      .filter(secret => secret !== undefined)
+      .map(secret => Buffer.from(secret).toString('utf8'))
+    return new AgentCollaboration(this.store, this.instanceId, this.a2aRouter, peers, text => this.redact(text, credentials))
   }
 
   /** T49 read-model event. A panel subscribes to the bus; it never holds a Session. */
