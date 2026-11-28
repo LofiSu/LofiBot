@@ -253,7 +253,7 @@ export class RoutineScheduler {
       try {
         const checkpoint = this.opts.checkpoint(spec.id)
         const last = checkpoint?.lastRunAt
-        const pending = checkpoint?.pendingAt
+        const pendingAt = checkpoint?.pendingAt
         const save = (lastRunAt: number, pendingAt?: number): void => {
           this.opts.saveCheckpoint(spec.id, {
             lastRunAt,
@@ -274,6 +274,9 @@ export class RoutineScheduler {
           this.opts.log?.(`[routine] invalid lastRun id=${spec.id}; re-armed`)
           continue
         }
+        const pending = typeof pendingAt === 'number' && Number.isFinite(pendingAt) && pendingAt > last
+          ? pendingAt
+          : undefined
         if (pending === undefined && at < last) {
           // A small backward step is usually NTP settling; keep the schedule.
           // A large one (bad RTC, restored snapshot) would otherwise stall the
