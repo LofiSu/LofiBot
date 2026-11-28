@@ -458,8 +458,8 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
   if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1 || generation > MAX_GENERATION) {
     throw new Error('invalid Agent collaboration generation')
   }
-  if (record.version !== 1 || typeof attemptId !== 'string' || !IDENTIFIER.test(attemptId)
-    || typeof messageId !== 'string' || !IDENTIFIER.test(messageId)
+  if (record.version !== 1 || typeof attemptId !== 'string' || !IDENTIFIER.test(attemptId) || redact(attemptId) !== attemptId
+    || typeof messageId !== 'string' || !IDENTIFIER.test(messageId) || redact(messageId) !== messageId
     || Object.keys(record).some(key => !keys.includes(key))) {
     throw new Error('invalid Agent collaboration message')
   }
@@ -480,7 +480,7 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
   }
   if (kind === 'answer') {
     const { inReplyTo } = record
-    if (typeof inReplyTo !== 'string' || !IDENTIFIER.test(inReplyTo)) {
+    if (typeof inReplyTo !== 'string' || !IDENTIFIER.test(inReplyTo) || redact(inReplyTo) !== inReplyTo) {
       throw new Error('invalid Agent answer input request id')
     }
     return { ...base, kind, inReplyTo, message: text }
@@ -497,7 +497,7 @@ function parseArtifact(value: unknown, redact: (text: string) => string): AgentA
   const { id, label, mediaType, sizeBytes, sha256 } = value as Record<string, unknown>
   const keys = ['id', 'label', 'mediaType', 'sizeBytes', 'sha256']
   if (Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))
-    || typeof id !== 'string' || !ARTIFACT_ID.test(id)
+    || typeof id !== 'string' || !ARTIFACT_ID.test(id) || redact(id) !== id
     || typeof label !== 'string' || Buffer.byteLength(label) > MAX_ARTIFACT_LABEL_BYTES
     || typeof mediaType !== 'string' || !MEDIA_TYPE.test(mediaType)
     || typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0

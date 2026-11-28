@@ -25,6 +25,12 @@ describe('Runtime services', () => {
       const service = runtime.agentCollaboration([{
         id: 'peer', url: 'http://127.0.0.1:1/a2a', outboundSecret: credential,
       }])
+      for (const ids of [{ attemptId: credential, messageId: 'task' }, { attemptId: 'attempt', messageId: credential }]) {
+        await expect(service.submit('peer', { ...ids, generation: 1, objective: 'Review' }))
+          .rejects.toThrow('invalid Agent collaboration message')
+      }
+      expect(service.listAttempts()).toEqual([])
+      expect(fetch).not.toHaveBeenCalled()
       await service.submit('peer', {
         attemptId: 'attempt', generation: 1, messageId: 'task', objective: `Review ${credential} and ${overlapping}`,
       })
