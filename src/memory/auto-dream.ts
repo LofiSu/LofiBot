@@ -3,7 +3,7 @@ import type { Model } from '../harness/model.ts'
 import type { Role } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { sharedWorkerThreads, type MemorySession, type SessionMemory } from './tools.ts'
-import type { Note, WikiChange } from './notes.ts'
+import { CONSOLIDATED_MEMORY_PATH, type Note, type WikiChange } from './notes.ts'
 import { readPendingMemoryEvidence } from './transcript.ts'
 
 const STATE_KIND = 'memory_dream_progress'
@@ -81,6 +81,22 @@ function parseWiki(value: unknown): WikiChange | undefined {
   const promoted = promote === undefined ? undefined : wikiPaths(promote, 12)
   if (!parsed.length && !removed.length && promoted === undefined) return undefined
   return { pages: parsed, remove: removed, promote: promoted }
+}
+
+function selectWikiContext(topics: Note[], entries: Work['entries']): Set<string> {
+  const words = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []
+  const evidenceWords = new Set(entries.flatMap(entry => words(entry.text)))
+  const eligible = topics.filter(note => note.path !== CONSOLIDATED_MEMORY_PATH && note.text.length <= MAX_PAGE + 256)
+  if (!eligible.length) return new Set()
+  // Rotate equally relevant pages so an older topic can still be revised in a later pass.
+  const offset = entries[0]!.id % eligible.length
+  const rotated = [...eligible.slice(offset), ...eligible.slice(0, offset)]
+  const ranked = rotated.map(note => ({
+    path: note.path,
+    score: note.path === '/memories/MEMORY.md' ? Infinity
+      : words(note.path.split('/').at(-1)!.slice(0, -3)).filter(word => evidenceWords.has(word)).length,
+  })).sort((a, b) => b.score - a.score)
+  return new Set(ranked.slice(0, 12).map(note => note.path))
 }
 
 /** A background pass on the existing daemon pulse. The journal is the durable queue. */
@@ -222,8 +238,7 @@ export class AutoDream {
   private async consolidate(work: Work, signal: AbortSignal): Promise<{ page?: string; edits: Note[]; wiki?: WikiChange }> {
     const topics = work.wikiSnapshot.filter(note => note.path === '/memories/MEMORY.md'
       || note.path.startsWith('/memories/wiki/'))
-    const supplied = new Set(topics.filter(note => note.text.length <= MAX_PAGE + 256)
-      .slice(0, 12).map(note => note.path))
+    const supplied = selectWikiContext(topics, work.entries)
     const response = await work.model.complete({
       role: work.session.role,
       tools: [],

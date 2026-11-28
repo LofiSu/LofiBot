@@ -457,3 +457,18 @@ it('rolls back Wiki pages when index promotion would overflow the injected budge
   expect(() => memory.execute(session, { command: 'view', path })).toThrow(/does not exist/)
   expect(memory.execute(session, { command: 'view', path: '/memories/MEMORY.md' })).toContain('Owner entry 200')
 })
+
+it('can update a relevant existing topic beyond the initial Wiki sample', async () => {
+  const { store, memory } = fixture()
+  for (let index = 0; index < 14; index++) {
+    memory.execute(session, { command: 'create', path: `/memories/wiki/other-${index}.md`, file_text: 'Unrelated notes' })
+  }
+  const path = '/memories/wiki/production-release.md'
+  memory.execute(session, { command: 'create', path, file_text: 'Production release tags may be unsigned.' })
+  append(store, 'Correction: production release tags must be signed.')
+  const model = stub(async () => ({ text: JSON.stringify({
+    evidence_ids: [1], wiki: { pages: [{ path, text: 'Production release tags must be signed.' }] },
+  }) }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.execute(session, { command: 'view', path })).toContain('must be signed')
+})
