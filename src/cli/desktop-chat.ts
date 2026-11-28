@@ -126,8 +126,10 @@ export async function chatTurn(
     await runtime.assessmentsSettled()
     if (collectError) throw collectError
     collect()
-    const pendingApproval = [...ids].filter(id =>
-      scopedTicket(id)?.collab?.approvals?.some(approval => approval.status === 'pending'))
+    const pendingApproval = [...ids].filter(id => {
+      const ticket = scopedTicket(id)
+      return ticket && !ticket.ended && ticket.collab?.approvals?.some(approval => approval.status === 'pending')
+    })
     if (pendingApproval.length) {
       const message = 'Needs approval · ' + pendingApproval.join(', ')
       emit('status', message)

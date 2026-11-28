@@ -308,6 +308,8 @@ export interface TicketEnd {
   by: 'executor' | 'human' | 'watchdog' | 'router'
   /** The ticket was speculative at stop time and never passed the delivery gate. */
   silent?: boolean
+  /** An explicit stop also blocks late user-facing replies. */
+  suppressReplies?: boolean
 }
 
 export interface Ticket {

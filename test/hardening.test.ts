@@ -204,6 +204,37 @@ describe('control plane (M1/M2/H4/M6/M8)', () => {
     expect(runtime.log.text()).not.toContain('path=after-stop.txt')
   })
 
+  it('holds a Router reply and rejects late delivery after desktop Stop', async () => {
+    let modelStarted!: () => void
+    let releaseModel!: () => void
+    const started = new Promise<void>(resolve => { modelStarted = resolve })
+    const release = new Promise<void>(resolve => { releaseModel = resolve })
+    const blockedText = 'Fixture reply after desktop Stop'
+    const model = new ScriptedModel(async request => {
+      const prompt = lastPrompt(request)
+      if (request.role !== 'router' || !prompt.includes('desktop-stop-router-fixture')) return { text: '' }
+      modelStarted()
+      await release
+      return { toolCalls: [{ id: 'reply-after-stop', name: 'reply_user',
+        args: { ticketId: field(prompt, 'ticketId'), text: blockedText } }] }
+    })
+    const runtime = makeRuntime({ model })
+    runtime.ingest(imTrigger({ id: 'trg_stop_router', thread: 'topic/stop-router',
+      text: '@lofibot please write a short test note' }))
+    const ticket = tickets(runtime)[0]!
+    const turn = runtime.harness.routerTurn('desktop-stop-router-fixture\nticketId=' + ticket.id)
+    try {
+      await started
+      runtime.engine.stop(ticket.id, 'Stopped by the desktop owner.', 'human', true)
+      runtime.engine.reply(ticket.id, blockedText, 'result')
+    } finally {
+      releaseModel()
+      await turn
+    }
+    expect(runtime.log.text()).toContain('reason=ticket ended')
+    expect(runtime.store.listReplies().some(reply => reply.text.includes(blockedText))).toBe(false)
+  })
+
   it('lets the Router stop a ticket through the engine', () => {
     const runtime = makeRuntime()
     runtime.ingest(imTrigger({ id: 'trg_stop', thread: 'topic/stop', text: '@lofibot please fix checkout' }))

@@ -1012,7 +1012,7 @@ export class Harness {
     const id = ticketId ?? /^ticketId=(\S+)$/m.exec(prompt ?? '')?.[1]
     if (!id) return undefined
     const ticket = this.opts.store.getDoc<Ticket>('ticket', id)
-    if (stopOnEnd && ticket?.ended) return 'ticket ended'
+    if (ticket?.ended && (stopOnEnd || ticket.ended.suppressReplies)) return 'ticket ended'
     if (explicit) {
       const approval = ticket?.collab?.approvals?.find(item => item.status === 'pending')
       if (approval) return `approval=${approval.id} at=${approval.at}`

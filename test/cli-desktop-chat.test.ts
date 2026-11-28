@@ -103,7 +103,11 @@ describe('desktop chat bridge', () => {
       await chatTurn(runtime, 'desktop-test', 'Stop after starting', (type, text) => {
         events.push({ type, text })
         if (type === 'task' && text === task.id) {
-          runtime.store.putDoc('ticket', task.id, { ...task, ended: { outcome: 'stopped' } })
+          runtime.store.putDoc('ticket', task.id, {
+            ...task,
+            ended: { outcome: 'stopped' },
+            collab: { approvals: [{ id: 'approval-raced-with-stop', status: 'pending' }] },
+          })
           settle?.()
         }
       })

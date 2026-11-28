@@ -58,9 +58,9 @@ export class Engine {
   }
 
   /** End a live ticket at the Router's or local owner's direction. */
-  stop(ticketId: string, reason: string, by: 'human' | 'router' = 'router'): void {
+  stop(ticketId: string, reason: string, by: 'human' | 'router' = 'router', suppressReplies = false): void {
     assertSessionMay('stop')
-    this.host.repo.atomic(() => this.tickets.stop(ticketId, reason, by))
+    this.host.repo.atomic(() => this.tickets.stop(ticketId, reason, by, suppressReplies))
   }
 
   evaluateDue(threadKey?: string, claimedIds?: ReadonlySet<string>): Decision[] {
@@ -216,14 +216,13 @@ export class Engine {
       }
       // A ticket that was speculative when it stopped never passed the delivery
       // gate. Stopping clears `speculative` for visibility, so the end record
-      // carries `silent` and only that blocks a reply; a normal stopped ticket
-      // may still report partial findings.
-      if (ticket.ended?.silent === true) {
+      // carries `silent`. Desktop Stop can also explicitly suppress late replies.
+      if (ticket.ended?.silent === true || ticket.ended?.suppressReplies === true) {
         this.host.log(`[engine] reply held ticketId=${ticket.id} purpose=${purpose} ended=${ticket.ended.outcome}`)
         this.host.repo.addEvent('collab.reply_held', {
           ticketId: ticket.id,
           purpose,
-          reason: 'ended-speculative',
+          reason: ticket.ended.suppressReplies ? 'owner-stopped' : 'ended-speculative',
           outcome: ticket.ended.outcome,
         })
         return

@@ -65,7 +65,7 @@ export function runDesktopCancelRequest(
         return 'not_found'
       }
       if (task.ended) return 'already_finished'
-      runtime.engine.stop(taskId, 'Stopped by the desktop owner.', 'human')
+      runtime.engine.stop(taskId, 'Stopped by the desktop owner.', 'human', true)
       return 'stopped'
     }, 'immediate')
     if (state === 'not_found') {
