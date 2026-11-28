@@ -1003,7 +1003,7 @@ export class Harness {
    * Pause is read from Store on every step, so a CLI in another process can stop work.
    * Router prompts carry `ticketId=`; worker calls pass the ticket directly.
    */
-  private pauseReason(ticketId?: string, prompt?: string): string | undefined {
+  private pauseReason(ticketId?: string, prompt?: string, stopOnEnd = false): string | undefined {
     if (!this.opts.store.isOpen) return undefined
     // Only a Worker call passes the ticket id explicitly. Router turns reach
     // this method through the prompt regex; an approval wait must stop the
@@ -1012,6 +1012,7 @@ export class Harness {
     const id = ticketId ?? /^ticketId=(\S+)$/m.exec(prompt ?? '')?.[1]
     if (!id) return undefined
     const ticket = this.opts.store.getDoc<Ticket>('ticket', id)
+    if (stopOnEnd && ticket?.ended) return 'ticket ended'
     if (explicit) {
       const approval = ticket?.collab?.approvals?.find(item => item.status === 'pending')
       if (approval) return `approval=${approval.id} at=${approval.at}`
@@ -1069,7 +1070,7 @@ export class Harness {
         prompts: this.opts.prompts,
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
-        pause: () => this.pauseReason(ticketId, prompt),
+        pause: () => this.pauseReason(ticketId, prompt, role === 'worker'),
         onModelFailure,
       })
     } finally {
