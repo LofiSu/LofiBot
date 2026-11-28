@@ -252,6 +252,15 @@ export class Store {
 
   atomic<T>(work: () => T): T {
     this.assertWritable()
+    return this.transaction(work)
+  }
+
+  /** Keep related reads on one SQLite snapshot, including on inspect stores. */
+  readSnapshot<T>(work: () => T): T {
+    return this.transaction(work)
+  }
+
+  private transaction<T>(work: () => T): T {
     if (this.depth > 0) return work()
     this.depth += 1
     this.afterCommitEffects = []
