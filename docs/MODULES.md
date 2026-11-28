@@ -347,14 +347,20 @@ current generation. Instances sharing a state directory see their own attempts.
 Stable message IDs make matching retries idempotent across restarts. A
 conflicting body or late event for a closed generation is rejected. A higher
 generation replaces the current view while completed events remain in storage.
+Each local instance can retain 32 distinct attempts per peer across both
+directions. Each attempt accepts at most 64 unique events over its lifetime,
+including prior generations. Capacity errors reject new records and preserve
+history. Matching retries still succeed at capacity.
 
 This API stores correspondence. It does not start work, create a Ticket,
 or attach workspace data, credentials, or personal context. The runtime
 redactor runs before transmission and storage. Submit only material
 authorized for the destination. Outbound calls store local state before making
 the request. Local state alone cannot prove delivery. A delivered result reports
-the receiving handler’s acknowledgment of message receipt. An operator still
-controls execution and any shared task context.
+the receiving handler’s acknowledgment of the exact protocol, kind, attempt,
+generation, and message identifier. Unmatched acknowledgments return failed
+delivery with the local, redacted message. The transport returns no echoed
+remote body. An operator still controls execution and any shared task context.
 
 ## M9 — env
 

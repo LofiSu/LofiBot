@@ -7,7 +7,8 @@ const PROTOCOL = 'lofibot.agent'
 const ATTEMPT_KIND = 'agent_collaboration_attempt'
 const EVENT_KIND = 'agent_collaboration_event'
 const MAX_TEXT_BYTES = 4_000
-const MAX_EVENTS_PER_ATTEMPT = 1000
+const MAX_ATTEMPTS_PER_PEER = 32
+const MAX_EVENTS_PER_ATTEMPT = 64
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 const EVENT_KINDS = ['accepted', 'progress', 'needs_input', 'completed', 'failed', 'cancelled'] as const
 
@@ -134,7 +135,7 @@ export class AgentCollaboration {
     const body = parseWire({ ...task, version: 1, protocol: PROTOCOL, kind: 'task' }, this.redact)
     if (body.kind !== 'task') throw new Error('invalid Agent task message')
     this.recordTask('outgoing', peerId, body)
-    return transport.send({ from: this.instanceId, to: peerId, body })
+    return this.sendWire(transport, peerId, body)
   }
 
   async sendEvent(peerId: string, event: AgentEventMessage): Promise<A2ADelivery> {
@@ -142,7 +143,23 @@ export class AgentCollaboration {
     const body = parseWire({ ...event, version: 1, protocol: PROTOCOL }, this.redact)
     if (body.kind === 'task') throw new Error('invalid Agent event message')
     this.recordEvent('incoming', peerId, body)
-    return transport.send({ from: this.instanceId, to: peerId, body })
+    return this.sendWire(transport, peerId, body)
+  }
+
+  private async sendWire(transport: A2AHttpTransport, peerId: string, body: AgentWire): Promise<A2ADelivery> {
+    const envelope = { from: this.instanceId, to: peerId, body }
+    const delivery = await transport.send(envelope)
+    if (delivery.status === 'delivered' && delivery.delivered === 1 && delivery.persisted
+      && matchesReceipt(body, delivery.envelope.body)) {
+      return { envelope, status: 'delivered', delivered: 1, persisted: true }
+    }
+    return {
+      envelope,
+      status: 'failed',
+      delivered: 0,
+      persisted: false,
+      error: 'Agent collaboration delivery was not confirmed',
+    }
   }
 
   private transportFor(peerId: string): A2AHttpTransport {
@@ -185,6 +202,14 @@ export class AgentCollaboration {
           && objective === current.objective) return
         throw new Error('Agent collaboration task is stale or conflicts with a recorded task')
       }
+      if (!current) {
+        const count = (scope: Direction): number => this.store.countDocsByPrefix(
+          ATTEMPT_KIND, tuplePrefix([this.instanceId, scope, peerId]), MAX_ATTEMPTS_PER_PEER,
+        )
+        if (count('incoming') + count('outgoing') >= MAX_ATTEMPTS_PER_PEER) {
+          throw new Error('Agent collaboration task capacity reached for this peer')
+        }
+      }
       this.store.putDoc(ATTEMPT_KIND, key, {
         instanceId: this.instanceId, direction, peerId, attemptId, generation, messageId, objective, eventCount: 0,
       } satisfies AgentCollaborationAttempt)
@@ -206,13 +231,31 @@ export class AgentCollaboration {
         if (previous.kind === kind && previous.message === message) return
         throw new Error('Agent collaboration event id conflicts with a recorded event')
       }
-      if (isTerminal(attempt.lastEvent?.kind) || attempt.eventCount >= MAX_EVENTS_PER_ATTEMPT) {
-        throw new Error('Agent collaboration attempt no longer accepts events')
+      if (isTerminal(attempt.lastEvent?.kind)) throw new Error('Agent collaboration attempt no longer accepts events')
+      if (this.store.countDocsByPrefix(
+        EVENT_KIND, tuplePrefix([this.instanceId, direction, peerId, attemptId]), MAX_EVENTS_PER_ATTEMPT,
+      ) >= MAX_EVENTS_PER_ATTEMPT) {
+        throw new Error('Agent collaboration event capacity reached for this attempt')
       }
       const cleanEvent = { attemptId, generation, messageId, kind, message }
       this.store.putDoc(EVENT_KIND, eventKey, cleanEvent)
       this.store.putDoc(ATTEMPT_KIND, key, { ...attempt, eventCount: attempt.eventCount + 1, lastEvent: cleanEvent })
     })
+  }
+}
+
+function tuplePrefix(fields: readonly string[]): string {
+  return JSON.stringify(fields).slice(0, -1) + ','
+}
+
+function matchesReceipt(sent: AgentWire, value: unknown): boolean {
+  try {
+    const response = parseWire(value, text => text)
+    return response.protocol === sent.protocol && response.version === sent.version
+      && response.kind === sent.kind && response.attemptId === sent.attemptId
+      && response.generation === sent.generation && response.messageId === sent.messageId
+  } catch {
+    return false
   }
 }
 

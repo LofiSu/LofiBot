@@ -398,6 +398,18 @@ export class Store {
     return rows.map(row => row.id)
   }
 
+  /** Count matching document keys up to the requested ceiling without loading payloads. */
+  countDocsByPrefix(kind: string, prefix: string, ceiling: number): number {
+    const row = this.db.prepare(
+      `SELECT count(*) AS count FROM (
+         SELECT 1 FROM documents
+         WHERE kind = ? AND instr(id, ?) = 1
+         LIMIT ?
+       )`,
+    ).get(kind, prefix, ceiling) as { count: number }
+    return row.count
+  }
+
   listDocs<T>(kind: string): T[] {
     const rows = this.db.prepare(
       'SELECT payload FROM documents WHERE kind = ? ORDER BY rowid',
