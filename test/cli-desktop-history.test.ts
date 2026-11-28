@@ -7,6 +7,7 @@ import { cliTrigger } from '../src/channels/cli.ts'
 import {
   listDesktopConversations,
   readDesktopHistory,
+  readDesktopHistoryPage,
   validDesktopConversationId,
 } from '../src/cli/desktop-history.ts'
 import type { ChannelRef, ReplyRow, Ticket } from '../src/shared/types.ts'
@@ -113,6 +114,32 @@ describe('desktop conversation history', () => {
     })
   })
 })
+it('keeps the saved page boundary after a second connection appends a message', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-history-append-'))
+  const reader = new Store(home)
+  const writer = new Store(home)
+  const append = (id: string): void => {
+    const trigger = cliTrigger({ id, text: id, at })
+    trigger.channel = desktopChannel(local)
+    trigger.threads = [{ source: 'cli', id: local }]
+    writer.putDoc('trigger', id, trigger)
+  }
+  try {
+    const ids = Array.from({ length: 105 }, (_, index) => 'prompt-' + index)
+    ids.forEach(append)
+    const latest = readDesktopHistory(reader, local)
+    expect(latest.map(entry => entry.id)).toEqual(ids.slice(5))
+    append('concurrent-prompt')
+    const page = readDesktopHistoryPage(reader, local, latest[0].id)
+    expect(page?.entries.map(entry => entry.id)).toEqual(ids.slice(0, 5))
+    expect(readDesktopHistory(reader, local).at(-1)?.id).toBe('concurrent-prompt')
+  } finally {
+    writer.close()
+    reader.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 it('loads older pages through the negotiated bridge without crossing conversation boundaries', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-pages-'))
   const ids = Array.from({ length: 205 }, (_, index) => 'entry-' + index)
