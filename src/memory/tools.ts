@@ -1,3 +1,4 @@
+import type { ConsolidatedClaims } from './claims.ts'
 import type { ToolSpec } from '../harness/model.ts'
 import { workerSessionId } from '../harness/session.ts'
 import { UserError } from '../shared/errors.ts'
@@ -176,6 +177,15 @@ export class SessionMemory {
     return text === undefined ? undefined : this.redact(text)
   }
 
+  readConsolidatedClaims(scope: string): ConsolidatedClaims | undefined {
+    const document = this.notes.readConsolidatedClaims(scope)
+    if (!document) return undefined
+    return {
+      legacy: document.legacy === undefined ? undefined : this.redact(document.legacy),
+      claims: document.claims.map(claim => ({ ...claim, text: this.redact(claim.text) })),
+    }
+  }
+
   readEditableNotes(scope: string): Note[] {
     return this.notes.readEditableNotes(scope)
   }
@@ -184,8 +194,11 @@ export class SessionMemory {
     return this.notes.readWikiSnapshot(scope)
   }
 
-  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], wiki?: WikiChange): void {
-    this.notes.applyConsolidation(scope, sessionId, page, edits, wiki)
+  applyConsolidation(
+    scope: string, sessionId: string, page: string | undefined, edits: Note[],
+    wiki?: WikiChange, claims?: ConsolidatedClaims,
+  ): void {
+    this.notes.applyConsolidation(scope, sessionId, page, edits, wiki, claims)
   }
 
   transcript(sessionId: string, args: Record<string, unknown>) {

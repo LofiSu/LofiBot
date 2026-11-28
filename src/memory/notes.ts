@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
+import type { ConsolidatedClaims } from './claims.ts'
 
 const ROOT = '/memories'
 export const CONSOLIDATED_MEMORY_PATH = '/memories/wiki/runtime.md'
@@ -20,6 +21,7 @@ const INDEX_LIMIT_DESCRIPTION = 'the injection limit (200 lines or 25 KiB)'
 export interface Note {
   path: string
   text: string
+  claims?: ConsolidatedClaims
 }
 
 export interface WikiChange {
@@ -83,6 +85,10 @@ export class MemoryNotes {
     return this.load(scopeId(scope)).find(file => file.path === CONSOLIDATED_MEMORY_PATH)?.text
   }
 
+  readConsolidatedClaims(scope: string): ConsolidatedClaims | undefined {
+    return this.load(scopeId(scope)).find(file => file.path === CONSOLIDATED_MEMORY_PATH)?.claims
+  }
+
   readEditableNotes(scope: string): Note[] {
     return this.load(scopeId(scope)).filter(file => file.path !== CONSOLIDATED_MEMORY_PATH
       && file.path.endsWith('.md') && file.text.length <= 1_200)
@@ -95,17 +101,22 @@ export class MemoryNotes {
   }
 
   /** Caller owns a transaction including scope, cursor and snapshot checks. */
-  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], wiki?: WikiChange): void {
+  applyConsolidation(
+    scope: string, sessionId: string, page: string | undefined, edits: Note[],
+    wiki?: WikiChange, claims?: ConsolidatedClaims,
+  ): void {
     const id = scopeId(scope)
     const original = this.loadDocument(id)
     const files = original.files.map(file => ({ ...file }))
     if (page !== undefined) {
       const note = files.find(file => file.path === CONSOLIDATED_MEMORY_PATH)
       const safePage = this.redact(inputText(page, 'consolidated memory'))
-      if (note) note.text = safePage
-      else {
+      if (note) {
+        note.text = safePage
+        note.claims = claims
+      } else {
         assertAvailable(files, CONSOLIDATED_MEMORY_PATH)
-        files.push({ path: CONSOLIDATED_MEMORY_PATH, text: safePage })
+        files.push({ path: CONSOLIDATED_MEMORY_PATH, text: safePage, claims })
       }
     }
     for (const { path, text } of edits) getFile(files, path).text = this.redact(inputText(text, 'consolidated note'))
@@ -325,7 +336,10 @@ export class MemoryNotes {
       if (!moving.length) throw missing(source)
       if (target.startsWith(source + '/')) throw new UserError('Cannot move a memory directory into its descendant')
       assertAvailable(files, target)
-      for (const file of moving) file.path = this.path(target + file.path.slice(source.length))
+      for (const file of moving) {
+        file.path = this.path(target + file.path.slice(source.length))
+        delete file.claims
+      }
       return `Renamed ${source} to ${target}`
     }
 
@@ -355,6 +369,7 @@ export class MemoryNotes {
           throw new UserError('Multiple occurrences of old_str in the memory file')
         }
         file.text = this.redact(file.text.slice(0, offset) + newText + file.text.slice(offset + oldText.length))
+        delete file.claims
         const changedLine = file.text.slice(0, offset).split('\n').length
         return viewText(file, [Math.max(1, changedLine - 2), changedLine + 2], 'Edited memory file')
       }
@@ -372,6 +387,7 @@ export class MemoryNotes {
             || (insertLine === lines.length && text.endsWith('\n'))
           const joined = [...lines.slice(0, insertLine), ...fileLines(text), ...lines.slice(insertLine)]
           file.text = this.redact(joined.join('\n') + (withFinalNewline ? '\n' : ''))
+          delete file.claims
         }
         return `Edited ${path}`
       }
