@@ -31,7 +31,7 @@ export class Daemon {
      * event to the normal ingress path.
      */
     private readonly connectors?: { tick: (now: number) => unknown },
-    private readonly autoDream?: { tick: (now: number) => unknown },
+    private readonly autoDream?: { tick: (now: number, thread?: string) => unknown },
   ) {}
 
   /**
@@ -46,6 +46,13 @@ export class Daemon {
     this.timer = setInterval(() => this.pulse(Date.now(), automaticOptions), this.watchdog.intervalMs)
     this.log('[daemon] start')
     this.tickLanes(Date.now(), automaticOptions)
+  }
+
+  /** Maintain only the foreground conversation while the owner may also be serving. */
+  startForegroundMemory(thread: string): void {
+    if (!this.autoDream || this.timer) return
+    this.timer = setInterval(() => this.safeTick(() => this.autoDream?.tick(Date.now(), thread)),
+      this.watchdog.intervalMs).unref()
   }
 
   /** Run a diagnostic pulse with all work lanes and the configured memory policy. */
