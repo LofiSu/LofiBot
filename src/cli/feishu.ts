@@ -226,7 +226,13 @@ export async function runFeishuLoop(options: FeishuLoopOptions): Promise<FeishuL
         // in-memory cursor while walking the batch, before the loop ingests
         // anything; a blocked trigger must not be skipped on the next poll.
         const cursorBeforePull = source.cursorMs
-        const triggers = await source.pull(options.signal)
+        let triggers: readonly Trigger[]
+        try {
+          triggers = await source.pull(options.signal)
+        } catch (error) {
+          source.restoreCursor(cursorBeforePull)
+          throw error
+        }
         let confirmedCursor = cursorBeforePull
         let confirmedTrigger = false
         let cursorBlockedByIngress = false

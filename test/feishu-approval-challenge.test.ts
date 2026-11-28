@@ -83,10 +83,10 @@ describe('Feishu approval challenges', () => {
     expect(() => mintFeishuApprovalChallenge(store, current, bad)).toThrow('current pending action')
     const { token } = mintFeishuApprovalChallenge(store, current, tuple)
     const decide = vi.fn(() => undefined)
-    expect(() => consumeFeishuApprovalChallenge(peer, current, owner, bad, token, decide)).toThrow('rejected')
-    expect(() => consumeFeishuApprovalChallenge(peer, current, { ...owner, senderId: 'ou_other' }, tuple, token, decide)).toThrow('rejected')
+    expect(() => consumeFeishuApprovalChallenge(peer, () => current, owner, bad, token, decide)).toThrow('rejected')
+    expect(() => consumeFeishuApprovalChallenge(peer, () => current, { ...owner, senderId: 'ou_other' }, tuple, token, decide)).toThrow('rejected')
     putApproval({ ...approval, requestedBy: 'different-worker' })
-    expect(() => consumeFeishuApprovalChallenge(peer, current, owner, tuple, token, decide)).toThrow('changed')
+    expect(() => consumeFeishuApprovalChallenge(peer, () => current, owner, tuple, token, decide)).toThrow('changed')
     expect(decide).not.toHaveBeenCalled()
   })
 
@@ -96,16 +96,16 @@ describe('Feishu approval challenges', () => {
     const decide = vi.fn(() => undefined)
     const first = mintFeishuApprovalChallenge(store, current, tuple)
     const second = mintFeishuApprovalChallenge(store, current, tuple)
-    expect(() => consumeFeishuApprovalChallenge(peer, current, owner, tuple, first.token, decide)).toThrow('rejected')
-    expect(() => consumeFeishuApprovalChallenge(peer, policy({ FEISHU_APP_SECRET: 'rotated' }), owner, tuple, second.token, decide)).toThrow('rejected')
+    expect(() => consumeFeishuApprovalChallenge(peer, () => current, owner, tuple, first.token, decide)).toThrow('rejected')
+    expect(() => consumeFeishuApprovalChallenge(peer, () => policy({ FEISHU_APP_SECRET: 'rotated' }), owner, tuple, second.token, decide)).toThrow('rejected')
     policyFile({ epoch: 'new-epoch' })
-    expect(() => consumeFeishuApprovalChallenge(peer, policy(), owner, tuple, second.token, decide)).toThrow('rejected')
+    expect(() => consumeFeishuApprovalChallenge(peer, () => policy(), owner, tuple, second.token, decide)).toThrow('rejected')
     const third = mintFeishuApprovalChallenge(store, policy(), tuple)
     revokeFeishuApprovalChallenge(store, 'local', tuple.ticketId, tuple.approvalId)
-    expect(() => consumeFeishuApprovalChallenge(peer, policy(), owner, tuple, third.token, decide)).toThrow('rejected')
+    expect(() => consumeFeishuApprovalChallenge(peer, () => policy(), owner, tuple, third.token, decide)).toThrow('rejected')
     const fourth = mintFeishuApprovalChallenge(store, policy(), tuple)
     vi.spyOn(Date, 'now').mockReturnValue(fourth.expiresAt)
-    expect(() => consumeFeishuApprovalChallenge(peer, policy(), owner, tuple, fourth.token, decide)).toThrow('rejected')
+    expect(() => consumeFeishuApprovalChallenge(peer, () => policy(), owner, tuple, fourth.token, decide)).toThrow('rejected')
     expect(decide).not.toHaveBeenCalled()
   })
 
@@ -114,18 +114,18 @@ describe('Feishu approval challenges', () => {
     const current = policy()
     const { token } = mintFeishuApprovalChallenge(store, current, tuple)
     expect(JSON.stringify(peer.listDocs('feishu_approval_challenge'))).not.toContain(token)
-    expect(() => consumeFeishuApprovalChallenge(store, current, owner, tuple, token, () => {
+    expect(() => consumeFeishuApprovalChallenge(store, () => current, owner, tuple, token, () => {
       store.putDoc('fixture', 'decision', 'approve')
-      expect(() => consumeFeishuApprovalChallenge(peer, current, owner, tuple, token, () => {
+      expect(() => consumeFeishuApprovalChallenge(peer, () => current, owner, tuple, token, () => {
         throw new Error('another writer entered the protected decision')
       })).toThrow(/locked|busy/i)
       throw new Error('aborted decision')
     })).toThrow('aborted decision')
     expect(peer.getDoc('fixture', 'decision')).toBeUndefined()
-    consumeFeishuApprovalChallenge(peer, current, owner, tuple, token, () => {
+    consumeFeishuApprovalChallenge(peer, () => current, owner, tuple, token, () => {
       peer.putDoc('fixture', 'decision', 'deny')
     })
     expect(store.getDoc('fixture', 'decision')).toBe('deny')
-    expect(() => consumeFeishuApprovalChallenge(store, current, owner, tuple, token, () => undefined)).toThrow('rejected')
+    expect(() => consumeFeishuApprovalChallenge(store, () => current, owner, tuple, token, () => undefined)).toThrow('rejected')
   })
 })

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import type { OutboxRow, Trigger } from '../shared/types.ts'
+import { parseFeishuApprovalCommand, type FeishuApprovalCommand } from './feishu-approval-command.ts'
 import type { OutboxProgress, OutboundAdapter } from './outbox-adapter.ts'
 import { FEISHU_CARD_CONTENT_LIMIT_BYTES, hasFeishuMarkdownStructure, renderFeishuMarkdownCard } from './feishu-card.ts'
 
@@ -133,6 +134,7 @@ export interface FeishuMessage {
   content?: string
   create_time: string
   update_time?: string
+  updated?: boolean
   thread_id?: string
   root_id?: string
   parent_id?: string
@@ -177,14 +179,53 @@ export class FeishuApiError extends Error {
 }
 
 /** Minimal real Feishu Open Platform client with a cached tenant access token. */
+export interface FeishuApprovalWitness {
+  readonly appId: string
+  readonly chatId: string
+  readonly senderId: string
+  readonly senderIdType: 'open_id'
+  readonly tenantKey: string
+}
+
+const approvalWitnesses = new WeakMap<FeishuApprovalWitness, { credential: string; command: string }>()
+const officialApprovalOrigin = 'https://open.feishu.cn'
+
+function approvalCredentialBinding(config: FeishuConfig, chatId: string): string {
+  return crypto.createHmac('sha256', config.appSecret)
+    .update(JSON.stringify(['feishu-approval-poll', config.appId, config.baseUrl, chatId]))
+    .digest('hex')
+}
+
+function approvalCommandDigest(command: FeishuApprovalCommand): string {
+  return crypto.createHash('sha256')
+    .update(JSON.stringify([command.decision, command.ticketId, command.approvalId, command.actionId, command.token]))
+    .digest('hex')
+}
+
+export function isCurrentFeishuApprovalWitness(
+  witness: FeishuApprovalWitness,
+  command: FeishuApprovalCommand,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  const config = feishuConfigFromEnv(env)
+  const proof = approvalWitnesses.get(witness)
+  return Boolean(config?.chatId && config.baseUrl === officialApprovalOrigin && proof &&
+    proof.credential === approvalCredentialBinding(config, config.chatId) &&
+    proof.command === approvalCommandDigest(command))
+}
+
 export class FeishuClient {
   private token?: { value: string; expiresAt: number }
+  private readonly config: Readonly<FeishuConfig>
+  private readonly polledMessages = new WeakMap<FeishuMessage, { chatId: string; snapshot: FeishuMessage }>()
 
   constructor(
-    private readonly config: FeishuConfig,
+    config: FeishuConfig,
     private readonly fetchImpl: FetchLike = fetch,
     private readonly timeoutMs: number = FEISHU_FETCH_TIMEOUT_MS,
-  ) {}
+  ) {
+    this.config = Object.freeze({ ...config })
+  }
 
   private fetchInit(init: RequestInit = {}): RequestInit {
     const timeout = AbortSignal.timeout(this.timeoutMs)
@@ -196,6 +237,7 @@ export class FeishuClient {
     if (this.token && Date.now() < this.token.expiresAt) return this.token.value
     const response = await this.fetchImpl(`${this.config.baseUrl}/open-apis/auth/v3/tenant_access_token/internal`, this.fetchInit({
       method: 'POST',
+      ...(this.config.baseUrl === officialApprovalOrigin ? { redirect: 'error' } : {}),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ app_id: this.config.appId, app_secret: this.config.appSecret }),
       ...(signal ? { signal } : {}),
@@ -223,6 +265,7 @@ export class FeishuClient {
     const suffix = params.size > 0 ? `?${params.toString()}` : ''
     const response = await this.fetchImpl(`${this.config.baseUrl}${path}${suffix}`, this.fetchInit({
       method: init.method ?? 'GET',
+      ...(this.config.baseUrl === officialApprovalOrigin ? { redirect: 'error' } : {}),
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json; charset=utf-8',
@@ -263,6 +306,13 @@ export class FeishuClient {
       if (!data.has_more || !data.page_token) break
       pageToken = data.page_token
     }
+    if (this.config.baseUrl === officialApprovalOrigin && this.config.chatId === chatId) {
+      for (const item of items) {
+        if (item.msg_type === 'text' && parseFeishuApprovalCommand(flattenFeishuMessage(item))) {
+          this.polledMessages.set(item, { chatId, snapshot: structuredClone(item) })
+        }
+      }
+    }
     return items.filter(item => !item.deleted)
   }
 
@@ -301,6 +351,38 @@ export class FeishuClient {
       `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`,
     )
     return data.items?.[0]
+  }
+
+  async approvalWitness(
+    chatId: string,
+    item: FeishuMessage,
+    signal?: AbortSignal,
+  ): Promise<FeishuApprovalWitness | undefined> {
+    const poll = this.polledMessages.get(item)
+    if (poll?.chatId !== chatId || this.config.baseUrl !== officialApprovalOrigin) return undefined
+    const message = poll.snapshot
+    const sender = message.sender
+    if (this.config.chatId !== chatId || message.chat_id !== chatId ||
+        message.deleted || message.updated || message.msg_type !== 'text' || message.thread_id || message.root_id ||
+        message.parent_id || message.mentions?.length || sender?.sender_type !== 'user' ||
+        sender.id_type !== 'open_id' || !sender.id || !sender.tenant_key) return undefined
+    const command = parseFeishuApprovalCommand(flattenFeishuMessage(message))
+    if (!command) return undefined
+    let mode: string | undefined
+    try {
+      mode = await this.getChatMode(chatId, signal)
+    } catch {
+      return undefined
+    }
+    if (mode !== 'p2p' || signal?.aborted) return undefined
+    const witness: FeishuApprovalWitness = Object.freeze({
+      appId: this.config.appId, chatId, senderId: sender.id,
+      senderIdType: 'open_id', tenantKey: sender.tenant_key,
+    })
+    approvalWitnesses.set(witness, {
+      credential: approvalCredentialBinding(this.config, chatId), command: approvalCommandDigest(command),
+    })
+    return witness
   }
 
   async getChatMode(chatId: string, signal?: AbortSignal): Promise<string | undefined> {
@@ -481,6 +563,7 @@ export class FeishuSource {
       log?: (line: string) => void
       now?: () => number
       maxMessageAgeMs?: number
+      onApproval?: (command: FeishuApprovalCommand, witness: FeishuApprovalWitness) => Promise<void>
     } = {},
   ) {
     this.cursorMsValue = options.sinceMs ?? Date.now() - 5 * 60_000
@@ -489,6 +572,7 @@ export class FeishuSource {
     this.config = options.config
     this.log = options.log ?? (() => undefined)
     this.now = options.now ?? Date.now
+    this.onApproval = options.onApproval
     this.maxMessageAgeMs = options.maxMessageAgeMs ?? feishuMaxMessageAgeMs()
   }
 
@@ -498,6 +582,7 @@ export class FeishuSource {
   private readonly log: (line: string) => void
   private readonly now: () => number
   private readonly maxMessageAgeMs: number
+  private readonly onApproval?: (command: FeishuApprovalCommand, witness: FeishuApprovalWitness) => Promise<void>
 
   private warnChatModeLookupOnce(chatId: string, category: string): void {
     if (this.warnedChatModeLookupChatIds.has(chatId)) return
@@ -593,6 +678,14 @@ export class FeishuSource {
         this.log(`[feishu] skip stale message_id=${item.message_id}`)
         continue
       }
+      const command = parseFeishuApprovalCommand(flattenFeishuMessage(item))
+      if (command !== undefined) {
+        if (command && this.onApproval) {
+          const witness = await this.client.approvalWitness(this.chatId, item, signal)
+          if (witness) await this.onApproval(command, witness)
+        }
+        continue
+      }
       // Resolve other chat ids defensively when direct mode is enabled; cached
       // results and one warning per chat keep repeated pulls quiet.
       let chatType = resolvedTypes.get(item.chat_id)
@@ -677,6 +770,9 @@ export function parseFeishuWebhook(
   )) {
     options.log?.(`[feishu] skip stale message_id=${message.message_id}`)
     return { ignored: 'stale-message' }
+  }
+  if (parseFeishuApprovalCommand(flattenFeishuMessage(message as FeishuMessage)) !== undefined) {
+    return { ignored: 'reserved-approval-command' }
   }
   const sender = event?.sender
   const senderId = sender?.sender_id?.open_id ?? sender?.sender_id?.user_id ?? sender?.sender_id?.union_id

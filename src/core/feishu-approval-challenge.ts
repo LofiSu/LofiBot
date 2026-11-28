@@ -11,6 +11,8 @@ const ttlMs = 15 * 60_000
 const maxOutstanding = 64
 const identifier = /^[a-zA-Z0-9_-]{1,128}$/
 
+export class FeishuApprovalChallengeRejected extends Error {}
+
 export interface FeishuApprovalOwner {
   appId: string
   tenantKey: string
@@ -94,14 +96,14 @@ function challengeId(instance: string, ticketId: string, approvalId: string): st
 function checkPending(store: Store, tuple: ApprovalTuple): ApprovalRequest {
   if (!identifier.test(tuple.ticketId) || !identifier.test(tuple.approvalId) ||
       !/^act_[a-f0-9]{16}$/.test(tuple.actionId)) {
-    throw new Error('Invalid approval tuple.')
+    throw new FeishuApprovalChallengeRejected('Invalid approval tuple.')
   }
   const ticket = store.getDoc<Ticket>('ticket', tuple.ticketId)
   const approval = ticket?.collab?.approvals?.find(item => item.id === tuple.approvalId)
   if (!ticket || ticket.ended || ticket.collab?.paused || approval?.status !== 'pending' ||
       (approval.actionId && approval.actionId !== tuple.actionId) ||
       approvalActionId(approval.action) !== tuple.actionId) {
-    throw new Error('Approval tuple does not match a current pending action.')
+    throw new FeishuApprovalChallengeRejected('Approval tuple does not match a current pending action.')
   }
   return approval
 }
@@ -154,29 +156,32 @@ export function revokeFeishuApprovalChallenge(
  */
 export function consumeFeishuApprovalChallenge(
   store: Store,
-  policy: FeishuApprovalPolicy | undefined,
+  loadPolicy: () => FeishuApprovalPolicy | undefined,
   owner: FeishuApprovalOwner,
   tuple: ApprovalTuple,
   token: string,
   decide: () => undefined,
 ): void {
-  if (!policy || !/^[a-zA-Z0-9_-]{32}$/.test(token) ||
-      !Object.entries(policy.owner).every(([key, value]) => owner[key as keyof FeishuApprovalOwner] === value)) {
-    throw new Error('Feishu approval challenge rejected.')
+  if (!/^[a-zA-Z0-9_-]{32}$/.test(token)) {
+    throw new FeishuApprovalChallengeRejected('Feishu approval challenge rejected.')
   }
   store.atomic(() => {
     store.nextId('feishu_approval_transaction')
+    const policy = loadPolicy()
+    if (!policy || !Object.entries(policy.owner).every(([key, value]) => owner[key as keyof FeishuApprovalOwner] === value)) {
+      throw new FeishuApprovalChallengeRejected('Feishu approval challenge rejected.')
+    }
     const id = challengeId(policy.instance, tuple.ticketId, tuple.approvalId)
     const challenge = store.getDoc<Challenge>(kind, id)
     if (!challenge || challenge.binding !== policy.binding || challenge.expiresAt <= Date.now() ||
         challenge.actionId !== tuple.actionId ||
         !/^[a-f0-9]{64}$/.test(challenge.tokenHash) ||
         !timingSafeEqual(Buffer.from(challenge.tokenHash, 'hex'), digest(token))) {
-      throw new Error('Feishu approval challenge rejected.')
+      throw new FeishuApprovalChallengeRejected('Feishu approval challenge rejected.')
     }
     const approval = checkPending(store, tuple)
     if (challenge.approvalHash !== digest(JSON.stringify(approval)).toString('hex')) {
-      throw new Error('Approval changed since the Feishu card was issued.')
+      throw new FeishuApprovalChallengeRejected('Approval changed since the Feishu card was issued.')
     }
     store.deleteDoc(kind, id)
     if (decide() !== undefined) throw new Error('Feishu approval decisions must be synchronous.')

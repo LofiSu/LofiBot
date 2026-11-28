@@ -197,6 +197,7 @@ export function startServeChannels(options: StartServeChannelsOptions): StartedS
       createSource: sinceMs => new FeishuSource(client, feishu.chatId, {
         ...(sinceMs !== undefined ? { sinceMs } : {}),
         config: feishu.config,
+        onApproval: (command, witness) => runtime.decideFeishuApproval(command, witness),
         log: line => runtime.log.info(line),
       }),
       intervalMs: feishu.intervalMs,

@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
+import { isCurrentFeishuApprovalWitness, type FeishuApprovalWitness } from './channels/feishu.ts'
+import type { FeishuApprovalCommand } from './channels/feishu-approval-command.ts'
+import {
+  consumeFeishuApprovalChallenge, FeishuApprovalChallengeRejected, loadFeishuApprovalPolicy,
+} from './core/feishu-approval-challenge.ts'
 import path from 'node:path'
 import type {
   ApprovalDecision,
@@ -3648,23 +3653,10 @@ export class Runtime {
     note?: string,
     expectedActionId?: string,
   ): Promise<DecideApprovalOutcome> {
-    const decide = () => this.engine.decideApproval(ticketId, approvalId, decision, {
-      ...(note ? { note } : {}),
-      ...(expectedActionId ? { expectedActionId } : {}),
-    })
-    const target = { source: 'approval-decision', sourceEventId: JSON.stringify([ticketId, approvalId]) }
-    const outcome = this.store.atomic(() => {
-      const result = decide()
-      const accepted = this.store.appendInboxEvent({
-        ...target,
-        inboxId: OWNER_INBOX_ID,
-        route: JSON.stringify(['ticket', ticketId]),
-        payload: JSON.stringify({ version: 1, ticketId, approvalId, actionId: result.approval.actionId, decision }),
-        readyAt: Date.now(),
-      })
-      if (accepted === 'conflict') throw new Error('approval inbox identity conflict')
-      return result
-    })
+    const target = this.approvalInboxTarget(ticketId, approvalId)
+    const outcome = this.store.atomic(() => this.commitApprovalDecision(
+      ticketId, approvalId, decision, note, expectedActionId,
+    ))
     if (this.inboxEnabled) {
       this.wakeInbox()
       return outcome
@@ -3674,6 +3666,61 @@ export class Runtime {
       ...outcome,
       ticket: this.store.getDoc<Ticket>('ticket', ticketId) ?? outcome.ticket,
     }
+  }
+
+  private approvalInboxTarget(ticketId: string, approvalId: string) {
+    return { source: 'approval-decision', sourceEventId: JSON.stringify([ticketId, approvalId]) }
+  }
+
+  private commitApprovalDecision(
+    ticketId: string,
+    approvalId: string,
+    decision: ApprovalDecision,
+    note?: string,
+    expectedActionId?: string,
+    by?: string,
+  ): DecideApprovalOutcome {
+    const result = this.engine.decideApproval(ticketId, approvalId, decision, {
+      ...(by ? { by } : {}),
+      ...(note ? { note } : {}),
+      ...(expectedActionId ? { expectedActionId } : {}),
+    })
+    const accepted = this.store.appendInboxEvent({
+      ...this.approvalInboxTarget(ticketId, approvalId),
+      inboxId: OWNER_INBOX_ID,
+      route: JSON.stringify(['ticket', ticketId]),
+      payload: JSON.stringify({ version: 1, ticketId, approvalId, actionId: result.approval.actionId, decision }),
+      readyAt: Date.now(),
+    })
+    if (accepted === 'conflict') throw new Error('approval inbox identity conflict')
+    return result
+  }
+
+  /** The Feishu polling adapter calls this with provider-authenticated evidence. */
+  async decideFeishuApproval(command: FeishuApprovalCommand, witness: FeishuApprovalWitness): Promise<void> {
+    const currentPolicy = () => {
+      try {
+        if (!isCurrentFeishuApprovalWitness(witness, command, process.env)) return undefined
+        const policy = loadFeishuApprovalPolicy(this.home, process.env)
+        return policy?.instance === this.instanceId ? policy : undefined
+      } catch {
+        this.log.info('[feishu] approval policy unavailable')
+        return undefined
+      }
+    }
+    if (!currentPolicy()) return
+    const { ticketId, approvalId, actionId, decision, token } = command
+    try {
+      consumeFeishuApprovalChallenge(this.store, currentPolicy, witness, { ticketId, approvalId, actionId }, token, () => {
+        this.commitApprovalDecision(ticketId, approvalId, decision, undefined, actionId, 'feishu-owner')
+      })
+    } catch (error) {
+      if (error instanceof FeishuApprovalChallengeRejected) return
+      // Retry the poll without exposing the command or provider details.
+      throw new Error('Feishu approval transaction failed.')
+    }
+    if (this.inboxEnabled) this.wakeInbox()
+    else await this.processInbox(this.approvalInboxTarget(ticketId, approvalId))
   }
 
   collaboration(ticketId: string): CollaborationView {
