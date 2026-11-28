@@ -44,6 +44,7 @@ import { startEmbeddedGateway } from '../gateway/embedded.ts'
 import { defaultHome, runDemo } from './demo.ts'
 import { runGatewayCommand } from './gateway.ts'
 import { runImessageCommand } from './imessage.ts'
+import { preflightToolPermissions } from '../harness/tool-permissions.ts'
 import { resolveServeChannelConfigs, runChannelsCheck, startServeChannels } from './channels.ts'
 import { backupUsage, runBackupCli } from './backup.ts'
 import { runUi } from './ui.ts'
@@ -446,7 +447,11 @@ async function serve(home: string): Promise<void> {
   // opens SQLite (and long before ChatDbImessageApi opens chat.db or a Feishu
   // client makes a network call). A missing allowlist or app credential must
   // leave every permissioned resource untouched.
-  const configs = resolveServeChannelConfigs()
+  const restricted = preflightToolPermissions(home, process.env)
+  if (restricted && process.env.LOFIBOT_GITHUB_WEBHOOK_PORT?.trim()) {
+    throw new Error('restricted tool permissions do not support resident channel delivery')
+  }
+  const configs = resolveServeChannelConfigs(process.argv, process.env, restricted)
 
   const runtime = Runtime.create({
     home,
@@ -1132,6 +1137,9 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'imessage') {
+    if (preflightToolPermissions(home, process.env)) {
+      throw new Error('restricted tool permissions do not support resident channel delivery')
+    }
     await runWithEmbeddedGateway(home, () => runImessageCommand(home))
     return
   }

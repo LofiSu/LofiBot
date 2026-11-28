@@ -1,4 +1,5 @@
 import { finishOutboxSendOperation, recordOutboxSendStart } from '../core/external-effects.ts'
+import { storedRestrictedToolPermissions } from '../harness/tool-permissions.ts'
 import type { OutboxRow } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 
@@ -119,8 +120,11 @@ export class Outbox {
     const now = new Date().toISOString()
     for (const row of this.store.listDueOutbox(now)) {
       if (this.channels && !this.channels.has(row.channel)) continue
-      // Claim first: two flushers (or two processes) must not send the same row.
-      if (!this.store.claimOutbox(row.id)) continue
+      // Check the current state policy and claim in the same transaction. A
+      // dispatcher that predates the opt-in cannot claim a new remote send.
+      const claimed = this.store.atomic(() =>
+        (row.channel === 'cli' || !storedRestrictedToolPermissions(this.store)) && this.store.claimOutbox(row.id))
+      if (!claimed) continue
       const adapter = this.adapters.find(item => item.channel === row.channel)
       if (!adapter) {
         // Local CLI output has no remote hop; keep it non-blocking but explicit.

@@ -55,11 +55,12 @@ function flagValue(argv: readonly string[], name: string): string | undefined {
 export function resolveServeChannelConfigs(
   argv: string[] = process.argv,
   env: NodeJS.ProcessEnv = process.env,
+  restricted = restrictedToolPermissions(env),
 ): ServeChannelConfigs {
   const wantsImessage = argv.includes('--imessage')
   const wantsFeishu = argv.includes('--feishu')
   if (!wantsImessage && !wantsFeishu) return {}
-  if (restrictedToolPermissions(env)) throw new Error('restricted tool permissions do not support resident channel delivery')
+  if (restricted) throw new Error('restricted tool permissions do not support resident channel delivery')
 
   if (wantsImessage && wantsFeishu) {
     const errors: string[] = []

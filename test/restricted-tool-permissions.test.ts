@@ -1,6 +1,8 @@
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Outbox } from '../src/channels/outbox-adapter.ts'
 import { resolveServeChannelConfigs, startServeChannels } from '../src/cli/channels.ts'
 import { resolveImessageCliConfig } from '../src/cli/imessage.ts'
 import { DEFAULT_CONNECTOR_CONFIG } from '../src/connectors/config.ts'
@@ -101,6 +103,64 @@ describe('restricted tool permissions', () => {
       createImessageApi,
     })).toThrow('resident channel delivery')
     expect(createImessageApi).not.toHaveBeenCalled()
+  })
+
+  it('persists the restriction for a separate process without the opt-in environment', async () => {
+    const runtime = open()
+    await runtime.finish()
+    const output = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { Runtime } from './src/runtime.ts'
+      import { MockModel } from './src/harness/model.ts'
+      const runtime = Runtime.create({ home: process.argv[1], model: new MockModel() })
+      try {
+        const tools = runtime.tools
+        const specs = await tools.specsFor('worker', 'worker_fixture')
+        if (runtime.restrictedToolPermissions && !specs.some(spec => spec.name === 'bash')) {
+          console.log('persistent-policy-ok')
+        }
+      } finally {
+        await runtime.finish()
+      }
+    `, runtime.home], {
+      encoding: 'utf8', timeout: 15_000,
+      env: { ...process.env, LOFIBOT_TOOL_PERMISSIONS: '', NODE_NO_WARNINGS: '1' },
+    })
+    expect(output).toContain('persistent-policy-ok')
+    const serve = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'serve', '--feishu'], {
+      encoding: 'utf8', timeout: 15_000,
+      env: { ...process.env, LOFIBOT_HOME: runtime.home, LOFIBOT_TOOL_PERMISSIONS: '', NODE_NO_WARNINGS: '1' },
+    })
+    expect(serve.status).toBe(1)
+    expect(serve.stderr).toContain('restricted tool permissions do not support resident channel delivery')
+    expect(() => Runtime.create({
+      home: runtime.home, model, env: { LOFIBOT_GITHUB_WEBHOOK_PORT: '8080' },
+    })).toThrow('resident channel delivery')
+  })
+
+  it('stops an already-open default registry after another Runtime enables the restriction', async () => {
+    const legacy = open({})
+    const concurrent = Runtime.create({ home: legacy.home, model, env: restrictedEnv })
+    runtimes.push(concurrent)
+    await expect(legacy['tools'].specsFor('worker', worker.sessionId)).rejects.toThrow('tool permissions changed')
+    await expect(legacy['tools'].invoke({ id: 'bash', name: 'bash', args: {} }, worker))
+      .rejects.toThrow('tool permissions changed')
+  })
+
+  it('keeps a pre-existing Outbox from claiming external sends after restrictions are saved', async () => {
+    const legacy = open({})
+    const send = vi.fn(async () => ({ externalId: 'unexpected' }))
+    const outbox = new Outbox(legacy.store, [{ channel: 'github', send }])
+    legacy.store.enqueueOutbox({
+      id: 'pending-send', replyId: 'reply-1', ticketId: 'ticket-1',
+      channel: 'github', thread: 'issue:1', target: {}, text: 'pending summary',
+      status: 'pending', createdAt: new Date().toISOString(),
+    })
+    runtimes.push(Runtime.create({ home: legacy.home, model, env: restrictedEnv }))
+    await outbox.flush()
+    expect(send).not.toHaveBeenCalled()
+    expect(legacy.store.listOutbox('pending')).toEqual([
+      expect.objectContaining({ id: 'pending-send' }),
+    ])
   })
 
   it('refuses configured connectors and MCP servers before opening state', () => {

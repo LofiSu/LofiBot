@@ -71,7 +71,7 @@ import { directChatRouterShard, SessionJournal, workerSessionId, type DeferredTo
 import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
 import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
 import { SkillRegistry } from './env/skills.ts'
-import { restrictedToolPermissions } from './harness/tool-permissions.ts'
+import { persistToolPermissions, preflightToolPermissions, storedRestrictedToolPermissions } from './harness/tool-permissions.ts'
 import { ToolRegistry } from './harness/tools.ts'
 import {
   loadConnectorConfig,
@@ -664,7 +664,7 @@ export class Runtime {
   static create(opts: RuntimeOptions): Runtime {
     const baseEnv = opts.env ?? process.env
     rejectLegacyConfig(baseEnv)
-    const restrictedTools = restrictedToolPermissions(baseEnv)
+    const restrictedTools = preflightToolPermissions(opts.home, baseEnv)
     if (restrictedTools && (baseEnv.LOFIBOT_REMOTE_MESH?.trim() || requiredMeshCapabilities(baseEnv).length > 0)) {
       throw new UserError('restricted tool permissions do not support remote mesh execution')
     }
@@ -753,6 +753,17 @@ export class Runtime {
       )
     }
     const store = new Store(opts.home)
+    try {
+      persistToolPermissions(store, restrictedTools)
+    } catch (error) {
+      store.close()
+      throw error
+    }
+    const assertCurrentToolPermissions = (): void => {
+      if (!restrictedTools && storedRestrictedToolPermissions(store)) {
+        throw new UserError('tool permissions changed; restart this process')
+      }
+    }
     const metrics = new Metrics(opts.home)
     const configuredSource = baseEnv.LOFIBOT_WORKSPACE_SOURCE_REPO?.trim()
     // An explicitly configured source is kept verbatim so a bad value remains
@@ -1929,6 +1940,7 @@ export class Runtime {
       : undefined
     const tools = new ToolRegistry({
       restrictedToolPermissions: restrictedTools,
+      assertCurrentToolPermissions,
       store,
       memory,
       scheduleFollowUp: (ticketId, dueAt, instruction) => runtime.scheduleFollowUp(ticketId, dueAt, instruction),
@@ -2019,6 +2031,7 @@ export class Runtime {
       },
       isRemoteNode: nodeId => placement.isRemote(nodeId),
       dispatchRemote: async (ticket, node) => {
+        assertCurrentToolPermissions()
         if (restrictedTools) throw new UserError('restricted tool permissions do not support remote mesh execution')
         // Cancel targets this dispatch has already attempted, keyed by owning
         // Ticket + Assignment. The drain below may start a *new* orphan that

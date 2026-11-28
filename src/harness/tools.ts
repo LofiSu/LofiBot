@@ -59,6 +59,7 @@ export type ToolContext = {
 export interface ToolDeps {
   memory?: SessionMemory
   restrictedToolPermissions?: boolean
+  assertCurrentToolPermissions?: () => void
   store: Store
   ports: RolePorts
   env: EnvPort
@@ -146,6 +147,7 @@ export class ToolRegistry {
   }
 
   async specsFor(role: Role, sessionId?: string): Promise<ToolSpec[]> {
+    this.deps.assertCurrentToolPermissions?.()
     const visible = (name: string) => !this.deps.restrictedToolPermissions || restrictedToolVisible(name)
     const specs = this.tools
       .filter(tool => tool.roles.includes(role) && visible(tool.name))
@@ -182,6 +184,7 @@ export class ToolRegistry {
   }
 
   async invoke(call: ToolCall, session: ToolSession, captureImage?: (read: () => MemoryImage | undefined) => void): Promise<unknown> {
+    this.deps.assertCurrentToolPermissions?.()
     if (this.deps.restrictedToolPermissions) assertRestrictedToolCall(call, session.deferredApprovalId)
     if (call.name === memorySpec.name || call.name === transcriptSpec.name) {
       const memory = this.memoryFor(session.role, session.sessionId)

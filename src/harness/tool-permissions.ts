@@ -1,4 +1,7 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
+import { Store, supportsReadOnlyDatabaseSync } from '../store/sqlite.ts'
 import type { ToolCall } from './model.ts'
 
 const restrictedTools = new Set([
@@ -13,6 +16,35 @@ export function restrictedToolPermissions(env: NodeJS.ProcessEnv): boolean {
   if (!mode) return false
   if (mode === 'restricted') return true
   throw new UserError('LOFIBOT_TOOL_PERMISSIONS must be unset or restricted')
+}
+
+const POLICY_KIND = 'runtime_policy'
+const POLICY_ID = 'tool_permissions'
+
+export function storedRestrictedToolPermissions(store: Store): boolean {
+  const policy = store.getDoc<{ mode?: string }>(POLICY_KIND, POLICY_ID)
+  if (policy === undefined) return false
+  if (policy?.mode !== 'restricted') throw new UserError('invalid stored tool permissions')
+  return true
+}
+
+export function preflightToolPermissions(home: string, env: NodeJS.ProcessEnv): boolean {
+  if (restrictedToolPermissions(env)) return true
+  if (!fs.existsSync(path.join(home, 'lofibot.db'))) return false
+  const store = supportsReadOnlyDatabaseSync() ? Store.openReadOnly(home) : new Store(home)
+  try {
+    return store.schemaVersion > 0 && storedRestrictedToolPermissions(store)
+  } finally {
+    store.close()
+  }
+}
+
+export function persistToolPermissions(store: Store, restricted: boolean): void {
+  store.atomic(() => {
+    const stored = storedRestrictedToolPermissions(store)
+    if (stored && !restricted) throw new UserError('tool permissions changed during startup; restart this process')
+    if (restricted && !stored) store.putDoc(POLICY_KIND, POLICY_ID, { mode: 'restricted' })
+  })
 }
 
 export function restrictedToolVisible(name: string): boolean {

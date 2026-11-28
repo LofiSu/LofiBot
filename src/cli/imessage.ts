@@ -1,3 +1,4 @@
+import { preflightToolPermissions } from '../harness/tool-permissions.ts'
 import {
   ChatDbImessageApi,
   DEFAULT_IMESSAGE_INTERVAL_MS,
@@ -115,6 +116,9 @@ export function resolveImessageCliConfig(
  * run the same code against the daemon's Runtime.
  */
 export async function runImessageCommand(home: string): Promise<void> {
+  if (preflightToolPermissions(home, process.env)) {
+    throw new Error('restricted tool permissions do not support resident channel delivery')
+  }
   const config = resolveImessageCliConfig()
   // Fail closed before the model, runtime, or chat.db is touched. Missing
   // configuration must never turn into an implicit "any sender" channel.
