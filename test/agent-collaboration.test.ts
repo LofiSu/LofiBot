@@ -262,6 +262,7 @@ it('correlates typed acknowledgments and normalizes the echoed body to the local
   const runtime = trackedRuntime({ instanceId: HOST })
   const host = runtime.agentCollaboration([{ id: WORKER, url: remote.url, outboundSecret: TO_WORKER }])
   const task = { attemptId: 'receipt', generation: 1, messageId: 'request-1', objective: 'Public objective' }
+  let typedReceipt = false
   let override: Record<string, unknown> = { messageId: 'unrelated' }
   remote.holder.handler = async (req, res) => {
     const chunks: Buffer[] = []
@@ -269,9 +270,13 @@ it('correlates typed acknowledgments and normalizes the echoed body to the local
     const request = JSON.parse(Buffer.concat(chunks).toString()) as { from: string; to: string; body: Record<string, unknown> }
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
       status: 'delivered', delivered: 1, persisted: true,
-      envelope: { ...request, id: 'remote-only-id', body: { ...request.body, objective: 'remote-only-text', ...override } },
+      envelope: { ...request, id: 'remote-only-id', body: typedReceipt
+        ? { kind: 'agent-receipt', message: { ...request.body, objective: 'remote-only-text', ...override } }
+        : request.body },
     }))
   }
+  expect((await host.submit(WORKER, task)).status).toBe('failed')
+  typedReceipt = true
   for (const mismatch of [
     { protocol: 'unknown' }, { version: 2 }, { attemptId: 'different' }, { generation: 2 }, { messageId: 'unrelated' },
   ]) {

@@ -295,7 +295,7 @@ export class AgentCollaboration {
       this.recordEvent('outgoing', envelope.from, body)
     }
     return {
-      envelope: { from: envelope.from, to: envelope.to, body },
+      envelope: { from: envelope.from, to: envelope.to, body: { kind: 'agent-receipt', message: body } },
       status: 'delivered',
       delivered: 1,
       persisted: true,
@@ -427,7 +427,10 @@ function tuplePrefix(fields: readonly string[]): string {
 
 function matchesReceipt(sent: AgentWire, value: unknown): boolean {
   try {
-    const response = parseWire(value, text => text)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+    const receipt = value as Record<string, unknown>
+    if (receipt.kind !== 'agent-receipt' || Object.keys(receipt).length !== 2) return false
+    const response = parseWire(receipt.message, text => text)
     return response.protocol === sent.protocol && response.version === sent.version
       && response.kind === sent.kind && response.attemptId === sent.attemptId
       && response.generation === sent.generation && response.messageId === sent.messageId
