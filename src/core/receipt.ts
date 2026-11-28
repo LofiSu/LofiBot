@@ -1,5 +1,5 @@
 import type { ReplyRow } from '../shared/types.ts'
-import type { ReceiptTicket, Store } from '../store/sqlite.ts'
+import type { ReceiptExternalOperation, ReceiptTicket, Store } from '../store/sqlite.ts'
 
 export type ReceiptStatus = 'success' | 'failed' | 'unknown'
 export type ReceiptDeliveryStatus = ReceiptStatus | 'none'
@@ -36,6 +36,8 @@ export interface ExecutionReceipt {
     status: ReceiptStatus
     assignmentId?: string
     updatedAt?: string
+    agentId?: string
+    outcome?: ReceiptExternalOperation['outcome']
   }>
   scope: {
     evidence: string[]
@@ -90,6 +92,8 @@ export function executionReceipt(store: Store, ticket: ReceiptTicket): Execution
     id: safeId(operation.id),
     kind: operation.kind === 'delegate_agent' ? 'delegate_agent' as const : 'other' as const,
     status: operationStatus(operation.phase),
+    ...(operation.agentId ? { agentId: operation.agentId } : {}),
+    ...(operation.outcome ? { outcome: operation.outcome } : {}),
     ...(operation.assignmentId ? { assignmentId: safeId(operation.assignmentId) } : {}),
     ...(safeTimestamp(operation.updatedAt) ? { updatedAt: safeTimestamp(operation.updatedAt) } : {}),
   }))
@@ -164,6 +168,11 @@ export function formatExecutionReceipt(receipt: ExecutionReceipt): string {
   for (const effect of receipt.trackedExternalEffects) {
     lines.push(
       `  ${effect.id} kind=${effect.kind} status=${effect.status}`
+      + `${effect.agentId ? ` agent=${effect.agentId}` : ''}`
+      + (effect.outcome && 'error' in effect.outcome ? ` error=${effect.outcome.error}` : '')
+      + (effect.outcome && 'exitCode' in effect.outcome
+        ? ` exit=${effect.outcome.exitCode ?? 'unknown'} timeout=${effect.outcome.timedOut} truncated=${effect.outcome.truncated}`
+        : '')
       + `${effect.assignmentId ? ` assignment=${effect.assignmentId}` : ''}`
       + `${effect.updatedAt ? ` updated=${effect.updatedAt}` : ''}`,
     )

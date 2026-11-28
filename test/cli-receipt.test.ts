@@ -133,6 +133,8 @@ describe('lofibot receipt', () => {
       assignmentId: 'ticket_1_asg_1',
       idempotencyKey: 'private-operation-key',
       phase: 'completed',
+      agentId: 'reviewer',
+      outcome: { exitCode: 0, timedOut: false, truncated: true },
       startedAt: '2026-11-19T12:00:00.000Z',
       updatedAt: '2026-11-19T12:01:00.000Z',
       detail: 'private-operation-detail',
@@ -192,7 +194,10 @@ describe('lofibot receipt', () => {
       ticketId: 'ticket_1',
       status: 'success',
       delivery: { status: 'success', items: [{ channel: 'im', status: 'success' }] },
-      trackedExternalEffects: [{ kind: 'delegate_agent', status: 'success' }],
+      trackedExternalEffects: [{
+        kind: 'delegate_agent', status: 'success', agentId: 'reviewer',
+        outcome: { exitCode: 0, timedOut: false, truncated: true },
+      }],
       inputs: [{ kind: 'trigger' }],
       channels: ['other'],
     })

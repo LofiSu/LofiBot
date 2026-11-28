@@ -168,12 +168,18 @@ export interface ReceiptTicket {
   }>
 }
 
+type ReceiptDelegateOutcome =
+  | { exitCode: number | null; timedOut: boolean; truncated: boolean }
+  | { error: 'execution_error' }
+
 export interface ReceiptExternalOperation {
   id: string
   kind: string
   phase: string
   assignmentId?: string
   updatedAt?: string
+  agentId?: string
+  outcome?: ReceiptDelegateOutcome
 }
 
 export class Store {
@@ -371,21 +377,50 @@ export class Store {
              json_extract(payload, '$.kind') AS kind,
              json_extract(payload, '$.phase') AS phase,
              json_extract(payload, '$.assignmentId') AS assignment_id,
-             json_extract(payload, '$.updatedAt') AS updated_at
+             json_extract(payload, '$.updatedAt') AS updated_at,
+             json_extract(payload, '$.agentId') AS agent_id,
+             json_extract(payload, '$.outcome.error') AS execution_error,
+             json_extract(payload, '$.outcome.exitCode') AS exit_code,
+             json_type(payload, '$.outcome.exitCode') AS exit_code_type,
+             json_type(payload, '$.outcome.timedOut') AS timed_out,
+             json_type(payload, '$.outcome.truncated') AS truncated
       FROM documents
       WHERE kind = ? AND CASE WHEN json_valid(payload)
         THEN json_extract(payload, '$.ticketId') END = ?
       ORDER BY rowid
     `).all('external_op', ticketId) as {
       id: string; kind: string; phase: string; assignment_id: string | null; updated_at: string | null
+      agent_id: unknown; execution_error: unknown; exit_code: unknown; exit_code_type: string | null
+      timed_out: string | null; truncated: string | null
     }[]
-    return rows.map(row => ({
-      id: row.id,
-      kind: row.kind,
-      phase: row.phase,
-      ...(row.assignment_id !== null ? { assignmentId: row.assignment_id } : {}),
-      ...(row.updated_at !== null ? { updatedAt: row.updated_at } : {}),
-    }))
+    return rows.map(row => {
+      let outcome: ReceiptDelegateOutcome | undefined
+      if (row.kind === 'delegate_agent') {
+        if (row.execution_error === 'execution_error') {
+          outcome = { error: 'execution_error' }
+        } else if (
+          (row.exit_code_type === 'null' || (typeof row.exit_code === 'number' && Number.isSafeInteger(row.exit_code)))
+          && (row.timed_out === 'true' || row.timed_out === 'false')
+          && (row.truncated === 'true' || row.truncated === 'false')
+        ) {
+          outcome = {
+            exitCode: typeof row.exit_code === 'number' ? row.exit_code : null,
+            timedOut: row.timed_out === 'true',
+            truncated: row.truncated === 'true',
+          }
+        }
+      }
+      return {
+        id: row.id,
+        kind: row.kind,
+        phase: row.phase,
+        ...(row.assignment_id !== null ? { assignmentId: row.assignment_id } : {}),
+        ...(row.updated_at !== null ? { updatedAt: row.updated_at } : {}),
+        ...(row.kind === 'delegate_agent' && typeof row.agent_id === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(row.agent_id)
+          ? { agentId: row.agent_id } : {}),
+        ...(outcome ? { outcome } : {}),
+      }
+    })
   }
 
   /** Return at most two matching keys to resolve an exact or unique prefix. */
