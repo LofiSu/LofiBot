@@ -221,6 +221,27 @@ describe('GitHub webhook outbound', () => {
     expect(store.listOutbox('pending')).toHaveLength(0)
     expect(transport).toHaveBeenCalledTimes(2)
   })
+
+  it('leaves pending rows for other repositories available to their own dispatcher', async () => {
+    const home = tempHome()
+    const store = new Store(home)
+    closeHandlers.push(async () => {
+      store.close()
+      rmSync(home, { recursive: true, force: true })
+    })
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ login: 'reply-service' }))
+      .mockResolvedValueOnce(Response.json({ id: 123 }, { status: 201 }))
+    const adapter = await createGithubWebhookOutboxAdapter(config, transport)
+    store.enqueueOutbox({ ...row, id: 'other_repo', target: { repo: 'other/project', issue: '7' } })
+    store.enqueueOutbox(row)
+
+    await new Outbox(store, [adapter]).flush()
+    expect(store.listOutbox('pending').map(item => item.id)).toEqual(['other_repo'])
+    expect(store.listOutbox('sent').map(item => item.id)).toEqual([row.id])
+    expect(store.listDocs(EXTERNAL_OP_KIND)).toEqual([expect.objectContaining({ id: `outbox_${row.id}` })])
+    expect(transport).toHaveBeenCalledTimes(2)
+  })
 })
 
 it('wires GitHub into serve and closes the listener on SIGTERM', async () => {

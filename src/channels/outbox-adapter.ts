@@ -7,6 +7,8 @@ export type OutboxProgress = (target: Record<string, string>, externalId?: strin
 
 export interface OutboundAdapter {
   readonly channel: string
+  /** Leave rows outside this adapter's target scope for another dispatcher. */
+  accepts?(row: OutboxRow): boolean
   send(row: OutboxRow): Promise<{ externalId: string }>
   sendWithProgress?(row: OutboxRow, onProgress: OutboxProgress): Promise<{ externalId: string }>
 }
@@ -127,9 +129,11 @@ export class Outbox {
     const now = new Date().toISOString()
     for (const row of this.store.listDueOutbox(now)) {
       if (this.channels && !this.channels.has(row.channel)) continue
-      // Claim first: two flushers (or two processes) must not send the same row.
+      const candidates = this.adapters.filter(item => item.channel === row.channel)
+      const adapter = candidates.find(item => !item.accepts || item.accepts(row))
+      if (candidates.length && !adapter) continue
+      // Claim before dispatch: two flushers (or processes) must not send the same row.
       if (!this.store.claimOutbox(row.id)) continue
-      const adapter = this.adapters.find(item => item.channel === row.channel)
       if (!adapter) {
         // Local CLI output has no remote hop; keep it non-blocking but explicit.
         if (row.channel === 'cli') {

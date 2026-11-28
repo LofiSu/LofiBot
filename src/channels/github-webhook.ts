@@ -190,10 +190,12 @@ export async function createGithubWebhookOutboxAdapter(
       throw new IndeterminateDeliveryError('GitHub comment response has no usable ID')
     },
   })
+  const accepts = (row: OutboxRow): boolean => row.target.repo?.toLowerCase() === repo
   return {
     channel: adapter.channel,
+    accepts,
     async send(row: OutboxRow) {
-      if (row.target.repo?.toLowerCase() !== repo || !positiveInteger(Number(row.target.issue))) {
+      if (!accepts(row) || !positiveInteger(Number(row.target.issue))) {
         throw new PermanentDeliveryError('GitHub outbox row is outside the configured repository or has no valid issue')
       }
       return adapter.send(row)
