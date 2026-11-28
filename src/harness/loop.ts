@@ -331,8 +331,13 @@ export class Harness {
     const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
     const directHuman = trigger?.addressed === 'direct' && trigger.human && !scheduledTrigger(trigger.id)
     const humanMessage = directHuman && shards.length === 1 ? this.taskBrief(ticket) : undefined
+    const directCli = directHuman && trigger.source === 'cli'
+      && ticket.channels.length === 1 && ticket.channels[0]?.source === 'cli'
     const routerPrompt = routerPromptFor(ticket, [
       ...(refsLine ? [refsLine] : []),
+      ...(directCli
+        ? ['If you can answer this CLI request using the supplied evidence, send one complete reply with purpose=result. Use purpose=progress only when the Worker still needs to do work.']
+        : []),
       ...(directHuman && ticket.spillId && (humanMessage === undefined || humanMessage === ticket.brief)
         ? ['The message is a preview. Defer substantive judgments to a Worker that can read the granted original.']
         : []),
@@ -363,6 +368,13 @@ export class Harness {
         } else {
           this.opts.log(`[harness] worker skipped ticketId=${ticket.id} ended=conversation-envelope`)
         }
+        return undefined
+      }
+      if (directCli && this.opts.stopAnsweredDirectChat && this.opts.store.listReplies().some(
+        reply => reply.ticketId === ticket.id && reply.channel === 'cli' && reply.status === 'sent' && reply.purpose === 'result',
+      )) {
+        const current = this.opts.store.getDoc<Ticket>('ticket', ticket.id)
+        if (current && !current.ended) this.opts.stopAnsweredDirectChat(current, 'direct CLI request answered by Router')
         return undefined
       }
       return this.startOrQueue(ticket.id)

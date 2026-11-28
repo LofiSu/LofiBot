@@ -207,6 +207,25 @@ describe('resident Router Session', () => {
     expect(routerTurns.every(turn => turn.includes('The message is a preview') && !turn.includes(tail))).toBe(true)
   })
 
+  it.each(['result', 'progress'])('only a final direct CLI %s suppresses the Worker', async purpose => {
+    let workerStarted = false
+    const runtime = boot({ model: new ScriptedModel(request => {
+      const prompt = lastPrompt(request)
+      if (request.role === 'worker') workerStarted = true
+      if (request.role === 'router' && prompt.startsWith('TICKET_CREATED')
+        && !request.messages.some(message => message.toolCallId === 'initial_reply')) {
+        return { toolCalls: [{
+          id: 'initial_reply', name: 'reply_user',
+          args: { ticketId: field(prompt, 'ticketId'), text: 'Checked the supplied deployment evidence.', purpose },
+        }] }
+      }
+      return { text: 'done' }
+    }) })
+    runtime.ingest(cliTrigger({ text: 'Check the deployment' }))
+    await runtime.jobsSettled()
+    expect(workerStarted).toBe(purpose === 'progress')
+  })
+
   it('cannot redispatch a work ticket as its own conversation', async () => {
     const attempts: string[] = []
     const model = new ScriptedModel(request => {
