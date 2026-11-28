@@ -462,7 +462,7 @@ it('creates linked Wiki topics and promotes their links without discarding a han
     wiki: {
       pages: [{ path: first, text: `Use pnpm. [Release](${second})` },
         { path: second, text: `Sign tags. [Build](${first})` }],
-      promote: [first, second],
+      promote: [first, `[Release](${second})`],
     },
   }) }))
   await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)

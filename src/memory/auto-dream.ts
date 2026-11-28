@@ -77,7 +77,8 @@ function parseWiki(value: unknown): WikiChange | undefined {
     return { path: page.path, text }
   })
   const removed = wikiPaths(remove, 6)
-  const promoted = promote === undefined ? undefined : wikiPaths(promote, 12)
+  const promoted = promote === undefined ? undefined : wikiPaths(promote, 12).map(path =>
+    /^\[[^\]\r\n]{1,80}\]\((\/memories\/wiki\/[^\s()]+)\)$/.exec(path)?.[1] ?? path)
   if (!parsed.length && !removed.length && promoted === undefined) return undefined
   return { pages: parsed, remove: removed, promote: promoted }
 }
