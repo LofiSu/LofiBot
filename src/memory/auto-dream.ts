@@ -3,8 +3,9 @@ import type { Model } from '../harness/model.ts'
 import type { Role } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { sharedWorkerThreads, type MemorySession, type SessionMemory } from './tools.ts'
-import type { Note } from './notes.ts'
+import { CONSOLIDATED_MEMORY_PATH, type Note, type WikiChange } from './notes.ts'
 import { readPendingMemoryEvidence } from './transcript.ts'
+import { evidenceId, renderClaims, reviseClaims, type ConsolidatedClaims } from './claims.ts'
 
 const STATE_KIND = 'memory_dream_progress'
 const LEASE_KIND = 'memory_dream_lease'
@@ -20,6 +21,7 @@ const MAX_PAGE = 3_000
 interface Progress {
   through: number
   retryAt?: number
+  perSession?: true
 }
 
 interface Lease {
@@ -34,16 +36,20 @@ interface Work {
   model: Model
   previous: string | undefined
   revision: string | undefined
+  claims: ConsolidatedClaims | undefined
   notes: Note[]
+  wikiSnapshot: Note[]
   heartbeat: string
   scopeThrough: number
   through: number
   entries: { id: number; text: string }[]
 }
 
-function evidenceId(value: unknown): number | undefined {
-  const id = typeof value === 'string' && /^[1-9][0-9]{0,15}$/.test(value) ? Number(value) : value
-  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined
+interface Consolidation {
+  page?: string
+  edits: Note[]
+  claims?: ConsolidatedClaims
+  wiki?: WikiChange
 }
 
 function withoutEvidenceFooter(text: string): string {
@@ -51,6 +57,51 @@ function withoutEvidenceFooter(text: string): string {
   let content = text.trim()
   while (footer.test(content)) content = content.replace(footer, '').trimEnd()
   return content
+}
+
+function wikiPaths(value: unknown, limit: number): string[] {
+  if (!Array.isArray(value) || value.length > limit || value.some(path => typeof path !== 'string')) {
+    throw new Error('Invalid Wiki paths')
+  }
+  return value as string[]
+}
+
+function parseWiki(value: unknown): WikiChange | undefined {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Wiki proposal')
+  if (Object.keys(value).some(key => !['pages', 'remove', 'promote'].includes(key))) {
+    throw new Error('Unsupported Wiki proposal field')
+  }
+  const { pages = [], remove = [], promote } = value as { pages?: unknown; remove?: unknown; promote?: unknown }
+  if (!Array.isArray(pages) || pages.length > 6) throw new Error('Invalid Wiki pages')
+  const parsed = pages.map((page: { path?: unknown; text?: unknown } | null) => {
+    if (typeof page?.path !== 'string' || typeof page.text !== 'string' || page.text.length > MAX_PAGE) {
+      throw new Error('Invalid Wiki page')
+    }
+    const text = withoutEvidenceFooter(page.text)
+    if (!text) throw new Error('Wiki page requires content')
+    return { path: page.path, text }
+  })
+  const removed = wikiPaths(remove, 6)
+  const promoted = promote === undefined ? undefined : wikiPaths(promote, 12)
+  if (!parsed.length && !removed.length && promoted === undefined) return undefined
+  return { pages: parsed, remove: removed, promote: promoted }
+}
+
+function selectWikiContext(topics: Note[], entries: Work['entries']): Set<string> {
+  const words = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []
+  const evidenceWords = new Set(entries.flatMap(entry => words(entry.text)))
+  const eligible = topics.filter(note => note.path !== CONSOLIDATED_MEMORY_PATH && note.text.length <= MAX_PAGE + 256)
+  if (!eligible.length) return new Set()
+  // Rotate equally relevant pages so an older topic can still be revised in a later pass.
+  const offset = entries[0]!.id % eligible.length
+  const rotated = [...eligible.slice(offset), ...eligible.slice(0, offset)]
+  const ranked = rotated.map(note => ({
+    path: note.path,
+    score: note.path === '/memories/MEMORY.md' ? Infinity
+      : words(note.path.split('/').at(-1)!.slice(0, -3)).filter(word => evidenceWords.has(word)).length,
+  })).sort((a, b) => b.score - a.score)
+  return new Set(ranked.slice(0, 12).map(note => note.path))
 }
 
 /** A background pass on the existing daemon pulse. The journal is the durable queue. */
@@ -133,12 +184,18 @@ export class AutoDream {
   }
 
   private progress(sessionId: string): Progress {
-    return this.store.getDoc<Progress>(STATE_KIND, sessionId) ?? { through: 0 }
+    const progress = this.store.getDoc<Progress>(STATE_KIND, sessionId) ?? { through: 0 }
+    // Older versions could save an unrelated scope's row as this session's cursor.
+    if (!progress.perSession && progress.through > 0
+      && this.store.listTranscriptAfter(sessionId, progress.through - 1, 1)[0]?.id !== progress.through) {
+      return { ...progress, through: 0 }
+    }
+    return progress
   }
 
   private claim(now: number, idleMs: number, thread?: string): Work | undefined {
     return this.store.atomic(() => {
-      const pending: Omit<Work, 'lease' | 'previous' | 'notes' | 'revision'>[] = []
+      const pending: Omit<Work, 'lease' | 'previous' | 'notes' | 'revision' | 'wikiSnapshot' | 'claims'>[] = []
       const scanKey = thread === undefined ? 'sessions' : 'foreground:' + thread
       const cursor = this.store.getDoc<number>(SCAN_KIND, scanKey) ?? 0
       const idleBefore = new Date(now - idleMs).toISOString()
@@ -157,15 +214,22 @@ export class AutoDream {
         if (held && held.expires > now) continue
         const scopeThrough = this.store.getDoc<number>(SCOPE_KIND, scope) ?? 0
         const batch = readPendingMemoryEvidence(
-          this.store, row.id, Math.max(progress.through, scopeThrough), this.redact,
+          this.store, row.id, progress.through, this.redact,
         )
         if (!batch.entries.length) {
-          if (batch.through > progress.through) {
-            this.store.putDoc(STATE_KIND, row.id, { through: batch.through })
+          if (batch.through > progress.through || !progress.perSession) {
+            this.store.putDoc(STATE_KIND, row.id, { through: batch.through, perSession: true })
           }
           continue
         }
-        pending.push({ session, scope, heartbeat: row.heartbeat, model, scopeThrough, ...batch })
+        const older = batch.entries.filter(entry => entry.id <= scopeThrough)
+        // A fall-back response to old evidence cannot consume newer corrections in the same journal page.
+        const split = older.length > 0 && older.length < batch.entries.length
+        pending.push({
+          session, scope, heartbeat: row.heartbeat, model, scopeThrough,
+          entries: split ? older : batch.entries,
+          through: split ? older.at(-1)!.id : batch.through,
+        })
       }
       pending.sort((a, b) => a.entries[0]!.id - b.entries[0]!.id)
       for (const work of pending) {
@@ -184,13 +248,19 @@ export class AutoDream {
           through: boundary === undefined ? work.through : entries.at(-1)!.id,
           previous: this.memory.readConsolidated(work.scope),
           notes: this.memory.readEditableNotes(work.scope),
+          wikiSnapshot: this.memory.readWikiSnapshot(work.scope),
+          claims: this.memory.readConsolidatedClaims(work.scope),
         }
       }
       return undefined
     })
   }
 
-  private async consolidate(work: Work, signal: AbortSignal): Promise<{ page?: string; edits: Note[] }> {
+  private async consolidate(work: Work, signal: AbortSignal): Promise<Consolidation> {
+    const late = work.entries.some(entry => entry.id <= work.scopeThrough)
+    const topics = work.wikiSnapshot.filter(note => note.path === '/memories/MEMORY.md'
+      || note.path.startsWith('/memories/wiki/'))
+    const supplied = selectWikiContext(topics, work.entries)
     const response = await work.model.complete({
       role: work.session.role,
       tools: [],
@@ -203,71 +273,132 @@ export class AutoDream {
           + 'When newer user evidence explicitly corrects a rule or value, apply the correction to the current page. '
           + 'Remove superseded values and identifiers, including mentions in change logs and examples. '
           + 'Historical details stay in their cited evidence rows. '
-          + 'Keep at most 3000 characters. Return only JSON with page (full Markdown string or null if unchanged) '
-          + 'and evidence_ids (IDs from this batch supporting the change). Use headings for topics. '
+          + 'Return one JSON object, with claim updates under the exact top-level key claims. '
+          + 'Example: {"claims":[{"key":"package-manager","text":"Use pnpm.","evidence_ids":[42]}]}. '
+          + 'For a correction, copy the existing claim key verbatim, replace its text, and preserve unrelated requirements about that same subject. '
+          + 'Use new lowercase hyphenated keys only for independent subjects. '
+          + 'Each item cites supporting IDs from the current evidence batch. Omit unchanged claims. '
+          + 'If newer evidence explicitly corrects an older unstructured note, set remove_legacy_line to the exact complete line it replaces. '
+          + 'For late evidence, propose only independent claim changes and omit claims that conflict with newer unstructured notes. '
+          + 'You may use the older page and evidence_ids format for a newer batch with no structured claims. '
+          + 'Keep the page at most 3000 characters. '
           + 'Optional edits gives up to four {path,text} replacements of supplied notes, at most 1100 characters each. '
-          + 'Only edit a supplied note to resolve an explicit contradiction or update. Preserve its unrelated contents.' },
+          + 'Only edit a supplied note to resolve an explicit contradiction or update. Do not edit the owner MEMORY.md. Preserve unrelated contents. '
+          + 'Optional wiki gives {pages:[{path,text}],remove:[path],promote:[path]}. '
+          + 'Create or update up to six focused /memories/wiki/*.md pages and link them using [label](/memories/wiki/topic.md). '
+          + 'To merge a duplicate, update the surviving page and every inbound link, then remove the duplicate. '
+          + 'When promote is supplied, list up to twelve topic links worth loading each session. Do not also edit MEMORY.md. '
+          + 'Supply root evidence_ids for Wiki proposals, or cite their evidence in the accompanying claims. '
+          + 'Only replace or remove an existing topic if its entire text was supplied. '
+          + 'Never modify unrelated notes. Preserve existing index promotions by omitting promote when no change is needed.' },
         { role: 'user', content: JSON.stringify({
-          previous: this.redact(withoutEvidenceFooter(work.previous ?? '').slice(0, MAX_PAGE)),
+          previous: this.redact(withoutEvidenceFooter(work.claims?.legacy ?? (work.claims ? '' : work.previous ?? '')).slice(0, MAX_PAGE)),
+          claims: work.claims?.claims,
+          latestScopeEvidenceId: work.scopeThrough,
           evidence: work.entries,
           notes: work.notes.map(note => ({ ...note, text: withoutEvidenceFooter(note.text) })),
+          wiki: topics.map(note => ({
+            path: this.redact(note.path),
+            ...(supplied.has(note.path) ? { text: this.redact(withoutEvidenceFooter(note.text)) } : {}),
+          })),
         }) },
       ],
     })
     const text = response.text?.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
     if (!text || text.length > 20_000 || response.toolCalls?.length) throw new Error('Invalid consolidation response')
-    const proposed = JSON.parse(text) as { page?: unknown; evidence_ids?: unknown; edits?: unknown } | null
-    if (!proposed || (proposed.page !== null && (typeof proposed.page !== 'string'
-      || !proposed.page.trim() || proposed.page.length > MAX_PAGE))) {
-      throw new Error('Consolidation requires a bounded page or null')
+    const proposed = JSON.parse(text) as {
+      page?: unknown; evidence_ids?: unknown; edits?: unknown; wiki?: unknown; claims?: unknown; changes?: unknown
+    } | null
+    if (!proposed || typeof proposed !== 'object' || Array.isArray(proposed)) {
+      throw new Error('Invalid consolidation response')
     }
-    const page = proposed.page === null ? undefined : withoutEvidenceFooter(proposed.page)
-    if (page === '') throw new Error('Consolidation page requires content')
+    if (proposed.claims !== undefined && proposed.changes !== undefined) throw new Error('Ambiguous claim changes')
+    const claimChanges = proposed.claims === undefined ? proposed.changes : proposed.claims
+    if (claimChanges !== undefined && proposed.page != null) {
+      throw new Error('Claim changes cannot include a replacement page')
+    }
+
+    const availableIds = new Set(work.entries.map(entry => entry.id))
+    const current = work.claims ?? { legacy: work.previous, claims: [] }
+    const claims = claimChanges === undefined ? undefined
+      : reviseClaims(current, claimChanges, availableIds, this.redact, !late)
+    const claimPage = claims ? renderClaims(claims) : undefined
+    if (claimPage && claimPage.length > MAX_PAGE) throw new Error('Consolidation claims exceed the page limit')
+    if (late) return { page: claimPage, edits: [], claims }
+
+    if (work.claims && proposed.page != null) throw new Error('Use claim changes to update structured memory')
+    if (proposed.page !== null && (proposed.page !== undefined
+      || (proposed.wiki === undefined && claimChanges === undefined))
+      && (typeof proposed.page !== 'string' || !proposed.page.trim() || proposed.page.length > MAX_PAGE)) {
+      throw new Error('Consolidation requires a bounded page, claim changes, Wiki changes, or null')
+    }
+    const legacyPage = typeof proposed.page === 'string' ? withoutEvidenceFooter(proposed.page) : undefined
+    if (legacyPage === '') throw new Error('Consolidation page requires content')
+    const wiki = parseWiki(proposed.wiki)
+    const edits = this.parseEdits(work, proposed.edits)
+    if (wiki && (wiki.remove.some(path => !supplied.has(path))
+      || wiki.pages.some(page => topics.some(note => note.path === page.path) && !supplied.has(page.path))
+      || wiki.pages.some(page => edits.some(edit => edit.path === page.path)))) {
+      throw new Error('Wiki proposal cannot replace or remove a topic that was not fully supplied')
+    }
+    if (legacyPage === undefined && !edits.length && !wiki) return { page: claimPage, edits, claims }
+
+    const claimIds = claims?.claims.flatMap(claim => [...claim.evidenceIds, ...claim.supersededIds]) ?? []
+    const batchClaimIds = [...new Set(claimIds.filter(id => availableIds.has(id)))]
+    const rootIds = legacyPage !== undefined || edits.length ? this.citedIds(work, proposed.evidence_ids) : ''
+    const wikiIds = wiki ? this.citedIds(work, proposed.evidence_ids === undefined ? batchClaimIds : proposed.evidence_ids) : ''
+    const annotate = (content: string, ids: string): string => this.redact(`${content}\n\nEvidence rows: ${ids}\n`)
+    const annotatedEdits = edits.map(edit => ({ ...edit, text: annotate(edit.text, rootIds) }))
+    if (annotatedEdits.some(edit => edit.text.length > 1_200)) throw new Error('Annotated note exceeds the edit limit')
+    return {
+      page: legacyPage === undefined ? claimPage : annotate(legacyPage, rootIds),
+      claims,
+      edits: annotatedEdits,
+      wiki: wiki && { ...wiki, pages: wiki.pages.map(note => ({ ...note, text: annotate(note.text, wikiIds) })) },
+    }
+  }
+
+  private parseEdits(work: Work, proposedEdits: unknown): Note[] {
     const edits: Note[] = []
-    if (proposed.edits !== undefined) {
-      if (!Array.isArray(proposed.edits) || proposed.edits.length > 4) throw new Error('Invalid note edits')
-      for (const edit of proposed.edits as { path?: unknown; text?: unknown }[]) {
-        if (typeof edit?.path !== 'string' || typeof edit.text !== 'string' || !edit.text.trim()
-          || edit.text.length > 1_200 || edits.some(note => note.path === edit.path)
-          || !work.notes.some(note => note.path === edit.path)) throw new Error('Invalid note edit')
-        const content = withoutEvidenceFooter(edit.text)
-        if (!content) throw new Error('Consolidation note requires content')
-        edits.push({ path: edit.path, text: this.redact(content) })
-      }
+    if (proposedEdits === undefined) return edits
+    if (!Array.isArray(proposedEdits) || proposedEdits.length > 4) throw new Error('Invalid note edits')
+    for (const edit of proposedEdits as { path?: unknown; text?: unknown }[]) {
+      if (edit?.path === '/memories/MEMORY.md') continue
+      if (typeof edit?.path !== 'string' || typeof edit.text !== 'string' || !edit.text.trim()
+        || edit.text.length > 1_200 || edits.some(note => note.path === edit.path)
+        || !work.notes.some(note => note.path === edit.path)) throw new Error('Invalid note edit')
+      const content = withoutEvidenceFooter(edit.text)
+      if (!content) throw new Error('Consolidation note requires content')
+      edits.push({ path: edit.path, text: this.redact(content) })
     }
-    if (page === undefined && !edits.length) return { edits }
-    const citedIds = Array.isArray(proposed.evidence_ids) ? proposed.evidence_ids.map(evidenceId) : []
+    return edits
+  }
+
+  private citedIds(work: Work, value: unknown): string {
+    const citedIds = Array.isArray(value) ? value.map(evidenceId) : []
     if (!citedIds.length || citedIds.length > work.entries.length
       || citedIds.some(id => !work.entries.some(entry => entry.id === id))) {
       throw new Error('Consolidation requires evidence from this batch')
     }
-    const ids = [...new Set(citedIds)].join(', ')
-    const annotatedEdits = edits.map(edit => ({
-      ...edit, text: `${edit.text}\n\nEvidence rows: ${ids}\n`,
-    }))
-    if (annotatedEdits.some(edit => edit.text.length > 1_200)) throw new Error('Annotated note exceeds the edit limit')
-    return {
-      page: page === undefined ? undefined : this.redact(`${page}\n\nEvidence rows: ${ids}\n`),
-      edits: annotatedEdits,
-    }
+    return [...new Set(citedIds)].join(', ')
   }
 
   private owns(work: Work): boolean {
     return this.store.getDoc<Lease>(LEASE_KIND, work.scope)?.token === work.lease.token
   }
 
-  private commit(work: Work, plan: { page?: string; edits: Note[] }): void {
+  private commit(work: Work, plan: Consolidation): void {
     this.store.atomic(() => {
       const session = this.store.getSessionHeartbeat(work.session.sessionId)
       if (!this.owns(work) || session?.status !== 'idle' || session.heartbeat !== work.heartbeat
         || (this.store.getDoc<number>(SCOPE_KIND, work.scope) ?? 0) !== work.scopeThrough
         || this.memory.consolidationScope(work.session) !== work.scope
         || this.memory.revision(work.scope) !== work.revision) return
-      if (plan.page !== undefined || plan.edits.length) {
-        this.memory.applyConsolidation(work.scope, work.session.sessionId, plan.page, plan.edits)
+      if (plan.page !== undefined || plan.edits.length || plan.wiki) {
+        this.memory.applyConsolidation(work.scope, work.session.sessionId, plan.page, plan.edits, plan.wiki, plan.claims)
       }
-      this.store.putDoc(STATE_KIND, work.session.sessionId, { through: work.through })
-      this.store.putDoc(SCOPE_KIND, work.scope, work.entries.at(-1)!.id)
+      this.store.putDoc(STATE_KIND, work.session.sessionId, { through: work.through, perSession: true })
+      this.store.putDoc(SCOPE_KIND, work.scope, Math.max(work.scopeThrough, work.entries.at(-1)!.id))
     })
   }
 
