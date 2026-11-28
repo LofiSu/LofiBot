@@ -357,7 +357,7 @@ impl Chat {
     }
 
     fn open_conversation(&mut self, id: String) {
-        if self.busy || self.conversation == id {
+        if self.busy || self.approvals.pending.is_some() || self.conversation == id {
             return;
         }
         let Some(waker) = self.waker.clone() else {
@@ -446,6 +446,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unconfirmed_approval_keeps_its_source_conversation_open() {
+        let mut chat = Chat::default();
+        chat.waker = Some(std::sync::Arc::new(|| {}));
+        chat.approvals.pending = Some("approval1".into());
+        let original = chat.conversation.clone();
+        chat.open_conversation("another".into());
+        assert_eq!(chat.conversation, original);
+        assert_eq!(chat.approvals.pending.as_deref(), Some("approval1"));
+    }
 
     #[test]
     fn native_status_keeps_approval_visible_until_the_next_request() {

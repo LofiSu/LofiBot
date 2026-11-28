@@ -532,7 +532,7 @@ mod tests {
             if request_id == "smoke-list" && approvals.is_empty()));
 
         let prompt = "Please investigate and write a note";
-        requests.send(prompt.into()).unwrap();
+        requests.send(Request::Chat(prompt.into())).unwrap();
         let mut title_refreshed = false;
         loop {
             match next() {
