@@ -137,7 +137,10 @@ describe('routine scheduling', () => {
       now: () => 0,
       lastRun: id => lastRun.get(id),
       saveLastRun: (id, at) => { lastRun.set(id, at) },
-      fire: trigger => { fired.push(trigger) },
+      fire: trigger => {
+        fired.push(trigger)
+        return 'stored'
+      },
     })
     return { scheduler: runner, lastRun, fired }
   }
@@ -148,6 +151,31 @@ describe('routine scheduling', () => {
     expect(fired).toEqual([])
     expect(lastRun.get('deploy-check')).toBe(1_000_000)
   })
+
+  it.each(['stored', 'duplicate', 'filtered'] as const)(
+    'retries the same trigger after incomplete ingress until it is %s',
+    status => {
+      const start = 1_000_000
+      const due = start + 60 * 60_000
+      let lastRun = start
+      const triggers: ReturnType<typeof routineTrigger>[] = []
+      const runner = new RoutineScheduler([spec()], {
+        now: () => 0,
+        lastRun: () => lastRun,
+        saveLastRun: (_id, at) => { lastRun = at },
+        fire: trigger => {
+          triggers.push(trigger)
+          return triggers.length === 1 ? 'incomplete' : status
+        },
+      })
+      runner.tick(due)
+      expect(lastRun).toBe(start)
+      runner.tick(due + 1)
+      expect(triggers).toHaveLength(2)
+      expect(triggers[1]?.id).toBe(triggers[0]?.id)
+      expect(lastRun).toBe(due + 1)
+    },
+  )
 
   it('fires once when the interval has elapsed', () => {
     const { scheduler: runner, fired, lastRun } = makeScheduler()
@@ -207,6 +235,7 @@ describe('routine scheduling', () => {
       fire: trigger => {
         fired.push(trigger)
         if (trigger.meta.routine === 'broken') throw new Error('boom')
+        return 'stored'
       },
     })
     expect(runner.tick(1_000_000 + 61 * 60_000).sort()).toEqual(['broken', 'working'])
@@ -245,7 +274,10 @@ describe('daily routine scheduling', () => {
       now: () => 0,
       lastRun: id => lastRun.get(id),
       saveLastRun: (id, at) => { lastRun.set(id, at) },
-      fire: trigger => { fired.push(trigger) },
+      fire: trigger => {
+        fired.push(trigger)
+        return 'stored'
+      },
     })
     return { runner, fired, lastRun }
   }

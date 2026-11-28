@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
-import type { Trigger } from '../shared/types.ts'
+import type { ReceiveResult, Trigger } from '../shared/types.ts'
 
 /**
  * Owner-defined routines: "every N minutes, do this". The owner writes
@@ -55,7 +55,7 @@ export interface RoutineSchedulerOptions {
   lastRun: (id: string) => number | undefined
   saveLastRun: (id: string, at: number) => void
   /** Ingress the trigger. Must be the Runtime path, not Engine.receive directly. */
-  fire: (trigger: Trigger) => void
+  fire: (trigger: Trigger) => ReceiveResult
   log?: (line: string) => void
 }
 
@@ -291,7 +291,10 @@ export class RoutineScheduler {
         }
         const trigger = routineTrigger(spec, new Date(due).toISOString())
         fired.push(spec.id)
-        this.opts.fire(trigger)
+        if (this.opts.fire(trigger) === 'incomplete') {
+          this.opts.log?.(`[routine] pending ingress id=${spec.id} at=${trigger.at}`)
+          continue
+        }
         // Interval routines save the tick time so missed slots are not
         // replayed; daily routines save the slot so a late tick fires once.
         this.opts.saveLastRun(spec.id, daily ? due : at)
