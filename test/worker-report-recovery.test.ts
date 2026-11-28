@@ -6,15 +6,28 @@ import type { Ticket } from '../src/shared/types.ts'
 import { tempHome } from './fixtures.ts'
 import { field, lastPrompt, ScriptedModel } from './scripted-model.ts'
 
-it.each(['router tool', 'router plaintext'])('delivers an unreported plaintext answer once with %s', async routerMode => {
+it.each([
+  { routerMode: 'router tool', stopJob: false },
+  { routerMode: 'router plaintext', stopJob: false },
+  { routerMode: 'router tool', stopJob: true },
+])('delivers an unreported plaintext answer once with $routerMode (stopped job: $stopJob)', async ({ routerMode, stopJob }) => {
   const home = tempHome()
   const trigger = cliTrigger({ id: 'plain-worker', text: 'Please only reply READY_SMOKE.' })
   let workerTurns = 0
   const model = new ScriptedModel(request => {
     const prompt = lastPrompt(request)
     if (request.role === 'worker') {
-      if (++workerTurns === 1) return { text: 'READY_SMOKE' }
-      expect(workerTurns).toBe(2)
+      workerTurns += 1
+      if (stopJob && workerTurns === 1) {
+        return { toolCalls: [{ id: 'start', name: 'start_job', args: { name: 'probe' } }] }
+      }
+      if (stopJob && workerTurns === 2) {
+        const [job] = runtime.store.listJobs()
+        expect(job?.status).toBe('running')
+        return { toolCalls: [{ id: 'stop', name: 'stop_job', args: { jobId: job!.id } }] }
+      }
+      if (workerTurns === (stopJob ? 3 : 1)) return { text: 'READY_SMOKE' }
+      expect(workerTurns).toBe(stopJob ? 4 : 2)
       expect(prompt).toContain('Do not perform or repeat any other action')
       expect(request.tools.map(tool => tool.name)).toEqual(['report_to_router'])
       return { toolCalls: [
@@ -33,14 +46,15 @@ it.each(['router tool', 'router plaintext'])('delivers an unreported plaintext a
     }
     return { text: 'ok' }
   })
-  const runtime = Runtime.create({ home, model, jobDelayMs: 0 })
+  const runtime = Runtime.create({ home, model, jobDelayMs: stopJob ? 500 : 0 })
   try {
     runtime.start({ inbox: true })
     expect(runtime.acceptInboxTrigger(trigger)).toBe('accepted')
     await runtime.drainInbox()
     expect(runtime.acceptInboxTrigger(trigger)).toBe('duplicate')
     await runtime.drainInbox()
-    expect(workerTurns).toBe(2)
+    expect(workerTurns).toBe(stopJob ? 4 : 2)
+    if (stopJob) expect(runtime.store.listJobs()).toMatchObject([{ status: 'stopped' }])
     const [ticket] = runtime.store.listDocs<Ticket>('ticket')
     expect(ticket?.assignments[0]).toMatchObject({ state: 'ended', report: { kind: 'ready' } })
     const [reply] = runtime.store.listReplies().filter(row => row.purpose === 'result')

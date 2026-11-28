@@ -656,7 +656,9 @@ export class Harness {
       && assignment?.id === assignmentId && assignment.state === 'running'
       && (!assignment.report || !TERMINAL_REPORT_KINDS.has(assignment.report.kind))
       && !this.opts.store.listJobs().some(job => job.ticketId === ticketId
-        && (job.status === 'running' || (assignment.startedAt !== undefined && job.createdAt >= assignment.startedAt)))
+        && (job.status === 'running'
+          || (assignment.startedAt !== undefined && job.createdAt >= assignment.startedAt
+            && this.opts.store.getDoc('job_completion', job.id) !== undefined)))
   }
 
   private taskBrief(ticket: Ticket, fallback = ticket.brief, handle = ticket.spillId): string {
