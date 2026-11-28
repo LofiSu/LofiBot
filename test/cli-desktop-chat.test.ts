@@ -43,8 +43,9 @@ describe('desktop chat bridge', () => {
           id, text, ticketId, channel: 'cli', purpose: 'result', status: 'sent', createdAt: at,
         })
       }
-      const ticket: Pick<Ticket, 'id' | 'originTriggerId' | 'inputs'> = {
+      const ticket: Pick<Ticket, 'id' | 'originTriggerId' | 'inputs' | 'channels'> = {
         id: ticketId, originTriggerId: 'prior_trigger', inputs: [],
+        channels: [{ source: 'cli', thread: 'desktop-test', address: { desktop: '1' } }],
       }
       runtime.store.putDoc('ticket', ticketId, ticket)
       persistReply('prior_reply', 'Prior reply')
@@ -67,6 +68,36 @@ describe('desktop chat bridge', () => {
       expect(runtime.store.listApprovalContinuationReplies(ticketId, 'ap_fixture')).toEqual([
         { id: 'continuation_reply', text: 'Approval continuation reply', createdAt: at },
       ])
+    } finally {
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('does not stream replies or approval IDs from a ticket shared with another desktop conversation', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
+    const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
+    const at = '2026-01-01T00:00:00.000Z'
+    try {
+      vi.spyOn(runtime, 'submitInboxTrigger').mockImplementation(async trigger => {
+        const id = 'ticket_shared'
+        runtime.store.putDoc('ticket', id, {
+          id, originTriggerId: trigger.id, inputs: [],
+          channels: ['desktop-test', 'desktop-other'].map(thread => ({
+            source: 'cli', thread, address: { desktop: '1' },
+          })),
+          collab: { approvals: [{ status: 'pending' }] },
+        })
+        runtime.store.addReply({
+          id: 'foreign_reply', text: 'other conversation content', ticketId: id,
+          channel: 'cli', purpose: 'result', status: 'sent', createdAt: at,
+        })
+        return 'stored'
+      })
+      const events: string[] = []
+      await expect(chatTurn(runtime, 'desktop-test', 'Continue', (_, text) => events.push(text)))
+        .rejects.toThrow('The Agent finished without a reply.')
+      expect(events).toEqual(['Working…'])
     } finally {
       await runtime.finish()
       fs.rmSync(home, { recursive: true, force: true })
@@ -436,7 +467,7 @@ it('negotiates the desktop protocol and rejects an unknown version before creati
     expect(frames.map(frame => frame.type)).toEqual(['hello', 'model', 'history', 'catalog', 'status'])
     expect(frames[0]).toEqual({
       type: 'hello',
-      text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace'] },
+      text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog'] },
     })
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })

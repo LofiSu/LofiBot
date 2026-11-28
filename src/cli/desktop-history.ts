@@ -16,6 +16,18 @@ export function validDesktopConversationId(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value)
 }
 
+/** Identify the exclusive desktop destination of a ticket. Shared tickets have no desktop scope. */
+export function desktopTicketConversation(ticket: Ticket | undefined): string | undefined {
+  if (!Array.isArray(ticket?.channels) || !ticket.channels.length) return undefined
+  const first = ticket.channels[0]
+  if (typeof first?.thread !== 'string' || !first.thread.startsWith(DESKTOP_SESSION_PREFIX)) return undefined
+  const conversationId = first.thread.slice(DESKTOP_SESSION_PREFIX.length)
+  if (!validDesktopConversationId(conversationId)) return undefined
+  return ticket.channels.every(channel =>
+    channel?.source === 'cli' && channel.thread === first.thread && channel.address?.desktop === '1',
+  ) ? conversationId : undefined
+}
+
 function desktopPromptSession(trigger: Trigger): string | undefined {
   const channel = trigger.channel
   if (trigger.source !== 'cli' || !trigger.human

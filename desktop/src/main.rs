@@ -9,6 +9,7 @@ mod project_git;
 mod projects;
 mod sound;
 mod timeline;
+mod task_catalog;
 mod workspace;
 
 use std::collections::HashMap;
@@ -42,12 +43,13 @@ enum ProjectOperation {
     Load,
     Add(std::path::PathBuf),
     OpenConversation(String),
+    OpenTaskConversation(String),
     NewConversation { id: String, project: u64 },
 }
 
 struct ProjectUpdate {
     catalog: projects::ProjectCatalog,
-    selection: Option<u64>,
+    selection: Option<Option<u64>>,
     conversation: Option<String>,
 }
 
@@ -71,6 +73,7 @@ struct Chat {
     shutdown: bridge::Shutdown,
     inspector: bool,
     inspector_tab: workspace::InspectorTab,
+    tasks: task_catalog::TaskCatalog,
     state: workspace::BotState,
     avatars: Option<workspace::Avatars>,
     waker: Option<Waker>,
@@ -108,6 +111,7 @@ impl Default for Chat {
             shutdown: bridge::Shutdown::default(),
             inspector: true,
             inspector_tab: workspace::InspectorTab::Details,
+            tasks: task_catalog::TaskCatalog::default(),
             state: workspace::BotState::Idle,
             avatars: None,
             waker: None,
@@ -193,7 +197,9 @@ impl Chat {
         &mut self,
         make_request: impl FnOnce(String) -> ApprovalRequest,
     ) {
-        if self.fixture || self.busy || self.checking_model || self.approvals.unavailable || self.approvals.pending.is_some() {
+        if self.fixture || self.busy || self.checking_model || self.approvals.unavailable
+            || self.approvals.pending.is_some() || self.project_events.is_some()
+        {
             return;
         }
         self.next_approval_request = self.next_approval_request.wrapping_add(1);
@@ -323,6 +329,7 @@ impl Chat {
     fn apply(&mut self, event: Event) {
         let event = match event {
             Event::Hello(hello) => {
+                self.tasks.accept_hello(&hello);
                 self.approvals.unavailable = !hello.supports("approvals");
                 if self.approvals.unavailable {
                     self.approvals.notice = Some("This Agent bridge does not support desktop approvals.".into());
@@ -337,8 +344,13 @@ impl Chat {
                 self.conversations = conversations;
                 return;
             }
+            Event::Tasks(response) => {
+                self.tasks.apply(response);
+                return;
+            }
             Event::Approval(response) => {
                 self.apply_approval(response);
+                self.refresh_visible_tasks();
                 return;
             }
             Event::Model(label) => {
@@ -348,10 +360,12 @@ impl Chat {
                 if !self.busy {
                     self.status = "Ready".into();
                     self.refresh_approvals();
+                    self.refresh_visible_tasks();
                 }
                 return;
             }
             Event::ConnectionError(message) => {
+                self.tasks.disconnect();
                 self.checking_model = false;
                 self.model = None;
                 self.connection_error = Some(message.clone());
@@ -373,7 +387,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) => unreachable!(),
+            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) | Event::Tasks(_) => unreachable!(),
             Event::Delta(body) => turn.reply.push_str(&body),
             Event::Status(status) => {
                 if status.starts_with("Needs approval") {
@@ -401,6 +415,7 @@ impl Chat {
                     sound::play();
                 }
                 self.refresh_approvals();
+                self.refresh_visible_tasks();
             }
             Event::Error(body) => {
                 self.state = workspace::BotState::Idle;
@@ -435,6 +450,7 @@ impl Chat {
         self.turns.clear();
         self.history = None;
         self.approvals = Approvals::default();
+        self.tasks.disconnect();
         self.timeline.transcript.session.clone_from(&id);
         self.timeline_view = session_view::ViewState::default();
         self.timeline_view.setup(waker.clone(), false);
@@ -488,11 +504,15 @@ impl Chat {
             let result = catalog.and_then(|mut catalog| {
                 let (selection, conversation) = match operation {
                     ProjectOperation::Load => (None, None),
-                    ProjectOperation::Add(root) => (Some(catalog.add_checkout(&root)?.id), None),
+                    ProjectOperation::Add(root) => (Some(Some(catalog.add_checkout(&root)?.id)), None),
                     ProjectOperation::OpenConversation(id) => (None, Some(id)),
+                    ProjectOperation::OpenTaskConversation(id) => {
+                        let project = catalog.project_for(&id).map(|entry| entry.id);
+                        (Some(project), Some(id))
+                    }
                     ProjectOperation::NewConversation { id, project } => {
                         catalog.assign_conversation(&id, project)?;
-                        (Some(project), Some(id))
+                        (Some(Some(project)), Some(id))
                     }
                 };
                 Ok(ProjectUpdate { catalog, selection, conversation })
@@ -564,6 +584,31 @@ impl Chat {
         }
     }
 
+    fn task_panel_ready(&self) -> bool {
+        !self.fixture && !self.busy && !self.checking_model && self.model.is_some()
+            && self.approvals.pending.is_none() && self.project_events.is_none()
+    }
+
+    fn refresh_tasks(&mut self) {
+        if self.task_panel_ready() {
+            self.tasks.refresh(self.requests.as_ref());
+        }
+    }
+
+    fn refresh_visible_tasks(&mut self) {
+        if self.inspector && self.inspector_tab == workspace::InspectorTab::Tasks {
+            self.refresh_tasks();
+        }
+    }
+
+    fn open_task_conversation(&mut self, id: &str) {
+        if !self.task_panel_ready() {
+            return;
+        }
+        self.update_projects(ProjectOperation::OpenTaskConversation(id.to_owned()));
+        self.inspector_tab = workspace::InspectorTab::Details;
+    }
+
     fn choose_project(&mut self, tx: &mut Tx) {
         if self.project_events.is_some() {
             return;
@@ -603,12 +648,12 @@ impl Chat {
                     self.projects = Some(update.catalog);
                     if roots_changed && self.git.is_some() {
                         self.git = None;
-                        if update.selection.is_none() || update.selection == self.selected_project {
+                        if update.selection.is_none_or(|selection| selection == self.selected_project) {
                             self.open_project_changes();
                         }
                     }
-                    if update.selection.is_some() {
-                        self.select_project(update.selection);
+                    if let Some(selection) = update.selection {
+                        self.select_project(selection);
                     }
                     if let Some(id) = update.conversation {
                         self.activate_conversation(id);
@@ -894,6 +939,18 @@ mod tests {
         let update = chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         assert_eq!(update.conversation.as_deref(), Some("other-window"));
         assert_eq!(update.catalog.project_for("other-window"), Some(&project));
+
+        chat.checking_model = false;
+        chat.model = Some("Offline fixture".into());
+        chat.open_task_conversation("other-window");
+        let update = chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(update.conversation.as_deref(), Some("other-window"));
+        assert_eq!(update.selection, Some(Some(project.id)));
+
+        chat.open_task_conversation("unassigned");
+        let update = chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(update.conversation.as_deref(), Some("unassigned"));
+        assert_eq!(update.selection, Some(None));
     }
 
     #[test]
@@ -1003,6 +1060,13 @@ mod tests {
         chat.approvals.notes.get_mut(&("approval".into(), "action".into())).unwrap().text = "Test folder".into();
         chat.decide_approval("task", "approval", "earlier-action", Decision::Approved);
         assert!(receive.try_recv().is_err());
+        let (_project_sender, project_events) = std::sync::mpsc::channel();
+        chat.project_events = Some(project_events);
+        chat.refresh_approvals();
+        chat.decide_approval("task", "approval", "action", Decision::Approved);
+        assert!(receive.try_recv().is_err());
+        assert!(chat.approvals.pending.is_none());
+        chat.project_events = None;
         chat.decide_approval("task", "approval", "action", Decision::Approved);
         chat.decide_approval("task", "approval", "action", Decision::Denied);
         assert!(matches!(

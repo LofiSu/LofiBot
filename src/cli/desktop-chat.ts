@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
-import { listDesktopConversations, readDesktopHistory, validDesktopConversationId } from './desktop-history.ts'
+import { runDesktopTasksRequest } from './desktop-tasks.ts'
+import { desktopTicketConversation, listDesktopConversations, readDesktopHistory, validDesktopConversationId } from './desktop-history.ts'
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
@@ -49,11 +50,17 @@ export async function chatTurn(
   const turnReplies = () => runtime.store.listReplies({ excludeApprovalContinuations: true })
   const seen = new Set(turnReplies().filter(reply => reply.channel === 'cli').map(reply => reply.id))
   const replies: string[] = []
-  const outcomes: string[] = []
+  const outcomes: { ticketId: string; outcome: string }[] = []
+  const scopedTicket = (id: string): Ticket | undefined => {
+    const ticket = runtime.store.getDoc<Ticket>('ticket', id)
+    const owner = desktopTicketConversation(ticket)
+    return owner && session === 'desktop-' + owner ? ticket : undefined
+  }
   const collect = (): void => {
     if (!ids.size) return
+    const scopedIds = new Set([...ids].filter(scopedTicket))
     for (const reply of turnReplies()) {
-      if (!ids.has(reply.ticketId) || reply.channel !== 'cli' || reply.status !== 'sent' || seen.has(reply.id)) continue
+      if (!scopedIds.has(reply.ticketId) || reply.channel !== 'cli' || reply.status !== 'sent' || seen.has(reply.id)) continue
       seen.add(reply.id)
       if (reply.purpose === 'acknowledgement') {
         emit('status', reply.text)
@@ -62,7 +69,9 @@ export async function chatTurn(
         replies.push(reply.text)
       }
     }
-    for (const outcome of outcomes.splice(0)) emit('status', 'Task ' + outcome)
+    for (const { ticketId, outcome } of outcomes.splice(0)) {
+      if (scopedIds.has(ticketId)) emit('status', 'Task ' + outcome)
+    }
   }
   const stopCreated = runtime.lifecycle.subscribe('ticket.created', ({ payload }) => {
     const event = payload as { ticketId: string; threads: string[] }
@@ -71,7 +80,7 @@ export async function chatTurn(
   })
   const stopEnded = runtime.lifecycle.subscribe('ticket.ended', ({ payload }) => {
     const event = payload as { ticketId: string; outcome: string }
-    if (ids.has(event.ticketId)) outcomes.push(event.outcome)
+    if (ids.has(event.ticketId)) outcomes.push(event)
   })
 
   // Read replies only between runtime transactions, after they are committed.
@@ -101,7 +110,7 @@ export async function chatTurn(
     if (collectError) throw collectError
     collect()
     const pendingApproval = [...ids].filter(id =>
-      runtime.store.getDoc<Ticket>('ticket', id)?.collab?.approvals?.some(approval => approval.status === 'pending'))
+      scopedTicket(id)?.collab?.approvals?.some(approval => approval.status === 'pending'))
     if (pendingApproval.length) {
       const message = 'Needs approval · ' + pendingApproval.join(', ')
       emit('status', message)
@@ -225,7 +234,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         type: 'hello',
         text: {
           version: Number(DESKTOP_PROTOCOL_VERSION),
-          capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace'],
+          capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog'],
         },
       })
     }
@@ -241,6 +250,10 @@ export async function runDesktopChat(home: string): Promise<void> {
           request = JSON.parse(line)
         } catch {
           throw new Error('Expected a JSON message.')
+        }
+        if (request && typeof request === 'object' && 'type' in request && request.type === 'tasks.list') {
+          runDesktopTasksRequest(runtime.store, request, emitFrame)
+          continue
         }
         if (request && typeof request === 'object' && 'type' in request
           && (request.type === 'approvals.list' || request.type === 'approval.decide')) {

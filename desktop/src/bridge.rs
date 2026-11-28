@@ -23,6 +23,8 @@ pub enum Event {
     Error(String),
     #[serde(skip)]
     Approval(ApprovalResponse),
+    #[serde(skip)]
+    Tasks(TaskResponse),
 }
 
 const DESKTOP_PROTOCOL_VERSION: u32 = 1;
@@ -169,9 +171,56 @@ pub enum ApprovalRequest {
     },
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskState {
+    Queued,
+    Running,
+    Paused,
+    Approval,
+    Finished,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSummary {
+    pub id: String,
+    pub conversation_id: String,
+    pub title: String,
+    pub created_at: String,
+    pub state: TaskState,
+    pub pending_approvals: usize,
+    pub outcome: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum TaskResponse {
+    #[serde(rename = "tasks.snapshot")]
+    Snapshot { request_id: String, has_more: bool, tasks: Vec<TaskSummary> },
+    #[serde(rename = "request.error")]
+    Error { request_id: String, message: String },
+}
+
+impl TaskResponse {
+    pub fn request_id(&self) -> &str {
+        match self {
+            Self::Snapshot { request_id, .. } | Self::Error { request_id, .. } => request_id,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum TaskRequest {
+    #[serde(rename = "tasks.list")]
+    List { request_id: String },
+}
+
 pub enum Request {
     Chat(String),
     Approval(ApprovalRequest),
+    Tasks(TaskRequest),
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -328,6 +377,16 @@ impl Bridge {
                 emit(Event::Approval(response));
                 return Ok(());
             }
+            Request::Tasks(request) => {
+                self.write_request(request)?;
+                let response: TaskResponse = self.read_event()?;
+                let TaskRequest::List { request_id } = request;
+                if response.request_id() != request_id {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected task response"));
+                }
+                emit(Event::Tasks(response));
+                return Ok(());
+            }
             Request::Chat(text) => self.write_request(&serde_json::json!({ "text": text }))?,
         }
         loop {
@@ -469,6 +528,24 @@ pub fn connect_conversation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_catalog_wire_preserves_request_id_and_status() {
+        let request = TaskRequest::List { request_id: "tasks-8".into() };
+        assert_eq!(serde_json::to_value(request).unwrap(),
+            serde_json::json!({"type": "tasks.list", "requestId": "tasks-8"}));
+        let response: TaskResponse = serde_json::from_value(serde_json::json!({
+            "type": "tasks.snapshot", "requestId": "tasks-8", "hasMore": true,
+            "tasks": [{
+                "id": "task", "conversationId": "local", "title": "Review",
+                "createdAt": "2026-11-29T10:00:00Z", "state": "approval",
+                "pendingApprovals": 2, "outcome": null
+            }]
+        })).unwrap();
+        assert_eq!(response.request_id(), "tasks-8");
+        assert!(matches!(response, TaskResponse::Snapshot { has_more: true, tasks, .. }
+            if tasks[0].state == TaskState::Approval && tasks[0].pending_approvals == 2));
+    }
 
     #[test]
     fn project_turns_require_a_compatible_workspace_capability() {

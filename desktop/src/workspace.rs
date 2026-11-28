@@ -51,6 +51,7 @@ pub(crate) enum InspectorTab {
     Activity,
     Files,
     Changes,
+    Tasks,
     Settings,
 }
 
@@ -245,7 +246,8 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
 }
 
 fn approval_panel(chat: &Chat, theme: Theme) -> El {
-    let available = !chat.approvals.unavailable && !chat.busy && !chat.checking_model && chat.approvals.pending.is_none();
+    let available = !chat.approvals.unavailable && !chat.busy && !chat.checking_model
+        && chat.approvals.pending.is_none() && chat.project_events.is_none();
     let mut panel = col().key("approval-panel").w_full().gap(8.0)
         .child(text("Approvals").font(type_::LABEL).color(theme.text_secondary));
     if let Some(notice) = &chat.approvals.notice {
@@ -575,6 +577,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         (InspectorTab::Activity, "activity-tab", "Activity"),
         (InspectorTab::Files, "files-tab", "Files"),
         (InspectorTab::Changes, "changes-tab", "Changes"),
+        (InspectorTab::Tasks, "tasks-tab", "Tasks"),
         (InspectorTab::Settings, "settings-tab", "Settings"),
     ] {
         let button = control(key, label, theme, chat.inspector_tab == tab, move |chat| {
@@ -582,6 +585,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             match tab {
                 InspectorTab::Files => chat.open_project_files(),
                 InspectorTab::Changes => chat.open_project_changes(),
+                InspectorTab::Tasks => chat.refresh_tasks(),
                 _ => {}
             }
         });
@@ -612,6 +616,9 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         }
         InspectorTab::Files => project_files_panel(chat, theme),
         InspectorTab::Changes => project_changes_panel(chat, theme),
+        InspectorTab::Tasks => crate::task_catalog::view(
+            &chat.tasks, theme, chat.task_panel_ready(), Chat::refresh_tasks, Chat::open_task_conversation,
+        ),
         InspectorTab::Settings => col().w_full().gap(9.0)
             .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
                 |state| state.audio = !state.audio)),
