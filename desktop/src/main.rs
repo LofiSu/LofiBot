@@ -71,7 +71,6 @@ struct Chat {
     waker: Option<Waker>,
     conversation: String,
     conversations: Vec<bridge::Conversation>,
-    next_conversation: u32,
     projects: Option<projects::ProjectCatalog>,
     project_events: Option<Receiver<std::io::Result<ProjectUpdate>>>,
     project_error: Option<String>,
@@ -105,7 +104,6 @@ impl Default for Chat {
             waker: None,
             conversation: std::env::var("LOFIBOT_DESKTOP_CONVERSATION").unwrap_or_else(|_| "local".into()),
             conversations: Vec::new(),
-            next_conversation: 0,
             projects: None,
             project_events: None,
             project_error: None,
@@ -452,12 +450,7 @@ impl Chat {
         if self.busy || self.approvals.pending.is_some() || self.project_events.is_some() {
             return;
         }
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        self.next_conversation = self.next_conversation.wrapping_add(1);
-        let id = format!("chat-{millis}-{}", self.next_conversation);
+        let id = format!("chat-{}", uuid::Uuid::new_v4());
         if let Some(project) = self.selected_project {
             self.update_projects(ProjectOperation::NewConversation { id, project });
         } else {
@@ -613,6 +606,39 @@ mod tests {
         chat.open_conversation("another".into());
         assert_eq!(chat.conversation, original);
         assert_eq!(chat.approvals.pending.as_deref(), Some("approval1"));
+    }
+
+    #[test]
+    fn two_windows_can_create_independent_conversations_in_one_project() {
+        use std::{fs, time::Duration};
+        let dir = std::env::temp_dir().join(format!("lofibot-conversation-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(dir);
+        let path = temp.0.join("projects.json");
+        let mut catalog = projects::ProjectCatalog::open(path.clone()).unwrap();
+        let project = catalog.add_project(&temp.0).unwrap();
+        let window = || Chat {
+            projects: Some(projects::ProjectCatalog::open(path.clone()).unwrap()),
+            waker: Some(std::sync::Arc::new(|| {})),
+            selected_project: Some(project.id),
+            ..Default::default()
+        };
+        let mut first = window();
+        let mut second = window();
+        first.new_conversation();
+        second.new_conversation();
+        let id = |chat: &mut Chat| chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5))
+            .unwrap().unwrap().conversation.unwrap();
+        let first = id(&mut first);
+        let second = id(&mut second);
+        assert_ne!(first, second);
+        let catalog = projects::ProjectCatalog::open(path).unwrap();
+        assert_eq!(catalog.project_for(&first), Some(&project));
+        assert_eq!(catalog.project_for(&second), Some(&project));
     }
 
     #[test]
