@@ -2,9 +2,11 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { cliTrigger } from '../src/channels/cli.ts'
 import { chatTurn } from '../src/cli/desktop-chat.ts'
@@ -175,7 +177,8 @@ describe('desktop chat bridge', () => {
   it('allows the desktop to request shutdown while a turn is running', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
     const entry = path.resolve('src/cli/main.ts')
-    const child = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), entry, 'desktop-bridge'], {
+    const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
+    const child = spawn(process.execPath, ['--import', loader, entry, 'desktop-bridge'], {
       // Keep the Worker from cloning the repository while it receives shutdown.
       cwd: home,
       env: {
