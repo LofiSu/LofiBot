@@ -804,3 +804,88 @@ it('orders scoped verification evidence across scan pages and cites it in claims
   ])
   expect(memory.index(caller)).toContain(topic)
 })
+
+it('stages background output for review and resumes processing only after an operator decision', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  const complete = vi.fn<Model['complete']>(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    return { text: JSON.stringify({ page: evidence.text, evidence_ids: [evidence.id] }) }
+  })
+  const auto = new AutoDream(store, memory, () => stub(complete), redact, () => {}, true)
+  await auto.tick(now)
+  expect(memory.index(session)).toBeUndefined()
+  const [draft] = memory.listDrafts(session)
+  expect(draft).toMatchObject({ status: 'pending', source: 'automatic' })
+  append(store, 'Use the updated release checklist.')
+  await auto.tick(now + 60_000)
+  expect(complete).toHaveBeenCalledTimes(1)
+  memory.reviewDraft(session, draft!.id, 'accept')
+  expect(memory.execute(session, { command: 'view', path: '/memories/wiki/runtime.md' })).toContain('Use the release checklist.')
+  await auto.tick(now + 120_000)
+  expect(complete).toHaveBeenCalledTimes(2)
+  const [correction] = memory.listDrafts(session)
+  expect(correction).toMatchObject({ status: 'pending', source: 'automatic' })
+  memory.reviewDraft(session, correction!.id, 'discard')
+  await auto.tick(now + 180_000)
+  expect(complete).toHaveBeenCalledTimes(2)
+  expect(memory.execute(session, { command: 'view', path: '/memories/wiki/runtime.md' })).not.toContain('updated')
+})
+
+it('keeps unreviewed evidence retryable when a pending automatic draft becomes stale', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  const seen: number[] = []
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    seen.push(evidence.id)
+    return { text: JSON.stringify({ page: evidence.text, evidence_ids: [evidence.id] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {}, true)
+  await auto.tick(now)
+  const [stale] = memory.listDrafts(session)
+  memory.execute(session, { command: 'create', path: '/memories/operator.md', file_text: 'Concurrent note' })
+  expect(() => memory.reviewDraft(session, stale!.id, 'accept')).toThrow(/changed/)
+  await auto.tick(now + 60_000)
+  expect(seen).toEqual([1, 1])
+  const [replacement] = memory.listDrafts(session)
+  expect(replacement?.id).not.toBe(stale!.id)
+  memory.reviewDraft(session, stale!.id, 'discard')
+  memory.reviewDraft(session, replacement!.id, 'accept')
+  await auto.tick(now + 120_000)
+  expect(seen).toEqual([1, 1])
+})
+
+it('applies owner focus as selection guidance without permitting unsupported citations', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  const model = stub(async request => {
+    expect(request.messages[0]?.content).toContain('prioritize release [redacted]')
+    expect(request.messages[1]?.content).not.toContain('prioritize')
+    return { text: '{"page":"Unsupported release rule.","evidence_ids":[99]}' }
+  })
+  await new AutoDream(store, memory, () => model, redact, () => {}, false, 'prioritize release private-token').tick(now)
+  expect(memory.index(session)).toBeUndefined()
+})
+
+it('does not hold up a disjoint scope while another automatic Dream awaits review', async () => {
+  const { memory, store } = fixture()
+  const other = { role: 'router' as const, sessionId: 'router:thread:other' }
+  const at = new Date(0).toISOString()
+  store.upsertSession({ id: other.sessionId, role: other.role, status: 'idle', createdAt: at, heartbeat: at })
+  append(store, 'Original evidence')
+  userRow(store, other.sessionId, 'Independent evidence')
+  const model = stub(async request => {
+    const evidence = receivedEvidence(request.messages[1]!.content)
+    return { text: JSON.stringify({ page: evidence.text, evidence_ids: [evidence.id] }) }
+  })
+  const auto = new AutoDream(store, memory, () => model, redact, () => {}, true)
+  await auto.tick(now)
+  expect(memory.listDrafts(session)).toHaveLength(1)
+  expect(memory.listDrafts(other)).toHaveLength(0)
+  await auto.tick(now + 60_000)
+  expect(memory.listDrafts(session)).toHaveLength(1)
+  expect(memory.listDrafts(other)).toHaveLength(1)
+  expect(memory.index(session)).toBeUndefined()
+  expect(memory.index(other)).toBeUndefined()
+})

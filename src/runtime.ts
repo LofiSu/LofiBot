@@ -1871,7 +1871,10 @@ export class Runtime {
     }
     const autoDream = baseEnv.LOFIBOT_AUTO_DREAM !== '0'
       && (memoryModelFor('router') || memoryModelFor('worker'))
-      ? new AutoDream(store, memory, memoryModelFor, redact, line => log.info(line))
+      ? new AutoDream(
+        store, memory, memoryModelFor, redact, line => log.info(line),
+        baseEnv.LOFIBOT_AUTO_DREAM_REVIEW === '1', baseEnv.LOFIBOT_AUTO_DREAM_FOCUS,
+      )
       : undefined
     const tools = new ToolRegistry({
       store,
