@@ -356,3 +356,92 @@ it('negotiates an allowed task-local profile before reporting execution', async 
   expect(hostRuntime.store.listDocs('ticket')).toEqual([])
   expect(workerRuntime.store.listDocs('ticket')).toEqual([])
 })
+
+it('delivers signed artifact metadata with immutable provenance and preserves the final event slot', async () => {
+  const [hostEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint()])
+  const hostRuntime = freshRuntime({ instanceId: HOST })
+  const labelSecret = 'fixture-private-label-content'
+  const workerRuntime = freshRuntime({
+    instanceId: WORKER, env: { ...process.env, LOFIBOT_ARTIFACT_TOKEN: labelSecret },
+  })
+  runtimes.push(hostRuntime, workerRuntime)
+  const hostPeers = [
+    { id: WORKER, url: workerEndpoint.url, outboundSecret: TO_WORKER, inboundSecret: TO_HOST },
+    { id: OTHER, inboundSecret: TO_HOST_OTHER },
+  ]
+  const host = hostRuntime.agentCollaboration(hostPeers)
+  const worker = workerRuntime.agentCollaboration([
+    { id: HOST, url: hostEndpoint.url, outboundSecret: TO_HOST, inboundSecret: TO_WORKER, acceptTaskMessages: true },
+  ])
+  hostEndpoint.holder.handler = host.handler
+  workerEndpoint.holder.handler = worker.handler
+
+  const profile = { harness: 'codex', model: 'analysis' }
+  const task = { attemptId: 'artifacts', generation: 1, messageId: 'task', objective: 'Review reports', allowedProfiles: [profile] }
+  expect((await host.submit(WORKER, task)).status).toBe('delivered')
+  const artifact = {
+    attemptId: task.attemptId, generation: 1, messageId: 'artifact-1', kind: 'artifact' as const,
+    artifact: { id: 'report-1', label: `Public ${labelSecret} summary`, mediaType: 'text/plain', sizeBytes: 24, sha256: 'a'.repeat(64) },
+  }
+  const expectedArtifact = { ...artifact.artifact, label: 'Public [redacted] summary' }
+  await expect(worker.sendEvent(HOST, artifact)).rejects.toThrow(/profile/)
+  const validPeer = new A2AHttpTransport({ url: hostEndpoint.url, peerId: WORKER, secret: TO_HOST })
+  const otherPeer = new A2AHttpTransport({ url: hostEndpoint.url, peerId: OTHER, secret: TO_HOST_OTHER })
+  const wire = { ...artifact, protocol: 'lofibot.agent', version: 1 }
+  expect((await validPeer.send({ from: WORKER, to: HOST, body: wire })).status).toBe('failed')
+  const accepted = { ...task, kind: 'accepted' as const, message: 'Ready', profile, messageId: 'accepted' }
+  const ask = { attemptId: task.attemptId, generation: 1, messageId: 'input', kind: 'needs_input' as const, message: 'Use 2025?' }
+  expect((await worker.sendEvent(HOST, {
+    attemptId: accepted.attemptId, generation: accepted.generation, kind: accepted.kind,
+    message: accepted.message, profile: accepted.profile, messageId: accepted.messageId,
+  })).status).toBe('delivered')
+  expect((await worker.sendEvent(HOST, ask)).status).toBe('delivered')
+  expect((await otherPeer.send({ from: OTHER, to: HOST, body: wire })).status).toBe('failed')
+
+  for (const overrides of [
+    { id: '../private' }, { label: 'with\u001bcontrol' }, { mediaType: 'text/plain; charset=utf-8' },
+    { sizeBytes: -1 }, { sha256: 'bad' }, { url: 'https://example.invalid/report' }, { body: 'bytes' },
+  ]) {
+    expect((await validPeer.send({
+      from: WORKER, to: HOST, body: { ...wire, artifact: { ...wire.artifact, ...overrides } },
+    })).status).toBe('failed')
+  }
+  expect((await worker.sendEvent(HOST, artifact)).status).toBe('delivered')
+  expect((await worker.sendEvent(HOST, artifact)).status).toBe('delivered')
+  await expect(worker.sendEvent(HOST, {
+    ...artifact, artifact: { ...artifact.artifact, sha256: 'b'.repeat(64) },
+  })).rejects.toThrow(/conflict/)
+  await expect(worker.sendEvent(HOST, { ...artifact, messageId: 'artifact-alias' })).rejects.toThrow(/conflict/)
+  const answer = { attemptId: task.attemptId, generation: 1, messageId: 'answer', inReplyTo: 'input', message: 'Use public data' }
+  expect((await host.sendAnswer(WORKER, answer)).status).toBe('delivered')
+  expect(host.listAttempts()[0]).toMatchObject({
+    eventCount: 3, lastEvent: ask, artifacts: [{
+      generation: 1, messageId: artifact.messageId, reportedBy: WORKER,
+      assurance: 'peer_declared', artifact: expectedArtifact, profile,
+    }],
+  })
+
+  for (let index = 4; index <= 15; index += 1) {
+    expect((await worker.sendEvent(HOST, {
+      ...artifact, messageId: `artifact-${index}`, artifact: { ...artifact.artifact, id: `report-${index}` },
+    })).status).toBe('delivered')
+  }
+  await expect(worker.sendEvent(HOST, {
+    ...artifact, messageId: 'over-capacity', artifact: { ...artifact.artifact, id: 'too-many' },
+  })).rejects.toThrow(/capacity/)
+  expect((await worker.sendEvent(HOST, { ...ask, kind: 'completed', messageId: 'done' })).status).toBe('delivered')
+  expect(host.listAttempts()[0]).toMatchObject({ eventCount: 16, lastEvent: { kind: 'completed' } })
+
+  const home = hostRuntime.home
+  await shutdown(hostRuntime)
+  const reopened = freshRuntime({ home, instanceId: HOST })
+  runtimes.push(reopened)
+  const restarted = reopened.agentCollaboration(hostPeers)
+  hostEndpoint.holder.handler = restarted.handler
+  expect(restarted.listAttempts()[0]?.artifacts).toHaveLength(13)
+  expect((await restarted.submit(WORKER, { ...task, generation: 2, messageId: 'task-2' })).status).toBe('delivered')
+  expect(restarted.listAttempts()[0]?.artifacts?.[0]).toMatchObject({ generation: 1, artifact: expectedArtifact })
+  expect((await validPeer.send({ from: WORKER, to: HOST, body: wire })).status).toBe('failed')
+  expect(reopened.store.listDocs('trigger')).toEqual([])
+  expect(reopened.store.listDocs('ticket')).toEqual([])
+}, 20_000)

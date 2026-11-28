@@ -15,10 +15,15 @@ const MAX_EVENTS_PER_ATTEMPT = MAX_GENERATION * MAX_EVENTS_PER_GENERATION
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 const PROFILE_ALIAS = /^[a-z][a-z0-9_-]{0,39}$/
 const MAX_PROFILE_OPTIONS = 8
-const EVENT_KINDS = ['accepted', 'progress', 'needs_input', 'completed', 'failed', 'cancelled'] as const
+const TEXT_EVENT_KINDS = ['accepted', 'progress', 'needs_input', 'completed', 'failed', 'cancelled'] as const
+const ARTIFACT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/
+const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/
+const CONTENT_DIGEST = /^[a-f0-9]{64}$/
+const MAX_ARTIFACT_LABEL_BYTES = 180
 
 type Direction = 'incoming' | 'outgoing'
-type AgentEventKind = typeof EVENT_KINDS[number]
+type AgentTextEventKind = typeof TEXT_EVENT_KINDS[number]
+type AgentEventKind = AgentTextEventKind | 'artifact'
 
 interface AgentMessageIdentity {
   attemptId: string
@@ -36,9 +41,31 @@ export interface AgentTaskMessage extends AgentMessageIdentity {
   allowedProfiles?: AgentExecutionProfile[]
 }
 
-export interface AgentEventMessage extends AgentMessageIdentity {
-  kind: AgentEventKind
+interface AgentTextEventMessage extends AgentMessageIdentity {
+  kind: AgentTextEventKind
   message: string
+  profile?: AgentExecutionProfile
+}
+
+export interface AgentArtifactMetadata {
+  id: string
+  label: string
+  mediaType: string
+  sizeBytes: number
+  sha256: string
+}
+
+export interface AgentArtifactMessage extends AgentMessageIdentity {
+  kind: 'artifact'
+  artifact: AgentArtifactMetadata
+}
+
+export type AgentEventMessage = AgentTextEventMessage | AgentArtifactMessage
+
+export interface AgentCollaborationArtifact extends AgentMessageIdentity {
+  artifact: AgentArtifactMetadata
+  reportedBy: string
+  assurance: 'peer_declared' | 'local_declared'
   profile?: AgentExecutionProfile
 }
 
@@ -66,8 +93,9 @@ export interface AgentCollaborationAttempt extends AgentTaskMessage {
   peerId: string
   direction: Direction
   eventCount: number
-  lastEvent?: AgentEventMessage
+  lastEvent?: AgentTextEventMessage
   lastAnswer?: AgentAnswerMessage
+  artifacts?: AgentCollaborationArtifact[]
   selectedProfile?: AgentExecutionProfile & { assurance: 'peer_declared' }
 }
 
@@ -240,6 +268,7 @@ export class AgentCollaboration {
       this.store.putDoc(ATTEMPT_KIND, key, {
         instanceId: this.instanceId, direction, peerId, attemptId, generation, messageId, objective, eventCount: 0,
         ...(allowedProfiles ? { allowedProfiles } : {}),
+        ...(current?.artifacts ? { artifacts: current.artifacts } : {}),
       } satisfies AgentCollaborationAttempt)
     })
   }
@@ -274,7 +303,8 @@ export class AgentCollaboration {
   }
 
   private recordEvent(direction: Direction, peerId: string, event: AgentEventMessage): void {
-    const { attemptId, generation, messageId, kind, message, profile } = event
+    const { attemptId, generation, messageId, kind } = event
+    const profile = kind === 'accepted' ? event.profile : undefined
     const key = JSON.stringify([this.instanceId, direction, peerId, attemptId])
     const eventKey = JSON.stringify([this.instanceId, direction, peerId, attemptId, generation, messageId])
     this.store.atomic(() => {
@@ -285,7 +315,7 @@ export class AgentCollaboration {
       }
       const previous = this.store.getDoc<AgentEventMessage>(EVENT_KIND, eventKey)
       if (previous) {
-        if (previous.kind === kind && previous.message === message && sameProfile(previous.profile, profile)) return
+        if (sameEvent(previous, event)) return
         throw new Error('Agent collaboration event id conflicts with a recorded event')
       }
       if (isTerminal(attempt.lastEvent?.kind)) throw new Error('Agent collaboration attempt no longer accepts events')
@@ -296,7 +326,7 @@ export class AgentCollaboration {
         }
       }
       if (attempt.allowedProfiles && !attempt.selectedProfile
-        && (kind === 'progress' || kind === 'needs_input' || kind === 'completed')) {
+        && (kind === 'progress' || kind === 'needs_input' || kind === 'artifact' || kind === 'completed')) {
         throw new Error('Agent execution requires an accepted profile before reporting work')
       }
       const generationLimit = isTerminal(kind) ? MAX_EVENTS_PER_GENERATION : MAX_EVENTS_PER_GENERATION - 1
@@ -305,7 +335,25 @@ export class AgentCollaboration {
       ) >= MAX_EVENTS_PER_ATTEMPT) {
         throw new Error('Agent collaboration event capacity reached for this attempt')
       }
-      const cleanEvent = { attemptId, generation, messageId, kind, message, ...(profile ? { profile } : {}) }
+      const profileSelection = attempt.selectedProfile
+      const artifacts = attempt.artifacts ?? []
+      if (kind === 'artifact') {
+        if (artifacts.some(item => item.generation === generation && item.artifact.id === event.artifact.id)) {
+          throw new Error('Agent collaboration artifact id conflicts with a recorded artifact')
+        }
+        const declared: AgentCollaborationArtifact = {
+          attemptId, generation, messageId, artifact: event.artifact,
+          reportedBy: direction === 'outgoing' ? peerId : this.instanceId,
+          assurance: direction === 'outgoing' ? 'peer_declared' : 'local_declared',
+          ...(profileSelection ? { profile: { harness: profileSelection.harness, model: profileSelection.model } } : {}),
+        }
+        this.store.putDoc(EVENT_KIND, eventKey, { attemptId, generation, messageId, kind, artifact: event.artifact })
+        this.store.putDoc(ATTEMPT_KIND, key, {
+          ...attempt, eventCount: attempt.eventCount + 1, artifacts: [...artifacts, declared],
+        })
+        return
+      }
+      const cleanEvent = { attemptId, generation, messageId, kind, message: event.message, ...(profile ? { profile } : {}) }
       this.store.putDoc(EVENT_KIND, eventKey, cleanEvent)
       this.store.putDoc(ATTEMPT_KIND, key, {
         ...attempt,
@@ -330,6 +378,9 @@ function matchesReceipt(sent: AgentWire, value: unknown): boolean {
       && (sent.kind !== 'answer' || (response.kind === 'answer' && response.inReplyTo === sent.inReplyTo))
       && (sent.kind !== 'task' || (response.kind === 'task' && sameProfileList(response.allowedProfiles, sent.allowedProfiles)))
       && (sent.kind !== 'accepted' || (response.kind === 'accepted' && sameProfile(response.profile, sent.profile)))
+      // Peers can independently redact display labels. Receipt correlation
+      // checks the opaque ID and immutable content descriptor.
+      && (sent.kind !== 'artifact' || (response.kind === 'artifact' && sameArtifactIdentity(response.artifact, sent.artifact)))
   } catch {
     return false
   }
@@ -344,7 +395,7 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
   const record = value as Record<string, unknown>
   const { kind, attemptId, generation, messageId } = record
   const textKey = kind === 'task' ? 'objective' : 'message'
-  const keys = ['protocol', 'version', 'kind', 'attemptId', 'generation', 'messageId', textKey]
+  const keys = ['protocol', 'version', 'kind', 'attemptId', 'generation', 'messageId', kind === 'artifact' ? 'artifact' : textKey]
   if (kind === 'answer') keys.push('inReplyTo')
   if (kind === 'task') keys.push('allowedProfiles')
   if (kind === 'accepted') keys.push('profile')
@@ -356,13 +407,14 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
     || Object.keys(record).some(key => !keys.includes(key))) {
     throw new Error('invalid Agent collaboration message')
   }
+  const base = { protocol: PROTOCOL, version: 1, attemptId, generation, messageId } as const
+  if (kind === 'artifact') return { ...base, kind, artifact: parseArtifact(record.artifact, redact) }
   const source = record[textKey]
   if (typeof source !== 'string' || Buffer.byteLength(source) > MAX_TEXT_BYTES) {
     throw new Error('invalid Agent collaboration message text')
   }
   const text = redact(source).trim()
   if (!text || Buffer.byteLength(text) > MAX_TEXT_BYTES) throw new Error('invalid Agent collaboration message text')
-  const base = { protocol: PROTOCOL, version: 1, attemptId, generation, messageId } as const
   if (kind === 'task') {
     const { allowedProfiles } = record
     return {
@@ -377,11 +429,44 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
     }
     return { ...base, kind, inReplyTo, message: text }
   }
-  if (isEventKind(kind)) return {
+  if (isTextEventKind(kind)) return {
     ...base, kind, message: text,
     ...(kind === 'accepted' && record.profile !== undefined ? { profile: parseProfile(record.profile) } : {}),
   }
   throw new Error('invalid Agent collaboration event kind')
+}
+
+function parseArtifact(value: unknown, redact: (text: string) => string): AgentArtifactMetadata {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid Agent artifact metadata')
+  const { id, label, mediaType, sizeBytes, sha256 } = value as Record<string, unknown>
+  const keys = ['id', 'label', 'mediaType', 'sizeBytes', 'sha256']
+  if (Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))
+    || typeof id !== 'string' || !ARTIFACT_ID.test(id)
+    || typeof label !== 'string' || Buffer.byteLength(label) > MAX_ARTIFACT_LABEL_BYTES
+    || typeof mediaType !== 'string' || !MEDIA_TYPE.test(mediaType)
+    || typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0
+    || typeof sha256 !== 'string' || !CONTENT_DIGEST.test(sha256)) {
+    throw new Error('invalid Agent artifact metadata')
+  }
+  const display = redact(label).trim()
+  if (!display || Buffer.byteLength(display) > MAX_ARTIFACT_LABEL_BYTES
+    || /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(display)) {
+    throw new Error('invalid Agent artifact label')
+  }
+  return { id, label: display, mediaType, sizeBytes, sha256 }
+}
+
+function sameArtifactIdentity(left: AgentArtifactMetadata, right: AgentArtifactMetadata): boolean {
+  return left.id === right.id && left.mediaType === right.mediaType
+    && left.sizeBytes === right.sizeBytes && left.sha256 === right.sha256
+}
+
+function sameEvent(left: AgentEventMessage, right: AgentEventMessage): boolean {
+  if (left.kind === 'artifact' || right.kind === 'artifact') {
+    return left.kind === 'artifact' && right.kind === 'artifact'
+      && sameArtifactIdentity(left.artifact, right.artifact) && left.artifact.label === right.artifact.label
+  }
+  return left.kind === right.kind && left.message === right.message && sameProfile(left.profile, right.profile)
 }
 
 function parseProfile(value: unknown): AgentExecutionProfile {
@@ -415,8 +500,8 @@ function sameProfileList(left?: AgentExecutionProfile[], right?: AgentExecutionP
   return left?.length === right?.length && (left?.every((option, index) => sameProfile(option, right?.[index])) ?? true)
 }
 
-function isEventKind(value: unknown): value is AgentEventKind {
-  return EVENT_KINDS.some(kind => kind === value)
+function isTextEventKind(value: unknown): value is AgentTextEventKind {
+  return TEXT_EVENT_KINDS.some(kind => kind === value)
 }
 
 function allowedUrl(raw: string): string {
