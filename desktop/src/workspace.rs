@@ -473,8 +473,10 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                 panel = panel.child(sides);
             }
         }
-        if preview.side == ChangeView::Untracked {
-            panel = panel.child(caption("Untracked file".into()));
+        match preview.side {
+            ChangeView::Untracked => panel = panel.child(caption("Untracked file".into())),
+            ChangeView::Conflict => panel = panel.child(caption("Merge conflict · working-tree file".into())),
+            _ => {}
         }
         return panel.child(match &preview.contents {
             Ok(InspectionPreview::Code(_) | InspectionPreview::Diff(_)) => {
@@ -528,7 +530,8 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     for change in git.changes.iter().take(git.shown) {
         let name = change.path.to_string_lossy();
         let side = if change.untracked { ChangeView::Untracked }
-            else if change.unstaged.is_some() || change.conflicted { ChangeView::Unstaged }
+            else if change.conflicted { ChangeView::Conflict }
+            else if change.unstaged.is_some() { ChangeView::Unstaged }
             else { ChangeView::Staged };
         let mut flags = Vec::new();
         if let Some(code) = change.staged {

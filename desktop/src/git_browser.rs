@@ -17,6 +17,7 @@ pub(crate) enum ChangeView {
     Staged,
     Unstaged,
     Untracked,
+    Conflict,
 }
 
 impl ChangeView {
@@ -25,6 +26,7 @@ impl ChangeView {
             Self::Staged => "Staged",
             Self::Unstaged => "Unstaged",
             Self::Untracked => "Untracked",
+            Self::Conflict => "Conflict",
         }
     }
 }
@@ -88,7 +90,7 @@ impl GitBrowser {
     pub(crate) fn show(&mut self, path: PathBuf, side: ChangeView) {
         if self.load(move |root, approved, cancelled| {
             let contents = match side {
-                ChangeView::Untracked => ProjectFiles::open(&root).and_then(|files| files.preview(&path))
+                ChangeView::Untracked | ChangeView::Conflict => ProjectFiles::open(&root).and_then(|files| files.preview(&path))
                     .map(|data| PreparedPreview::source(&path, data)),
                 ChangeView::Staged | ChangeView::Unstaged => ProjectGit::open_cancellable(&root, &approved, cancelled).and_then(|git| {
                     let side = if side == ChangeView::Staged { DiffSide::Staged } else { DiffSide::Unstaged };

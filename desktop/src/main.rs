@@ -798,6 +798,31 @@ mod tests {
         wait(&mut chat);
         assert!(matches!(&chat.git.as_ref().unwrap().preview.as_ref().unwrap().contents,
             Ok(InspectionPreview::Code(doc)) if doc.text() == "Untracked content\n"));
+        let run_git = |args: &[&str]| Command::new("/usr/bin/git").current_dir(&second)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false"])
+            .args(args).output().unwrap();
+        let git_ok = |args: &[&str]| assert!(run_git(args).status.success(), "{args:?}");
+        let file = second.join("conflict.txt");
+        git_ok(&["checkout", "-qb", "fixture-main"]);
+        std::fs::write(&file, "Base\n").unwrap();
+        git_ok(&["add", "conflict.txt"]);
+        git_ok(&["commit", "-qm", "Base"]);
+        git_ok(&["checkout", "-qb", "fixture-other"]);
+        std::fs::write(&file, "Other\n").unwrap();
+        git_ok(&["commit", "-qam", "Other"]);
+        git_ok(&["checkout", "-q", "fixture-main"]);
+        std::fs::write(&file, "Main\n").unwrap();
+        git_ok(&["commit", "-qam", "Main"]);
+        assert_eq!(run_git(&["merge", "fixture-other"]).status.code(), Some(1));
+
+        chat.git.as_mut().unwrap().refresh();
+        wait(&mut chat);
+        let git = chat.git.as_mut().unwrap();
+        assert!(git.changes.iter().any(|change| change.conflicted && change.path == PathBuf::from("conflict.txt")));
+        git.show("conflict.txt".into(), ChangeView::Conflict);
+        wait(&mut chat);
+        assert!(matches!(&chat.git.as_ref().unwrap().preview.as_ref().unwrap().contents,
+            Ok(InspectionPreview::Code(doc)) if doc.text().contains("<<<<<<<") && doc.text().contains("Other")));
         chat.select_project(None);
         assert!(chat.git.is_none());
     }
