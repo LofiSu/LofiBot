@@ -23,7 +23,8 @@ export async function dreamMemory(
   memory: SessionMemory,
   session: Pick<SessionRow, 'id' | 'role' | 'ticketId'>,
   redact: (text: string) => string,
-): Promise<{ summary: string; writes: number; limitReached: boolean }> {
+  preview = false,
+): Promise<{ summary: string; writes: number; limitReached: boolean; draftId?: string }> {
   if (!supportsSessionMemory(session.role, session.id)) throw new Error('This session has no agent memory')
   const messages: ModelMessage[] = [
     {
@@ -43,6 +44,7 @@ export async function dreamMemory(
   let writes = 0
   const evidence = new Map<number, 'user' | 'assistant'>()
   for (let step = 0; step < MAX_STEPS; step++) {
+    draft.assertCurrentScope()
     const result = await model.complete({
       role: session.role, messages, tools: [dreamMemorySpec, transcriptSpec],
     })
@@ -51,8 +53,8 @@ export async function dreamMemory(
     }))
     const summary = redact(result.text ?? '').slice(0, 2_000)
     if (!calls.length) {
-      if (writes) draft.publish()
-      return { summary, writes, limitReached: false }
+      const draftId = writes ? draft.save(!preview) : undefined
+      return { summary, writes: preview ? 0 : writes, limitReached: false, ...(draftId ? { draftId } : {}) }
     }
     if (calls.length > MAX_CALLS_PER_STEP) throw new Error('Memory consolidation requested too many calls')
     messages.push({ role: 'assistant', content: summary, toolCalls: calls })

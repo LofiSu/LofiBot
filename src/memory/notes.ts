@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
 
@@ -21,7 +21,22 @@ export interface Note {
 
 interface NotesDocument {
   files: Note[]
+  revision?: string
 }
+
+interface DreamDraft {
+  scope: string
+  sessionId: string
+  before: Note[]
+  beforeRevision?: string
+  after: Note[]
+  publishedRevision?: string
+  status: 'pending' | 'published' | 'discarded' | 'restored'
+}
+
+const DRAFT_KIND = 'memory_dream_draft'
+const DRAFT_HISTORY_KIND = 'memory_dream_history'
+const MAX_DRAFT_HISTORY = 20
 
 /** Host-owned scopes expose virtual text paths only. No command touches host filesystem paths. */
 export class MemoryNotes {
@@ -63,7 +78,7 @@ export class MemoryNotes {
     }
     for (const { path, text } of edits) getFile(files, path).text = this.redact(inputText(text, 'consolidated note'))
     validateLimits(files)
-    this.store.putDoc(DOCUMENT_KIND, id, { files })
+    this.writeSnapshot(id, files)
   }
 
   execute(scope: string, args: Record<string, unknown>): string {
@@ -77,16 +92,16 @@ export class MemoryNotes {
       const files = this.load(id)
       const result = this.mutate(files, args)
       validateLimits(files)
-      if (files.length === 0) this.store.deleteDoc(DOCUMENT_KIND, id)
-      else this.store.putDoc(DOCUMENT_KIND, id, { files })
+      this.writeSnapshot(id, files)
       return result
     })
   }
 
-  beginDraft(scope: string) {
+  beginDraft(scope: string, sessionId: string) {
     const id = scopeId(scope)
-    let files = this.load(id)
-    const before = JSON.stringify(files)
+    const original = this.loadDocument(id)
+    const before = original.files
+    let files = before
     return {
       execute: (args: Record<string, unknown>): string => {
         if (args.command === 'view') return view(files, this.path(args.path), args.view_range, this.redact)
@@ -96,18 +111,77 @@ export class MemoryNotes {
         files = next
         return result
       },
-      publish: (): void => {
-        const after = JSON.stringify(files)
-        if (before === after) return
-        if (JSON.stringify(this.load(id)) !== before) throw new UserError('Memory changed while Dreaming; rerun consolidation')
-        if (files.length === 0) this.store.deleteDoc(DOCUMENT_KIND, id)
-        else this.store.putDoc(DOCUMENT_KIND, id, { files })
+      save: (publish: boolean): string => {
+        const draftId = randomUUID()
+        const draft: DreamDraft = {
+          scope: id, sessionId, before, beforeRevision: original.revision, after: files, status: 'pending',
+        }
+        if (publish) {
+          draft.publishedRevision = this.replaceSnapshot(id, original.revision, files)
+          draft.status = 'published'
+        }
+        const historyId = scopeId(JSON.stringify([id, sessionId]))
+        const history = this.store.getDoc<string[]>(DRAFT_HISTORY_KIND, historyId) ?? []
+        history.push(draftId)
+        for (const oldId of history.splice(0, Math.max(0, history.length - MAX_DRAFT_HISTORY))) {
+          this.store.deleteDoc(DRAFT_KIND, oldId)
+        }
+        this.store.putDoc(DRAFT_KIND, draftId, draft)
+        this.store.putDoc(DRAFT_HISTORY_KIND, historyId, history)
+        return draftId
       },
     }
   }
 
+  reviewDraft(scope: string, sessionId: string, draftId: string, action: 'show' | 'accept' | 'discard' | 'restore') {
+    const id = scopeId(scope)
+    const draft = this.store.getDoc<DreamDraft>(DRAFT_KIND, draftId)
+    if (!draft || draft.scope !== id || draft.sessionId !== sessionId) throw new UserError('Dream draft was not found')
+    if (action === 'show') {
+      const paths = new Set([...draft.before, ...draft.after].map(note => note.path))
+      const changes = [...paths].sort().flatMap(path => {
+        const before = draft.before.find(note => note.path === path)?.text
+        const after = draft.after.find(note => note.path === path)?.text
+        return before === after ? [] : [{
+          path: this.redact(path),
+          before: before === undefined ? null : this.redact(before),
+          after: after === undefined ? null : this.redact(after),
+        }]
+      })
+      return { id: draftId, status: draft.status, changes }
+    }
+    if (action === 'restore') {
+      if (draft.status !== 'published') throw new UserError('Only published Dream drafts can be restored')
+      this.replaceSnapshot(id, draft.publishedRevision, draft.before)
+      draft.status = 'restored'
+    } else {
+      if (draft.status !== 'pending') throw new UserError('Only pending Dream drafts can be accepted or discarded')
+      if (action === 'accept') draft.publishedRevision = this.replaceSnapshot(id, draft.beforeRevision, draft.after)
+      draft.status = action === 'accept' ? 'published' : 'discarded'
+    }
+    this.store.putDoc(DRAFT_KIND, draftId, draft)
+    return { id: draftId, status: draft.status }
+  }
+
+  private replaceSnapshot(id: string, revision: string | undefined, files: Note[]): string {
+    if (this.loadDocument(id).revision !== revision) {
+      throw new UserError('Memory changed while Dreaming; rerun consolidation')
+    }
+    return this.writeSnapshot(id, files)
+  }
+
+  private writeSnapshot(id: string, files: Note[]): string {
+    const revision = randomUUID()
+    this.store.putDoc(DOCUMENT_KIND, id, { files, revision })
+    return revision
+  }
+
+  private loadDocument(id: string): NotesDocument {
+    return this.store.getDoc<NotesDocument>(DOCUMENT_KIND, id) ?? { files: [] }
+  }
+
   private load(id: string): Note[] {
-    return this.store.getDoc<NotesDocument>(DOCUMENT_KIND, id)?.files ?? []
+    return this.loadDocument(id).files
   }
 
   private path(value: unknown): string {

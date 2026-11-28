@@ -78,16 +78,32 @@ export class SessionMemory {
   beginDraft(session: MemorySession) {
     const scope = this.consolidationScope(session)
     if (!scope) throw new UserError('This session cannot consolidate persistent memory')
-    const draft = this.notes.beginDraft(scope)
+    const draft = this.notes.beginDraft(scope, session.sessionId)
+    const assertCurrentScope = (): void => {
+      if (this.consolidationScope(session) !== scope) {
+        throw new UserError('Memory scope changed while Dreaming; rerun consolidation')
+      }
+    }
     return {
-      execute: draft.execute,
-      publish: () => this.store.atomic(() => {
-        if (this.consolidationScope(session) !== scope) {
-          throw new UserError('Memory scope changed while Dreaming; rerun consolidation')
-        }
-        draft.publish()
+      assertCurrentScope,
+      execute: (args: Record<string, unknown>) => this.store.atomic(() => {
+        assertCurrentScope()
+        return draft.execute(args)
+      }),
+      save: (publish: boolean) => this.store.atomic(() => {
+        assertCurrentScope()
+        return draft.save(publish)
       }),
     }
+  }
+
+  reviewDraft(session: MemorySession, draftId: string, action: 'show' | 'accept' | 'discard' | 'restore') {
+    const review = () => {
+      const scope = this.consolidationScope(session)
+      if (!scope) throw new UserError('Dream draft was not found')
+      return this.notes.reviewDraft(scope, session.sessionId, draftId, action)
+    }
+    return action === 'show' ? this.store.readSnapshot(review) : this.store.atomic(review)
   }
 
   private workerTicket(session: MemorySession): Ticket | undefined {

@@ -155,3 +155,9 @@ CI=true LOFIBOT_ALLOW_MOCK_FIXTURE=1 pnpm run test test/memory-real-cases.test.t
 node --import tsx scripts/memory-live-acceptance.ts
 node --import tsx scripts/memory-live-acceptance.ts 1 4
 ```
+
+## 审阅手动 Dreaming
+
+`lofibot memory dream --session <id> --draft` 生成待审阅草稿并返回 `draftId`。模型异常退出或达到执行上限时，已提出的修改不会发布。省略 `--draft` 时，模型成功结束后原子提交并保留恢复点。
+
+`lofibot memory draft --session <id> --id <draftId>` 显示改动前后的笔记。通过 `--action accept` 发布、`--action discard` 丢弃，或用 `--action restore` 恢复已发布草稿的输入版本。接受和恢复会重新检查作用域及完整版本，检测到并发内容发生变化时会拒绝操作。每个会话在该作用域最多保留最近 20 个草稿。
