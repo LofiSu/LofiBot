@@ -25,7 +25,7 @@ const USAGE = 'usage: lofibot agents peers | list [limit] | submit <peer> <task.
 const MESSAGE_FIELDS = {
   submit: ['objective', 'allowedProfiles'],
   answer: ['inReplyTo', 'message'],
-  event: ['kind', 'message', 'profile'],
+  event: ['kind', 'message', 'profile', 'artifact'],
 } as const
 
 interface PeerReference {

@@ -114,6 +114,13 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
   const input = { ...base, messageId: 'input-1', kind: 'needs_input', message: 'What time range?' }
   expect(JSON.parse((await send(peerDir, 'peer', 'event', 'owner', input)).stdout).status).toBe('delivered')
 
+  const artifact = { id: 'report-1', label: 'Research summary', mediaType: 'text/plain', sizeBytes: 24, sha256: 'a'.repeat(64) }
+  const artifactEvent = { ...base, messageId: 'artifact-1', kind: 'artifact', artifact }
+  await expect(send(peerDir, 'peer', 'event', 'owner', {
+    ...artifactEvent, artifact: { ...artifact, url: 'https://example.invalid/report' },
+  })).rejects.toMatchObject({ stderr: expect.stringMatching(/invalid Agent/) })
+  expect(JSON.parse((await send(peerDir, 'peer', 'event', 'owner', artifactEvent)).stdout).status).toBe('delivered')
+
   const answer = { ...base, messageId: 'answer-1', inReplyTo: 'input-1', message: 'Use 2025' }
   expect(JSON.parse((await send(dir, 'owner', 'answer', 'peer', answer)).stdout).status).toBe('delivered')
   const completed = { ...base, messageId: 'complete-1', kind: 'completed', message: `Summary ready ${FROM_PEER}` }
@@ -128,6 +135,10 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
     expect(JSON.parse(listed.stdout)).toMatchObject([{
       objective: `${task.objective} [redacted]`, lastAnswer: answer,
       selectedProfile: { ...profile, assurance: 'peer_declared' },
+      artifacts: [{
+        generation: 1, messageId: artifactEvent.messageId, artifact, profile,
+        assurance: instanceId === 'owner' ? 'peer_declared' : 'local_declared',
+      }],
       lastEvent: { ...completed, message: 'Summary ready [redacted]' },
     }])
     const store = Store.openReadOnly(directory)
