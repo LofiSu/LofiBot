@@ -124,8 +124,27 @@ fn control(
 }
 
 fn sidebar(chat: &Chat, theme: Theme) -> El {
-    let mut roster = col().w_full().gap(6.0)
-        .child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
+    let mut roster = col().w_full().gap(6.0);
+    if !chat.fixture {
+        roster = roster.child(text("Projects").font(type_::LABEL).color(theme.text_secondary));
+        roster = roster.child(el().key("open-project").role("button").label("Open folder")
+            .focusable(true).padding(9.0).radius(8.0).fill(tone("#202020"))
+            .child(text("Open folder").font(type_::LABEL).color(theme.text))
+            .on_press_tx(Chat::choose_project));
+        for project in chat.projects.iter().flat_map(|catalog| catalog.projects()) {
+            let id = project.id;
+            let name = project.root.file_name().unwrap_or(project.root.as_os_str()).to_string_lossy().into_owned();
+            roster = roster.child(el().key(format!("project-{id}")).role("button").label(name.clone())
+                .focusable(true).padding(9.0).radius(8.0)
+                .fill(tone(if chat.selected_project == Some(id) { "#2c51bd" } else { "#202020" }))
+                .child(text(name).font(type_::LABEL).color(theme.text))
+                .on_press(move |chat: &mut Chat| chat.selected_project = Some(id)));
+        }
+        if let Some(error) = &chat.project_error {
+            roster = roster.child(text(error.clone()).font(type_::LABEL).color(theme.text_secondary));
+        }
+    }
+    roster = roster.child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
     for session in &chat.conversations {
         let id = session.id.clone();
         let active = id == chat.conversation;

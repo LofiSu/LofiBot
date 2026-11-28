@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod projects;
 mod sound;
 mod timeline;
 mod workspace;
@@ -57,6 +58,10 @@ struct Chat {
     conversation: String,
     conversations: Vec<bridge::Conversation>,
     next_conversation: u32,
+    projects: Option<projects::ProjectCatalog>,
+    project_events: Option<Receiver<std::io::Result<(projects::ProjectCatalog, Option<u64>)>>>,
+    project_error: Option<String>,
+    selected_project: Option<u64>,
 }
 
 impl Default for Chat {
@@ -87,6 +92,10 @@ impl Default for Chat {
             conversation: std::env::var("LOFIBOT_DESKTOP_CONVERSATION").unwrap_or_else(|_| "local".into()),
             conversations: Vec::new(),
             next_conversation: 0,
+            projects: None,
+            project_events: None,
+            project_error: None,
+            selected_project: None,
         }
     }
 }
@@ -397,6 +406,47 @@ impl Chat {
         self.open_conversation(format!("chat-{millis}-{}", self.next_conversation));
     }
 
+    fn load_projects(&mut self, directory: Option<std::path::PathBuf>) {
+        if self.project_events.is_some() {
+            return;
+        }
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        let started = rune::task::spawn("lofibot-projects", move || {
+            let result = projects::ProjectCatalog::open_default().and_then(|mut catalog| {
+                let selected = directory
+                    .as_deref()
+                    .map(|root| catalog.add_project(root).map(|project| project.id))
+                    .transpose()?;
+                Ok((catalog, selected))
+            });
+            let _ = send.send(result);
+            waker();
+        });
+        match started {
+            Ok(()) => {
+                self.project_events = Some(receive);
+                self.project_error = None;
+            }
+            Err(error) => self.project_error = Some(error.to_string()),
+        }
+    }
+
+    fn choose_project(&mut self, tx: &mut Tx) {
+        if self.project_events.is_some() {
+            return;
+        }
+        tx.open_folder(rune::FileDialogOptions::default(), |chat: &mut Chat, result, _| {
+            match result {
+                Ok(Some(directory)) => chat.load_projects(Some(directory)),
+                Ok(None) => {}
+                Err(error) => chat.project_error = Some(error.to_string()),
+            }
+        });
+    }
+
     fn close(&mut self, _: &mut Tx) {
         self.requests.take();
         self.shutdown.request();
@@ -404,6 +454,27 @@ impl Chat {
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
+        if let Some(projects) = self.project_events.as_ref().and_then(|events| {
+            match events.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(std::io::Error::other("Project catalog worker disconnected")))
+                }
+            }
+        }) {
+            self.project_events = None;
+            match projects {
+                Ok((catalog, selected)) => {
+                    self.projects = Some(catalog);
+                    if selected.is_some() {
+                        self.selected_project = selected;
+                    }
+                }
+                Err(error) => self.project_error = Some(error.to_string()),
+            }
+            changed = true;
+        }
         while let Some(event) = self
             .events
             .as_ref()
@@ -430,6 +501,7 @@ fn main() {
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
                 chat.waker = Some(waker.clone());
+                chat.load_projects(None);
                 let (requests, events, shutdown) = bridge::connect(waker);
                 chat.requests = Some(requests);
                 chat.events = Some(events);
