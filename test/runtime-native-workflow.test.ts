@@ -158,6 +158,39 @@ describe('Runtime native workflow dispatch', () => {
     ])
   })
 
+  it.each([true, false])('keeps an approval continuation native with profile present=%s', async hasProfile => {
+    const initial = start(configuration()).runtime
+    initial.engine.receive(trigger())
+    initial.engine.evaluateDue()
+    const original = ticket(initial)
+    const { approval } = initial.engine.requestApproval(original.id, { action: 'continue the authorized repair' })
+    await initial.finish()
+
+    const config = hasProfile ? configuration() : undefined
+    const { runtime, worker } = start(config, initial.home)
+    const genericResume = vi.spyOn(runtime.harness, 'resume')
+    await runtime.decideApproval(original.id, approval.id, 'approved')
+    await runtime.jobsSettled()
+    expect(genericResume).not.toHaveBeenCalled()
+    expect(worker).not.toHaveBeenCalled()
+    expect(runtime.store.workflows.findByTicket('alex', original.id)?.status).toBe(hasProfile ? 'succeeded' : 'queued')
+    if (config) expect(config.implementation.implement).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the Ticket paused when the native profile is unavailable', async () => {
+    const initial = start(configuration()).runtime
+    initial.engine.receive(trigger())
+    initial.engine.evaluateDue()
+    const original = ticket(initial)
+    initial.pause(original.id)
+    await initial.finish()
+
+    const absent = start(undefined, initial.home).runtime
+    await expect(absent.resume(original.id)).rejects.toThrow('native workflow is unavailable')
+    expect(ticket(absent).collab?.paused).toBeDefined()
+    expect(absent.store.workflows.findByTicket('alex', original.id)?.status).toBe('paused')
+  })
+
   it('schedules lease recovery at expiry and does not steal unexpired work', async () => {
     const config = configuration()
     const seeded = start(config)

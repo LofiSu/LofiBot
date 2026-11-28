@@ -78,4 +78,29 @@ describe('native bug-fix workflow', () => {
     }
   })
 
+  it('retains uncertainty when a running implementation is cancelled', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-workflow-'))
+    const store = new Store(home)
+    try {
+      store.putDoc('ticket', 't1', { id: 't1' })
+      const run = store.workflows.create({
+        ownerId: 'owner', ticketId: 't1', source: 'cli', eventId: 'event',
+        workflowId: 'bug-fix', workflowVersion: 1, targetRevision: baseline, input: {},
+        steps: ['implement'], now: 100, deadlineAt: 1_000, maxAttempts: 2,
+      })
+      const lease = store.workflows.claim('owner', run.id, { now: 100, leaseMs: 100, executor: 'implementer' })!
+      store.workflows.cancelForTicket('t1', 110)
+      expect(store.workflows.get('owner', run.id)).toMatchObject({
+        status: 'cancelled', steps: [{ status: 'cancelled', reason: 'execution-reconciliation-required' }],
+      })
+      expect(store.workflows.attempts('owner', run.id)).toMatchObject([
+        { status: 'cancelled', reason: 'execution-reconciliation-required' },
+      ])
+      expect(store.workflows.finish(lease, 120, { status: 'succeeded', evidence: { commit: candidate } })).toBe(false)
+    } finally {
+      store.close()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
 })

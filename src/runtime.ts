@@ -3342,7 +3342,9 @@ export class Runtime {
             if (!ticket || ticket.ended || !saved || saved.actionId !== approval.actionId
                 || approvalActionId(saved.action) !== approval.actionId || saved.status !== approval.decision) continue
             if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
-            else {
+            else if (this.store.workflows.ticketProgress(ticket.id)) {
+              if (approval.decision === 'approved') await this.workflowDispatch?.kick(ticket.id)
+            } else {
               await this.resumeDeferredApproval(ticket, saved)
               const current = this.store.getDoc<Ticket>('ticket', ticket.id)
               if (current && !current.ended) await this.harness.resume(current)
@@ -3755,10 +3757,17 @@ export class Runtime {
    * A paused ticket in another process picks up the cleared flag on its next step.
    */
   async resume(ticketId: string, input: PauseInput = {}): Promise<ResumeOutcome> {
-    const outcome = this.engine.resume(ticketId, input)
+    const native = this.store.workflows.ticketProgress(ticketId)
+    const outcome = native ? this.store.atomic(() => {
+      const result = this.engine.resume(ticketId, input)
+      if (result.resumed && !result.ticket.ended && !this.workflowDispatch?.release(ticketId)) {
+        throw new UserError('native workflow is unavailable or requires reconciliation')
+      }
+      return result
+    }, 'immediate') : this.engine.resume(ticketId, input)
     if (outcome.resumed) this.publish('ticket.resumed', { ticketId, pausedAt: outcome.pausedAt })
     if (outcome.resumed && !outcome.ticket.ended) {
-      if (this.store.workflows.ticketProgress(ticketId)) await this.workflowDispatch?.resume(ticketId)
+      if (native) await this.workflowDispatch?.kick(ticketId)
       else await this.harness.resume(outcome.ticket)
     }
     return {
@@ -3815,7 +3824,10 @@ export class Runtime {
     if (this.store.workflows.ticketProgress(ticketId)) {
       const ticket = this.store.getDoc<Ticket>('ticket', ticketId)
       if (ticket && !ticket.ended && !ticket.collab?.paused && !pendingApproval(ticket)) {
-        await this.workflowDispatch?.resume(ticketId)
+        if (!this.workflowDispatch?.release(ticketId)) {
+          throw new UserError('native workflow is unavailable or requires reconciliation')
+        }
+        await this.workflowDispatch.kick(ticketId)
       }
       return this.store.getDoc<Ticket>('ticket', ticketId)
     }

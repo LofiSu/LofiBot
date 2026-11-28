@@ -102,12 +102,13 @@ export class WorkflowDispatch {
     if (run) this.opts.store.workflows.control(run.ownerId, run.id, 'pause', this.opts.now())
   }
 
-  resume(ticketId: string): Promise<void> {
+  release(ticketId: string): boolean {
     const run = this.runForTicket(ticketId)
-    if (run && this.authorized(run)) {
-      this.opts.store.workflows.control(run.ownerId, run.id, 'resume', this.opts.now())
+    if (!run || !this.authorized(run)) return false
+    if (run.status === 'paused' || run.status === 'waiting') {
+      return this.opts.store.workflows.control(run.ownerId, run.id, 'resume', this.opts.now())
     }
-    return this.kick(ticketId)
+    return run.status === 'queued' || run.status === 'running' || run.status === 'succeeded'
   }
 
   ended(ticketId: string): void {

@@ -661,10 +661,11 @@ async function main(): Promise<void> {
   }
   if (cmd === 'retry') {
     const ticketRef = bare(3)[0]
-    const resolved = (() => {
+    const { resolved, native } = (() => {
       const store = openInspectStore(home)
       try {
-        return resolveTicket(store, ticketRef)
+        const resolved = resolveTicket(store, ticketRef)
+        return { resolved, native: Boolean(store.workflows.ticketProgress(resolved.id)) }
       } finally {
         store.close()
       }
@@ -675,8 +676,13 @@ async function main(): Promise<void> {
         console.log(`unknown ticket ${resolved.id}`)
         return
       }
+      if (native) {
+        console.log(`native workflow retry requested for ${ticket.id}`)
+        return
+      }
       console.log(`retry queued ${ticket.id} "${ticket.title}" (new Assignment, stage ${ticketStage(ticket)})`)
-    }, requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`)
+    }, native ? undefined : requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`,
+    native ? createLocalBugFixProfile(home) : undefined)
     return
   }
   if (cmd === 'always-on') {
@@ -1097,10 +1103,11 @@ async function main(): Promise<void> {
   if (cmd === 'resume') {
     const ticketRef = bare(3, ['reason'])[0]
     const reason = option('reason')
-    const resolved = (() => {
+    const { resolved, native } = (() => {
       const store = openInspectStore(home)
       try {
-        return resolveTicket(store, ticketRef)
+        const resolved = resolveTicket(store, ticketRef)
+        return { resolved, native: Boolean(store.workflows.ticketProgress(resolved.id)) }
       } finally {
         store.close()
       }
@@ -1116,7 +1123,8 @@ async function main(): Promise<void> {
       console.log(`  stage: ${ticketStage(outcome.ticket)}`)
       const pending = outcome.ticket.collab?.guidance.filter(item => !item.seenByWorker).length ?? 0
       if (pending > 0) console.log(`  guidance delivered in this turn: ${pending}`)
-    }, requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`)
+    }, native ? undefined : requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`,
+    native ? createLocalBugFixProfile(home) : undefined)
     return
   }
   if (cmd === 'collab') {

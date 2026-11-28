@@ -49,3 +49,45 @@ it('runs a native repair through the CLI and leaves the source unchanged', () =>
     fs.rmSync(home, { recursive: true, force: true })
   }
 }, 35_000)
+
+it('resumes and retries a native Ticket from the standalone owner CLI', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-native-controls-'))
+  try {
+    const source = path.join(home, 'source')
+    fs.mkdirSync(source)
+    const git = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: source, encoding: 'utf8' }).trim()
+    git('init', '-q', '--template=')
+    git('-c', 'user.email=fixture@example.com', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-qm', 'baseline')
+    fs.writeFileSync(path.join(home, 'native-bug-fix.json'), JSON.stringify({
+      id: 'fixture', source, baseline: git('rev-parse', 'HEAD'),
+      verification: { argv: [process.execPath, '-e', 'process.exit(1)'], environmentRevision: 'fixture', expectedFailure: 1 },
+    }), { mode: 0o600 })
+    function run(...args: string[]) {
+      return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', ...args], {
+        cwd: process.cwd(), encoding: 'utf8', timeout: 30_000,
+        env: {
+          PATH: process.env.PATH, HOME: home, LOFIBOT_HOME: home, TMPDIR: home,
+          TSX_DISABLE_CACHE: '1', LOFIBOT_ALLOW_MOCK_FIXTURE: '1', NODE_NO_WARNINGS: '1', CI: 'true',
+        },
+      })
+    }
+    const opened = run('workflow', 'bug-fix', 'fixture', 'wait for implementation')
+    expect(opened.status, opened.stderr).toBe(0)
+    expect(opened.stdout).toContain('workflow: bug-fix v1 waiting')
+    const ticket = /^ticket: (\S+)$/m.exec(opened.stdout)?.[1]
+    expect(ticket).toBeTruthy()
+    const paused = run('pause', ticket!)
+    expect(paused.status, paused.stderr).toBe(0)
+    const resumed = run('resume', ticket!)
+    expect(resumed.status, resumed.stderr).toBe(0)
+    expect(resumed.stdout).toContain('resumed ' + ticket)
+    const retried = run('retry', ticket!)
+    expect(retried.status, retried.stderr).toBe(0)
+    expect(retried.stdout).toContain('native workflow retry requested')
+    const receipt = run('receipt', ticket!)
+    expect(receipt.status, receipt.stderr).toBe(0)
+    expect(receipt.stdout).toContain('implement status=waiting attempts=3')
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}, 45_000)

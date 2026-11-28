@@ -287,12 +287,19 @@ export class WorkflowStore {
   }
 
   private cancel(runId: string, now: number): void {
-    this.db.prepare(`UPDATE workflow_attempts SET status = 'cancelled', finished_at = MAX(started_at, ?), reason = 'cancelled'
-      WHERE run_id = ? AND status = 'running'`).run(now, runId)
+    const irreversible = this.db.prepare(`SELECT step.id FROM workflow_steps step
+      JOIN workflow_runs run ON run.id = step.run_id
+      WHERE run.id = ? AND run.workflow_id = 'bug-fix' AND step.id = 'implement' AND step.status = 'running'`)
+      .get(runId) as { id: string } | undefined
+    this.db.prepare(`UPDATE workflow_attempts SET status = 'cancelled', finished_at = MAX(started_at, ?),
+      reason = CASE WHEN step_id = ? THEN ? ELSE 'cancelled' END
+      WHERE run_id = ? AND status = 'running'`).run(now, irreversible?.id ?? null, WORKFLOW_RECONCILIATION_REQUIRED, runId)
     this.db.prepare(`UPDATE workflow_steps SET status = 'cancelled', lease_until = NULL,
-      reason = CASE WHEN reason = ? THEN reason ELSE 'cancelled' END
-      WHERE run_id = ? AND status <> 'succeeded'`).run(WORKFLOW_RECONCILIATION_REQUIRED, runId)
-    this.setStatus(runId, 'cancelled', 'cancelled')
+      reason = CASE WHEN id = ? OR reason = ? THEN ? ELSE 'cancelled' END
+      WHERE run_id = ? AND status <> 'succeeded'`).run(
+      irreversible?.id ?? null, WORKFLOW_RECONCILIATION_REQUIRED, WORKFLOW_RECONCILIATION_REQUIRED, runId,
+    )
+    this.setStatus(runId, 'cancelled', irreversible ? WORKFLOW_RECONCILIATION_REQUIRED : 'cancelled')
   }
 
   attempts(ownerId: string, runId: string): WorkflowAttempt[] {
