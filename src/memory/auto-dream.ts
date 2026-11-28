@@ -271,9 +271,11 @@ export class AutoDream {
           + 'When newer user evidence explicitly corrects a rule or value, apply the correction to the current page. '
           + 'Remove superseded values and identifiers, including mentions in change logs and examples. '
           + 'Historical details stay in their cited evidence rows. '
-          + 'Return only JSON. Prefer claims: an array of {key,text,evidence_ids} changes. '
-          + 'Use a stable lowercase hyphenated subject key, such as package-manager, for the same fact across corrections. '
-          + 'Each item must cite supporting IDs from this batch only. Leave unaffected claims out of the changes. '
+          + 'Return one JSON object, with claim updates under the exact top-level key claims. '
+          + 'Example: {"claims":[{"key":"package-manager","text":"Use pnpm.","evidence_ids":[42]}]}. '
+          + 'For a correction, copy the existing claim key verbatim, replace its text, and preserve unrelated requirements about that same subject. '
+          + 'Use new lowercase hyphenated keys only for independent subjects. '
+          + 'Each item cites supporting IDs from the current evidence batch. Omit unchanged claims. '
           + 'If newer evidence explicitly corrects an older unstructured note, set remove_legacy_line to the exact complete line it replaces. '
           + 'For late evidence, propose only independent claim changes and omit claims that conflict with newer unstructured notes. '
           + 'You may use the older page and evidence_ids format for a newer batch with no structured claims. '
@@ -302,26 +304,28 @@ export class AutoDream {
     const text = response.text?.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
     if (!text || text.length > 20_000 || response.toolCalls?.length) throw new Error('Invalid consolidation response')
     const proposed = JSON.parse(text) as {
-      page?: unknown; evidence_ids?: unknown; edits?: unknown; wiki?: unknown; claims?: unknown
+      page?: unknown; evidence_ids?: unknown; edits?: unknown; wiki?: unknown; claims?: unknown; changes?: unknown
     } | null
     if (!proposed || typeof proposed !== 'object' || Array.isArray(proposed)) {
       throw new Error('Invalid consolidation response')
     }
-    if (proposed.claims !== undefined && proposed.page != null) {
+    if (proposed.claims !== undefined && proposed.changes !== undefined) throw new Error('Ambiguous claim changes')
+    const claimChanges = proposed.claims === undefined ? proposed.changes : proposed.claims
+    if (claimChanges !== undefined && proposed.page != null) {
       throw new Error('Claim changes cannot include a replacement page')
     }
 
     const availableIds = new Set(work.entries.map(entry => entry.id))
     const current = work.claims ?? { legacy: work.previous, claims: [] }
-    const claims = proposed.claims === undefined ? undefined
-      : reviseClaims(current, proposed.claims, availableIds, this.redact, !late)
+    const claims = claimChanges === undefined ? undefined
+      : reviseClaims(current, claimChanges, availableIds, this.redact, !late)
     const claimPage = claims ? renderClaims(claims) : undefined
     if (claimPage && claimPage.length > MAX_PAGE) throw new Error('Consolidation claims exceed the page limit')
     if (late) return { page: claimPage, edits: [], claims }
 
     if (work.claims && proposed.page != null) throw new Error('Use claim changes to update structured memory')
     if (proposed.page !== null && (proposed.page !== undefined
-      || (proposed.wiki === undefined && proposed.claims === undefined))
+      || (proposed.wiki === undefined && claimChanges === undefined))
       && (typeof proposed.page !== 'string' || !proposed.page.trim() || proposed.page.length > MAX_PAGE)) {
       throw new Error('Consolidation requires a bounded page, claim changes, Wiki changes, or null')
     }

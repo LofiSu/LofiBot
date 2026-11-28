@@ -625,3 +625,14 @@ it('restores claim provenance, Wiki pages and index from the same automatic revi
   expect(memory.execute(session, { command: 'view', path: topic })).toContain('Build with pnpm')
   expect(memory.index(session)).toContain(topic)
 })
+
+it('validates structured claims when a model uses the observed changes wrapper', async () => {
+  const { store, memory } = fixture()
+  append(store, 'Use pnpm for the project.')
+  const model = stub(async () => ({
+    text: '{"changes":[{"key":"package-manager","text":"Use pnpm.","evidence_ids":[1]}]}',
+  }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(memory.readConsolidated(memory.consolidationScope(session)!))
+    .toContain('**package-manager**: Use pnpm. (Evidence rows: 1)')
+})
