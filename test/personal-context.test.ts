@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { AgentCollaboration } from '../src/channels/agent-collaboration.ts'
+import { signA2ARequest } from '../src/channels/a2a-auth.ts'
+import { AGENT_CACHED_CONTEXT_PROTOCOL, resolveAgentCachedContext, type AgentContextRequest } from '../src/harness/agent-context.ts'
 import { A2ARouter } from '../src/channels/a2a.ts'
 import { MainAgentDelegation, loadAgentDelegations } from '../src/harness/agent-delegation.ts'
 import type { Ticket } from '../src/shared/types.ts'
@@ -315,6 +317,63 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
       expect(JSON.stringify(receiving.listAttempts())).not.toContain(forbidden)
     }
     expect(JSON.stringify(issued)).not.toContain('credentialBinding')
+    const request: AgentContextRequest = {
+      ticketId, peerId, attemptId: sent.attemptId, generation: 1, grantId: issued.grantId, ref,
+    }
+    const signPull = (requested: AgentContextRequest, signedBy = peerId) => {
+      const body = JSON.stringify({ protocol: AGENT_CACHED_CONTEXT_PROTOCOL, ...requested })
+      const { headers } = signA2ARequest({ peerId: signedBy, secret: inward, body })
+      return { body, headers }
+    }
+    const pull = (requested: AgentContextRequest, currentEnv = env, signedBy = peerId, now?: () => string) =>
+      resolveAgentCachedContext({ store, ownerId, home, env: currentEnv, redact, now, ...signPull(requested, signedBy) })
+    expect(pull(request)).toBeUndefined()
+    const cached = cli([...args, '--allow-cached-export']) as { grantId: string; expiresAt: string; cachedExport: string }
+    expect(cached.cachedExport).toBe('owner-approved-v1')
+    expect(JSON.stringify(cached)).not.toContain(contextText)
+    const cachedRequest = { ...request, grantId: cached.grantId }
+    expect(pull(cachedRequest)).toEqual({ ref, text: `Private context\n${contextText}`, truncated: false })
+    const signed = signPull(cachedRequest)
+    expect(resolveAgentCachedContext({ store, ownerId, home, env, redact, ...signed, body: signed.body + ' ' })).toBeUndefined()
+    expect(resolveAgentCachedContext({ store, ownerId, home, env, redact, ...signed })?.ref).toEqual(ref)
+    expect(resolveAgentCachedContext({ store, ownerId, home, env, redact, ...signed })).toBeUndefined()
+    expect(pull({ ...cachedRequest, ref: { ...ref, revision: 2 } })).toBeUndefined()
+    expect(pull({ ...cachedRequest, generation: 2 })).toBeUndefined()
+    expect(pull(cachedRequest, env, 'different-peer')).toBeUndefined()
+    expect(pull(cachedRequest, env, peerId, () => cached.expiresAt)).toBeUndefined()
+    expect(pull(cachedRequest, { ...env, CONTEXT_GRANT_INWARD: 'context-grant-inbound-only-rotation-000003' })).toBeUndefined()
+    policy(endpoint.replace('127.0.0.1', 'localhost'))
+    expect(pull(cachedRequest)).toBeUndefined()
+    policy(endpoint)
+    configureConnectors(home, ['gmail'], { ...firstCredentials, refreshToken: 'rotated-fixture-token' })
+    expect(pull(cachedRequest)).toBeUndefined()
+    configureConnectors(home, ['drive'])
+    expect(pull(cachedRequest)).toBeUndefined()
+    configureConnectors(home, ['gmail'])
+    store.putDoc('ticket', ticketId, { ...ticket, collab: { paused: { at: ticket.createdAt } } })
+    expect(pull(cachedRequest)).toBeUndefined()
+    store.putDoc('ticket', ticketId, ticket)
+    cli(['revoke-grant', cached.grantId])
+    expect(pull(cachedRequest)).toBeUndefined()
+
+    const larger = new ConnectorIndex(store, { redact, credentialBinding: googleCredentialBinding(firstCredentials) })
+      .upsert([{
+        service: 'gmail', kind: 'message', externalId: 'record', title: 'Updated context',
+        text: 'private-secret ' + '🚀'.repeat(1200),
+        occurredAt: '2026-11-29T01:00:00.000Z', updatedAt: '2026-11-29T01:00:00.000Z',
+      }]).records[0]!
+    const nextRef = cli(['import', larger.id]) as { itemId: string; revision: number }
+    expect(nextRef).toEqual({ itemId: ref.itemId, revision: 2 })
+    const boundedGrant = cli([
+      ...args, `${nextRef.itemId}@${nextRef.revision}`, '--allow-cached-export',
+    ]) as { grantId: string }
+    const boundedRequest = { ...cachedRequest, grantId: boundedGrant.grantId }
+    expect(pull(boundedRequest)?.text).toBe(`Private context\n${contextText}`)
+    const bounded = pull({ ...boundedRequest, ref: nextRef })
+    expect(bounded).toMatchObject({ ref: nextRef, truncated: true })
+    expect(bounded?.text).toContain('[redacted]')
+    expect(bounded?.text).not.toContain('�')
+    expect(Buffer.byteLength(bounded?.text ?? '')).toBeLessThanOrEqual(4_096)
     const memory = new PersonalContext(store, redact, () => true)
     expect(() => memory.read({
       ownerId, principalId: `agent:${peerId}`, ticketId, attemptId: sent.attemptId, grantId: issued.grantId,
@@ -333,11 +392,15 @@ it('issues bounded metadata only for the exact confirmed live outbound Agent att
     })
     expect(() => cli(args)).toThrow(/linked outbound/)
     store.putDoc('agent_collaboration_attempt', attemptKey, active)
+    const finalGrant = cli([...args, '--allow-cached-export']) as { grantId: string }
+    const finalRequest = { ...request, grantId: finalGrant.grantId }
+    expect(pull(finalRequest)?.text).toContain(contextText)
     attempts.prepareSubmission(peerId, {
       attemptId: sent.attemptId, generation: 2, messageId: 'task-2', objective: 'Public fixture',
       allowedProfiles: [{ harness: 'codex', model: 'analysis' }],
     })
     expect(() => cli(args)).toThrow(/linked outbound/)
+    expect(pull(finalRequest)).toBeUndefined()
   } finally {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))

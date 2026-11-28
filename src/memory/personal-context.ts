@@ -46,6 +46,7 @@ export interface AgentContextGrantBinding {
   generation: number
   endpoint: string
   credentialBinding: string
+  cachedExport?: 'owner-approved-v1'
 }
 
 interface ContextGrant {
@@ -186,6 +187,27 @@ export class PersonalContext {
     if (text === undefined) throw unavailable()
     const { blobId: _blobId, ...excerpt } = record
     return { ...excerpt, text, isCurrent: item.currentRevision === ref.revision }
+  }
+
+  /** Read through the distinct export purpose after current transport and link validation. */
+  readAgentCachedExport(
+    ownerId: string,
+    request: { ticketId: string; peerId: string; attemptId: string; generation: number; grantId: string; ref: ContextRef },
+    current: Pick<AgentContextGrantBinding, 'endpoint' | 'credentialBinding'>,
+  ): ContextExcerpt {
+    const { grantId, ticketId, attemptId, peerId, generation, ref } = request
+    const grant = this.store.getDoc<ContextGrant>(GRANT, grantId)
+    const agent = grant?.agent
+    if (!grant || agent?.version !== 1 || agent.cachedExport !== 'owner-approved-v1'
+      || grant.ownerId !== ownerId || grant.principalId !== `agent:${peerId}`
+      || grant.ticketId !== ticketId || grant.attemptId !== attemptId
+      || agent.peerId !== peerId || agent.generation !== generation
+      || agent.endpoint !== current.endpoint || agent.credentialBinding !== current.credentialBinding
+      || !(Date.parse(grant.expiresAt) > Date.parse(this.now()))
+      || !grant.allowedRefs.some(allowed => allowed.itemId === ref.itemId && allowed.revision === ref.revision)) {
+      throw unavailable()
+    }
+    return this.read({ ownerId, principalId: ownerId }, ref)
   }
 
   readCurrent(scope: ContextScope, itemId: string): ContextExcerpt {

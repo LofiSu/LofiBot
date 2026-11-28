@@ -3,7 +3,7 @@ import { googleCredentialBinding, loadConnectorConfig, resolveGoogleCredentials 
 import { ConnectorIndex } from '../connectors/index-store.ts'
 import { PersonalContext, type ContextRef } from '../memory/personal-context.ts'
 import { confirmedAgentContextPeer, loadAgentDelegations } from '../harness/agent-delegation.ts'
-import type { Ticket } from '../shared/types.ts'
+import { requireLiveAgentContextLink } from '../harness/agent-context.ts'
 import { UserError } from '../shared/errors.ts'
 import { Store } from '../store/sqlite.ts'
 
@@ -84,7 +84,7 @@ export function runPersonalContextCommand(
       context.revokeSource(ownerId, sourceId)
       return { sourceId, revoked: true }
     }
-    throw new UserError('usage: lofibot context import <connector-id> [project] | search [query] | show <item-id> [revision] | revoke-source <source-id> | grant-agent <ticket> <peer> <attempt> <generation> <item>@<revision> [...] | revoke-grant <grant-id>')
+    throw new UserError('usage: lofibot context import <connector-id> [project] | search [query] | show <item-id> [revision] | revoke-source <source-id> | grant-agent <ticket> <peer> <attempt> <generation> <item>@<revision> [...] [--allow-cached-export] | revoke-grant <grant-id>')
   } finally {
     store.close()
   }
@@ -99,7 +99,8 @@ function grantAgentContext(input: {
   parameters: string[]
 }): unknown {
   const { store, context, home, ownerId, env, parameters } = input
-  const [ticketId, peerId, attemptId, generationText, ...values] = parameters
+  const cachedExport = parameters.at(-1) === '--allow-cached-export'
+  const [ticketId, peerId, attemptId, generationText, ...values] = cachedExport ? parameters.slice(0, -1) : parameters
   const identity = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
   if (!ticketId || !peerId || !attemptId || ![ownerId, ticketId, peerId, attemptId].every(id => identity.test(id))
     || !generationText || !/^[1-4]$/.test(generationText) || values.length < 1 || values.length > 8
@@ -118,20 +119,11 @@ function grantAgentContext(input: {
   return store.atomic(() => {
     // Serialize the correlated reads with Ticket and attempt state writes.
     store.nextId('agent_collaboration_transaction')
-    const ticket = store.getDoc<Ticket>('ticket', ticketId)
-    if (!ticket || ticket.ended || ticket.speculative || ticket.collab?.paused
-      || ticket.collab?.approvals?.some(approval => approval.status === 'pending')) {
-      throw new UserError('context grant requires a live authorized Ticket')
-    }
-    const linked = store.listReceiptAgentCollaborations(ticketId, ownerId).find(row =>
-      row.peerId === peerId && row.attemptId === attemptId && row.generation === generation)
-    if (!linked || !['recorded', 'accepted', 'progress', 'needs_input'].includes(linked.state)) {
-      throw new UserError('current linked outbound Agent attempt is unavailable')
-    }
+    requireLiveAgentContextLink(store, ownerId, { ticketId, peerId, attemptId, generation })
     const peer = confirmedAgentContextPeer(store, ownerId, ticketId, peerId, attemptId, generation, config)
     if (!peer) throw new UserError('context grant requires confirmed delivery under the current Agent policy')
     const grantId = context.grantAgent(ownerId, { ticketId, attemptId, expiresAt, allowedRefs },
-      { version: 1, peerId, generation, ...peer })
-    return { grantId, ticketId, peerId, attemptId, generation, endpoint: peer.endpoint, expiresAt, allowedRefs }
+      { version: 1, peerId, generation, ...peer, ...(cachedExport ? { cachedExport: 'owner-approved-v1' } : {}) })
+    return { grantId, ticketId, peerId, attemptId, generation, endpoint: peer.endpoint, expiresAt, allowedRefs, ...(cachedExport ? { cachedExport: 'owner-approved-v1' } : {}) }
   })
 }

@@ -252,8 +252,14 @@ Use `lofibot context grant-agent <ticket> <peer> <attempt> <generation>
 context revisions for 15 minutes. Issuance requires a live linked outbound
 generation and confirmed Main Agent delivery with the current peer policy,
 endpoint, and both peer credentials pinned at dispatch. `lofibot context revoke-grant <grant-id>` removes the approval.
-These commands record grant metadata locally. The current collaboration
-protocol exchanges public task correspondence.
+Add `--allow-cached-export` to explicitly allow a future authenticated peer
+pull to return up to 4,096 UTF-8 bytes from each selected cached revision during
+the grant lifetime. This choice authorizes cached data independently of the
+original Google resource's live access controls. Current connector credentials,
+service configuration and local revocations still apply. Existing grants and
+grants created without the flag provide no cached export permission. The owner
+CLI records this permission locally. The local resolver verifies the signed
+request bytes and the current outbound attempt. Peer transport remains pending.
 
 Direct-chat Router sessions and Workers can use the `memory` tool to manage
 text notes in a virtual `/memories` directory backed by SQLite. Router scopes
