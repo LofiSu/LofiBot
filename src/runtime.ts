@@ -26,6 +26,7 @@ import { cleanupDirectThreadSubscriptions, isConversationTicket, isDirectConvers
 import { withSessionRole } from './core/session-role.ts'
 import { bindRolePorts } from './core/role-ports.ts'
 import type { Host } from './core/host.ts'
+import { cliTrigger } from './channels/cli.ts'
 import { githubRepoFromEnv } from './channels/github-source.ts'
 import { parseBashAllowNetwork } from './env/bash-allow-network.ts'
 import { parseBashTimeoutMs } from './env/bash-timeout.ts'
@@ -64,7 +65,7 @@ import { MachineRegistry } from './harness/machines.ts'
 import { McpToolSource } from './harness/mcp.ts'
 import { parseMcpServers, type McpServerConfig } from './harness/mcp-config.ts'
 import { TeamRegistry } from './harness/team.ts'
-import { createModelFromEnv, HttpAnthropic, HttpOpenAI, roleModelsFromEnv, type Model } from './harness/model.ts'
+import { createModelFromEnv, HttpAnthropic, HttpOpenAI, roleModelsFromEnv, workerModelProfilesFromEnv, type Model, type WorkerModelProfile } from './harness/model.ts'
 import { directChatRouterShard, SessionJournal, workerSessionId } from './harness/session.ts'
 import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
 import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
@@ -109,7 +110,7 @@ import { recordRemoteResult, remoteResultSeen } from './harness/remote-results.t
 import type { RemoteEligibleReason, RemoteMeshAssignmentResultEvent } from './harness/remote-node.ts'
 import type { WorkerReport } from './shared/ports.ts'
 import { Logger } from './shared/log.ts'
-import { threadKey, type Assignment, type Disposition, type ObjectRef, type ReceiveResult, type Role, type Thread, type Ticket, type Trigger, type TriggerTrust } from './shared/types.ts'
+import { threadKey, type Assignment, type Disposition, type ObjectRef, type ReceiveResult, type Role, type Thread, type Ticket, type Trigger, type TriggerTrust, type WorkerModelSelection } from './shared/types.ts'
 import { Store } from './store/sqlite.ts'
 import { Watchdog } from './watchdog/watchdog.ts'
 import { settleSpeculation } from './speculate/silent.ts'
@@ -529,6 +530,8 @@ export class Runtime {
   readonly slowPathPolicy?: PolicyClassifier
 
   private readonly redact: (text: string) => string
+  private readonly workerProfiles: ReadonlyMap<string, WorkerModelProfile>
+  private readonly requiredWorkerCapabilities: readonly string[]
   private readonly batchWindowMs: number
   private readonly admission: AdmissionRules
   /** Kept so finish() can close external MCP server processes. */
@@ -597,6 +600,8 @@ export class Runtime {
     slowPathMode: SlowPathMode
     slowPathPolicy?: PolicyClassifier
     redact: (text: string) => string
+    workerProfiles: ReadonlyMap<string, WorkerModelProfile>
+    requiredWorkerCapabilities: readonly string[]
     batchWindowMs: number
     admission: AdmissionRules
     tools: ToolRegistry
@@ -635,6 +640,8 @@ export class Runtime {
     this.slowPathMode = parts.slowPathMode
     this.slowPathPolicy = parts.slowPathPolicy
     this.redact = parts.redact
+    this.workerProfiles = parts.workerProfiles
+    this.requiredWorkerCapabilities = parts.requiredWorkerCapabilities
     this.batchWindowMs = parts.batchWindowMs
     this.admission = parts.admission
     this.tools = parts.tools
@@ -707,6 +714,8 @@ export class Runtime {
     if (mcpConfig.error) log.info(`[mcp] LOFIBOT_MCP_SERVERS ignored: ${mcpConfig.error}`)
     const model = opts.model ?? createModelFromEnv(baseEnv)
     const models = { ...roleModelsFromEnv(baseEnv, model), ...(opts.models ?? {}) }
+    const workerProfiles = workerModelProfilesFromEnv(baseEnv)
+    const requiredWorkerCapabilities = requiredMeshCapabilities(baseEnv)
     // Validate and build the owner-gated adapter before opening SQLite so a
     // malformed endpoint or unusable executable cannot leak a Store handle.
     const browserErrands = browserConfig
@@ -1915,6 +1924,15 @@ export class Runtime {
     const harness = new Harness({
       model,
       models,
+      workerProfiles: requiredWorkerCapabilities.length ? new Map() : workerProfiles,
+      workerProfileUnavailable: ticket => {
+        if (ticket.ended || ticket.assignments.at(-1)?.state === 'ended') return
+        engine.report(ticket.id, {
+          kind: 'blocked',
+          text: 'The selected local Worker model profile is unavailable. Restore its original configuration before retrying.',
+          deliver: false,
+        })
+      },
       tools,
       store,
       assignmentStarted: (ticketId, assignmentId, sessionId) => {
@@ -1944,8 +1962,9 @@ export class Runtime {
         return disposition?.shards?.length ? disposition.shards : ['default']
       },
       pickNode: (ticketId, ticket) => {
-        const need = requiredMeshCapabilities(baseEnv)
-        const nodeId = placement.pickNode(ticketId, need)
+        const nodeId = ticket.workerModel
+          ? workerMesh.pickNode(ticketId)?.id
+          : placement.pickNode(ticketId, requiredWorkerCapabilities)
         if (nodeId) {
           metrics.increment('mesh.assigned')
           // Local placement chosen (the returned id is the in-process node).
@@ -2240,6 +2259,8 @@ export class Runtime {
       slowPathMode: slowPath.mode,
       ...(slowPath.classifier ? { slowPathPolicy: slowPath.classifier } : {}),
       redact,
+      workerProfiles,
+      requiredWorkerCapabilities,
       batchWindowMs: opts.batchWindowMs ?? 0,
       admission,
       tools,
@@ -3030,6 +3051,19 @@ export class Runtime {
     return this.commitIngress(safe, filterTrigger(safe, this.model, this.admission))
   }
 
+  /** Local CLI owner approval. Channel payloads never reach this entry point. */
+  ingestLocalOwnerWork(text: string, profile: string): ReceiveResult {
+    if (this.requiredWorkerCapabilities.length) {
+      throw new UserError('a local Worker model profile is incompatible with required remote capabilities')
+    }
+    const choice = this.workerProfiles.get(profile)
+    if (!choice) throw new UserError('unknown Worker model profile')
+    const trigger = cliTrigger({ text: this.redact(text) })
+    const duplicate = this.duplicate(trigger)
+    if (duplicate) return duplicate
+    return this.commitIngress(trigger, filterTrigger(trigger, this.model, this.admission), choice.selection)
+  }
+
   /**
    * Ingress with the configured Slow Path. In rules mode this is exactly the
    * sync path; in model mode it awaits the policy (which never rejects and
@@ -3087,7 +3121,9 @@ export class Runtime {
    * admission sidecar, inline/spill, shards, Engine.receive, filtered/disposition
    * logging, fan-out delivery, and Eval scheduling.
    */
-  private commitIngress(safe: Trigger, verdict: FilterVerdict): ReceiveResult {
+  private commitIngress(
+    safe: Trigger, verdict: FilterVerdict, workerModel?: WorkerModelSelection,
+  ): ReceiveResult {
     if (verdict.action === 'pass') this.metrics.increment('ingress.admit')
     else this.metrics.increment('ingress.drop')
     this.log.info(
@@ -3125,6 +3161,7 @@ export class Runtime {
         spillId: recall.spillId,
         refs: triggerRefs,
         strength: safe.speculate === true ? 'maybe' : verdict.strength,
+        ...(workerModel ? { workerModel } : {}),
         filterText: safe.text,
         shards,
       }

@@ -4,7 +4,7 @@ import type { Metrics } from '../metrics/metrics.ts'
 import { formatRefs } from '../memory/graph.ts'
 import type { VerificationRecord } from '../memory/verification.ts'
 import type { Assignment, Role, Ticket, Trigger } from '../shared/types.ts'
-import type { Model, ModelMessage } from './model.ts'
+import type { WorkerModelProfile, Model, ModelMessage } from './model.ts'
 import type { SkillInfo } from '../env/skills.ts'
 import { systemPrompt, type PromptFiles } from './prompts.ts'
 import type { LocalAgentInfo } from '../env/local-agents.ts'
@@ -29,6 +29,8 @@ export interface HarnessOptions {
   model: Model
   /** Optional per-role models (Router is usually lighter than the Worker). */
   models?: Partial<Record<Role, Model>>
+  workerProfiles?: ReadonlyMap<string, WorkerModelProfile>
+  workerProfileUnavailable?: (ticket: Ticket) => void
   tools: ToolRegistry
   store: Store
   /** Host bookkeeping when a worker session starts. The harness does not hold the Engine. */
@@ -182,7 +184,14 @@ export class Harness {
     if (byRole.length) this.opts.log(`[harness] role models ${byRole.join(' ')}`)
   }
 
-  private modelFor(role: Role): Model {
+  private modelFor(role: Role, ticket?: Ticket): Model | undefined {
+    if (role === 'worker' && ticket?.workerModel) {
+      const selected = this.opts.workerProfiles?.get(ticket.workerModel.profile)
+      if (selected && selected.selection.configuration === ticket.workerModel.configuration) return selected.model
+      this.opts.log(`[harness] selected Worker model unavailable ticketId=${ticket.id}`)
+      this.opts.workerProfileUnavailable?.(ticket)
+      return undefined
+    }
     return this.opts.models?.[role] ?? this.opts.model
   }
 
@@ -380,6 +389,7 @@ export class Harness {
       this.opts.log(`[harness] worker skipped ticketId=${ticketId} no-assignment`)
       return
     }
+    if (!this.modelFor('worker', latest)) return
     // No mesh configured: keep the original no-placement behavior.
     if (!this.opts.pickNode) return this.startNow(latest)
     const node = this.opts.pickNode(latest.id, latest)
@@ -987,6 +997,11 @@ export class Harness {
     sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
+    const ticket = role === 'worker' && ticketId
+      ? this.opts.store.getDoc<Ticket>('ticket', ticketId)
+      : undefined
+    const model = this.modelFor(role, ticket)
+    if (!model) return
     // A resident Router owns one stable creation time; a ticket turn must not
     // reset it like a per-Ticket Worker session.
     const existing = this.opts.store.listSessions().find(row => row.id === sessionId)
@@ -1001,7 +1016,7 @@ export class Harness {
     })
     try {
       await runTurn({
-        model: this.modelFor(role),
+        model,
         tools: this.opts.tools,
         journal: this.opts.journal,
         log: this.opts.log,

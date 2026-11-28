@@ -78,12 +78,20 @@ export function threadKey(ref: ThreadRef): string {
   return `${ref.source}:${ref.id}`
 }
 
+export interface WorkerModelSelection {
+  profile: string
+  /** Fingerprint of the owner-configured transport and model; no credentials. */
+  configuration: string
+}
+
 /**
  * Ingress-owned facts for one receive. The Runtime builds this next to the
  * trigger it just filtered; it is deliberately separate from `trigger.meta`,
  * which is untrusted and may be set by any channel adapter or caller.
  */
 export interface TriggerTrust {
+  /** Local-owner selection, supplied outside the inbound Trigger. */
+  workerModel?: WorkerModelSelection
   /** Spill the ingress layer itself created for this trigger. The only grant source. */
   spillId?: string
   /** Engine-owned Chain-of-Recall refs, including adjacent Thread triggers. */
@@ -298,6 +306,8 @@ export interface Ticket {
   title: string
   brief: string
   spillId?: string
+  /** Owner-selected profile for every native local Worker turn on this task. */
+  workerModel?: WorkerModelSelection
   /** Persistent 1:1 conversation envelope; not a per-message work ticket. */
   conversation?: boolean
   mandate: Mandate

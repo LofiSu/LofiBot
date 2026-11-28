@@ -188,6 +188,8 @@ function help(): void {
                             # --network checks token only; --check-chat implies it and reads chat metadata + one history item;
                             # send capability remains unverified
   pnpm lofibot chat "fix the login timeout"
+  pnpm lofibot chat --worker-model <profile> "check build warnings"
+                            # owner-allowlisted model for this task's native local Worker
   pnpm lofibot gateway [--port 4319] [--host 127.0.0.1]  # local OpenAI-compatible model gateway
   pnpm lofibot setup [--write] [--url http://host:port/v1]  # discover local LLMs, write gateway.config.json
   pnpm lofibot ui [--host 127.0.0.1] [--port <n>] [--token <token>]
@@ -548,7 +550,10 @@ async function main(): Promise<void> {
     const store = openInspectStore(home)
     const tickets = visibleTickets(store.listDocs<Ticket>('ticket'))
     if (tickets.length === 0) console.log('no tickets')
-    for (const ticket of tickets) console.log(`${ticket.id}\t${ticketStage(ticket)}\t${ticket.title}`)
+    for (const ticket of tickets) {
+      const profile = ticket.workerModel?.profile
+      console.log(`${ticket.id}\t${ticketStage(ticket)}\t${ticket.title}${profile ? `\tworker-model=${profile}` : ''}`)
+    }
     store.close()
     return
   }
@@ -1072,9 +1077,19 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'chat') {
-    const text = process.argv.slice(3).filter(part => !part.startsWith('--')).join(' ').trim()
+    const flags = process.argv.slice(3).filter(arg => arg === '--worker-model' || arg.startsWith('--worker-model='))
+    if (flags.length > 1) throw new Error('specify --worker-model once')
+    const flag = flags[0]
+    const profile = flag?.startsWith('--worker-model=') ? flag.slice('--worker-model='.length) : option('worker-model')
+    if (flag && (!profile || !/^[a-z][a-z0-9_-]{0,31}$/.test(profile))) {
+      throw new Error('--worker-model needs an allowlisted profile alias')
+    }
+    const text = bare(3, ['worker-model']).join(' ').trim()
     if (!text) throw new Error('chat needs text')
-    await runWithEmbeddedGateway(home, () => withRuntime(runtime => { runtime.ingest(cliTrigger({ text })) }))
+    await runWithEmbeddedGateway(home, () => withRuntime(runtime => {
+      if (profile) runtime.ingestLocalOwnerWork(text, profile)
+      else runtime.ingest(cliTrigger({ text }))
+    }))
     return
   }
   if (cmd === 'imessage') {

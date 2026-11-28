@@ -28,6 +28,20 @@ and no imports from higher modules.
 
 ## M1 — harness
 
+The local owner can choose an allowlisted native Worker model for a new
+work item. For example, set
+`LOFIBOT_WORKER_MODEL_PROFILES='{"review":"configured-model-id"}'`
+and run `lofibot chat --worker-model review "Fix the login timeout"`.
+The profile uses the normal Worker transport and its existing request
+controls. Use a stable configured endpoint for tasks that need to resume
+across processes, such as an already-running gateway. The work item retains
+the selected alias and a configuration fingerprint, and `lofibot tasks`
+shows the alias. A changed or missing profile blocks further Worker turns
+until the original configuration is restored. A selected profile uses a
+local Worker slot and is incompatible with required remote capabilities.
+Ordinary chat keeps the configured default.
+
+
 `loop.ts` runs Router/Worker turns, async jobs, guidance injection, and the
 Worker task. `session.ts` maps a shard to `router:<shard>` (the default shard
 keeps `router`). `mesh.ts` tracks online nodes, capacity, and in-flight tickets:

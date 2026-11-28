@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { readGatewayToken } from '../gateway/token.ts'
 import { ruleClassify, type SemanticHit, type SemanticModel } from '../ingress/filter.ts'
@@ -8,7 +9,7 @@ import {
   PolicyOutputError,
   type SemanticPolicy,
 } from '../ingress/policy.ts'
-import type { Role } from '../shared/types.ts'
+import type { Role, WorkerModelSelection } from '../shared/types.ts'
 import type { Trigger } from '../shared/types.ts'
 import { resolveLiveApi, type LiveApi } from './providers.ts'
 
@@ -575,6 +576,50 @@ export function roleModelsFromEnv(
     if (id) models[role] = createLiveModel({ ...live, model: id }, env)
   }
   return models
+}
+
+export interface WorkerModelProfile {
+  selection: WorkerModelSelection
+  model: Model
+}
+
+export function workerModelProfilesFromEnv(env: NodeJS.ProcessEnv): ReadonlyMap<string, WorkerModelProfile> {
+  const profiles = new Map<string, WorkerModelProfile>()
+  const raw = env.LOFIBOT_WORKER_MODEL_PROFILES?.trim()
+  if (!raw) return profiles
+  let entries: unknown
+  try {
+    entries = JSON.parse(raw)
+  } catch {
+    throw new Error('LOFIBOT_WORKER_MODEL_PROFILES must be a JSON object')
+  }
+  if (!isRecord(entries) || Array.isArray(entries) || Object.keys(entries).length > 16) {
+    throw new Error('LOFIBOT_WORKER_MODEL_PROFILES must be an object with at most 16 profiles')
+  }
+  if (Object.keys(entries).length === 0) return profiles
+  const fallback = resolveLiveModelApi(env)
+  // An explicit Worker role model uses the direct provider, as in roleModelsFromEnv.
+  let direct: LiveApi | null = null
+  if (env.LOFIBOT_WORKER_MODEL) {
+    try { direct = resolveLiveApi(env) } catch { /* Match roleModelsFromEnv fallback. */ }
+  }
+  const base = direct ?? fallback
+  if (!base) throw new Error('Worker model profiles need a configured model provider')
+  for (const [profile, modelId] of Object.entries(entries)) {
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(profile) || typeof modelId !== 'string'
+      || !/^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]{0,127}$/.test(modelId)
+      || modelId.includes('://') || modelId === 'auto') {
+      throw new Error('Worker model profiles require safe aliases and concrete model IDs')
+    }
+    const configuration = createHash('sha256')
+      .update(JSON.stringify([base.provider, base.protocol ?? 'openai', base.base, modelId]))
+      .digest('hex')
+    profiles.set(profile, {
+      selection: { profile, configuration },
+      model: createLiveModel({ ...base, model: modelId }, env),
+    })
+  }
+  return profiles
 }
 
 /** Live provider or the local gateway. Never returns MockModel. */

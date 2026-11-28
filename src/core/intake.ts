@@ -56,6 +56,7 @@ export class Intake {
     const owned: Trigger = {
       ...trigger,
       meta: {
+        ...(trust.workerModel ? { workerModel: trust.workerModel } : {}),
         label: trigger.text.replace(/\s+/g, ' ').trim().slice(0, 80),
         ...(trust.strength ? { strength: trust.strength } : {}),
         ...(trust.spillId ? { spillId: trust.spillId } : {}),

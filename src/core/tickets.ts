@@ -2,7 +2,7 @@ import { grantTicketSpill } from '../memory/acl.ts'
 import { refsForDecision, refsForTicket } from '../memory/graph.ts'
 import { isSpeculative } from '../speculate/gate.ts'
 import { UserError } from '../shared/errors.ts'
-import { threadKey, type Decision, type Strength, type Thread, type Ticket, type Trigger } from '../shared/types.ts'
+import { threadKey, type Decision, type Strength, type Thread, type Ticket, type Trigger, type WorkerModelSelection } from '../shared/types.ts'
 import type { Host } from './host.ts'
 import type { Replies } from './replies.ts'
 
@@ -40,11 +40,14 @@ export class Tickets {
       const ref = input.primary.threads[0]!
       channels.push({ source: ref.source, thread: ref.id })
     }
+    // Intake replaces caller metadata with its trusted sidecar before Evals read it.
+    const workerModel = input.primary.meta.workerModel as WorkerModelSelection | undefined
     const ticket: Ticket = {
       id,
       title,
       brief: input.primary.text,
       spillId,
+      ...(workerModel ? { workerModel } : {}),
       mandate: {
         strength: input.strength,
         policyVersion: input.policyVersion ?? 'policy-v1',
