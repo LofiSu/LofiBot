@@ -347,10 +347,11 @@ current generation. Instances sharing a state directory see their own attempts.
 Stable message IDs make matching retries idempotent across restarts. A
 conflicting body or late event for a closed generation is rejected. A higher
 generation replaces the current view while completed events remain in storage.
-Each local instance can retain 32 distinct attempts per peer across both
-directions. Each attempt accepts at most 64 unique events over its lifetime,
-including prior generations. Capacity errors reject new records and preserve
-history. Matching retries still succeed at capacity.
+Each local instance can retain 32 incoming and 32 outgoing attempts per peer.
+Each attempt supports generations 1 through 4 and up to 64 events over its
+lifetime. Every generation has up to 15 nonterminal events and a reserved
+terminal event. Capacity errors reject new records and preserve history
+without automatic eviction. Matching retries still succeed at capacity.
 
 This API stores correspondence. It does not start work, create a Ticket,
 or attach workspace data, credentials, or personal context. The runtime

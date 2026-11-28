@@ -156,14 +156,18 @@ it('scopes attempts and event deduplication to a local instance in a shared stor
 })
 
 it('bounds attempts per local instance and signed peer without deleting history', async () => {
-  const receiverEndpoint = await endpoint()
+  const [receiverEndpoint, workerEndpoint] = await Promise.all([endpoint(), endpoint()])
   const runtime = freshRuntime({ instanceId: HOST })
-  runtimes.push(runtime)
+  const peerRuntime = freshRuntime({ instanceId: WORKER })
+  runtimes.push(runtime, peerRuntime)
   const service = runtime.agentCollaboration([
-    { id: WORKER, inboundSecret: TO_HOST, acceptTaskMessages: true, url: receiverEndpoint.url, outboundSecret: TO_WORKER },
+    { id: WORKER, inboundSecret: TO_HOST, acceptTaskMessages: true, url: workerEndpoint.url, outboundSecret: TO_WORKER },
     { id: OTHER, inboundSecret: TO_HOST_OTHER, acceptTaskMessages: true },
   ])
   receiverEndpoint.holder.handler = service.handler
+  workerEndpoint.holder.handler = peerRuntime.agentCollaboration([
+    { id: HOST, inboundSecret: TO_WORKER, acceptTaskMessages: true },
+  ]).handler
   const sender = new A2AHttpTransport({ url: receiverEndpoint.url, peerId: WORKER, secret: TO_HOST })
   const other = new A2AHttpTransport({ url: receiverEndpoint.url, peerId: OTHER, secret: TO_HOST_OTHER })
   const body = { protocol: 'lofibot.agent', version: 1, kind: 'task', generation: 1, messageId: 'task', objective: 'Compare reports' }
@@ -174,11 +178,13 @@ it('bounds attempts per local instance and signed peer without deleting history'
   expect((await send('over-capacity')).status).toBe('failed')
   await expect(service.submit(WORKER, {
     attemptId: 'outgoing-over-capacity', generation: 1, messageId: 'task', objective: 'Review reports',
-  })).rejects.toThrow(/task capacity/)
+  })).resolves.toMatchObject({ status: 'delivered' })
+  expect(service.listAttempts().filter(attempt => attempt.direction === 'outgoing'))
+    .toMatchObject([{ attemptId: 'outgoing-over-capacity' }])
   expect((await send('attempt-0')).status).toBe('delivered')
   expect((await send('attempt-0', 2)).status).toBe('delivered')
   expect((await other.send({ from: OTHER, to: HOST, body: { ...body, attemptId: 'over-capacity' } })).status).toBe('delivered')
-  expect(service.listAttempts().filter(attempt => attempt.peerId === WORKER)).toHaveLength(32)
+  expect(service.listAttempts().filter(attempt => attempt.peerId === WORKER && attempt.direction === 'incoming')).toHaveLength(32)
   expect(service.listAttempts().filter(attempt => attempt.peerId === OTHER)).toHaveLength(1)
 })
 
@@ -199,17 +205,20 @@ it('keeps the event cap across task generations and permits a matching receipt r
   const task = { attemptId: 'bounded', messageId: 'task', objective: 'Review reports' }
   const rawWorker = new A2AHttpTransport({ url: hostEndpoint.url, peerId: WORKER, secret: TO_HOST })
   const event = { attemptId: task.attemptId, kind: 'progress' as const, message: 'Read one report' }
-  for (let generation = 1; generation <= 2; generation += 1) {
+  for (let generation = 1; generation <= 4; generation += 1) {
     expect((await host.submit(WORKER, { ...task, generation })).status).toBe('delivered')
-    for (let index = 0; index < 32; index += 1) {
+    for (let index = 0; index < 15; index += 1) {
       expect((await worker.sendEvent(HOST, { ...event, generation, messageId: `event-${index}` })).status).toBe('delivered')
     }
+    await expect(worker.sendEvent(HOST, { ...event, generation, messageId: 'over-capacity' })).rejects.toThrow(/capacity/)
+    expect((await rawWorker.send({
+      from: WORKER, to: HOST, body: { ...event, protocol: 'lofibot.agent', version: 1, generation, messageId: 'over-capacity' },
+    })).status).toBe('failed')
+    const terminal = { ...event, kind: 'completed' as const, generation, messageId: 'terminal' }
+    expect((await worker.sendEvent(HOST, terminal)).status).toBe('delivered')
+    expect((await worker.sendEvent(HOST, terminal)).status).toBe('delivered')
   }
-  await expect(worker.sendEvent(HOST, { ...event, generation: 2, messageId: 'over-capacity' })).rejects.toThrow(/capacity/)
-  expect((await rawWorker.send({
-    from: WORKER, to: HOST, body: { ...event, protocol: 'lofibot.agent', version: 1, generation: 2, messageId: 'over-capacity' },
-  })).status).toBe('failed')
-  expect((await worker.sendEvent(HOST, { ...event, generation: 2, messageId: 'event-0' })).status).toBe('delivered')
+  await expect(host.submit(WORKER, { ...task, generation: 5 })).rejects.toThrow(/generation/)
   expect(hostRuntime.store.listDocs('agent_collaboration_event')).toHaveLength(64)
 })
 

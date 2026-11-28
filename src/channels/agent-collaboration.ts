@@ -7,8 +7,10 @@ const PROTOCOL = 'lofibot.agent'
 const ATTEMPT_KIND = 'agent_collaboration_attempt'
 const EVENT_KIND = 'agent_collaboration_event'
 const MAX_TEXT_BYTES = 4_000
-const MAX_ATTEMPTS_PER_PEER = 32
-const MAX_EVENTS_PER_ATTEMPT = 64
+const MAX_ATTEMPTS_PER_DIRECTION = 32
+const MAX_GENERATION = 4
+const MAX_EVENTS_PER_GENERATION = 16
+const MAX_EVENTS_PER_ATTEMPT = MAX_GENERATION * MAX_EVENTS_PER_GENERATION
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 const EVENT_KINDS = ['accepted', 'progress', 'needs_input', 'completed', 'failed', 'cancelled'] as const
 
@@ -202,13 +204,10 @@ export class AgentCollaboration {
           && objective === current.objective) return
         throw new Error('Agent collaboration task is stale or conflicts with a recorded task')
       }
-      if (!current) {
-        const count = (scope: Direction): number => this.store.countDocsByPrefix(
-          ATTEMPT_KIND, tuplePrefix([this.instanceId, scope, peerId]), MAX_ATTEMPTS_PER_PEER,
-        )
-        if (count('incoming') + count('outgoing') >= MAX_ATTEMPTS_PER_PEER) {
-          throw new Error('Agent collaboration task capacity reached for this peer')
-        }
+      if (!current && this.store.countDocsByPrefix(
+        ATTEMPT_KIND, tuplePrefix([this.instanceId, direction, peerId]), MAX_ATTEMPTS_PER_DIRECTION,
+      ) >= MAX_ATTEMPTS_PER_DIRECTION) {
+        throw new Error('Agent collaboration task capacity reached for this peer and direction')
       }
       this.store.putDoc(ATTEMPT_KIND, key, {
         instanceId: this.instanceId, direction, peerId, attemptId, generation, messageId, objective, eventCount: 0,
@@ -232,7 +231,8 @@ export class AgentCollaboration {
         throw new Error('Agent collaboration event id conflicts with a recorded event')
       }
       if (isTerminal(attempt.lastEvent?.kind)) throw new Error('Agent collaboration attempt no longer accepts events')
-      if (this.store.countDocsByPrefix(
+      const generationLimit = isTerminal(kind) ? MAX_EVENTS_PER_GENERATION : MAX_EVENTS_PER_GENERATION - 1
+      if (attempt.eventCount >= generationLimit || this.store.countDocsByPrefix(
         EVENT_KIND, tuplePrefix([this.instanceId, direction, peerId, attemptId]), MAX_EVENTS_PER_ATTEMPT,
       ) >= MAX_EVENTS_PER_ATTEMPT) {
         throw new Error('Agent collaboration event capacity reached for this attempt')
@@ -269,9 +269,11 @@ function parseWire(value: unknown, redact: (text: string) => string): AgentWire 
   const { kind, attemptId, generation, messageId } = record
   const textKey = kind === 'task' ? 'objective' : 'message'
   const keys = ['protocol', 'version', 'kind', 'attemptId', 'generation', 'messageId', textKey]
+  if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1 || generation > MAX_GENERATION) {
+    throw new Error('invalid Agent collaboration generation')
+  }
   if (record.version !== 1 || typeof attemptId !== 'string' || !IDENTIFIER.test(attemptId)
     || typeof messageId !== 'string' || !IDENTIFIER.test(messageId)
-    || typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1
     || Object.keys(record).some(key => !keys.includes(key))) {
     throw new Error('invalid Agent collaboration message')
   }
