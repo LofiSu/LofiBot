@@ -41,7 +41,7 @@ export async function dreamMemory(
   ]
   const scope = { sessionId: session.id, role: session.role, ticketId: session.ticketId }
   let writes = 0
-  const evidence = new Map<number, 'user' | 'assistant'>()
+  const evidence = new Map<number, 'user' | 'assistant' | 'verification'>()
   for (let step = 0; step < MAX_STEPS; step++) {
     const result = await model.complete({
       role: session.role, messages, tools: [dreamMemorySpec, transcriptSpec],
@@ -53,7 +53,7 @@ export async function dreamMemory(
     if (!calls.length) return { summary, writes, limitReached: false }
     if (calls.length > MAX_CALLS_PER_STEP) throw new Error('Memory consolidation requested too many calls')
     messages.push({ role: 'assistant', content: summary, toolCalls: calls })
-    const readThisStep: [number, 'user' | 'assistant'][] = []
+    const readThisStep: [number, 'user' | 'assistant' | 'verification'][] = []
     for (const call of calls) {
       let output: unknown
       try {
@@ -64,9 +64,9 @@ export async function dreamMemory(
         } else if (call.name === memorySpec.name) {
           const { command, evidence_ids: ids, ...args } = call.args
           if (command !== 'view') {
-            if (!Array.isArray(ids) || ids.length > 12 || !ids.some(id => evidence.get(id) === 'user')
+            if (!Array.isArray(ids) || ids.length > 12 || !ids.some(id => evidence.get(id) === 'user' || evidence.get(id) === 'verification')
               || ids.some(id => !Number.isSafeInteger(id) || !evidence.has(id))) {
-              throw new Error('Read user transcript evidence before editing and cite returned evidence_ids')
+              throw new Error('Read user transcript evidence or a verified outcome before editing and cite returned evidence_ids')
             }
             if (!['create', 'str_replace', 'insert'].includes(String(command))) {
               throw new Error('Consolidation permits create and edits only')

@@ -2,6 +2,7 @@ import { withSessionRole } from '../core/session-role.ts'
 import { redactRecord } from '../env/sanitize.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { formatRefs } from '../memory/graph.ts'
+import { memoryVerification } from '../memory/verification.ts'
 import type { Assignment, Role, Ticket, Trigger } from '../shared/types.ts'
 import type { Model, ModelMessage } from './model.ts'
 import type { SkillInfo } from '../env/skills.ts'
@@ -1166,6 +1167,7 @@ async function runTurnBody(input: {
         return
       }
       let content: string
+      let verification: ReturnType<typeof memoryVerification>
       try {
         const result = await input.tools.invoke(toolCall, {
           sessionId: input.session.id,
@@ -1173,6 +1175,9 @@ async function runTurnBody(input: {
           ticketId: input.session.ticketId,
         })
         content = redact(JSON.stringify(result))
+        if (input.session.role === 'worker') {
+          verification = memoryVerification(toolCall.name, toolCall.args.command, result)
+        }
       } catch (error) {
         content = redact(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
       }
@@ -1184,6 +1189,7 @@ async function runTurnBody(input: {
         toolCallId: toolCall.id,
         content,
       })
+      if (verification) input.journal.append(input.session.id, verification)
     }
   }
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { runTurn } from '../src/harness/loop.ts'
 import type { CompletionRequest, Model } from '../src/harness/model.ts'
 import { SessionJournal } from '../src/harness/session.ts'
@@ -92,6 +92,25 @@ it('persists tool-authored notes across restart and injects only the current sco
   expect((await restarted.tools.specsFor('router', 'router')).map(tool => tool.name)).not.toContain('memory')
   await expect(restarted.tools.invoke({ name: 'memory_transcript', id: 'shared', args: {} },
     { sessionId: 'router', role: 'router' })).rejects.toThrow(/not available/)
+})
+
+it('records a verification from completed Worker tool calls without making raw output recallable', async () => {
+  const state = open(tempHome())
+  const session = { id: 'worker_verification', role: 'worker' as const, ticketId: 'verification' }
+  const invoke = vi.spyOn(state.tools, 'invoke').mockResolvedValue({ code: 1, stdout: 'raw internal output' })
+  let step = 0
+  const model = scripted(async () => {
+    if (step++ > 0) return { text: 'Checked' }
+    return { toolCalls: [
+      { name: 'bash', id: 'standard', args: { command: 'pnpm test' } },
+      { name: 'bash', id: 'compound', args: { command: 'pnpm test && cat private.txt' } },
+    ] }
+  })
+  await runTurn({ ...state, session, prompt: 'Verify', model })
+  expect(invoke).toHaveBeenCalledTimes(2)
+  const entries = state.memory.transcript(session.id, {}).entries.filter(entry => entry.role === 'verification')
+  expect(entries).toMatchObject([{ text: 'pnpm test exited with code 1' }])
+  expect(JSON.stringify(entries)).not.toContain('raw internal output')
 })
 
 it('consolidates with scoped evidence and exposes only memory tools', async () => {
