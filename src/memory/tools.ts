@@ -1,9 +1,10 @@
+import type { ConsolidatedClaims } from './claims.ts'
 import type { ToolSpec } from '../harness/model.ts'
 import { workerSessionId } from '../harness/session.ts'
 import { UserError } from '../shared/errors.ts'
 import { threadKey, type ChannelRef, type Role, type Ticket } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
-import { memoryNoteResult, MemoryNotes, type Note } from './notes.ts'
+import { memoryNoteResult, MemoryNotes, type Note, type WikiChange } from './notes.ts'
 import { readMemoryTranscript, readScopedMemoryTranscript } from './transcript.ts'
 
 export const memorySpec: ToolSpec = {
@@ -154,6 +155,12 @@ export class SessionMemory {
     return this.noteScope(session, ticket)
   }
 
+  belongsToThread(session: MemorySession, scope: string, thread: string): boolean {
+    return session.role === 'router'
+      ? session.sessionId === 'router:thread:' + thread
+      : scope === workerThreadScope([thread])
+  }
+
   /** Proactive context is visible in an outgoing thread; require a matching singleton. */
   recallForDestination(ticket: Ticket, channel: ChannelRef): string | undefined {
     const key = threadKey({ source: channel.source, id: channel.thread })
@@ -177,12 +184,28 @@ export class SessionMemory {
     return text === undefined ? undefined : this.redact(text)
   }
 
+  readConsolidatedClaims(scope: string): ConsolidatedClaims | undefined {
+    const document = this.notes.readConsolidatedClaims(scope)
+    if (!document) return undefined
+    return {
+      legacy: document.legacy === undefined ? undefined : this.redact(document.legacy),
+      claims: document.claims.map(claim => ({ ...claim, text: this.redact(claim.text) })),
+    }
+  }
+
   readEditableNotes(scope: string): Note[] {
     return this.notes.readEditableNotes(scope)
   }
 
-  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[]): void {
-    this.notes.applyConsolidation(scope, sessionId, page, edits)
+  readWikiSnapshot(scope: string): Note[] {
+    return this.notes.readWikiSnapshot(scope)
+  }
+
+  applyConsolidation(
+    scope: string, sessionId: string, page: string | undefined, edits: Note[],
+    wiki?: WikiChange, claims?: ConsolidatedClaims,
+  ): void {
+    this.notes.applyConsolidation(scope, sessionId, page, edits, wiki, claims)
   }
 
   transcript(sessionId: string, args: Record<string, unknown>) {

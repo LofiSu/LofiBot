@@ -7,9 +7,9 @@
 # so the public site is only the short pages.
 
 title: LofiBot
-description: "Thin TypeScript harness. Router, Worker, triggers, Watchdog. Not an official DeepSeek product."
-tagline_en: "Thin harness. Not an official DeepSeek product."
-tagline_zh: "薄 Harness。不是 DeepSeek 官方产品。"
+description: "Local TypeScript agent with a Router, background Workers, and durable task state."
+tagline_en: "A local agent for messages, routines, and background work."
+tagline_zh: "处理消息、定时任务和后台工作的本地助手。"
 lang: en
 repository_url: "https://github.com/LofiSu/LofiBot"
 url: "https://lofisu.github.io"

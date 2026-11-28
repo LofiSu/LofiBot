@@ -41,10 +41,11 @@ describe('resolveLiveApi', () => {
     })).toBeNull()
   })
 
-  it('keeps the explicit base/key pair on HttpOpenAI with the deepseek-chat default', () => {
+  it('uses the explicit endpoint and model without borrowing a provider preset', () => {
     const live = resolveLiveApi({
       LOFIBOT_API_BASE: 'http://127.0.0.1:9/v1',
       LOFIBOT_API_KEY: 'test-key',
+      LOFIBOT_API_MODEL: 'chosen-model',
       OPENAI_API_KEY: 'other',
       LOFIBOT_PROVIDER: 'openai',
     })
@@ -52,17 +53,39 @@ describe('resolveLiveApi', () => {
       provider: 'custom',
       base: 'http://127.0.0.1:9/v1',
       apiKey: 'test-key',
-      model: 'deepseek-chat',
+      model: 'chosen-model',
     })
     expect(createModelFromEnv({
       LOFIBOT_API_BASE: 'http://127.0.0.1:9/v1',
       LOFIBOT_API_KEY: 'test-key',
+      LOFIBOT_API_MODEL: 'chosen-model',
     })).toBeInstanceOf(HttpOpenAI)
     const required = requireLiveModelFromEnv({
       LOFIBOT_API_BASE: 'https://api.openai.com/v1',
       LOFIBOT_API_KEY: 'test-key',
+      LOFIBOT_API_MODEL: 'chosen-model',
     })
     expect(required.name).toBe('HttpOpenAI')
+  })
+
+  it('runs the demo against a configured gateway without direct model settings', () => {
+    const demo = demoModel({
+      LOFIBOT_GATEWAY_URL: 'http://127.0.0.1:9',
+      LOFIBOT_GATEWAY_TOKEN: 'gateway-token',
+      LOFIBOT_GATEWAY_MODEL: 'auto',
+    })
+    expect(demo.provider).toBe('gateway')
+    expect(demo.model).toBeInstanceOf(HttpOpenAI)
+  })
+
+  it('rejects a custom endpoint without a model ID', () => {
+    expect(() => resolveLiveApi({
+      LOFIBOT_API_BASE: 'https://models.example/v1',
+      LOFIBOT_API_KEY: 'test-key',
+      LOFIBOT_API_MODEL: ' ',
+      LOFIBOT_PROVIDER: 'openai',
+      OPENAI_API_KEY: 'provider-key',
+    })).toThrow(/Set LOFIBOT_API_MODEL/)
   })
 
   it('honors provider-specific base and model overrides', () => {
