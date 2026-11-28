@@ -2,6 +2,9 @@ import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
+import { GhCliApi, GithubOutboxAdapter, runGh } from '../channels/github-source.ts'
+import { resolveGithubWebhookConfig, startGithubWebhook } from '../channels/github-webhook.ts'
+import { Outbox, PermanentDeliveryError } from '../channels/outbox-adapter.ts'
 import { cliTrigger } from '../channels/cli.ts'
 import { imTrigger } from '../channels/im.ts'
 import { formatApprovalCard } from '../core/approval-card.ts'
@@ -447,6 +450,13 @@ async function serve(home: string): Promise<void> {
   // client makes a network call). A missing allowlist or app credential must
   // leave every permissioned resource untouched.
   const configs = resolveServeChannelConfigs()
+  const githubConfig = resolveGithubWebhookConfig()
+  if (githubConfig) {
+    const login = await runGh(['api', 'user', '--jq', '.login']).catch(() => undefined)
+    if (login?.trim().toLowerCase() !== githubConfig.senderLogin) {
+      throw new Error('GitHub Webhook requires gh authenticated as LOFIBOT_GITHUB_OUTBOX_LOGIN')
+    }
+  }
 
   const runtime = Runtime.create({
     home,
@@ -457,6 +467,8 @@ async function serve(home: string): Promise<void> {
   // Independent loops: each channel owns its AbortController and Outbox, but
   // both run over this one Runtime and SQLite store.
   let channels: ReturnType<typeof startServeChannels> | undefined
+  let github: ReturnType<typeof startGithubWebhook> | undefined
+  let githubOutbox: Outbox | undefined
   let stopping = false
   const shutdown = (signal: NodeJS.Signals): void => {
     if (stopping) {
@@ -470,6 +482,9 @@ async function serve(home: string): Promise<void> {
     void (async () => {
       // The loops own their outbox and cursor writes; let both finish before
       // the iMessage API closes and Runtime.finish() closes SQLite.
+      await github?.close()
+      githubOutbox?.stop()
+      await githubOutbox?.flush()
       if (channels) {
         await channels.wait()
         channels.close()
@@ -487,6 +502,7 @@ async function serve(home: string): Promise<void> {
         // Runtime.finish() releases both on its own, but keep shutdown safe if
         // a future finish() path rejects before it reaches that block.
         channels?.close()
+        githubOutbox?.stop()
         runtime.daemon.stop()
         if (runtime.store.isOpen) {
           try {
@@ -532,13 +548,36 @@ async function serve(home: string): Promise<void> {
   if (!stopping) {
     try {
       channels = startServeChannels({ runtime, ...configs })
+      if (githubConfig) {
+        github = startGithubWebhook(githubConfig, (trigger, namespace) => runtime.acceptInboxTrigger(trigger, namespace))
+        const port = await github.ready
+        if (!stopping) {
+          const adapter = new GithubOutboxAdapter(new GhCliApi(githubConfig.repo))
+          githubOutbox = new Outbox(runtime.store, [{
+            channel: adapter.channel,
+            async send(row) {
+              if (row.target.repo?.toLowerCase() !== githubConfig.repo.full) {
+                throw new PermanentDeliveryError('GitHub outbox row is outside the configured repository')
+              }
+              return adapter.send(row)
+            },
+          }], { channels: ['github'], log: line => runtime.log.info(line) })
+          githubOutbox.start()
+          runtime.log.info(`[github] Webhook listening on 127.0.0.1:${port}`)
+        }
+      }
     } catch (error) {
+      if (stopping) return
       channels?.abort()
+      await github?.close()
+      githubOutbox?.stop()
+      await channels?.wait()
       channels?.close()
       await runtime.finish().catch(() => undefined)
       throw error
     }
   }
+  if (stopping) return
   runtime.log.info(`lofibot serve ready home=${home} pid=${process.pid} model=${runtime.model.name}`)
   // Keep the CLI promise pending; the daemon timer keeps the process alive and a
   // signal handler exits after the drain.
