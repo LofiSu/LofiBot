@@ -520,4 +520,34 @@ describe('owner worktree removal', () => {
     expect(fs.readFileSync(leaf, 'utf8')).toBe('initial\n')
   }, 40_000)
 
+  it.skipIf(process.platform !== 'darwin')('refuses granting ACLs on tracked and Git metadata descendants before launching removal', async () => {
+    const { root, repo, target, git, saveAudit, remove } = removalFixture()
+    await saveAudit()
+    const admin = git(target, 'rev-parse', '--absolute-git-dir')
+    const marker = path.join(root, 'remove-launched')
+    const shim = path.join(root, 'detect-remove-launch.mjs')
+    fs.writeFileSync(shim, `
+      import childProcess from 'node:child_process'
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const spawn = childProcess.spawn
+      childProcess.spawn = (command, args, ...options) => {
+        if (args.includes('worktree') && args.includes('remove')) fs.writeFileSync(${JSON.stringify(marker)}, 'launched')
+        return spawn(command, args, ...options)
+      }
+      syncBuiltinESMExports()
+    `)
+    const grantingAcl = 'everyone allow write,delete'
+    for (const leaf of [path.join(target, 'tracked.txt'), path.join(admin, 'gitdir')]) {
+      execFileSync('/bin/chmod', ['+a', grantingAcl, leaf])
+      expect(fs.statSync(leaf).mode & 0o022).toBe(0)
+      const result = await remove(target, target, repo, [], shim)
+      expect(result.status, result.stderr).toBe(1)
+      expect(result.stderr).toContain('restrictive filesystem ACLs')
+      expect(fs.existsSync(marker)).toBe(false)
+      expect(fs.existsSync(leaf)).toBe(true)
+      execFileSync('/bin/chmod', ['-a', grantingAcl, leaf])
+    }
+  }, 40_000)
+
 })

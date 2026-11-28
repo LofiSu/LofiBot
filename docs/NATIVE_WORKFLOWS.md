@@ -107,7 +107,8 @@ or active Git operation. It requires owner-controlled audit and Git config
 files and checks path ownership and write permissions throughout the
 repository and target ancestry. A bounded scan rejects device changes
 under the target or its Git administration directory. Linux also checks
-its mount table for bind mounts. Git receives a private
+its mount table for bind mounts. On macOS, ACL grants on files and
+directories in either tree block removal. Git receives a private
 copy of the vetted configuration, with the live config checked again before
 launch. It removes just the target without force and preserves its branch ref.
 Simulator and cache cleanup are outside this command.

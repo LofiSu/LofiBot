@@ -274,7 +274,7 @@ export async function removeAuditedWorktree(options: WorktreeRemovalOptions) {
     if (path.dirname(admin) !== path.join(fresh.commonGitDirectory, 'worktrees')) {
       throw new Error('worktree administration directory is outside the authorized repository')
     }
-    await checkRemovalTrees(target, admin)
+    await checkRemovalTrees(scratch, target, admin)
     // Recheck local state after remote, configuration, and filesystem reads.
     const final = await auditLocalWorktrees(repository, base, { runeProfile, focusPath: target })
     const row = checkAudit(final)
@@ -451,16 +451,48 @@ async function checkDarwinAcl(scratch: string, files: string[]) {
       if (path.dirname(current) === current) break
     }
   }
-  const output = await runVerificationProcess('/bin/ls', ['-l', '-d', '-e', '-b', '--', ...paths], {
-    cwd: scratch, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, timeoutMs: 5_000, maxOutputBytes: MAX_OUTPUT_BYTES,
-  })
-  if (output.kind !== 'exit' || output.code !== 0
-    || /^\s+\d+: .*\ballow\s/mu.test(decoder.decode(output.stdout))) {
-    throw new Error('worktree removal could not verify restrictive filesystem ACLs')
-  }
+  await checkDarwinAclPaths(scratch, paths)
 }
 
-async function checkRemovalTrees(target: string, admin: string) {
+async function checkDarwinAclPaths(scratch: string, files: Iterable<string> | AsyncIterable<string>) {
+  const signal = AbortSignal.timeout(30_000)
+  let batch: string[] = []
+  let bytes = 0
+  async function flush() {
+    if (!batch.length) return
+    const output = await runVerificationProcess('/bin/ls', ['-l', '-d', '-e', '-b', '-P', '--', ...batch], {
+      cwd: scratch, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+      timeoutMs: 5_000, maxOutputBytes: MAX_OUTPUT_BYTES, signal,
+    })
+    if (output.kind !== 'exit' || output.code !== 0 || !restrictiveAclListing(decoder.decode(output.stdout), batch.length)) {
+      throw new Error('worktree removal could not verify restrictive filesystem ACLs')
+    }
+    batch = []
+    bytes = 0
+  }
+  for await (const file of files) {
+    signal.throwIfAborted()
+    if (process.platform !== 'darwin') continue
+    const entryBytes = Buffer.byteLength(file) + 1
+    if (entryBytes > 32 * 1024) throw new Error('worktree ACL inspection path exceeded its limit')
+    if (batch.length === 128 || bytes + entryBytes > 32 * 1024) await flush()
+    batch.push(file)
+    bytes += entryBytes
+  }
+  await flush()
+}
+
+function restrictiveAclListing(output: string, expectedEntries: number): boolean {
+  let entries = 0
+  for (const line of output.split('\n')) {
+    if (!line) continue
+    if (/^[d-][rwxstST-]{9}[+@ ]\s/u.test(line)) entries++
+    else if (!/^\s+\d+: .*\bdeny\s/u.test(line) || /\ballow\s/u.test(line)) return false
+  }
+  return entries === expectedEntries
+}
+
+async function checkRemovalTrees(scratch: string, target: string, admin: string) {
   const roots = [target, admin]
   if (process.platform === 'linux') {
     const mounts = await fs.open('/proc/self/mountinfo', constants.O_RDONLY)
@@ -484,7 +516,7 @@ async function checkRemovalTrees(target: string, admin: string) {
   }
 
   let entries = 0
-  async function visit(directory: string, device: bigint, depth: number) {
+  async function* visit(directory: string, device: bigint, depth: number): AsyncGenerator<string> {
     if (depth > MAX_REMOVAL_DEPTH) throw new Error('worktree removal tree exceeds its depth limit')
     for await (const entry of await fs.opendir(directory)) {
       if (++entries > MAX_REMOVAL_ENTRIES) throw new Error('worktree removal tree exceeds its entry limit')
@@ -495,17 +527,22 @@ async function checkRemovalTrees(target: string, admin: string) {
       if (!ownerControlled(stat) || (!stat.isFile() && !stat.isDirectory())) {
         throw new Error('worktree removal tree contains a non-private or special entry')
       }
-      if (stat.isDirectory()) await visit(item, device, depth + 1)
+      yield item
+      if (stat.isDirectory()) yield* visit(item, device, depth + 1)
     }
   }
-  for (const root of roots) {
-    await trustedDirectoryPath(root)
-    const stat = await fs.lstat(root, { bigint: true })
-    if (stat.dev !== (await fs.lstat(path.dirname(root), { bigint: true })).dev) {
-      throw new Error('worktree removal cannot cross mounted filesystems')
+  async function* entriesToCheck() {
+    for (const root of roots) {
+      await trustedDirectoryPath(root)
+      const stat = await fs.lstat(root, { bigint: true })
+      if (stat.dev !== (await fs.lstat(path.dirname(root), { bigint: true })).dev) {
+        throw new Error('worktree removal cannot cross mounted filesystems')
+      }
+      yield root
+      yield* visit(root, stat.dev, 0)
     }
-    await visit(root, stat.dev, 0)
   }
+  await checkDarwinAclPaths(scratch, entriesToCheck())
 }
 
 async function pathExists(file: string): Promise<boolean> {
