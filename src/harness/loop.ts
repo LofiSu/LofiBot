@@ -5,7 +5,6 @@ import { UserError } from '../shared/errors.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { formatRefs, triggerRef } from '../memory/graph.ts'
 import { readObjectFor, SPILL_PAGE } from '../memory/acl.ts'
-import { UserError } from '../shared/errors.ts'
 import type { VerificationRecord } from '../memory/verification.ts'
 import type { Assignment, Role, Ticket, Trigger } from '../shared/types.ts'
 import { HttpAnthropic, type Model, type ModelMessage } from './model.ts'
@@ -1283,7 +1282,7 @@ async function runTurnBody(input: {
     if (calls.length === 0) {
       if (!recoveringReport && text.trim() && step + 1 < maxSteps && mayRecoverReport()) {
         recoveringReport = true
-        const content = 'Send the answer you already wrote through report_to_router. Do not perform or repeat any other action. Report unverified or incomplete work honestly.'
+        const content = 'Send the answer you already wrote through report_to_router. Set deliver=true and explicitly report ready, failed, blocked, waiting, or dropped. Do not perform or repeat any other action. Report unverified or incomplete work honestly.'
         messages.push({ role: 'user', content })
         input.journal.append(input.session.id, { role: 'user', kind: 'message', content, evidenceText: null })
         continue
@@ -1327,6 +1326,10 @@ async function runTurnBody(input: {
       try {
         if (recoveringReport && (toolCall.name !== 'report_to_router' || !mayRecoverReport())) {
           throw new UserError('only the pending report is allowed during report recovery')
+        }
+        if (recoveringReport && (!TERMINAL_REPORT_KINDS.has(String(toolCall.args.kind))
+          || toolCall.args.deliver !== true || !String(toolCall.args.text ?? '').trim())) {
+          throw new UserError('report recovery requires an explicit terminal outcome and deliver=true')
         }
         const result = await input.tools.invoke(toolCall, {
           sessionId: input.session.id,

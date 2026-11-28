@@ -54,7 +54,7 @@ it('recovers an unreported plaintext answer with only the report tool and does n
   }
 })
 
-it.each(['provider error', 'another plaintext answer'])('records an unverified failure for %s', async mode => {
+it.each(['provider error', 'another plaintext answer', 'default progress report'])('records an unverified failure for %s', async mode => {
   const home = tempHome()
   const trigger = cliTrigger({ id: 'worker-failure', text: 'Please check the deployment.' })
   let workerTurns = 0
@@ -64,6 +64,9 @@ it.each(['provider error', 'another plaintext answer'])('records an unverified f
       if (request.role === 'worker') {
         workerTurns += 1
         if (mode === 'provider error') throw new Error('provider failure')
+        if (mode === 'default progress report' && workerTurns === 2) {
+          return { toolCalls: [{ id: 'progress', name: 'report_to_router', args: { text: 'Ready-looking text' } }] }
+        }
         return { text: 'Unreported text' }
       }
       const prompt = lastPrompt(request)
