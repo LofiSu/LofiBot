@@ -1926,15 +1926,12 @@ export class Runtime {
       model,
       models,
       workerProfiles: requiredWorkerCapabilities.length ? new Map() : workerProfiles,
-      workerBlocked: (ticket, reason) => {
-        const current = store.getDoc<Ticket>('ticket', ticket.id)
-        if (!current || current.ended || current.assignments.at(-1)?.state === 'ended') return
-        engine.report(ticket.id, {
-          kind: 'blocked',
-          text: reason,
-          deliver: false,
-        })
-      },
+      workerBlocked: (ticketId, assignmentId, reason) => store.atomic(() => {
+        const ticket = store.getDoc<Ticket>('ticket', ticketId)
+        const assignment = ticket?.assignments.at(-1)
+        if (!ticket || ticket.ended || assignment?.id !== assignmentId || assignment.state === 'ended') return
+        engine.report(ticketId, { kind: 'blocked', text: reason, deliver: false })
+      }, 'immediate'),
       tools,
       store,
       assignmentStarted: (ticketId, assignmentId, sessionId) => {

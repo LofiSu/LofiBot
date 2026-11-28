@@ -165,15 +165,20 @@ it('reserves the final model call only once across SQLite connections', () => {
   const other = new Store(home)
   const choice = { profile: 'review', configuration: 'config', maxCallsPerTask: 2 }
   try {
-    first.putDoc('ticket', 'ticket_budget', { workerModel: choice })
-    expect(first.reserveWorkerModelCall('ticket_budget', { ...choice, maxCallsPerTask: 3 })).toBe(false)
-    expect(first.reserveWorkerModelCall('ticket_budget', choice)).toBe(true)
+    const a1 = { id: 'asg_1', state: 'running' }
+    const a2 = { id: 'asg_2', state: 'running' }
+    first.putDoc('ticket', 'ticket_budget', { workerModel: choice, assignments: [a1] })
+    expect(first.reserveWorkerModelCall('ticket_budget', a1.id, { ...choice, maxCallsPerTask: 3 })).toBe(false)
+    expect(first.reserveWorkerModelCall('ticket_budget', a1.id, choice)).toBe(true)
     expect(other.workerModelCallsReserved('ticket_budget')).toBe(1)
-    expect(other.reserveWorkerModelCall('ticket_budget', choice)).toBe(true)
-    // A stale ticket write must not replace the separate durable counter.
-    first.putDoc('ticket', 'ticket_budget', { workerModel: choice })
-    expect(first.reserveWorkerModelCall('ticket_budget', choice)).toBe(false)
-    expect(other.reserveWorkerModelCall('ticket_budget', choice)).toBe(false)
+    const replacement = { workerModel: choice, assignments: [{ ...a1, state: 'ended' }, a2] }
+    other.putDoc('ticket', 'ticket_budget', replacement)
+    expect(first.reserveWorkerModelCall('ticket_budget', a1.id, choice)).toBe(false)
+    expect(other.reserveWorkerModelCall('ticket_budget', a2.id, choice)).toBe(true)
+    // A later Ticket write must not replace the separate durable counter.
+    first.putDoc('ticket', 'ticket_budget', replacement)
+    expect(first.reserveWorkerModelCall('ticket_budget', a1.id, choice)).toBe(false)
+    expect(other.reserveWorkerModelCall('ticket_budget', a2.id, choice)).toBe(false)
     expect(first.workerModelCallsReserved('ticket_budget')).toBe(2)
   } finally {
     other.close()
@@ -262,6 +267,81 @@ it('enforces a snapshotted budget on each native completion after restart', asyn
     }
     const tasks = await cli(home, newDefault, ['tasks'])
     expect(tasks.stdout).toContain('worker-model-calls=2/2')
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}, 20_000)
+
+it('keeps a stale native turn from blocking its replacement when the final call is used', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-worker-budget-replacement-'))
+  const replacementId = 'asg_replacement'
+  let ticketId: string | undefined
+  let exchangeError: unknown
+  let budgetCalls = 0
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = []
+    request.on('data', chunk => chunks.push(chunk))
+    request.on('end', () => {
+      const payload = JSON.parse(Buffer.concat(chunks).toString()) as { model: string }
+      if (payload.model === 'budget-worker' && ++budgetCalls === 1) {
+        const concurrent = new Store(home)
+        try {
+          const ticket = concurrent.listDocs<Ticket>('ticket').find(item => item.workerModel?.profile === 'review')!
+          ticketId = ticket.id
+          const stale = ticket.assignments.at(-1)!
+          stale.state = 'ended'
+          ticket.assignments.push({ id: replacementId, state: 'running', speculative: ticket.speculative })
+          concurrent.putDoc('ticket', ticket.id, ticket)
+          expect(concurrent.reserveWorkerModelCall(ticket.id, stale.id, ticket.workerModel!)).toBe(false)
+          expect(concurrent.reserveWorkerModelCall(ticket.id, replacementId, ticket.workerModel!)).toBe(true)
+        } catch (error) {
+          exchangeError = error
+        } finally {
+          concurrent.close()
+        }
+        response.setHeader('content-type', 'application/json')
+        response.end(JSON.stringify({ choices: [{ message: {
+          content: '', tool_calls: [{
+            id: 'stale-start-job', type: 'function',
+            function: { name: 'start_job', arguments: '{"name":"stale-job-must-not-start"}' },
+          }],
+        } }] }))
+        return
+      }
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ choices: [{ message: { content: 'fixture result' } }] }))
+    })
+  })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    const env = {
+      LOFIBOT_API_BASE: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+      LOFIBOT_API_KEY: key,
+      LOFIBOT_API_MODEL: 'default-model',
+      LOFIBOT_WORKER_MODEL_PROFILES: '{"review":{"model":"budget-worker","maxCallsPerTask":2}}',
+      LOFIBOT_API_TIMEOUT_MS: '2000',
+    }
+    const result = await cli(home, env, ['chat', '--worker-model=review', 'fix the login timeout'])
+    expect(result.code, result.stderr).toBe(0)
+    if (exchangeError) throw exchangeError
+    expect(budgetCalls).toBe(1)
+    expect(ticketId).toBeDefined()
+    const read = Store.openReadOnly(home)
+    try {
+      expect(read.workerModelCallsReserved(ticketId!)).toBe(2)
+      const replacement = read.getDoc<Ticket>('ticket', ticketId!)?.assignments.at(-1)
+      expect(replacement).toMatchObject({ id: replacementId, state: 'running' })
+      expect(replacement?.report).toBeUndefined()
+      expect(read.listJobs()).toEqual([])
+    } finally {
+      read.close()
+    }
+    expect(result.stdout).not.toContain('budget exhausted')
   } finally {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))

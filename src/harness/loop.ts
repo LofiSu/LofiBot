@@ -30,7 +30,7 @@ export interface HarnessOptions {
   /** Optional per-role models (Router is usually lighter than the Worker). */
   models?: Partial<Record<Role, Model>>
   workerProfiles?: ReadonlyMap<string, WorkerModelProfile>
-  workerBlocked?: (ticket: Ticket, reason: string) => void
+  workerBlocked?: (ticketId: string, assignmentId: string, reason: string) => void
   tools: ToolRegistry
   store: Store
   /** Host bookkeeping when a worker session starts. The harness does not hold the Engine. */
@@ -184,28 +184,36 @@ export class Harness {
     if (byRole.length) this.opts.log(`[harness] role models ${byRole.join(' ')}`)
   }
 
-  private modelFor(role: Role, ticket?: Ticket): Model | undefined {
+  private modelFor(role: Role, ticket?: Ticket, assignmentId?: string): Model | undefined {
     if (role === 'worker' && ticket?.workerModel) {
       const selected = this.opts.workerProfiles?.get(ticket.workerModel.profile)
       if (selected && selected.selection.configuration === ticket.workerModel.configuration) return selected.model
       this.opts.log(`[harness] selected Worker model unavailable ticketId=${ticket.id}`)
-      this.opts.workerBlocked?.(ticket,
+      if (assignmentId) this.opts.workerBlocked?.(ticket.id, assignmentId,
         'The selected local Worker model profile is unavailable. Restore its original configuration before retrying.')
       return undefined
     }
     return this.opts.models?.[role] ?? this.opts.model
   }
 
-  private reserveProfileCall(ticket: Ticket): boolean {
+  private assignmentIsCurrent(ticketId: string, assignmentId: string): boolean {
+    if (!this.opts.store.isOpen) return false
+    const current = this.opts.store.getDoc<Ticket>('ticket', ticketId)
+    const assignment = current?.assignments.at(-1)
+    return current !== undefined && !current.ended && assignment?.id === assignmentId && assignment.state === 'running'
+  }
+
+  private reserveProfileCall(ticket: Ticket, assignmentId: string): boolean {
     const selection = ticket.workerModel
     if (!selection || selection.maxCallsPerTask === undefined) return true
-    if (this.opts.store.reserveWorkerModelCall(ticket.id, selection)) return true
+    if (this.opts.store.reserveWorkerModelCall(ticket.id, assignmentId, selection)) return true
+    if (!this.assignmentIsCurrent(ticket.id, assignmentId)) return false
     const used = this.opts.store.workerModelCallsReserved(ticket.id)
     const reason = used >= selection.maxCallsPerTask
       ? `Worker model call budget exhausted (${used}/${selection.maxCallsPerTask} reserved).`
       : 'Worker model call budget could not be reserved.'
     this.opts.log(`[harness] ticketId=${ticket.id} ${reason}`)
-    this.opts.workerBlocked?.(ticket, reason)
+    this.opts.workerBlocked?.(ticket.id, assignmentId, reason)
     return false
   }
 
@@ -399,11 +407,12 @@ export class Harness {
       this.opts.log(`[harness] worker skipped ticketId=${ticketId} paused reason=${paused}`)
       return
     }
-    if (!latest.assignments.at(-1)) {
+    const assignment = latest.assignments.at(-1)
+    if (!assignment) {
       this.opts.log(`[harness] worker skipped ticketId=${ticketId} no-assignment`)
       return
     }
-    if (!this.modelFor('worker', latest)) return
+    if (!this.modelFor('worker', latest, assignment.id)) return
     // No mesh configured: keep the original no-placement behavior.
     if (!this.opts.pickNode) return this.startNow(latest)
     const node = this.opts.pickNode(latest.id, latest)
@@ -607,7 +616,7 @@ export class Harness {
       async () => {
         if (!this.opts.store.isOpen) return
         const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
-        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node), humanEvidence(trigger))
+        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node), humanEvidence(trigger), assignment.id)
       },
     ).finally(() => {
       this.activeWorkers.delete(ticket.id)
@@ -661,7 +670,7 @@ export class Harness {
     if (refs) lines.push(refs)
     const sessionId = workerSessionId(ticketId)
     return this.track(this.enqueue(sessionId, () => this.run(
-      sessionId, 'worker', ticketId, lines.join('\n'), humanEvidence(trigger),
+      sessionId, 'worker', ticketId, lines.join('\n'), humanEvidence(trigger), ticket?.assignments.at(-1)?.id,
     )))
   }
 
@@ -765,7 +774,10 @@ export class Harness {
           if (input.human === true && input.text && !scheduledTrigger(input.triggerId)) evidence.push(input.text)
         }
       }
-      return this.run(session, role, role === 'worker' ? ticket.id : undefined, build(guidance), evidence.join('\n') || undefined)
+      return this.run(
+        session, role, role === 'worker' ? ticket.id : undefined, build(guidance), evidence.join('\n') || undefined,
+        role === 'worker' ? assignment.id : undefined,
+      )
     }
 
     let chain: Promise<void> = Promise.resolve()
@@ -821,7 +833,9 @@ export class Harness {
     return this.track(work)
   }
 
-  scheduleJob(job: { id: string; sessionId: string; ticketId: string }): void {
+  scheduleJob(job: { id: string; sessionId: string; ticketId: string; assignmentId?: string }): void {
+    const assignmentId = job.assignmentId
+      ?? (this.opts.store.isOpen ? this.opts.store.getDoc<Ticket>('ticket', job.ticketId)?.assignments.at(-1)?.id : undefined)
     const done = new Promise<void>((resolve, reject) => {
       setTimeout(() => {
         try {
@@ -850,7 +864,7 @@ export class Harness {
             this.opts.teams.reportFromMember(job.id, 'member done', 'succeeded')
             this.opts.log(`[team] member done teamId=${teamId} jobId=${job.id}`)
             const prompt = `TEAM_MEMBER_DONE\nteamId=${teamId}\njobId=${job.id}\nticketId=${job.ticketId}\naggregate=${this.opts.teams.aggregateReport(teamId)}`
-            const turn = this.enqueue(job.sessionId, () => this.run(job.sessionId, 'worker', job.ticketId, prompt))
+            const turn = this.enqueue(job.sessionId, () => this.run(job.sessionId, 'worker', job.ticketId, prompt, undefined, assignmentId))
             this.track(turn)
             turn.then(() => resolve(), reject)
             return
@@ -859,7 +873,7 @@ export class Harness {
           this.opts.log(`[job] async job finished jobId=${job.id} status=succeeded`)
           this.opts.log(`[job] completion trigger session=${job.sessionId} jobId=${job.id}`)
           const prompt = `JOB_DONE\njobId=${job.id}\nticketId=${job.ticketId}`
-          const turn = this.enqueue(job.sessionId, () => this.run(job.sessionId, 'worker', job.ticketId, prompt))
+          const turn = this.enqueue(job.sessionId, () => this.run(job.sessionId, 'worker', job.ticketId, prompt, undefined, assignmentId))
           this.track(turn)
           turn.then(() => resolve(), reject)
         } catch (error) {
@@ -1008,13 +1022,16 @@ export class Harness {
   }
 
   private async run(
-    sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
+    sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string, assignmentId?: string,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     const ticket = role === 'worker' && ticketId
       ? this.opts.store.getDoc<Ticket>('ticket', ticketId)
       : undefined
-    const model = this.modelFor(role, ticket)
+    const currentAssignment = ticket?.assignments.at(-1)
+    if (ticket?.workerModel
+      && (!assignmentId || ticket.ended || currentAssignment?.id !== assignmentId || currentAssignment.state !== 'running')) return
+    const model = this.modelFor(role, ticket, assignmentId)
     if (!model) return
     // A resident Router owns one stable creation time; a ticket turn must not
     // reset it like a per-Ticket Worker session.
@@ -1036,15 +1053,17 @@ export class Harness {
         log: this.opts.log,
         metrics: this.opts.metrics,
         redact: this.opts.redact,
-        session: { id: sessionId, role, ticketId },
+        session: { id: sessionId, role, ticketId, assignmentId },
         prompt,
         evidenceText: evidenceText ?? null,
         prompts: this.opts.prompts,
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
         pause: () => this.pauseReason(ticketId, prompt),
-        ...(ticket?.workerModel?.maxCallsPerTask === undefined
-          ? {} : { reserveModelCall: () => this.reserveProfileCall(ticket) }),
+        ...(ticket?.workerModel && assignmentId !== undefined
+          ? { isCurrentAssignment: () => this.assignmentIsCurrent(ticket.id, assignmentId) } : {}),
+        ...(ticket?.workerModel?.maxCallsPerTask === undefined || assignmentId === undefined
+          ? {} : { reserveModelCall: () => this.reserveProfileCall(ticket, assignmentId) }),
       })
     } finally {
       if (this.opts.store.isOpen) {
@@ -1068,7 +1087,7 @@ export async function runTurn(input: {
   log: (line: string) => void
   metrics: Metrics
   redact: (text: string) => string
-  session: { id: string; role: Role; ticketId?: string }
+  session: { id: string; role: Role; ticketId?: string; assignmentId?: string }
   prompt: string
   evidenceText?: string | null
   prompts?: PromptFiles
@@ -1076,6 +1095,7 @@ export async function runTurn(input: {
   skills?: readonly SkillInfo[]
   maxSteps?: number
   reserveModelCall?: () => boolean
+  isCurrentAssignment?: () => boolean
   /** Return a reason to stop this turn before the next model call or tool call. */
   pause?: () => string | undefined
 }): Promise<void> {
@@ -1089,7 +1109,7 @@ async function runTurnBody(input: {
   log: (line: string) => void
   metrics: Metrics
   redact: (text: string) => string
-  session: { id: string; role: Role; ticketId?: string }
+  session: { id: string; role: Role; ticketId?: string; assignmentId?: string }
   prompt: string
   evidenceText?: string | null
   prompts?: PromptFiles
@@ -1097,6 +1117,7 @@ async function runTurnBody(input: {
   skills?: readonly SkillInfo[]
   maxSteps?: number
   reserveModelCall?: () => boolean
+  isCurrentAssignment?: () => boolean
   pause?: () => string | undefined
 }): Promise<void> {
   const label = input.session.role === 'router'
@@ -1150,10 +1171,12 @@ async function runTurnBody(input: {
     // running, which is exactly the signal the Watchdog detects (T43).
     let out: Awaited<ReturnType<Model['complete']>>
     try {
+      if (input.isCurrentAssignment?.() === false) return
       if (input.reserveModelCall && !input.reserveModelCall()) return
       input.metrics.increment('model.call')
       out = await input.model.complete({ role: input.session.role, messages, tools })
     } catch (error) {
+      if (input.isCurrentAssignment?.() === false) return
       const message = error instanceof Error ? error.message : String(error)
       input.log(`[harness] model error session=${input.session.id} role=${input.session.role} error=${message}`)
       input.metrics.increment('model.error')
@@ -1161,6 +1184,7 @@ async function runTurnBody(input: {
       return
     }
     input.metrics.observeModelLatency(performance.now() - started)
+    if (input.isCurrentAssignment?.() === false) return
     const text = redact(out.text ?? '')
     const calls = (out.toolCalls ?? []).map(toolCall => ({
       ...toolCall,
@@ -1171,9 +1195,10 @@ async function runTurnBody(input: {
     if (calls.length === 0) break
     for (let index = 0; index < calls.length; index += 1) {
       const toolCall = calls[index]!
-      const pausedBeforeTool = input.pause?.()
+      const superseded = input.isCurrentAssignment?.() === false
+      const pausedBeforeTool = superseded ? 'assignment superseded' : input.pause?.()
       if (pausedBeforeTool) {
-        input.log(
+        if (!superseded) input.log(
           `[collab] tool held session=${input.session.id} tool=${toolCall.name} ticketId=${input.session.ticketId ?? '-'} reason=${pausedBeforeTool}`,
         )
         // The assistant message above already carries the whole toolCalls
@@ -1183,7 +1208,7 @@ async function runTurnBody(input: {
         const approval = pausedBeforeTool.startsWith('approval=')
         const content = redact(JSON.stringify(approval
           ? { held: 'approval', reason: pausedBeforeTool }
-          : { held: 'paused' }))
+          : { held: superseded ? 'superseded' : 'paused' }))
         for (const remaining of calls.slice(index)) {
           messages.push({ role: 'tool', name: remaining.name, toolCallId: remaining.id, content })
           input.journal.append(input.session.id, {
@@ -1194,7 +1219,7 @@ async function runTurnBody(input: {
             content,
           })
         }
-        input.journal.append(input.session.id, {
+        if (!superseded) input.journal.append(input.session.id, {
           kind: 'paused',
           content: `paused before tool ${toolCall.name}: ${pausedBeforeTool}`,
         })
@@ -1207,6 +1232,7 @@ async function runTurnBody(input: {
           sessionId: input.session.id,
           role: input.session.role,
           ticketId: input.session.ticketId,
+          assignmentId: input.session.assignmentId,
           captureVerification: record => { verification = record },
         })
         content = redact(JSON.stringify(result))

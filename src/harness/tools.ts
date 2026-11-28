@@ -37,6 +37,7 @@ export interface ToolSession {
   sessionId: string
   role: Role
   ticketId?: string
+  assignmentId?: string
   captureVerification?: (record: VerificationRecord) => void
 }
 
@@ -46,6 +47,7 @@ export type ToolContext = {
     sessionId: string
     role: R
     ticketId?: string
+    assignmentId?: string
     captureVerification?: ToolSession['captureVerification']
     ports: RolePortFor<R>
   }
@@ -59,7 +61,7 @@ export interface ToolDeps {
   metrics: Metrics
   redact: (text: string) => string
   log: (line: string) => void
-  scheduleJob: (job: { id: string; sessionId: string; ticketId: string }) => void
+  scheduleJob: (job: { id: string; sessionId: string; ticketId: string; assignmentId?: string }) => void
   routerTurn: (prompt: string) => Promise<void>
   /** Start a Worker for a ticket the Router just opened. */
   launchWork?: (ticketId: string) => void
@@ -410,7 +412,7 @@ interface WorkerToolDeps {
   store: Store
   env: EnvPort
   log: (line: string) => void
-  scheduleJob: (job: { id: string; sessionId: string; ticketId: string }) => void
+  scheduleJob: (job: { id: string; sessionId: string; ticketId: string; assignmentId?: string }) => void
   routerTurn: (prompt: string) => Promise<void>
   teams?: TeamRegistry
   publishFeaturePr?: FeaturePrPublisher
@@ -754,7 +756,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         const ticketId = ctx.ticketId ?? String(args.ticketId ?? '')
         const job = store.createJob({ sessionId: ctx.sessionId, ticketId, name: String(args.name ?? 'job') })
         log(`[job] async job started jobId=${job.id} status=started`)
-        deps.scheduleJob({ id: job.id, sessionId: ctx.sessionId, ticketId })
+        deps.scheduleJob({ id: job.id, sessionId: ctx.sessionId, ticketId, assignmentId: ctx.assignmentId })
         return { status: 'started', jobId: job.id }
       }),
     },
@@ -772,7 +774,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         const members = parseTeamMembers(args.members)
         const team = deps.teams.spawnTeam({ parentSessionId: ctx.sessionId, ticketId, members })
         for (const m of team.members) {
-          deps.scheduleJob({ id: m.jobId, sessionId: ctx.sessionId, ticketId })
+          deps.scheduleJob({ id: m.jobId, sessionId: ctx.sessionId, ticketId, assignmentId: ctx.assignmentId })
         }
         log(`[team] spawned teamId=${team.id} members=${team.members.length}`)
         return { teamId: team.id, members: team.members.map(m => ({ jobId: m.jobId, name: m.name, role: m.role })) }

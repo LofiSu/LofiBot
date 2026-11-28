@@ -251,9 +251,9 @@ export class Store {
     return 'ok'
   }
 
-  atomic<T>(work: () => T): T {
+  atomic<T>(work: () => T, mode: 'deferred' | 'immediate' = 'deferred'): T {
     this.assertWritable()
-    return this.transaction(work)
+    return this.transaction(work, mode)
   }
 
   /** Keep related reads on one SQLite snapshot, including on inspect stores. */
@@ -261,14 +261,14 @@ export class Store {
     return this.transaction(work)
   }
 
-  private transaction<T>(work: () => T): T {
+  private transaction<T>(work: () => T, mode: 'deferred' | 'immediate' = 'deferred'): T {
     if (this.depth > 0) return work()
     this.depth += 1
     this.afterCommitEffects = []
     let committed = false
     let effects: (() => void)[] = []
     try {
-      this.db.exec('BEGIN')
+      this.db.exec(mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN')
       const result = work()
       this.db.exec('COMMIT')
       committed = true
@@ -322,7 +322,7 @@ export class Store {
   /** Reserve before contacting the provider. The single statement owns the writer
    * lock and keeps the counter separate from Ticket rewrites and retries.
    */
-  reserveWorkerModelCall(ticketId: string, selection: WorkerModelSelection): boolean {
+  reserveWorkerModelCall(ticketId: string, assignmentId: string, selection: WorkerModelSelection): boolean {
     this.assertWritable()
     const limit = selection.maxCallsPerTask
     if (limit === undefined || !Number.isSafeInteger(limit) || limit < 1) return false
@@ -336,12 +336,14 @@ export class Store {
         AND json_type(payload, '$.workerModel.maxCallsPerTask') = 'integer'
         AND json_extract(payload, '$.workerModel.maxCallsPerTask') = ?
         AND json_extract(payload, '$.ended') IS NULL
+        AND json_extract(payload, '$.assignments[#-1].id') = ?
+        AND json_extract(payload, '$.assignments[#-1].state') = 'running'
       ON CONFLICT (kind, id) DO UPDATE
       SET payload = json_set(documents.payload, '$.reserved', json_extract(documents.payload, '$.reserved') + 1)
       WHERE json_type(documents.payload, '$.reserved') = 'integer'
         AND json_extract(documents.payload, '$.reserved') >= 1
         AND json_extract(documents.payload, '$.reserved') < ?
-    `).run(ticketId, selection.profile, selection.configuration, limit, limit)
+    `).run(ticketId, selection.profile, selection.configuration, limit, assignmentId, limit)
     return result.changes === 1
   }
 
