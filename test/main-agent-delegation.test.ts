@@ -107,10 +107,10 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   }))
   const taskId = 'ticket_public'
   const profile = { harness: 'codex', model: 'analysis' }
-  const writePeer = (url: string, allowMainArtifactFetch = true): void => {
+  const writePeer = (url: string, allowMainArtifactFetch = true, inboundSecretEnv = 'COLLAB_TEST_AUTH', duplicate = false): void => {
     fs.writeFileSync(path.join(home, 'agent-peers.json'), JSON.stringify({ peers: [{
-      id: 'peer', url, outboundSecretEnv: 'COLLAB_TEST_AUTH', inboundSecretEnv: 'COLLAB_TEST_AUTH', allowMainArtifactFetch,
-    }] }))
+      id: 'peer', url, outboundSecretEnv: 'COLLAB_TEST_AUTH', inboundSecretEnv, allowMainArtifactFetch,
+    }, ...(duplicate ? [{ id: 'ungranted-peer', url, outboundSecretEnv: 'COLLAB_TEST_AUTH' }] : [])] }))
   }
   writePeer(endpoint)
   fs.writeFileSync(path.join(home, 'agent-delegations.json'), JSON.stringify({ grants: [{
@@ -118,7 +118,7 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
     objective: `Compare public reports ${SIGNING}`, allowedProfiles: [profile],
   }] }))
   const model = new DelegationModel()
-  const opts = { home, instanceId: 'owner', model, env: { ...process.env, COLLAB_TEST_AUTH: SIGNING } }
+  const opts = { home, instanceId: 'owner', model, env: { ...process.env, COLLAB_TEST_AUTH: SIGNING, COLLAB_ROTATED_AUTH: 'public-delegation-rotated-key-00000001' } }
   const otherEndpoint = endpoint.replace('127.0.0.1', 'localhost')
   writePeer(otherEndpoint)
   expect(() => Runtime.create(opts)).toThrow(/expected endpoint/)
@@ -201,6 +201,10 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
   expect(model.results.join('\n')).not.toContain(body.toString())
   expect(artifactRequests).toBe(2)
   const question = { ...identity, messageId: 'question-1', kind: 'needs_input' as const, message: 'Question content must not enter Inbox or owner output' }
+  writePeer(endpoint, true, 'COLLAB_TEST_AUTH', true)
+  expect((await peer.sendEvent('owner', { ...question, messageId: 'duplicate-owner-key' })).status).toBe('failed')
+  expect(runtime.store.listDocs('agent_peer_question')).toEqual([])
+  writePeer(endpoint)
   const saveQuestion = runtime.store.putDoc.bind(runtime.store)
   runtime.store.putDoc = (kind, id, value) => {
     if (kind === 'agent_peer_question') throw new Error('injected question persistence failure')
@@ -229,6 +233,17 @@ it('sends only the fixed owner-approved public objective from an exact Main Agen
     } finally { log.mockRestore() }
   }
   expect(await inspect()).toMatchObject({ status: 'queued', ticketId: ticket.id, messageId: question.messageId })
+  writePeer(endpoint, true, 'COLLAB_TEST_AUTH', true)
+  expect(await inspect()).toEqual({ status: 'stale' })
+  writePeer(endpoint, true, 'COLLAB_ROTATED_AUTH')
+  for (const kind of ['needs_input', 'progress'] as const) {
+    const messageId = `outdated-listener-key-${kind}`
+    expect((await peer.sendEvent('owner', { ...question, kind, messageId })).status).toBe('failed')
+    expect(runtime.store.getDoc('agent_collaboration_event',
+      JSON.stringify(['owner', 'outgoing', 'peer', link.attemptId, 1, messageId]))).toBeUndefined()
+  }
+  writePeer(endpoint)
+  expect(await inspect()).toMatchObject({ status: 'queued', messageId: question.messageId })
   expect(await inspect(['question', 'other-ticket', ...args.slice(2)])).toEqual({ status: 'unavailable' })
   const readTriggers = () => runtime.store.listDocs('trigger')
   const beforeTriggers = readTriggers()

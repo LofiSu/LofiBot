@@ -1,11 +1,11 @@
-import type { AgentCollaborationAttempt, AgentPeerQuestion, AgentPeerQuestionObserver } from '../channels/agent-collaboration.ts'
-import { confirmedAgentContextPeer, type loadAgentDelegations } from './agent-delegation.ts'
+import type { AgentCollaborationAttempt, AgentPeerEvent, AgentPeerEventObserver } from '../channels/agent-collaboration.ts'
+import { pinnedAgentDispatch, verifiedAgentDispatchPeer, type loadAgentDelegations } from './agent-delegation.ts'
 import type { Ticket } from '../shared/types.ts'
 import { OWNER_INBOX_ID, type Store } from '../store/sqlite.ts'
 
 export const PEER_QUESTION_SOURCE = 'agent-peer-question'
 type ReadPolicy = () => ReturnType<typeof loadAgentDelegations>
-type Input = Omit<AgentPeerQuestion, 'authenticatedSecret'>
+type Input = Omit<AgentPeerEvent, 'authenticatedSecret' | 'kind'>
 interface Question extends Input {
   version: 1
   ticketId: string
@@ -40,10 +40,10 @@ function findTicket(store: Store, scope: Input): string | undefined {
   return link.ticketId
 }
 
-function pendingProof(store: Store, scope: Input, ticketId: string, readPolicy: ReadPolicy, secret?: AgentPeerQuestion['authenticatedSecret']) {
+function isPendingQuestion(store: Store, scope: Input, ticketId: string): boolean {
   const { instanceId, peerId, attemptId, generation, messageId } = scope
   const ticket = store.getDoc<Ticket>('ticket', ticketId)
-  if (!ticket || ticket.ended || ticket.speculative) return undefined
+  if (!ticket || ticket.ended || ticket.speculative) return false
   const attempt = store.getDoc<AgentCollaborationAttempt>('agent_collaboration_attempt',
     JSON.stringify([instanceId, 'outgoing', peerId, attemptId]))
   const recorded = store.getDoc<{ kind: string; generation: number; attemptId: string; messageId: string }>('agent_collaboration_event',
@@ -52,22 +52,37 @@ function pendingProof(store: Store, scope: Input, ticketId: string, readPolicy: 
     || attempt.attemptId !== attemptId || attempt.direction !== 'outgoing'
     || attempt.lastEvent?.kind !== 'needs_input' || attempt.lastEvent.messageId !== messageId
     || attempt.lastAnswer?.inReplyTo === messageId || recorded?.kind !== 'needs_input'
-    || recorded.generation !== generation || recorded.attemptId !== attemptId || recorded.messageId !== messageId) return undefined
+    || recorded.generation !== generation || recorded.attemptId !== attemptId || recorded.messageId !== messageId) return false
+  return true
+}
+
+function currentProof(store: Store, scope: Input, ticketId: string, readPolicy: ReadPolicy, secret?: AgentPeerEvent['authenticatedSecret']) {
+  const { instanceId, peerId, attemptId, generation } = scope
   let config: ReturnType<ReadPolicy>
   try { config = readPolicy() } catch { return undefined }
   if (secret !== undefined) {
     const current = config?.peers.find(peer => peer.id === peerId)?.inboundSecret
     if (!current || !Buffer.from(current).equals(Buffer.from(secret))) return undefined
   }
-  return confirmedAgentContextPeer(store, instanceId, ticketId, peerId, attemptId, generation, config)?.credentialBinding
+  return verifiedAgentDispatchPeer(store, instanceId, ticketId, peerId, attemptId, generation, config)
 }
 
-export function observeAgentPeerQuestions(store: Store, readPolicy: ReadPolicy, wake?: () => void): AgentPeerQuestionObserver {
-  return ({ authenticatedSecret, ...scope }) => {
+function pendingProof(store: Store, scope: Input, ticketId: string, readPolicy: ReadPolicy): string | undefined {
+  if (!isPendingQuestion(store, scope, ticketId)) return undefined
+  const proof = currentProof(store, scope, ticketId, readPolicy)
+  return proof?.delivered ? proof.credentialBinding : undefined
+}
+
+export function observeAgentPeerQuestions(store: Store, readPolicy: ReadPolicy, wake?: () => void): AgentPeerEventObserver {
+  return ({ authenticatedSecret, kind, ...scope }) => {
     const ticketId = findTicket(store, scope)
     if (!ticketId) return
-    const credentialBinding = pendingProof(store, scope, ticketId, readPolicy, authenticatedSecret)
-    if (!credentialBinding) return
+    const { instanceId, peerId, attemptId, generation } = scope
+    if (!pinnedAgentDispatch(store, instanceId, ticketId, peerId, attemptId, generation)) return
+    const proof = currentProof(store, scope, ticketId, readPolicy, authenticatedSecret)
+    if (!proof) throw new Error('Agent question peer authorization changed')
+    if (kind !== 'needs_input' || !proof.delivered || !isPendingQuestion(store, scope, ticketId)) return
+    const { credentialBinding } = proof
     const payload: Question = { version: 1, ...scope, ticketId, credentialBinding }
     const state = store.appendInboxEvent({
       inboxId: OWNER_INBOX_ID, ...questionKey(scope), route: JSON.stringify(['ticket', ticketId]),

@@ -161,12 +161,13 @@ export function isAgentCollaborationBody(body: unknown): boolean {
  * A task is durable correspondence for the operator. It never enters Agent ingress
  * or creates a Ticket, Assignment, worktree, or remote execution.
  */
-export interface AgentPeerQuestion extends AgentMessageIdentity {
+export interface AgentPeerEvent extends AgentMessageIdentity {
+  kind: AgentEventKind
   instanceId: string
   peerId: string
   authenticatedSecret: A2ASecret
 }
-export type AgentPeerQuestionObserver = (scope: AgentPeerQuestion) => void
+export type AgentPeerEventObserver = (scope: AgentPeerEvent) => void
 
 export class AgentCollaboration {
   readonly handler: A2AHttpHandler
@@ -178,7 +179,7 @@ export class AgentCollaboration {
     genericRouter: Pick<A2ARouter, 'send'>,
     peers: readonly AgentCollaborationPeer[],
     private readonly redact: (text: string) => string,
-    private readonly observeQuestion?: AgentPeerQuestionObserver,
+    private readonly observePeerEvent?: AgentPeerEventObserver,
   ) {
     if (!IDENTIFIER.test(instanceId)) throw new Error('invalid Agent collaboration instance id')
     const secretOwners = new Map<string, string>()
@@ -376,8 +377,8 @@ export class AgentCollaboration {
     const key = JSON.stringify([this.instanceId, direction, peerId, attemptId])
     const eventKey = JSON.stringify([this.instanceId, direction, peerId, attemptId, generation, messageId])
     const observe = () => {
-      if (direction === 'outgoing' && kind === 'needs_input' && authenticatedSecret !== undefined) {
-        this.observeQuestion?.({ instanceId: this.instanceId, peerId, attemptId, generation, messageId, authenticatedSecret })
+      if (direction === 'outgoing' && authenticatedSecret !== undefined) {
+        this.observePeerEvent?.({ instanceId: this.instanceId, peerId, attemptId, generation, messageId, kind, authenticatedSecret })
       }
     }
     this.store.atomic(() => {
@@ -424,6 +425,7 @@ export class AgentCollaboration {
         this.store.putDoc(ATTEMPT_KIND, key, {
           ...attempt, eventCount: attempt.eventCount + 1, artifacts: [...artifacts, declared],
         })
+        observe()
         return
       }
       const cleanEvent = { attemptId, generation, messageId, kind, message: event.message, ...(profile ? { profile } : {}) }

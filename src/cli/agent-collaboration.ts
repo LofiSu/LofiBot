@@ -74,7 +74,7 @@ export async function runAgentCollaborationCommand(home: string, args: string[],
     return
   }
 
-  const readAgentPolicy = () => loadAgentDelegations(home, env)
+  const readAgentPolicy = () => loadAgentDelegations(home, env, { verifyAllPeerSecrets: true })
   if (question) {
     const store = Store.openReadOnly(home)
     try {

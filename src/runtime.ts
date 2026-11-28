@@ -2316,7 +2316,7 @@ export class Runtime {
       a2aRouter,
       slowPathMode: slowPath.mode,
       ...(slowPath.classifier ? { slowPathPolicy: slowPath.classifier } : {}),
-      readAgentPolicy: () => loadAgentDelegations(opts.home, baseEnv),
+      readAgentPolicy: () => loadAgentDelegations(opts.home, baseEnv, { verifyAllPeerSecrets: true }),
       redact,
       batchWindowMs: opts.batchWindowMs ?? 0,
       admission,
