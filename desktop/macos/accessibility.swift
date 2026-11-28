@@ -30,13 +30,29 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     return value
 }
 
+func isEditable(_ element: AXUIElement, role: String) -> Bool {
+    guard attribute(element, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole else { return false }
+    if role == kAXTextAreaRole || role == kAXTextFieldRole { return true }
+    // Chromium exposes some contenteditable regions as AXGroup.
+    guard role == kAXGroupRole else { return false }
+    var names: CFArray?
+    guard AXUIElementCopyAttributeNames(element, &names) == .success,
+          let attributes = names as? [String],
+          attributes.contains("AXPlaceholderValue"), attributes.contains("AXDOMClassList"),
+          attributes.contains(kAXSelectedTextAttribute) else { return false }
+    var settable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success
+        && settable.boolValue
+}
+
 func describe(_ element: AXUIElement, path: [Int]) -> Target {
     let role = attribute(element, kAXRoleAttribute) as? String ?? ""
     let labelFields = role == kAXStaticTextRole
         ? [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]
-        : [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
+        : [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute]
     let label = labelFields
-        .compactMap { attribute(element, $0) as? String }.first { !$0.isEmpty } ?? ""
+        .compactMap { attribute(element, $0) as? String }.first { !$0.isEmpty }
+        ?? (role == kAXGroupRole && isEditable(element, role: role) ? "Browser text editor" : "")
     return Target(path: path, role: role, label: String(label.prefix(300)),
                   identifier: String((attribute(element, kAXIdentifierAttribute) as? String ?? "").prefix(300)))
 }
@@ -49,21 +65,43 @@ func children(_ element: AXUIElement) -> [AXUIElement] {
     return values as? [AXUIElement] ?? []
 }
 
-func windowNumber(_ window: AXUIElement, pid: Int32) -> UInt32? {
-    guard let position = attribute(window, kAXPositionAttribute),
-          let size = attribute(window, kAXSizeAttribute),
+func elementBounds(_ element: AXUIElement) -> CGRect? {
+    guard let position = attribute(element, kAXPositionAttribute),
+          let size = attribute(element, kAXSizeAttribute),
           CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else {
         return nil
     }
     var point = CGPoint.zero
     var dimensions = CGSize.zero
     guard AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &point),
-          AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &dimensions),
+          AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &dimensions) else { return nil }
+    return CGRect(origin: point, size: dimensions)
+}
+
+func visibleEditor(_ element: AXUIElement, root: AXUIElement, window: AXUIElement) -> Bool {
+    guard let bounds = elementBounds(element), let windowBounds = elementBounds(window) else { return false }
+    let visible = bounds.intersection(windowBounds)
+    guard !visible.isNull, visible.width > 0, visible.height > 0 else { return false }
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(root, Float(visible.midX), Float(visible.midY), &hit) == .success else {
+        return false
+    }
+    for _ in 0..<8 {
+        guard let current = hit else { return false }
+        if CFEqual(current, element) { return true }
+        guard let parent = attribute(current, kAXParentAttribute),
+              CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
+        hit = unsafeBitCast(parent, to: AXUIElement.self)
+    }
+    return false
+}
+
+func windowNumber(_ window: AXUIElement, pid: Int32) -> UInt32? {
+    guard let bounds = elementBounds(window),
           let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                    kCGNullWindowID) as? [[String: Any]] else {
         return nil
     }
-    let bounds = CGRect(origin: point, size: dimensions)
     let matches = windows.compactMap { info -> UInt32? in
         guard info[kCGWindowOwnerPID as String] as? Int32 == pid,
               info[kCGWindowLayer as String] as? Int == 0,
@@ -147,7 +185,6 @@ func run() async throws -> [String: Any] {
         return ["image": jpeg.base64EncodedString()]
     }
     if request.action == "inspect" {
-        let editableRoles: Set<String> = [kAXTextFieldRole, kAXTextAreaRole]
         let actionRoles: Set<String> = [kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole,
                                         kAXPopUpButtonRole, "AXLink"]
         var editable: [Target] = []
@@ -159,7 +196,8 @@ func run() async throws -> [String: Any] {
             let (element, path) = queue[index]
             index += 1
             let role = attribute(element, kAXRoleAttribute) as? String ?? ""
-            if editableRoles.contains(role), editable.count < 16 {
+            if editable.count < 16, isEditable(element, role: role),
+               role != kAXGroupRole || visibleEditor(element, root: root, window: window) {
                 editable.append(describe(element, path: path))
             } else if actionRoles.contains(role), actionable.count < 48 {
                 actionable.append(describe(element, path: path))
@@ -204,8 +242,8 @@ func run() async throws -> [String: Any] {
         }
         result = AXUIElementPerformAction(element, kAXPressAction as CFString)
     case "set_text":
-        let protected = attribute(element, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole
-        guard [kAXTextFieldRole, kAXTextAreaRole].contains(target.role), !protected,
+        guard isEditable(element, role: target.role),
+              target.role != kAXGroupRole || visibleEditor(element, root: root, window: window),
               let text = request.text, text.utf8.count <= 8000 else {
             throw DesktopError("expected editable non-secure text and at most 8000 UTF-8 bytes")
         }
