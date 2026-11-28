@@ -1,4 +1,7 @@
 use super::{Chat, bridge::{ContinuationDecision, ContinuationState, Decision}};
+use crate::git_browser::ChangeView;
+use crate::inspection_preview::{self, InspectionPreview};
+use crate::project_files::{EntryKind, Preview};
 use rune::tok::{self, Theme, type_};
 use rune::{Color, Cx, El, Image, ImageCache, ImageFilter, ScrollSpec, SurfaceFit, Waker, col, el, row, text, text_input};
 
@@ -46,6 +49,8 @@ pub(crate) enum InspectorTab {
     #[default]
     Details,
     Activity,
+    Files,
+    Changes,
     Settings,
 }
 
@@ -132,7 +137,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .child(text("Open folder").font(type_::LABEL).color(theme.text))
             .on_press_tx(Chat::choose_project));
         roster = roster.child(control("project-all", "All conversations", theme,
-            chat.selected_project.is_none(), |chat| chat.selected_project = None));
+            chat.selected_project.is_none(), |chat| chat.select_project(None)));
         for project in chat.projects.iter().flat_map(|catalog| catalog.projects()) {
             let id = project.id;
             let name = project.root.file_name().unwrap_or(project.root.as_os_str()).to_string_lossy().into_owned();
@@ -140,7 +145,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
                 .focusable(true).padding(9.0).radius(8.0)
                 .fill(tone(if chat.selected_project == Some(id) { "#2c51bd" } else { "#202020" }))
                 .child(text(name).font(type_::LABEL).color(theme.text))
-                .on_press(move |chat: &mut Chat| chat.selected_project = Some(id)));
+                .on_press(move |chat: &mut Chat| chat.select_project(Some(id))));
         }
         if let Some(error) = &chat.project_error {
             roster = roster.child(text(error.clone()).font(type_::LABEL).color(theme.text_secondary));
@@ -323,16 +328,275 @@ fn approval_panel(chat: &Chat, theme: Theme) -> El {
     panel
 }
 
+fn project_files_panel(chat: &Chat, theme: Theme) -> El {
+    let caption = |message: String| text(message).font(type_::LABEL).color(theme.text_secondary).w_full().wrap();
+    let mut panel = col().key("project-files").w_full().gap(8.0);
+    let Some(project_id) = chat.selected_project else {
+        return panel.child(caption("Select a project to browse its files.".into()));
+    };
+    if let Some(error) = &chat.file_error {
+        return panel.child(caption(error.clone()))
+            .child(control("retry-project-files", "Retry", theme, false, Chat::open_project_files));
+    }
+    let Some(files) = &chat.files else {
+        return panel;
+    };
+    let directory = if files.path.as_os_str().is_empty() {
+        "Project root".into()
+    } else {
+        files.path.to_string_lossy().into_owned()
+    };
+    panel = panel.child(caption(directory));
+    if let Some(parent) = files.path.parent().map(std::path::Path::to_path_buf) {
+        panel = panel.child(control("file-parent", "Parent folder", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                files.open(parent.clone());
+            }
+        }));
+    } else if files.error.is_some() {
+        panel = panel.child(control("reload-project-files", "Retry", theme, false, |chat| {
+            chat.files = None;
+            chat.open_project_files();
+        }));
+    }
+    if files.loading {
+        panel = panel.child(caption("Loading files…".into()));
+    }
+    if let Some(error) = &files.error {
+        panel = panel.child(caption(error.clone())).child(control("reload-project-folder", "Reload folder", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                files.open(files.path.clone());
+            }
+        }));
+    }
+    if let Some((path, result)) = &files.preview {
+        let mut preview = col().key("file-preview").w_full().gap(6.0)
+            .child(control("close-file-preview", "Close preview", theme, false, move |chat| {
+                if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                    files.preview = None;
+                }
+            }))
+            .child(caption(path.to_string_lossy().into_owned()));
+        match result {
+            Ok(InspectionPreview::Code(_)) => {
+                let palette = session_view::palette::pal(true);
+                preview = preview.grow(1.0).min_h(0.0).child(
+                    inspection_preview::view(chat, palette, project_id, path, None)
+                        .grow(1.0).min_h(0.0),
+                );
+            }
+            Ok(InspectionPreview::Raw(Preview::Text(_))) => {
+                preview = preview.child(caption("Empty file".into()));
+            }
+            Ok(InspectionPreview::Raw(Preview::Binary)) => {
+                preview = preview.child(caption("Binary file. Text preview unavailable.".into()));
+            }
+            Ok(InspectionPreview::Raw(Preview::TooLarge)) => {
+                preview = preview.child(caption("File exceeds the 512 KiB preview limit.".into()));
+            }
+            Ok(InspectionPreview::Diff(_)) => unreachable!("file previews do not produce diffs"),
+            Err(error) => preview = preview.child(caption(error.to_string())),
+        }
+        return panel.child(preview);
+    }
+    if files.entries.is_empty() && !files.loading && files.error.is_none() {
+        panel = panel.child(caption("Empty folder".into()));
+    }
+    for (index, entry) in files.entries.iter().enumerate() {
+        let name = entry.name.to_string_lossy().into_owned();
+        let path = files.path.join(&entry.name);
+        let key = format!("project-file-{project_id}-{index}-{path:?}");
+        if entry.kind == EntryKind::Unsupported {
+            panel = panel.child(caption(format!("{name} · Unavailable")).key(key));
+            continue;
+        }
+        let folder = entry.kind == EntryKind::Directory;
+        let label = if folder { format!("{name}/") } else { name };
+        panel = panel.child(el().key(key).role("button").label(label.clone()).focusable(!files.loading)
+            .w_full().padding(6.0).radius(6.0).hover(tone("#343434"))
+            .child(text(label).font(type_::LABEL).color(theme.text).w_full().wrap())
+            .on_press(move |chat: &mut Chat| {
+                if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                    if folder {
+                        files.open(path.clone());
+                    } else {
+                        files.preview(path.clone());
+                    }
+                }
+            }));
+    }
+    if files.has_more && !files.loading {
+        panel = panel.child(control("more-project-files", "Load more", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
+                files.more();
+            }
+        }));
+    }
+    panel
+}
+
+fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
+    let caption = |label: String| text(label).font(type_::LABEL).color(theme.text_secondary).w_full().wrap();
+    let mut panel = col().key("project-changes").w_full().gap(8.0);
+    let Some(project_id) = chat.selected_project else {
+        return panel.child(caption("Select a project to view changes.".into()));
+    };
+    let Some(git) = &chat.git else {
+        return panel.child(caption("Project changes are unavailable.".into()));
+    };
+    if git.loading() {
+        return panel.child(caption("Reading Git changes…".into()));
+    }
+    if git.clean_filters_disabled && git.preview.as_ref().is_none_or(|preview| preview.side == ChangeView::Unstaged) {
+        panel = panel.child(caption("Git clean filters are disabled. Working-tree comparisons may differ from Git.".into()));
+    }
+    if let Some(error) = &git.error {
+        panel = panel.child(caption(error.clone()));
+    }
+    if let Some(preview) = &git.preview {
+        panel = panel.child(control("close-git-preview", "Back to changes", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                git.preview = None;
+            }
+        }));
+        let path = &preview.path;
+        panel = panel.child(caption(path.to_string_lossy().into_owned()));
+        if let Some(change) = git.changes.iter().find(|change| change.path == *path) {
+            let mut sides = row().gap(6.0);
+            for (available, side) in [
+                (change.staged.is_some(), ChangeView::Staged),
+                (change.unstaged.is_some(), ChangeView::Unstaged),
+            ] {
+                if available {
+                    let path = path.clone();
+                    sides = sides.child(control(side.title(), side.title(), theme, preview.side == side, move |chat| {
+                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                            git.show(path.clone(), side);
+                        }
+                    }));
+                }
+            }
+            if !change.untracked {
+                panel = panel.child(sides);
+            }
+        }
+        match preview.side {
+            ChangeView::Untracked => panel = panel.child(caption("Untracked file".into())),
+            ChangeView::Conflict => panel = panel.child(caption("Merge conflict · working-tree file".into())),
+            _ => {}
+        }
+        return panel.child(match &preview.contents {
+            Ok(InspectionPreview::Code(_) | InspectionPreview::Diff(_)) => {
+                inspection_preview::view(
+                    chat, session_view::palette::pal(true), project_id, path, Some(preview.side),
+                ).grow(1.0).min_h(0.0)
+            }
+            Ok(InspectionPreview::Raw(Preview::Text(contents))) if contents.is_empty() => {
+                caption("No changes to display.".into())
+            }
+            Ok(InspectionPreview::Raw(Preview::Text(contents))) => {
+                const DISPLAY_LIMIT: usize = 64 * 1024;
+                let start = contents.floor_char_boundary(git.raw_offset.min(contents.len()));
+                let end = contents.floor_char_boundary(start.saturating_add(DISPLAY_LIMIT).min(contents.len()));
+                let mut page = col().w_full().gap(6.0)
+                    .child(text(contents[start..end].to_owned()).key("git-preview-text")
+                        .font(type_::MONO_CAPTION.mono()).color(theme.text).w_full().wrap().selectable(true));
+                if end < contents.len() || start > 0 {
+                    page = page.child(caption(format!("Bytes {}–{} of {}.", start + 1, end, contents.len())));
+                }
+                if start > 0 {
+                    let previous = contents.ceil_char_boundary(start.saturating_sub(DISPLAY_LIMIT));
+                    page = page.child(control("previous-git-patch-page", "Previous patch section", theme, false, move |chat| {
+                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                            git.raw_offset = previous;
+                        }
+                    }));
+                }
+                if end < contents.len() {
+                    page = page.child(control("next-git-patch-page", "Next patch section", theme, false, move |chat| {
+                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                            git.raw_offset = end;
+                        }
+                    }));
+                }
+                page
+            }
+            Ok(InspectionPreview::Raw(Preview::Binary)) => caption("Binary or non-UTF-8 content.".into()),
+            Ok(InspectionPreview::Raw(Preview::TooLarge)) => caption("File exceeds the 512 KiB preview limit.".into()),
+            Err(error) => caption(error.to_string()),
+        });
+    }
+    panel = panel.child(control("refresh-project-changes", "Refresh", theme, false, move |chat| {
+        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+            git.refresh();
+        }
+    }));
+    if git.changes.is_empty() && git.error.is_none() {
+        panel = panel.child(caption("No Git changes.".into()));
+    }
+    for change in git.changes.iter().take(git.shown) {
+        let name = change.path.to_string_lossy();
+        let side = if change.untracked { ChangeView::Untracked }
+            else if change.conflicted { ChangeView::Conflict }
+            else if change.unstaged.is_some() { ChangeView::Unstaged }
+            else { ChangeView::Staged };
+        let mut flags = Vec::new();
+        if let Some(code) = change.staged {
+            flags.push(format!("Staged {}", char::from(code)));
+        }
+        if let Some(code) = change.unstaged {
+            flags.push(format!("Unstaged {}", char::from(code)));
+        }
+        if change.untracked {
+            flags.push("Untracked".into());
+        }
+        if change.conflicted {
+            flags.push("Conflict".into());
+        }
+        let label = format!("{name} · {}", flags.join(" · "));
+        let path = change.path.clone();
+        panel = panel.child(el().key(format!("git-file-{project_id}-{path:?}"))
+            .role("button").label(label.clone()).focusable(true).w_full().padding(6.0).radius(6.0)
+            .hover(tone("#343434")).child(text(label).font(type_::LABEL).color(theme.text).w_full().wrap())
+            .on_press(move |chat: &mut Chat| {
+                if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                    git.show(path.clone(), side);
+                }
+            }));
+    }
+    if git.shown < git.changes.len() {
+        panel = panel.child(control("more-git-changes", "Load more", theme, false, move |chat| {
+            if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                git.more();
+            }
+        }));
+    }
+    panel
+}
+
 fn inspector(chat: &Chat, theme: Theme) -> El {
     let mut tabs = row().w_full().center().gap(4.0);
+    let mut project_tabs = row().w_full().center().gap(4.0);
     for (tab, key, label) in [
         (InspectorTab::Details, "details-tab", "Details"),
         (InspectorTab::Activity, "activity-tab", "Activity"),
+        (InspectorTab::Files, "files-tab", "Files"),
+        (InspectorTab::Changes, "changes-tab", "Changes"),
         (InspectorTab::Settings, "settings-tab", "Settings"),
     ] {
-        tabs = tabs.child(control(key, label, theme, chat.inspector_tab == tab, move |chat| {
+        let button = control(key, label, theme, chat.inspector_tab == tab, move |chat| {
             chat.inspector_tab = tab;
-        }));
+            match tab {
+                InspectorTab::Files => chat.open_project_files(),
+                InspectorTab::Changes => chat.open_project_changes(),
+                _ => {}
+            }
+        });
+        if matches!(tab, InspectorTab::Files | InspectorTab::Changes) {
+            project_tabs = project_tabs.child(button);
+        } else {
+            tabs = tabs.child(button);
+        }
     }
     let body = match chat.inspector_tab {
         InspectorTab::Details => col().w_full().gap(9.0)
@@ -353,9 +617,39 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             }
             body
         }
+        InspectorTab::Files => project_files_panel(chat, theme),
+        InspectorTab::Changes => project_changes_panel(chat, theme),
         InspectorTab::Settings => col().w_full().gap(9.0)
             .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
                 |state| state.audio = !state.audio)),
+    };
+    let scroll_key = if chat.inspector_tab == InspectorTab::Files
+        && chat.files.as_ref().is_some_and(|files| files.preview.is_some())
+    {
+        "inspector-file-preview-scroll"
+    } else if chat.inspector_tab == InspectorTab::Changes {
+        if chat.git.as_ref().is_some_and(|git| git.preview.is_some()) {
+            "inspector-git-preview-scroll"
+        } else {
+            "inspector-git-list-scroll"
+        }
+    } else {
+        "inspector-scroll"
+    };
+    let viewer_owns_scroll = match chat.inspector_tab {
+        InspectorTab::Files => chat.files.as_ref()
+            .and_then(|files| files.preview.as_ref())
+            .is_some_and(|(_, content)| content.as_ref().is_ok_and(InspectionPreview::owns_scroll)),
+        InspectorTab::Changes => chat.git.as_ref()
+            .and_then(|git| git.preview.as_ref())
+            .is_some_and(|preview| preview.contents.as_ref().is_ok_and(InspectionPreview::owns_scroll)),
+        _ => false,
+    };
+    let body = body.grow(1.0).min_h(0.0);
+    let body = if viewer_owns_scroll {
+        body.key("inspector-document")
+    } else {
+        body.key(scroll_key).scroll(ScrollSpec::default())
     };
     col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
         .child(row().w_full().child(el().grow(1.0))
@@ -364,7 +658,8 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
         .child(tabs)
-        .child(body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
+        .child(project_tabs)
+        .child(body)
 }
 
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {

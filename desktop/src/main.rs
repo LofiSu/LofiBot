@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod file_browser;
+mod git_browser;
+mod inspection_preview;
+mod project_files;
+mod project_git;
 mod projects;
 mod sound;
 mod timeline;
@@ -87,6 +92,10 @@ struct Chat {
     project_events: Option<Receiver<std::io::Result<ProjectUpdate>>>,
     project_error: Option<String>,
     selected_project: Option<u64>,
+    files: Option<file_browser::FileBrowser>,
+    git: Option<git_browser::GitBrowser>,
+    inspection_fallback: inspection_preview::ViewerFallback,
+    file_error: Option<String>,
 }
 
 impl Default for Chat {
@@ -121,6 +130,10 @@ impl Default for Chat {
             project_events: None,
             project_error: None,
             selected_project: None,
+            files: None,
+            git: None,
+            inspection_fallback: inspection_preview::ViewerFallback::default(),
+            file_error: None,
         }
     }
 }
@@ -568,6 +581,55 @@ impl Chat {
         }
     }
 
+    fn select_project(&mut self, project: Option<u64>) {
+        if self.selected_project == project {
+            return;
+        }
+        self.selected_project = project;
+        // The worker's reply receiver is owned by this selection. Abandoning it prevents
+        // a directory or preview from the previous project appearing in the new one.
+        self.files = None;
+        self.git = None;
+        self.file_error = None;
+        match self.inspector_tab {
+            workspace::InspectorTab::Files => self.open_project_files(),
+            workspace::InspectorTab::Changes => self.open_project_changes(),
+            _ => {}
+        }
+    }
+
+    fn selected_project_folder(&self) -> Option<(std::path::PathBuf, Waker)> {
+        let selected = self.selected_project?;
+        let project = self.projects.as_ref()?.projects().iter().find(|project| project.id == selected)?;
+        Some((project.root.clone(), self.waker.clone()?))
+    }
+
+    fn open_project_changes(&mut self) {
+        if self.git.is_none() && let Some((root, waker)) = self.selected_project_folder() {
+            let approved = self.projects.as_ref().map_or_else(Vec::new, |catalog| {
+                catalog.projects().iter().map(|project| project.root.clone()).collect()
+            });
+            self.git = Some(git_browser::GitBrowser::start(root, approved, waker));
+        }
+    }
+
+    fn open_project_files(&mut self) {
+        if self.files.is_some() {
+            return;
+        }
+        let Some((root, waker)) = self.selected_project_folder()
+        else {
+            return;
+        };
+        match file_browser::FileBrowser::start(root, waker) {
+            Ok(files) => {
+                self.file_error = None;
+                self.files = Some(files);
+            }
+            Err(error) => self.file_error = Some(error.to_string()),
+        }
+    }
+
     fn choose_project(&mut self, tx: &mut Tx) {
         if self.project_events.is_some() {
             return;
@@ -587,6 +649,8 @@ impl Chat {
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let files_changed = self.files.as_mut().is_some_and(file_browser::FileBrowser::poll);
+        let git_changed = self.git.as_mut().is_some_and(git_browser::GitBrowser::poll);
         let mut changed = false;
         if let Some(projects) = self.project_events.as_ref().and_then(|events| {
             match events.try_recv() {
@@ -601,9 +665,16 @@ impl Chat {
             let initial_load = self.requests.is_none();
             match projects {
                 Ok(update) => {
+                    let roots_changed = self.projects.as_ref().map(|catalog| catalog.projects()) != Some(update.catalog.projects());
                     self.projects = Some(update.catalog);
+                    if roots_changed && self.git.is_some() {
+                        self.git = None;
+                        if update.selection.is_none() || update.selection == self.selected_project {
+                            self.open_project_changes();
+                        }
+                    }
                     if update.selection.is_some() {
-                        self.selected_project = update.selection;
+                        self.select_project(update.selection);
                     }
                     if let Some(id) = update.conversation {
                         self.activate_conversation(id);
@@ -634,7 +705,7 @@ impl Chat {
         }
         self.poll_approvals(now, tx);
         self.timeline.clock = now;
-        changed | session_view::poll(self, now, tx)
+        changed | files_changed | git_changed | session_view::poll(self, now, tx)
     }
 }
 
@@ -662,6 +733,165 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_pane_navigates_and_discards_a_preview_from_the_previous_project() {
+        use std::path::{Path, PathBuf};
+        use std::sync::{Arc, mpsc};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = Temp(std::env::temp_dir().join(format!("lofibot-files-ui-{}-{nonce}", std::process::id())));
+        let first = temp.0.join("first");
+        let second = temp.0.join("second");
+        std::fs::create_dir_all(first.join("src")).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("src/first.txt"), "First project").unwrap();
+        std::fs::write(second.join("second.txt"), "第二个项目").unwrap();
+
+        let mut projects = projects::ProjectCatalog::open(temp.0.join("projects.json")).unwrap();
+        let first_id = projects.add_project(&first).unwrap().id;
+        let second_id = projects.add_project(&second).unwrap().id;
+        let (wake, wakes) = mpsc::channel();
+        let mut chat = Chat {
+            projects: Some(projects),
+            inspector_tab: workspace::InspectorTab::Files,
+            waker: Some(Arc::new(move || { let _ = wake.send(()); })),
+            ..Chat::default()
+        };
+        let mut tx = Tx::default();
+        let wait = |chat: &mut Chat, tx: &mut Tx| {
+            wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(chat.poll(0.0, tx));
+        };
+
+        chat.select_project(Some(first_id));
+        wait(&mut chat, &mut tx);
+        let files = chat.files.as_mut().unwrap();
+        assert_eq!(files.entries[0].name, "src");
+        files.open("src".into());
+        wait(&mut chat, &mut tx);
+        let files = chat.files.as_mut().unwrap();
+        assert_eq!(files.path, Path::new("src"));
+        files.preview("src/first.txt".into());
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        chat.select_project(Some(second_id));
+        assert!(chat.files.as_ref().unwrap().preview.is_none());
+        wait(&mut chat, &mut tx);
+        let files = chat.files.as_mut().unwrap();
+        assert_eq!(files.entries[0].name, "second.txt");
+        assert!(files.preview.is_none());
+        files.preview("second.txt".into());
+        wait(&mut chat, &mut tx);
+        assert!(matches!(chat.files.as_ref().unwrap().preview.as_ref(),
+            Some((_, Ok(inspection_preview::InspectionPreview::Code(doc)))) if doc.text() == "第二个项目"));
+        chat.select_project(None);
+        assert!(chat.files.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_changes_pane_previews_selected_checkout_and_discards_stale_replies() {
+        use crate::git_browser::ChangeView;
+        use crate::inspection_preview::InspectionPreview;
+        use std::path::PathBuf;
+        use std::process::Command;
+        use std::sync::{Arc, mpsc};
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = Temp(std::env::temp_dir().join(format!("lofibot-git-ui-{}-{nonce}", std::process::id())));
+        let first = temp.0.join("first");
+        let second = temp.0.join("second");
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root).unwrap();
+            assert!(Command::new("/usr/bin/git").current_dir(root).args(["init", "-q"]).status().unwrap().success());
+        }
+        std::fs::write(first.join("staged.txt"), "Staged content\n").unwrap();
+        assert!(Command::new("/usr/bin/git").current_dir(&first).args(["add", "staged.txt"]).status().unwrap().success());
+        std::fs::write(second.join("new.txt"), "Untracked content\n").unwrap();
+
+        let mut catalog = projects::ProjectCatalog::open(temp.0.join("projects.json")).unwrap();
+        let first_id = catalog.add_project(&first).unwrap().id;
+        let second_id = catalog.add_project(&second).unwrap().id;
+        let (wake, wakes) = mpsc::channel();
+        let mut chat = Chat {
+            projects: Some(catalog),
+            inspector_tab: workspace::InspectorTab::Changes,
+            waker: Some(Arc::new(move || { let _ = wake.send(()); })),
+            ..Chat::default()
+        };
+        let wait = |chat: &mut Chat| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut tx = Tx::default();
+            while chat.git.as_ref().unwrap().loading() {
+                wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+                chat.poll(0.0, &mut tx);
+            }
+        };
+
+        chat.select_project(Some(first_id));
+        wait(&mut chat);
+        let git = chat.git.as_mut().unwrap();
+        assert_eq!(git.changes[0].path, PathBuf::from("staged.txt"));
+        git.show("staged.txt".into(), ChangeView::Staged);
+        wait(&mut chat);
+        assert!(matches!(&chat.git.as_ref().unwrap().preview.as_ref().unwrap().contents,
+            Ok(InspectionPreview::Diff(doc)) if doc.files()[0].hunks[0].lines[0].text == "Staged content"));
+
+        chat.git.as_mut().unwrap().show("staged.txt".into(), ChangeView::Staged);
+        chat.select_project(Some(second_id));
+        wait(&mut chat);
+        let git = chat.git.as_mut().unwrap();
+        assert!(git.preview.is_none());
+        assert_eq!(git.changes[0].path, PathBuf::from("new.txt"));
+        git.show("new.txt".into(), ChangeView::Untracked);
+        wait(&mut chat);
+        assert!(matches!(&chat.git.as_ref().unwrap().preview.as_ref().unwrap().contents,
+            Ok(InspectionPreview::Code(doc)) if doc.text() == "Untracked content\n"));
+        let run_git = |args: &[&str]| Command::new("/usr/bin/git").current_dir(&second)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false"])
+            .args(args).output().unwrap();
+        let git_ok = |args: &[&str]| assert!(run_git(args).status.success(), "{args:?}");
+        let file = second.join("conflict.txt");
+        git_ok(&["checkout", "-qb", "fixture-main"]);
+        std::fs::write(&file, "Base\n").unwrap();
+        git_ok(&["add", "conflict.txt"]);
+        git_ok(&["commit", "-qm", "Base"]);
+        git_ok(&["checkout", "-qb", "fixture-other"]);
+        std::fs::write(&file, "Other\n").unwrap();
+        git_ok(&["commit", "-qam", "Other"]);
+        git_ok(&["checkout", "-q", "fixture-main"]);
+        std::fs::write(&file, "Main\n").unwrap();
+        git_ok(&["commit", "-qam", "Main"]);
+        assert_eq!(run_git(&["merge", "fixture-other"]).status.code(), Some(1));
+
+        chat.git.as_mut().unwrap().refresh();
+        wait(&mut chat);
+        let git = chat.git.as_mut().unwrap();
+        assert!(git.changes.iter().any(|change| change.conflicted && change.path == PathBuf::from("conflict.txt")));
+        git.show("conflict.txt".into(), ChangeView::Conflict);
+        wait(&mut chat);
+        assert!(matches!(&chat.git.as_ref().unwrap().preview.as_ref().unwrap().contents,
+            Ok(InspectionPreview::Code(doc)) if doc.text().contains("<<<<<<<") && doc.text().contains("Other")));
+        chat.select_project(None);
+        assert!(chat.git.is_none());
+    }
 
     #[test]
     fn history_pages_prepend_unique_entries_and_ignore_other_receipts() {
