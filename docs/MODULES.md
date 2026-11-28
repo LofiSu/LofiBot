@@ -227,6 +227,17 @@ bypass. `tickets.ts` owns `subscribe`/`hide` and `Engine.subscribe`.
 
 ## M6 — memory
 
+Owner-managed personal context lives in `src/memory/personal-context.ts`.
+The CLI imports individual snapshots from the existing connector index with
+`lofibot context import <connector-id> [project]`. Search and show return
+source provenance and immutable revisions. Removing a Google service from
+the active connector configuration hides its imported context in this CLI.
+`lofibot context revoke-source google:<service>` durably stops new imports
+and detaches existing items from context search and reads. It does not
+modify the connector's own index. The connector index is local and does
+not record Google account identity or current server-side consent.
+
+
 Direct-chat Router sessions and Workers can use the `memory` tool to manage
 text notes in a virtual `/memories` directory backed by SQLite. Router scopes
 follow the direct-chat shard. A Worker can reuse notes from other tickets

@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { runPersonalContextCommand } from './personal-context.ts'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
 import { cliTrigger } from '../channels/cli.ts'
@@ -218,6 +219,8 @@ function help(): void {
                             # inspect or resolve one uncertain external effect on an ended Ticket
   pnpm lofibot publish-outcome <ticketId> [--json]
                             # read-only facts for consumed feature-PR approvals; never retries
+  pnpm lofibot context import <connector-id> [project]
+  pnpm lofibot context search [query] | show <item-id> [revision] | revoke-source <source-id>
   pnpm lofibot connectors [status] [--json]  # Google Workspace connector config and index stats
   pnpm lofibot connectors query "invoice" [--service gmail] [--kind message]
                             [--since ISO] [--wake-only] [--limit 10] [--json]
@@ -1170,6 +1173,11 @@ async function main(): Promise<void> {
       return
     }
     console.log(redact(buildSystemPrompt(input)))
+    return
+  }
+  if (cmd === 'context') {
+    const ownerId = process.env.LOFIBOT_INSTANCE_ID?.trim() || 'local'
+    console.log(JSON.stringify(runPersonalContextCommand(home, ownerId, promptRedactor(process.env), process.argv.slice(3)), null, 2))
     return
   }
   if (cmd === 'connectors') {
