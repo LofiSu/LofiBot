@@ -1,4 +1,4 @@
-import type { Decision, DeferredPublishCall, PublishApprovalBinding, ReceiveResult, Role, Trigger } from './types.ts'
+import type { Decision, DeferredClarificationCall, DeferredPublishCall, PublishApprovalBinding, ReceiveResult, Role, Trigger } from './types.ts'
 
 /** Scope port: whether a source listens to this trigger. */
 export interface SourceScope {
@@ -103,6 +103,7 @@ export interface WorkerPorts {
     reason?: string
     publish?: PublishApprovalBinding
     deferredPublish?: DeferredPublishCall
+    deferredClarification?: DeferredClarificationCall
   }): {
     approvalId: string
     /** Deterministic id over the exact action text on the card. */

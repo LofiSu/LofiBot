@@ -23,6 +23,7 @@ const binding: PublishApprovalBinding = {
 
 function registry(runtime: Runtime, publisher?: FeaturePrPublisher, store: Store = runtime.store): ToolRegistry {
   return new ToolRegistry({
+    restrictedToolPermissions: runtime.restrictedToolPermissions,
     store,
     ports: bindRolePorts(runtime.engine),
     env: new LocalEnv(path.join(runtime.home, 'workspaces')),
@@ -416,8 +417,11 @@ describe('publish_feature_pr tool', () => {
     expect(publisher.publish).not.toHaveBeenCalled()
   })
 
-  it('resumes only the matching deferred publish admitted before publisher entry', async () => {
-    runtime = freshRuntime({ allowMockModel: true })
+  it.each(['default', 'restricted'])('resumes only the matching deferred publish in %s mode', async mode => {
+    runtime = freshRuntime({
+      allowMockModel: true,
+      ...(mode === 'restricted' ? { env: { LOFIBOT_TOOL_PERMISSIONS: 'restricted' } } : {}),
+    })
     const ticketId = 'ticket-deferred-admitted'
     seedTicket(runtime, ticketId)
     const { approval } = runtime.engine.requestApproval(ticketId, {
@@ -436,7 +440,9 @@ describe('publish_feature_pr tool', () => {
       approvalId: approval.id, title: binding.title, body: binding.body, branch: binding.branch,
     } }
     const session = { sessionId: 'w1', role: 'worker' as const, ticketId }
-    await expect(tools.invoke(call, session)).rejects.toThrow('owned by the approval worker')
+    await expect(tools.invoke(call, session)).rejects.toThrow(
+      mode === 'restricted' ? 'blocked by restricted tool permissions' : 'owned by the approval worker',
+    )
     await expect(tools.invoke(call, { ...session, deferredApprovalId: approval.id })).resolves.toMatchObject({ number: 1 })
     await expect(tools.invoke(call, { ...session, deferredApprovalId: approval.id })).rejects.toThrow('not awaiting publisher entry')
     expect(pub.publish).toHaveBeenCalledOnce()

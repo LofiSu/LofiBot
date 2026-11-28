@@ -235,6 +235,22 @@ describe('fill vault tools', () => {
     expect(target.writes).toHaveLength(2)
   })
 
+  it('does not accept an owner clarification as a credential fill approval', async () => {
+    const target = new RecordingTarget()
+    const { tools, engine } = open({ target })
+    const plan = await tools.invoke(
+      { id: 'plan-question', name: 'prepare_fill', args: { entry: 'visa', fields: 'number' } }, ctx,
+    ) as { action: string }
+    const question = await tools.invoke({
+      id: 'fill-question', name: 'request_approval', args: { action: plan.action, clarification: true },
+    }, ctx) as { approvalId: string }
+    engine.decideApproval(ctx.ticketId, question.approvalId, 'approved', { note: 'Visa' })
+    await expect(tools.invoke({
+      id: 'fill', name: 'fill_credential', args: { entry: 'visa', fields: 'number', approvalId: question.approvalId },
+    }, ctx)).rejects.toThrow('a clarification answer cannot authorize a fill')
+    expect(target.writes).toHaveLength(0)
+  })
+
   it('consumes approval before an uncertain target effect and preserves that state across restart', async () => {
     const target = new UncertainTarget()
     const { tools, engine, store, vault, logs, home } = open({ target })

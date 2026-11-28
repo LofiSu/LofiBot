@@ -21,7 +21,7 @@ export function formatApprovalCard(approval: ApprovalRequest, indent = ''): stri
   const actionId = approval.actionId || approvalActionId(approval.action)
   const lines = [
     `${indent}${approval.id}  [${approval.status}]  ${actionId}`,
-    `${indent}  action: ${approval.action}`,
+    `${indent}  ${approval.deferredClarification ? 'question' : 'action'}: ${approval.action}`,
   ]
   if (approval.reason) lines.push(`${indent}  reason: ${approval.reason}`)
   if (approval.note) lines.push(`${indent}  note: ${approval.note}`)
@@ -29,6 +29,9 @@ export function formatApprovalCard(approval: ApprovalRequest, indent = ''): stri
     lines.push(`${indent}  fill outcome: ${approval.fillState}; request a new owner approval before retrying`)
   }
   if (approval.usedAt) lines.push(`${indent}  used by fill: ${approval.usedAt}`)
-  lines.push(`${indent}  answers: ${APPROVAL_ANSWERS.join(' | ')}`)
+  const answers = approval.deferredClarification
+    ? 'approve --note "answer" | deny | dismiss'
+    : APPROVAL_ANSWERS.join(' | ')
+  lines.push(`${indent}  answers: ${answers}`)
   return lines.join('\n')
 }
