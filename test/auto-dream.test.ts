@@ -406,3 +406,37 @@ it('accepts canonical decimal citations from real model outputs and keeps proven
   const scope = memory.consolidationScope(session)!
   expect(memory.readConsolidated(scope)).toBe('Use the WAL-safe backup.\n\nEvidence rows: 1\n')
 })
+
+it('keeps an inspectable recovery point for an automatically published Dream', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the documented release sequence.')
+  const model = stub(async () => ({
+    text: '{"page":"Use the documented release sequence.","evidence_ids":[1]}',
+  }))
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  const [entry] = memory.listDrafts(session)
+  expect(entry).toMatchObject({ status: 'published', source: 'automatic' })
+  expect(memory.reviewDraft(session, entry!.id, 'show')).toMatchObject({
+    changes: [{ path: '/memories/wiki/runtime.md', before: null, after: expect.stringContaining('documented release') }],
+  })
+  memory.reviewDraft(session, entry!.id, 'restore')
+  expect(memory.index(session)).toBeUndefined()
+  await new AutoDream(store, memory, () => model, redact, () => {}).tick(now + 60_000)
+  expect(memory.index(session)).toBeUndefined()
+})
+
+it('fences a running automatic proposal after edits restore identical note contents', async () => {
+  const { memory, store } = fixture()
+  append(store, 'Use the release checklist.')
+  let settle: ((result: { text: string }) => void) | undefined
+  const model = stub(() => new Promise(resolve => { settle = resolve }))
+  const run = new AutoDream(store, memory, () => model, redact, () => {}).tick(now)
+  expect(settle).toBeDefined()
+  const path = '/memories/intervening.md'
+  memory.execute(session, { command: 'create', path, file_text: 'Intervening write' })
+  memory.execute(session, { command: 'delete', path })
+  settle!({ text: '{"page":"Use the release checklist.","evidence_ids":[1]}' })
+  await run
+  expect(memory.index(session)).toBeUndefined()
+  expect(memory.listDrafts(session)).toEqual([])
+})
