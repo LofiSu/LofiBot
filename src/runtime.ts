@@ -64,7 +64,7 @@ import { MachineRegistry } from './harness/machines.ts'
 import { McpToolSource } from './harness/mcp.ts'
 import { parseMcpServers, type McpServerConfig } from './harness/mcp-config.ts'
 import { TeamRegistry } from './harness/team.ts'
-import { createModelFromEnv, HttpOpenAI, roleModelsFromEnv, type Model } from './harness/model.ts'
+import { createModelFromEnv, HttpAnthropic, HttpOpenAI, roleModelsFromEnv, type Model } from './harness/model.ts'
 import { directChatRouterShard, SessionJournal, workerSessionId } from './harness/session.ts'
 import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
 import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
@@ -326,7 +326,7 @@ function resolveSlowPath(
   }
   // The HTTP implementation carries its own abort bound; keep it aligned with
   // the configured budget so the outer classifier race is not the only limit.
-  if (policy instanceof HttpOpenAI) policy.setPolicyTimeout(timeoutMs)
+  if (policy instanceof HttpOpenAI || policy instanceof HttpAnthropic) policy.setPolicyTimeout(timeoutMs)
   return { mode, timeoutMs, classifier: new PolicyClassifier(policy, timeoutMs) }
 }
 
@@ -1867,7 +1867,7 @@ export class Runtime {
       })
     const memoryModelFor = (role: Role): Model | undefined => {
       const effective = models[role] ?? model
-      return effective instanceof HttpOpenAI ? effective : undefined
+      return effective instanceof HttpOpenAI || effective instanceof HttpAnthropic ? effective : undefined
     }
     const autoDream = baseEnv.LOFIBOT_AUTO_DREAM !== '0'
       && (memoryModelFor('router') || memoryModelFor('worker'))
