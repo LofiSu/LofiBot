@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { captureWorkflowRuntimeProfile } from '../src/env/workflow-runtime-profile.ts'
+import { captureWorkflowRuntimeProfile, validateCapturedRuntimeProfile } from '../src/env/workflow-runtime-profile.ts'
 
 const roots: string[] = []
 afterEach(() => {
@@ -31,6 +31,12 @@ it('rejects paths and limits that do not explicitly specify a capture', async ()
     .rejects.toThrow('absolute')
   const input = fixture('')
   await expect(captureWorkflowRuntimeProfile({ ...input, timeoutMs: 0 })).rejects.toThrow('timeout')
+})
+
+it('rejects malformed JSON and empty or structurally invalid V8 samples', () => {
+  for (const profile of ['not JSON', '{}', '{"startTime":1,"endTime":2,"nodes":[],"samples":[],"timeDeltas":[]}']) {
+    expect(() => validateCapturedRuntimeProfile(Buffer.from(profile))).toThrow('V8 CPU profile')
+  }
 })
 
 it.skipIf(!supported)('captures CPU samples and binds both profile and script to digests', async () => {
@@ -67,6 +73,19 @@ it.skipIf(!supported)('never replaces an existing artifact', async () => {
   fs.writeFileSync(input.output, 'existing')
   await expect(captureWorkflowRuntimeProfile(input)).rejects.toThrow(/EEXIST/)
   expect(fs.readFileSync(input.output, 'utf8')).toBe('existing')
+  expect(fs.readdirSync(input.root).sort()).toEqual(['work.cjs', 'work.cpuprofile'])
+})
+
+it.skipIf(!supported)('rejects a destination beneath an unsafe writable ancestor', async () => {
+  const input = fixture('process.exit(0)')
+  const unsafe = path.join(input.root, 'unsafe')
+  const destination = path.join(unsafe, 'destination')
+  fs.mkdirSync(unsafe)
+  fs.chmodSync(unsafe, 0o770)
+  fs.mkdirSync(destination, { mode: 0o700 })
+  await expect(captureWorkflowRuntimeProfile({ ...input, output: path.join(destination, 'out.cpuprofile') }))
+    .rejects.toThrow('unsafe ancestor')
+  expect(fs.readdirSync(destination)).toEqual([])
 })
 
 it.skipIf(!supported)('runs via the CLI and reports only the intended artifact metadata', () => {
@@ -74,6 +93,8 @@ it.skipIf(!supported)('runs via the CLI and reports only the intended artifact m
   fs.writeFileSync(input.script, `
     const fs = require('node:fs');
     if (process.env.LOFIBOT_RUNTIME_TEST_SECRET) process.exit(10);
+    const descendant = require('node:child_process').spawnSync('/usr/bin/true');
+    if (process.platform === 'darwin' && descendant.status === 0) process.exit(12);
     fs.writeFileSync('private-scratch.txt', 'temporary');
     try {
       fs.writeFileSync(${JSON.stringify(path.join(input.root, 'outside-scratch.txt'))}, 'unexpected');

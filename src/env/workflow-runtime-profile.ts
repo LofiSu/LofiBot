@@ -5,7 +5,7 @@ import path from 'node:path'
 import { wrapSandboxCommand } from './seccomp.ts'
 import { runVerificationProcess } from './workflow-verifier-host.ts'
 
-const PROFILE_LIMIT = 16 * 1024 * 1024
+const PROFILE_LIMIT = 8 * 1024 * 1024
 const SCRIPT_LIMIT = 2 * 1024 * 1024
 const PROFILE_NAME = 'capture.cpuprofile'
 
@@ -35,6 +35,9 @@ export async function captureWorkflowRuntimeProfile(request: RuntimeProfileReque
   const wrapper = platform === 'linux' ? '/usr/bin/bwrap' : '/usr/bin/sandbox-exec'
   if (!fs.existsSync(wrapper)) throw new Error('runtime profiling requires a supported strict filesystem sandbox')
 
+  const destination = path.dirname(output)
+  const parent = fs.realpathSync(destination)
+  const parentIdentity = ownerDirectoryIdentity(parent)
   const source = readBounded(script, SCRIPT_LIMIT, 'runtime script')
   const node = fs.realpathSync(process.execPath)
   const temp = fs.realpathSync(platform === 'linux' ? '/var/tmp' : os.tmpdir())
@@ -54,6 +57,11 @@ export async function captureWorkflowRuntimeProfile(request: RuntimeProfileReque
     }, { platform, available: () => true, execPath: node })
     const args = argv.slice(1)
     if (platform === 'linux') args.unshift('--die-with-parent')
+    else {
+      const policy = args[1]
+      if (!policy?.includes('(allow process-fork)')) throw new Error('runtime profiling cannot confine child processes')
+      args[1] = policy.replace('(allow process-fork)', '(deny process-fork)')
+    }
     const result = await runVerificationProcess(wrapper, args, {
       cwd: scratch, timeoutMs, maxOutputBytes: 64 * 1024,
       env: { PATH: '/usr/bin:/bin', HOME: scratch, XDG_CONFIG_HOME: scratch, TMPDIR: scratch, LC_ALL: 'C' },
@@ -63,16 +71,11 @@ export async function captureWorkflowRuntimeProfile(request: RuntimeProfileReque
     if (result.code !== 0) throw new Error(`runtime profiling process returned exit ${result.code}`)
 
     const profile = readBounded(path.join(capture, PROFILE_NAME), maxProfileBytes, 'runtime profile')
-    const fd = fs.openSync(output, 'wx', 0o600)
-    try {
-      fs.writeFileSync(fd, profile)
-      fs.fsyncSync(fd)
-    } catch (error) {
-      fs.rmSync(output, { force: true })
-      throw error
-    } finally {
-      fs.closeSync(fd)
+    validateCapturedRuntimeProfile(profile)
+    if (fs.realpathSync(destination) !== parent || ownerDirectoryIdentity(parent) !== parentIdentity) {
+      throw new Error('runtime profile destination directory changed')
     }
+    publishProfile(profile, parent, path.basename(output))
     return {
       output, bytes: profile.length, sha256: digest(profile), scriptSha256: digest(source),
       nodeVersion: process.version, format: 'v8-cpu-profile' as const,
@@ -103,6 +106,76 @@ function readBounded(file: string, limit: number, label: string): Buffer {
     return contents
   } finally {
     fs.closeSync(fd)
+  }
+}
+
+export function validateCapturedRuntimeProfile(bytes: Buffer): void {
+  const invalid = () => new Error('runtime artifact is not a nonempty V8 CPU profile')
+  let profile: unknown
+  try {
+    profile = JSON.parse(bytes.toString('utf8'))
+  } catch {
+    throw invalid()
+  }
+  if (!profile || typeof profile !== 'object') throw invalid()
+  const { startTime, endTime, nodes, samples, timeDeltas } = profile as Record<string, unknown>
+  if (!finite(startTime) || !finite(endTime) || endTime < startTime
+    || !Array.isArray(nodes) || !nodes.length || !Array.isArray(samples) || !samples.length
+    || !Array.isArray(timeDeltas) || timeDeltas.length !== samples.length) throw invalid()
+  const ids = new Set<number>()
+  for (const node of nodes) {
+    if (!node || !Number.isSafeInteger(node.id) || node.id < 1 || ids.has(node.id)
+      || typeof node.callFrame?.functionName !== 'string') throw invalid()
+    ids.add(node.id)
+  }
+  if (!samples.every(id => ids.has(id)) || !timeDeltas.every(value => finite(value) && value >= 0)) {
+    throw invalid()
+  }
+}
+
+function finite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function ownerDirectoryIdentity(directory: string): string {
+  const uid = process.getuid?.()
+  if (uid === undefined) throw new Error('runtime profile destination ownership cannot be verified')
+  const owner = BigInt(uid)
+  const stat = fs.lstatSync(directory, { bigint: true })
+  if (!stat.isDirectory() || stat.uid !== owner || (stat.mode & 0o022n)) {
+    throw new Error('runtime profile destination requires an owner-controlled directory')
+  }
+  // Other principals must not be able to replace the directory by writing to
+  // an ancestor. A sticky system temporary directory protects owned entries.
+  let ancestor = directory
+  while (path.dirname(ancestor) !== ancestor) {
+    ancestor = path.dirname(ancestor)
+    const info = fs.lstatSync(ancestor, { bigint: true })
+    if (!info.isDirectory() || (info.uid !== 0n && info.uid !== owner)
+      || ((info.mode & 0o022n) && !(info.mode & 0o1000n))) {
+      throw new Error('runtime profile destination has an unsafe ancestor')
+    }
+  }
+  return `${stat.dev}:${stat.ino}`
+}
+
+function publishProfile(profile: Buffer, parent: string, name: string): void {
+  const staging = fs.mkdtempSync(path.join(parent, '.lofibot-profile-'))
+  const file = path.join(staging, PROFILE_NAME)
+  try {
+    const fd = fs.openSync(file, 'wx', 0o600)
+    try {
+      fs.writeFileSync(fd, profile)
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    // Both paths are on the same filesystem. A hard link publishes complete
+    // bytes atomically and refuses an existing destination without unlinking it.
+    fs.linkSync(file, path.join(parent, name))
+  } finally {
+    fs.rmSync(file, { force: true })
+    fs.rmdirSync(staging)
   }
 }
 

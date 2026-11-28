@@ -57,7 +57,7 @@ interpreting a difference. A single capture supplies hotspot evidence.
 
 ## Runtime forensics
 
-Capture a V8 CPU profile for an owner-selected, standalone Node script.
+Capture a V8 CPU profile for a standalone Node script you trust.
 
 ```sh
 lofibot workflow runtime-forensics /absolute/path/reproduce.cjs /absolute/path/capture.cpuprofile --timeout-ms 15000
@@ -65,8 +65,8 @@ lofibot workflow runtime-forensics /absolute/path/reproduce.cjs /absolute/path/c
 
 LofiBot runs a read-only snapshot of that script as a new Node process. It
 uses a private temporary directory and disables network access. The script
-can use Node built-ins and standard system tools accessible under the strict
-sandbox. Use a bundled entry point when the reproduction needs local imports.
+can use Node built-ins under the strict sandbox. On macOS it cannot start
+a child process. Use a bundled entry point when the reproduction needs local imports.
 This command starts a fresh process. Existing processes remain outside its
 scope.
 
@@ -75,4 +75,8 @@ SHA-256, the sampled script's SHA-256, the profile size and the Node version
 as JSON. The artifact is a standard V8 CPU profile. A timeout, failed process,
 missing sandbox, oversized artifact or preexisting destination prevents
 publication. The default timeout is 30 seconds and the maximum is 120. The
-profile size limit is 16 MiB.
+profile size limit is 8 MiB. Use an existing owner-controlled destination
+directory. LofiBot validates the profile structure and hashes its bytes.
+The workload shares write access to the private capture directory while it
+runs. These checks establish the saved artifact's format and identity.
+Independent attestation would require a capture boundary outside the workload.
