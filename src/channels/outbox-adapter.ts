@@ -8,6 +8,8 @@ export type OutboxProgress = (target: Record<string, string>, externalId?: strin
 
 export interface OutboundAdapter {
   readonly channel: string
+  /** Leave rows outside this adapter's target scope for another dispatcher. */
+  accepts?(row: OutboxRow): boolean
   send(row: OutboxRow): Promise<{ externalId: string }>
   sendWithProgress?(row: OutboxRow, onProgress: OutboxProgress): Promise<{ externalId: string }>
 }
@@ -21,6 +23,14 @@ export class PermanentDeliveryError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'PermanentDeliveryError'
+  }
+}
+
+/** The provider may have accepted the send without returning a definitive receipt. */
+export class IndeterminateDeliveryError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'IndeterminateDeliveryError'
   }
 }
 
@@ -102,7 +112,7 @@ export class Outbox {
     })
   }
 
-  private preserveUncertainSend(row: OutboxRow, now: string, externalId: string): void {
+  private preserveUncertainSend(row: OutboxRow, now: string, externalId?: string): void {
     try {
       this.store.atomic(() => {
         this.store.markOwnedOutboxUnknownOutcome(row.id, externalId)
@@ -120,12 +130,14 @@ export class Outbox {
     const now = new Date().toISOString()
     for (const row of this.store.listDueOutbox(now)) {
       if (this.channels && !this.channels.has(row.channel)) continue
+      const candidates = this.adapters.filter(item => item.channel === row.channel)
+      const adapter = candidates.find(item => !item.accepts || item.accepts(row))
+      if (candidates.length && !adapter) continue
       // Check the current state policy and claim in the same transaction. A
       // dispatcher that predates the opt-in cannot claim a new remote send.
       const claimed = this.store.atomic(() =>
         (row.channel === 'cli' || !storedRestrictedToolPermissions(this.store)) && this.store.claimOutbox(row.id))
       if (!claimed) continue
-      const adapter = this.adapters.find(item => item.channel === row.channel)
       if (!adapter) {
         // Local CLI output has no remote hop; keep it non-blocking but explicit.
         if (row.channel === 'cli') {
@@ -156,6 +168,11 @@ export class Outbox {
         if (acceptedProgressId) {
           this.preserveUncertainSend(row, now, acceptedProgressId)
           throw error
+        }
+        if (error instanceof IndeterminateDeliveryError) {
+          this.preserveUncertainSend(row, now)
+          this.log(`[outbox] unknown_outcome outboxId=${row.id} channel=${row.channel}`)
+          continue
         }
         const message = error instanceof Error ? error.message : String(error)
         if (error instanceof PermanentDeliveryError) {
