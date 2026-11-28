@@ -8,7 +8,7 @@ import type { Ticket } from '../src/shared/types.ts'
 import { freshRuntime, settleWithDeadline, shutdown } from './fixtures.ts'
 
 /**
- * Live Magpie counterpart to team-harness.test.ts. The team path itself is
+ * Live model counterpart to team-harness.test.ts. The team path itself is
  * driven deterministically (spawnTeam + scheduleJob); the real model runs the
  * TEAM_MEMBER_DONE worker turns, proving the wiring holds with a live model.
  */
@@ -60,7 +60,7 @@ function teamTicket(id: string): Ticket {
   }
 }
 
-describe.skipIf(!hasLive)('live Magpie Team E2E', () => {
+describe.skipIf(!hasLive)('live model Team E2E', () => {
   it('refuses MockModel for the team path', () => {
     expect(requireLiveModelFromEnv().name).toBe('HttpOpenAI')
     runtime = freshRuntime({ watchdogIntervalMs: 60_000 })

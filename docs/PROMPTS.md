@@ -1,6 +1,6 @@
 # Prompt architecture
 
-DeepSeek Super Agent has one stable system prompt, composed from ordered
+LofiBot has one stable system prompt, composed from ordered
 sections, plus five turn layers that change every turn. The design follows the
 Muse agent workspace: a long system prompt with a fixed section order, and a
 small set of owner-written runtime files injected into named sections. The

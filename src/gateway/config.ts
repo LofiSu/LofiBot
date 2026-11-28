@@ -15,7 +15,7 @@ export type GatewayAuth = 'bearer' | 'x-api-key' | 'header' | 'none'
 
 export interface GatewayProvider {
   id: string
-  /** OpenAI-compatible base, e.g. `https://api.deepseek.com` or `http://127.0.0.1:3425/v1`. */
+  /** OpenAI-compatible base, e.g. `https://model.example/v1` or `http://127.0.0.1:3425/v1`. */
   baseUrl: string
   /** Primary credential (empty allowed for `auth: 'none'`). */
   apiKey: string
