@@ -2,12 +2,13 @@
 
 mod bridge;
 mod sound;
+mod timeline;
 
 use std::sync::mpsc::{Receiver, Sender};
 
-use bridge::{Event, HistoryEntry, HistoryRole};
+use bridge::{Event, HistoryEntry};
 use rune::tok::{self, Theme, motion, type_};
-use rune::{App, AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{App, AppSpec, Cx, El, TextEdit, Tx, col, el, row, text, text_input};
 
 #[derive(Default)]
 struct Turn {
@@ -21,6 +22,7 @@ struct Chat {
     draft: TextEdit,
     turns: Vec<Turn>,
     history: Option<Vec<HistoryEntry>>,
+    timeline: timeline::Timeline,
     status: String,
     model: Option<String>,
     connection_error: Option<String>,
@@ -39,6 +41,7 @@ impl Default for Chat {
             draft: TextEdit::new(""),
             turns: Vec::new(),
             history: None,
+            timeline: timeline::Timeline::default(),
             status: "Checking model…".into(),
             model: None,
             connection_error: None,
@@ -65,6 +68,7 @@ impl Chat {
             reply: "可以。这里是一个简单的 Rust 例子。\n\n```rust\nfn main() {\n    println!(\"Hello from Rune!\");\n}\n```".into(),
             ..Turn::default()
         });
+        self.sync_timeline();
     }
 
     fn send(&mut self) {
@@ -91,6 +95,11 @@ impl Chat {
         {
             self.apply(Event::Error("Could not connect to the Agent.".into()));
         }
+        self.sync_timeline();
+    }
+
+    fn sync_timeline(&mut self) {
+        self.timeline.rebuild(self.history.as_deref().unwrap_or_default(), &self.turns, self.busy);
     }
 
     fn apply(&mut self, event: Event) {
@@ -163,7 +172,7 @@ impl Chat {
         self.shutdown.request();
     }
 
-    fn poll(&mut self, _: f64, _: &mut Tx) -> bool {
+    fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
         while let Some(event) = self
             .events
@@ -173,7 +182,11 @@ impl Chat {
             self.apply(event);
             changed = true;
         }
-        changed
+        if changed {
+            self.sync_timeline();
+        }
+        self.timeline.clock = now;
+        changed | session_view::poll(self, now, tx)
     }
 }
 
@@ -204,109 +217,16 @@ fn button(
         .on_press(action)
 }
 
-fn reply_blocks(reply: &str, theme: Theme) -> El {
-    let mut blocks = col().w_full().gap(10.0);
-    for (index, part) in reply.split("```").enumerate() {
-        if index % 2 == 0 {
-            let value = part.trim();
-            if !value.is_empty() {
-                blocks = blocks.child(
-                    text(value.to_owned())
-                        .font(type_::BODY)
-                        .selectable(true)
-                        .color(theme.text)
-                        .w_full(),
-                );
-            }
-        } else {
-            let body = part
-                .split_once('\n')
-                .map_or(part, |(_, code)| code)
-                .trim_end();
-            blocks = blocks.child(
-                el().w_full()
-                    .padding(12.0)
-                    .radius(8.0)
-                    .fill(theme.bg)
-                    .child(
-                        text(body.to_owned())
-                            .font(type_::BODY.mono())
-                            .selectable(true)
-                            .color(theme.text)
-                            .w_full(),
-                    ),
-            );
-        }
-    }
-    blocks
-}
-
 fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
-    let theme = tok::theme(cx.system_dark());
-    let mut transcript = col().key("transcript").w_full().gap(12.0);
-    if let Some(history) = &chat.history {
-        for entry in history {
-            let role = match entry.role {
-                HistoryRole::User => "You",
-                HistoryRole::Assistant => "Agent",
-            };
-            let content = match entry.role {
-                HistoryRole::User => text(entry.text.clone())
-                    .font(type_::BODY)
-                    .selectable(true)
-                    .color(theme.text)
-                    .w_full(),
-                HistoryRole::Assistant => reply_blocks(&entry.text, theme),
-            };
-            transcript = transcript.child(
-                col()
-                    .key(format!("history-{}", entry.id))
-                    .w_full()
-                    .gap(8.0)
-                    .padding(16.0)
-                    .radius(12.0)
-                    .fill(theme.card)
-                    .child(text(role).font(type_::LABEL).color(theme.text_secondary))
-                    .child(content),
-            );
-        }
-    }
-    for (index, turn) in chat.turns.iter().enumerate() {
-        let mut item = col()
-            .key(format!("turn-{index}"))
-            .w_full()
-            .gap(8.0)
-            .padding(16.0)
-            .radius(12.0)
-            .fill(theme.card);
-        item = item
-            .child(text("You").font(type_::LABEL).color(theme.text_secondary))
-            .child(
-                text(turn.prompt.clone())
-                    .font(type_::BODY)
-                    .selectable(true)
-                    .color(theme.text)
-                    .w_full(),
-            );
-        for status in &turn.progress {
-            item = item.child(
-                text(status.clone())
-                    .font(type_::LABEL)
-                    .color(theme.text_secondary)
-                    .w_full(),
-            );
-        }
-        if !turn.reply.is_empty() {
-            item = item
-                .child(
-                    text(if turn.failed { "Error" } else { "Agent" })
-                        .font(type_::LABEL)
-                        .color(theme.text_secondary),
-                )
-                .child(reply_blocks(&turn.reply, theme));
-        }
-        transcript = transcript.child(item);
-    }
+    let dark = cx.system_dark();
+    let theme = tok::theme(dark);
+    let palette = session_view::palette::pal(dark);
+    let transcript = session_view::read_only(
+        chat,
+        palette,
+        &chat.timeline.transcript.session,
+        Some(&chat.timeline.transcript),
+    );
     let composer = text_input(&chat.draft, type_::BODY)
         .key("composer")
         .label("Message")
@@ -364,8 +284,7 @@ fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
             transcript
                 .grow(1.0)
                 .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec::stick_bottom()),
+                .min_h(0.0),
         )
         .child(
             text(chat.connection_error.as_ref().unwrap_or(&chat.status).clone())
@@ -394,6 +313,7 @@ fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
                     Chat::send,
                 )),
         )
+        .children(session_view::overlays(chat, palette, cx))
 }
 
 fn main() {
@@ -401,6 +321,7 @@ fn main() {
         min_size: Some((460.0, 420.0)),
         scenes: &[("example", Chat::fixture)],
         setup: Some(|chat, waker| {
+            chat.timeline.view.setup(waker.clone(), chat.fixture);
             if !chat.fixture {
                 let (requests, events, shutdown) = bridge::connect(waker);
                 chat.requests = Some(requests);

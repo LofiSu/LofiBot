@@ -1,0 +1,22 @@
+name: Upstream Rune timeline verification
+on:
+  push:
+    branches: [codex/desktop-native-timeline-verification]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: true
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - run: cargo +1.99.1 generate-lockfile --manifest-path desktop/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-cargo-lock
+          path: desktop/Cargo.lock
+      - run: cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml
+      - run: cargo +1.99.1 build --locked --manifest-path desktop/Cargo.toml
