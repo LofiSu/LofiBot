@@ -17,8 +17,10 @@ pub enum Event {
     History(Vec<HistoryEntry>),
     Catalog(Vec<Conversation>),
     ConnectionError(String),
+    Task(String),
     Delta(String),
     Reply(String),
+    Stopped(String),
     Status(String),
     Error(String),
     #[serde(skip)]
@@ -272,7 +274,7 @@ pub enum HistoryRole {
 
 impl Event {
     fn terminal(&self) -> bool {
-        matches!(self, Self::Reply(_) | Self::Error(_))
+        matches!(self, Self::Reply(_) | Self::Stopped(_) | Self::Error(_))
     }
 }
 
@@ -1025,8 +1027,10 @@ mod tests {
         let prompt = "Please investigate and write a note";
         requests.send(Request::Chat(prompt.into())).unwrap();
         let mut title_refreshed = false;
+        let mut task_announced = false;
         loop {
             match next() {
+                Event::Task(id) => task_announced |= !id.is_empty(),
                 Event::Catalog(entries) => {
                     title_refreshed |= entries.iter().any(|entry| entry.id == "smoke" && entry.title == prompt);
                 }
@@ -1039,6 +1043,7 @@ mod tests {
             }
         }
         assert!(title_refreshed);
+        assert!(task_announced);
         drop(requests);
         shutdown.request();
     }

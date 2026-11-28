@@ -50,7 +50,7 @@ describe('desktop chat bridge', () => {
       runtime.store.putDoc('ticket', ticketId, ticket)
       persistReply('prior_reply', 'Prior reply')
       vi.spyOn(runtime, 'submitInboxTrigger').mockImplementation(async trigger => {
-        runtime.store.putDoc('ticket', ticketId, { ...ticket, inputs: [{ triggerId: trigger.id }] })
+        runtime.store.putDoc('ticket', ticketId, { ...ticket, inputs: [{ kind: 'trigger', triggerId: trigger.id }] })
         runtime.store.withApprovalContinuation(ticketId, 'ap_fixture', () => {
           persistReply('continuation_reply', 'Approval continuation reply')
         })
@@ -62,11 +62,54 @@ describe('desktop chat bridge', () => {
       await chatTurn(runtime, 'desktop-test', 'Continue', (type, text) => { events.push({ type, text }) })
 
       expect(events.filter(event => event.type !== 'status')).toEqual([
+        { type: 'task', text: ticketId },
         { type: 'delta', text: 'Current reply' },
         { type: 'reply', text: 'Current reply' },
       ])
       expect(runtime.store.listApprovalContinuationReplies(ticketId, 'ap_fixture')).toEqual([
         { id: 'continuation_reply', text: 'Approval continuation reply', createdAt: at },
+      ])
+    } finally {
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('announces a resident-owned task for the durable trigger and emits a stopped terminal event', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
+    const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
+    try {
+      const task = {
+        id: 'task_resident', originTriggerId: 'canonical_trigger', inputs: [],
+        channels: [{ source: 'cli', thread: 'desktop-test', address: { desktop: '1' } }],
+      }
+      let settle: (() => void) | undefined
+      vi.spyOn(runtime, 'submitInboxTrigger').mockImplementation(async trigger => {
+        runtime.store.putDoc('inbox_trigger_identity', JSON.stringify([trigger.source, trigger.id]), {
+          id: task.originTriggerId,
+        })
+        runtime.store.putDoc('ticket', 'task_unrelated', {
+          ...task, id: 'task_unrelated', originTriggerId: 'unrelated_trigger',
+          inputs: [{ kind: 'context', triggerId: task.originTriggerId }],
+        })
+        runtime.store.putDoc('ticket', task.id, task)
+        await new Promise<void>(resolve => {
+          const timeout = setTimeout(resolve, 1000)
+          settle = () => { clearTimeout(timeout); resolve() }
+        })
+        return 'stored'
+      })
+      const events: { type: string; text: string }[] = []
+      await chatTurn(runtime, 'desktop-test', 'Stop after starting', (type, text) => {
+        events.push({ type, text })
+        if (type === 'task' && text === task.id) {
+          runtime.store.putDoc('ticket', task.id, { ...task, ended: { outcome: 'stopped' } })
+          settle?.()
+        }
+      })
+      expect(events.filter(event => event.type === 'task' || event.type === 'stopped' || event.type === 'reply')).toEqual([
+        { type: 'task', text: task.id },
+        { type: 'stopped', text: '' },
       ])
     } finally {
       await runtime.finish()

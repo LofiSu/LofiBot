@@ -14,7 +14,7 @@ import { threadKey, type Ticket } from '../shared/types.ts'
 
 const DESKTOP_PROTOCOL_VERSION = '1'
 
-type EventType = 'model' | 'status' | 'delta' | 'reply' | 'error'
+type EventType = 'model' | 'status' | 'task' | 'stopped' | 'delta' | 'reply' | 'error'
 
 function emit(type: EventType | 'history' | 'catalog', text: unknown): void {
   emitFrame({ type, text })
@@ -51,14 +51,35 @@ export async function chatTurn(
   const seen = new Set(turnReplies().filter(reply => reply.channel === 'cli').map(reply => reply.id))
   const replies: string[] = []
   const outcomes: { ticketId: string; outcome: string }[] = []
+  const inboxIdentityKey = JSON.stringify([trigger.source, trigger.id])
+  let durableTriggerId: string | undefined
+  const matchesTurn = (ticket: Ticket | undefined): ticket is Ticket => {
+    const owner = desktopTicketConversation(ticket)
+    if (!ticket || !owner || session !== 'desktop-' + owner) return false
+    durableTriggerId ??= runtime.store.getDoc<{ id: string }>('inbox_trigger_identity', inboxIdentityKey)?.id
+    const id = durableTriggerId ?? trigger.id
+    return ticket.originTriggerId === id || ticket.inputs.some(input => input.kind === 'trigger' && input.triggerId === id)
+  }
   const scopedTicket = (id: string): Ticket | undefined => {
     const ticket = runtime.store.getDoc<Ticket>('ticket', id)
-    const owner = desktopTicketConversation(ticket)
-    return owner && session === 'desktop-' + owner ? ticket : undefined
+    return matchesTurn(ticket) ? ticket : undefined
+  }
+  const announced = new Set<string>()
+  const announceTask = (id: string): void => {
+    if (announced.has(id)) return
+    const task = scopedTicket(id)
+    if (!task || task.ended || task.speculative) return
+    announced.add(id)
+    emit('task', id)
   }
   const collect = (): void => {
+    // The resident runtime can claim this turn without publishing a local lifecycle event.
+    for (const ticket of runtime.store.listDocs<Ticket>('ticket')) {
+      if (matchesTurn(ticket)) ids.add(ticket.id)
+    }
     if (!ids.size) return
     const scopedIds = new Set([...ids].filter(scopedTicket))
+    for (const id of scopedIds) announceTask(id)
     for (const reply of turnReplies()) {
       if (!scopedIds.has(reply.ticketId) || reply.channel !== 'cli' || reply.status !== 'sent' || seen.has(reply.id)) continue
       seen.add(reply.id)
@@ -75,8 +96,9 @@ export async function chatTurn(
   }
   const stopCreated = runtime.lifecycle.subscribe('ticket.created', ({ payload }) => {
     const event = payload as { ticketId: string; threads: string[] }
-    if (!event.threads.includes(key)) return
+    if (!event.threads.includes(key) || !scopedTicket(event.ticketId)) return
     ids.add(event.ticketId)
+    announceTask(event.ticketId)
   })
   const stopEnded = runtime.lifecycle.subscribe('ticket.ended', ({ payload }) => {
     const event = payload as { ticketId: string; outcome: string }
@@ -102,11 +124,6 @@ export async function chatTurn(
     }
     if (result !== 'stored') throw new Error('The Agent did not accept this message.')
     await runtime.assessmentsSettled()
-    for (const ticket of runtime.store.listDocs<Ticket>('ticket')) {
-      if (ticket.originTriggerId === trigger.id || ticket.inputs.some(input => input.triggerId === trigger.id)) {
-        ids.add(ticket.id)
-      }
-    }
     if (collectError) throw collectError
     collect()
     const pendingApproval = [...ids].filter(id =>
@@ -115,6 +132,10 @@ export async function chatTurn(
       const message = 'Needs approval · ' + pendingApproval.join(', ')
       emit('status', message)
       replies.push(message)
+    }
+    if ([...ids].some(id => scopedTicket(id)?.ended?.outcome === 'stopped')) {
+      emit('stopped', replies.join('\n\n'))
+      return
     }
     if (!replies.length) throw new Error('The Agent finished without a reply.')
     emit('reply', replies.join('\n\n'))
@@ -275,8 +296,9 @@ export async function runDesktopChat(home: string): Promise<void> {
         }
         const store = runtime.store
         await chatTurn(runtime, session, requestText(request), (type, text) => {
-          if (type === 'reply') emit('catalog', listDesktopConversations(store, conversation))
-          emit(type, text)
+          if (type === 'reply' || type === 'stopped') emit('catalog', listDesktopConversations(store, conversation))
+          if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')
+          else if (type !== 'task' || protocol !== undefined) emit(type, text)
         }, workspaceSourceRepo)
       } catch (error) {
         emit('error', error instanceof Error ? error.message : 'Chat failed.')

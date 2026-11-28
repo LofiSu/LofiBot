@@ -39,6 +39,16 @@ struct Approvals {
     notes: HashMap<(String, String), TextEdit>,
 }
 
+#[derive(Default)]
+struct Cancellation {
+    supported: bool,
+    active_task: Option<String>,
+    pending: Option<String>,
+    notice: Option<String>,
+    stopped: bool,
+    next_id: u64,
+}
+
 enum ProjectOperation {
     Load,
     Add(std::path::PathBuf),
@@ -74,6 +84,7 @@ struct Chat {
     inspector: bool,
     inspector_tab: workspace::InspectorTab,
     tasks: task_catalog::TaskCatalog,
+    cancellation: Cancellation,
     state: workspace::BotState,
     avatars: Option<workspace::Avatars>,
     waker: Option<Waker>,
@@ -112,6 +123,7 @@ impl Default for Chat {
             inspector: true,
             inspector_tab: workspace::InspectorTab::Details,
             tasks: task_catalog::TaskCatalog::default(),
+            cancellation: Cancellation::default(),
             state: workspace::BotState::Idle,
             avatars: None,
             waker: None,
@@ -164,6 +176,7 @@ impl Chat {
         if self.checking_model
             || self.busy
             || self.approvals.pending.is_some()
+            || self.cancellation.pending.is_some()
             || self.project_events.is_some()
             || !self.selected_project_contains_active_conversation()
             || prompt.is_empty()
@@ -176,6 +189,9 @@ impl Chat {
             prompt: prompt.clone(),
             ..Turn::default()
         });
+        self.cancellation.active_task = None;
+        self.cancellation.notice = None;
+        self.cancellation.stopped = false;
         self.busy = true;
         self.state = workspace::BotState::Working;
         self.status = "Sending…".into();
@@ -326,9 +342,60 @@ impl Chat {
         }
     }
 
+    fn can_cancel_active_task(&self) -> bool {
+        self.busy && self.cancellation.supported
+            && self.cancellation.active_task.is_some()
+            && self.cancellation.pending.is_none()
+            && !self.cancellation.stopped
+    }
+
+    fn cancel_active_task(&mut self) {
+        if !self.can_cancel_active_task() {
+            return;
+        }
+        let (Some(sender), Some(task_id)) = (&self.requests, self.cancellation.active_task.clone()) else {
+            return;
+        };
+        self.cancellation.next_id = self.cancellation.next_id.wrapping_add(1);
+        let id = format!("cancel-{}", self.cancellation.next_id);
+        match self.shutdown.cancel_task(sender, id.clone(), task_id) {
+            Ok(()) => {
+                self.cancellation.notice = Some("Stopping task…".into());
+                self.cancellation.pending = Some(id);
+            }
+            Err(error) => self.cancellation.notice = Some(error.to_string()),
+        }
+    }
+
+    fn apply_cancellation(&mut self, response: bridge::TaskCancelResponse) {
+        use bridge::{TaskCancelResponse, TaskCancelState};
+        let id = match &response {
+            TaskCancelResponse::Cancelled { request_id, .. }
+            | TaskCancelResponse::Error { request_id, .. } => request_id,
+        };
+        if self.cancellation.pending.as_ref() != Some(id) {
+            return;
+        }
+        self.cancellation.pending = None;
+        self.cancellation.notice = Some(match response {
+            TaskCancelResponse::Cancelled { state: TaskCancelState::Stopped, .. } => {
+                self.cancellation.stopped = true;
+                self.status = "Task stopped".into();
+                "Task stopped.".into()
+            }
+            TaskCancelResponse::Cancelled { state: TaskCancelState::AlreadyFinished, .. } => {
+                self.cancellation.active_task = None;
+                "This task has already ended.".into()
+            }
+            TaskCancelResponse::Error { message, .. } => message,
+        });
+        self.refresh_visible_tasks();
+    }
+
     fn apply(&mut self, event: Event) {
         let event = match event {
             Event::Hello(hello) => {
+                self.cancellation.supported = hello.supports("task.cancel");
                 self.tasks.accept_hello(&hello);
                 self.approvals.unavailable = !hello.supports("approvals");
                 if self.approvals.unavailable {
@@ -342,6 +409,16 @@ impl Chat {
             }
             Event::Catalog(conversations) => {
                 self.conversations = conversations;
+                return;
+            }
+            Event::Task(id) => {
+                if self.busy && self.cancellation.active_task.is_none() {
+                    self.cancellation.active_task = Some(id);
+                }
+                return;
+            }
+            Event::Cancel(response) => {
+                self.apply_cancellation(response);
                 return;
             }
             Event::Tasks(response) => {
@@ -366,6 +443,9 @@ impl Chat {
             }
             Event::ConnectionError(message) => {
                 self.tasks.disconnect();
+                if self.cancellation.pending.take().is_some() {
+                    self.cancellation.notice = Some("Connection lost. Check the task before retrying.".into());
+                }
                 self.checking_model = false;
                 self.model = None;
                 self.connection_error = Some(message.clone());
@@ -387,7 +467,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) | Event::Tasks(_) => unreachable!(),
+            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) | Event::Tasks(_) | Event::Task(_) | Event::Cancel(_) => unreachable!(),
             Event::Delta(body) => turn.reply.push_str(&body),
             Event::Status(status) => {
                 if status.starts_with("Needs approval") {
@@ -404,6 +484,7 @@ impl Chat {
                 self.status = status;
             }
             Event::Reply(body) => {
+                self.cancellation.active_task = None;
                 turn.reply = body;
                 let awaiting_approval = self.status.starts_with("Needs approval");
                 if !awaiting_approval {
@@ -417,11 +498,23 @@ impl Chat {
                 self.refresh_approvals();
                 self.refresh_visible_tasks();
             }
+            Event::Stopped(body) => {
+                self.cancellation.active_task = None;
+                self.cancellation.stopped = true;
+                turn.reply = body;
+                turn.progress.push("Task stopped".into());
+                self.state = workspace::BotState::Idle;
+                self.status = "Task stopped".into();
+                self.busy = false;
+                self.refresh_approvals();
+                self.refresh_visible_tasks();
+            }
             Event::Error(body) => {
+                self.cancellation.active_task = None;
                 self.state = workspace::BotState::Idle;
                 turn.failed = true;
                 turn.reply = body;
-                self.status = "Request failed".into();
+                self.status = if self.cancellation.stopped { "Task stopped" } else { "Request failed" }.into();
                 self.busy = false;
                 if self.audio && !self.fixture {
                     sound::attention();
@@ -431,13 +524,13 @@ impl Chat {
     }
 
     fn open_conversation(&mut self, id: String) {
-        if !self.busy && self.approvals.pending.is_none() && self.conversation != id {
+        if !self.busy && self.approvals.pending.is_none() && self.cancellation.pending.is_none() && self.conversation != id {
             self.update_projects(ProjectOperation::OpenConversation(id));
         }
     }
 
     fn activate_conversation(&mut self, id: String) {
-        if self.busy || self.approvals.pending.is_some() || self.conversation == id {
+        if self.busy || self.approvals.pending.is_some() || self.cancellation.pending.is_some() || self.conversation == id {
             return;
         }
         let Some(waker) = self.waker.clone() else {
@@ -450,6 +543,7 @@ impl Chat {
         self.turns.clear();
         self.history = None;
         self.approvals = Approvals::default();
+        self.cancellation = Cancellation::default();
         self.tasks.disconnect();
         self.timeline.transcript.session.clone_from(&id);
         self.timeline_view = session_view::ViewState::default();
@@ -476,7 +570,7 @@ impl Chat {
     }
 
     fn new_conversation(&mut self) {
-        if self.busy || self.approvals.pending.is_some() || self.project_events.is_some() {
+        if self.busy || self.approvals.pending.is_some() || self.cancellation.pending.is_some() || self.project_events.is_some() {
             return;
         }
         let id = format!("chat-{}", uuid::Uuid::new_v4());
@@ -586,7 +680,7 @@ impl Chat {
 
     fn task_panel_ready(&self) -> bool {
         !self.fixture && !self.busy && !self.checking_model && self.model.is_some()
-            && self.approvals.pending.is_none() && self.project_events.is_none()
+            && self.approvals.pending.is_none() && self.cancellation.pending.is_none() && self.project_events.is_none()
     }
 
     fn refresh_tasks(&mut self) {
@@ -870,6 +964,54 @@ mod tests {
             Ok(InspectionPreview::Code(doc)) if doc.text().contains("<<<<<<<") && doc.text().contains("Other")));
         chat.select_project(None);
         assert!(chat.git.is_none());
+    }
+
+    #[test]
+    fn task_stop_only_applies_the_current_request_receipt() {
+        let mut chat = Chat::default();
+        chat.busy = true;
+        chat.cancellation.supported = true;
+        chat.apply(Event::Task("task-one".into()));
+        assert!(chat.can_cancel_active_task());
+        chat.cancellation.pending = Some("cancel-1".into());
+        chat.apply(Event::Cancel(bridge::TaskCancelResponse::Cancelled {
+            request_id: "cancel-0".into(), task_id: "task-one".into(),
+            state: bridge::TaskCancelState::Stopped,
+        }));
+        assert!(!chat.cancellation.stopped);
+        chat.apply(Event::Cancel(bridge::TaskCancelResponse::Cancelled {
+            request_id: "cancel-1".into(), task_id: "task-one".into(),
+            state: bridge::TaskCancelState::Stopped,
+        }));
+        assert!(chat.cancellation.stopped);
+        assert_eq!(chat.cancellation.notice.as_deref(), Some("Task stopped."));
+        assert!(!chat.can_cancel_active_task());
+    }
+
+    #[test]
+    fn task_stop_keeps_draft_and_incomplete_reply_in_both_event_orders() {
+        for receipt_first in [true, false] {
+            let mut chat = Chat::default();
+            chat.turns.push(Turn::default());
+            chat.busy = true;
+            chat.state = workspace::BotState::Working;
+            chat.draft = TextEdit::new("Try again later");
+            chat.cancellation.pending = Some("cancel-1".into());
+            let receipt = Event::Cancel(bridge::TaskCancelResponse::Cancelled {
+                request_id: "cancel-1".into(),
+                task_id: "task-one".into(),
+                state: bridge::TaskCancelState::Stopped,
+            });
+            let stopped = Event::Stopped("Partial result".into());
+            for event in if receipt_first { [receipt, stopped] } else { [stopped, receipt] } {
+                chat.apply(event);
+            }
+            assert_eq!(chat.state, workspace::BotState::Idle);
+            assert_eq!(chat.status, "Task stopped");
+            assert_eq!(chat.turns[0].reply, "Partial result");
+            assert_eq!(chat.draft.text, "Try again later");
+            assert!(!chat.busy);
+        }
     }
 
     #[test]
