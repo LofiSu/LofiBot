@@ -87,7 +87,9 @@ it('checks owner, attempt, audience, project, exact revisions and revocation bef
   const store = new Store(tempHome())
   let now = '2026-11-20T00:00:00Z'
   try {
-    const context = new PersonalContext(store, redact, () => now)
+    let ownerAuthorized = true
+    const context = new PersonalContext(store, redact,
+      (ownerId, sourceId) => sourceId === 'notes' && (ownerId !== 'owner' || ownerAuthorized), () => now)
     const draft = {
       sourceId: 'notes', externalKey: 'same-id', sourceVersion: '1',
       observedAt: now, kind: 'note', projectRefs: ['contest'], text: 'Contest rules',
@@ -105,6 +107,12 @@ it('checks owner, attempt, audience, project, exact revisions and revocation bef
     })
     const reader = { ownerId: 'owner', principalId: 'executor', ticketId: 'ticket', attemptId: 'attempt', grantId }
     expect(context.search(reader, 'contest')).toEqual([first])
+    ownerAuthorized = false
+    expect(context.search(reader, 'contest')).toEqual([])
+    expect(() => context.read(reader, first)).toThrow(/unavailable/)
+    expect(context.index('owner', draft)).toBeUndefined()
+    expect(context.search(scope('other'), 'contest')).toEqual([other])
+    ownerAuthorized = true
     expect(() => context.read(reader, outsideProject)).toThrow(/unavailable/)
     expect(() => context.read({ ...reader, attemptId: 'wrong' }, first)).toThrow(/unavailable/)
     const newer = context.index('owner', { ...draft, sourceVersion: '2', observedAt: '2026-11-21T00:00:00Z' })!

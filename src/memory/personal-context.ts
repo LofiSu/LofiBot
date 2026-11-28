@@ -72,8 +72,8 @@ export class PersonalContext {
   constructor(
     private readonly store: Store,
     private readonly redact: (text: string) => string,
+    private readonly isSourceAuthorized: (ownerId: string, sourceId: string) => boolean,
     private readonly now: () => string = () => new Date().toISOString(),
-    private readonly isSourceAuthorized: (sourceId: string) => boolean = () => true,
   ) {}
 
   index(ownerId: string, draft: ContextDraft): ContextRef | undefined {
@@ -81,7 +81,7 @@ export class PersonalContext {
       || !Number.isFinite(Date.parse(draft.observedAt))) {
       throw new UserError('invalid personal context source metadata')
     }
-    if (!this.isSourceAuthorized(draft.sourceId)) return undefined
+    if (!this.isSourceAuthorized(ownerId, draft.sourceId)) return undefined
     const itemId = key(ownerId, draft.sourceId, draft.externalKey)
     const sourceKey = key(ownerId, draft.sourceId)
     const versionKey = key(itemId, draft.sourceVersion)
@@ -185,7 +185,7 @@ export class PersonalContext {
   }
 
   private canRead(scope: ContextScope, item: ContextItem, ref: ContextRef): boolean {
-    if (item.ownerId !== scope.ownerId || !this.isSourceAuthorized(item.sourceId)
+    if (item.ownerId !== scope.ownerId || !this.isSourceAuthorized(scope.ownerId, item.sourceId)
       || this.store.getDoc(REVOKED, key(item.ownerId, item.sourceId))) {
       return false
     }

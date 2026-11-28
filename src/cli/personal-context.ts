@@ -17,8 +17,8 @@ export function runPersonalContextCommand(
     const config = command === 'revoke-source' ? undefined : loadConnectorConfig(home)
     const credentials = config?.enabled ? resolveGoogleCredentials(config, home) : undefined
     const allowedSources = new Set(credentials ? config?.google.services.map(service => `google:${service}`) : [])
-    const context = new PersonalContext(store, redact, undefined,
-      sourceId => !sourceId.startsWith('google:') || allowedSources.has(sourceId))
+    const context = new PersonalContext(store, redact,
+      (sourceOwnerId, sourceId) => sourceOwnerId === ownerId && allowedSources.has(sourceId))
     const scope = { ownerId, principalId: ownerId }
     if (command === 'import' && parameters.length >= 1 && parameters.length <= 2) {
       const [recordId, project] = parameters as [string, string?]
