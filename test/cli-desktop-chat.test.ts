@@ -174,7 +174,10 @@ describe('desktop chat bridge', () => {
 
   it('allows the desktop to request shutdown while a turn is running', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+    const entry = path.resolve('src/cli/main.ts')
+    const child = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), entry, 'desktop-bridge'], {
+      // Keep the Worker from cloning the repository while it receives shutdown.
+      cwd: home,
       env: {
         PATH: process.env.PATH,
         NODE_NO_WARNINGS: '1',

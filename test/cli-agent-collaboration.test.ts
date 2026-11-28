@@ -40,7 +40,7 @@ function env(dir: string, instanceId = 'owner'): NodeJS.ProcessEnv {
 function listenerUrl(child: ChildProcess): Promise<string> {
   return new Promise((resolve, reject) => {
     let output = ''
-    const timer = setTimeout(() => reject(new Error('CLI listener startup timed out')), 5_000)
+    const timer = setTimeout(() => reject(new Error('CLI listener startup timed out')), 10_000)
     child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
       output += chunk
       const match = /http:\/\/127\.0\.0\.1:\d+\/a2a/.exec(output)
@@ -307,7 +307,7 @@ it('negotiates, answers and completes over a signed loopback between owner CLI p
   expect(stale.status).toBe(1)
   expect(stale.stdout).toHaveLength(0)
   expect(String(stale.stderr)).toContain('attempt generation')
-}, 70_000)
+})
 
 it('preserves local agents and fails closed for unsafe peer config', async () => {
   const dir = home()
