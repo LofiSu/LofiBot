@@ -111,6 +111,7 @@ function checkOrder(pull: PullRequest, previous: PullRequest | undefined, main: 
     if (pull.base.ref !== main.ref) return 'merged-outside-target'
     return
   }
+  if (pull.head.sha === pull.base.sha) return 'identical-head-and-base'
   const expectedBase = hasOpenPrefix && previous ? previous.head : main
   if (pull.base.ref !== expectedBase.ref || pull.base.sha !== expectedBase.sha) return 'wrong-base'
 }

@@ -85,6 +85,14 @@ describe('manifest-scoped shipping planner', () => {
     })
   })
 
+  it('blocks an open pull request with identical commits despite valid independent evidence', () => {
+    const empty = pull(1, null, main, main.sha)
+    expect(planShipping(manifest(empty, pull(2, 1, empty.head)))).toMatchObject({
+      verifiedRun: [], nextCandidate: null, waiting: [2],
+      blockedAt: { number: 1, reason: 'identical-head-and-base' },
+    })
+  })
+
   it('rejects malformed data, forks, repeated PRs, and ambiguous head refs', () => {
     const bottom = pull(1, null)
     const fork = { ...bottom, head: { ...bottom.head, repository: 'Someone/Fork' } }
