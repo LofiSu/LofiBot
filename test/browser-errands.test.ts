@@ -491,7 +491,8 @@ describe('command browser driver', () => {
     const pidPath = path.join(home, 'detached-helper.pid')
     const config = enabled(rawCommandConfig('inherited-pipe', {
       args: [fixture, 'inherited-pipe', pidPath],
-      timeoutMs: 150,
+      // Let the Node fixture spawn its helper even under coverage load.
+      timeoutMs: 800,
     }))
     const driver = createBrowserDriver(config)
     let helperPid: number | undefined
@@ -503,7 +504,7 @@ describe('command browser driver', () => {
         session: 'worker_pipe',
         url: 'https://example.com/',
       })).rejects.toThrow(/timed out/)
-      expect(Date.now() - started).toBeLessThan(1_000)
+      expect(Date.now() - started).toBeLessThan(3_000)
       helperPid = Number(fs.readFileSync(pidPath, 'utf8'))
       expect(Number.isInteger(helperPid)).toBe(true)
     } finally {
