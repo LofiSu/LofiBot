@@ -14,7 +14,7 @@ interface WorkflowVerifierOptions {
     argv: readonly string[]
     environmentFingerprint: string
   }
-  open(commit: string): Promise<VerificationCheckout>
+  open(commit: string, signal?: AbortSignal): Promise<VerificationCheckout>
 }
 
 export function createWorkflowVerifier(options: WorkflowVerifierOptions) {
@@ -26,11 +26,12 @@ export function createWorkflowVerifier(options: WorkflowVerifierOptions) {
   }
   const commandFingerprint = createHash('sha256').update(JSON.stringify(argv)).digest('hex')
 
-  async function verify(commit: string): Promise<VerificationEvidence> {
+  async function verify(commit: string, signal?: AbortSignal): Promise<VerificationEvidence> {
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
       throw new Error('verification requires a full commit ID')
     }
-    const checkout = await open(commit)
+    signal?.throwIfAborted()
+    const checkout = await (signal ? open(commit, signal) : open(commit))
     async function assertCheckout() {
       const actual = await checkout.inspect()
       if (!actual.clean || actual.commit !== commit) {
@@ -42,6 +43,7 @@ export function createWorkflowVerifier(options: WorkflowVerifierOptions) {
       const { outcome, environmentFingerprint: observed } = await checkout.run(argv)
       if (observed !== environmentFingerprint) throw new Error('verification environment differs from the configured environment')
       await assertCheckout()
+      signal?.throwIfAborted()
       return { repository, commit, commandFingerprint, environmentFingerprint, outcome }
     } finally {
       await checkout.dispose()
