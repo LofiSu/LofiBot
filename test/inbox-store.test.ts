@@ -231,3 +231,20 @@ it('prunes terminal v12 payloads on migration while preserving deduplication', (
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('releases only the recovery claims owned by the closing store connection', () => {
+  const home = mkdtempSync(join(tmpdir(), 'lofibot-inbox-'))
+  const original = new Store(home)
+  const replacement = new Store(home)
+  try {
+    const claim = original.claimInboxRecovery('owner', 100)!
+    expect(claim).toEqual(expect.any(Number))
+    expect(replacement.claimInboxRecovery('owner', 101)).toBeUndefined()
+    original.close()
+    expect(replacement.claimInboxRecovery('owner', 102)).toEqual(expect.any(Number))
+  } finally {
+    replacement.close()
+    original.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

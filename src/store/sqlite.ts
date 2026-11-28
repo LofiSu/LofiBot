@@ -234,6 +234,7 @@ export class Store {
   private closed = false
   private schemaVersionValue = 0
   private readonly activeInboxRun = new AsyncLocalStorage<number>()
+  private readonly ownedRecoveryRuns = new Set<number>()
 
   static openReadOnly(home: string): Store {
     return new Store(home, { readOnly: true })
@@ -479,7 +480,9 @@ export class Store {
     const update = this.db.prepare(`
       UPDATE inbox_runs SET finished_at = ? WHERE id = ? AND finished_at IS NULL
     `).run(now, id)
-    return update.changes === 1
+    if (update.changes !== 1) return false
+    this.afterCommit(() => { this.ownedRecoveryRuns.delete(id) })
+    return true
   }
 
   private pruneInboxPayloads(runId: number): void {
@@ -529,6 +532,7 @@ export class Store {
       ON CONFLICT (inbox_id) WHERE finished_at IS NULL DO NOTHING
       RETURNING id
     `).get(inboxId, now, process.pid, inboxId) as { id: number } | undefined
+    if (row) this.ownedRecoveryRuns.add(row.id)
     return row?.id
   }
 
@@ -558,7 +562,10 @@ export class Store {
 
   close(): void {
     if (this.closed) return
-    if (!this.readOnly) this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    if (!this.readOnly) {
+      for (const id of this.ownedRecoveryRuns) this.finishInboxRun(id, Date.now())
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    }
     this.db.close()
     this.closed = true
   }
