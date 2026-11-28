@@ -518,18 +518,38 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
             }));
         workspace = workspace.child(rail).child(divider()).child(sidebar(chat, theme)).child(divider());
     }
-    workspace = workspace.child(if let Some((name, body)) = &chat.file_preview {
-        col().key("file-preview").grow(1.0).shrink().min_w(0.0).h_full()
-            .child(row().w_full().h(38.0).px(10.0).center_y().gap(8.0)
-                .child(text(name.clone()).font(type_::BODY).color(theme.text))
-                .child(control("close-file", "Close file", theme, false, |chat| chat.file_preview = None)))
-            .child(el().w_full().h(1.0).fill(tone("#dedede")))
-            .child(col().w_full().grow(1.0).min_h(0.0).padding(12.0)
-                .child(text(body.clone()).font(type_::BODY.mono()).selectable(true).color(theme.text).w_full())
-                .scroll(ScrollSpec::default()))
+    let centerpiece = if let Some(file) = chat.active_preview.and_then(|index| chat.file_previews.get(index)) {
+        el().w_full().grow(1.0).min_h(0.0).padding(12.0)
+            .child(text(file.body.clone()).font(type_::BODY.mono()).selectable(true).color(theme.text).w_full())
+            .scroll(ScrollSpec::default())
     } else {
         conversation(chat, theme)
-    });
+    };
+    if chat.file_previews.is_empty() {
+        workspace = workspace.child(centerpiece);
+    } else {
+        let mut tabs = row().key("file-tabstrip").w_full().h(38.0).center_y().gap(3.0).px(8.0)
+            .child(chrome_button("conversation-tab", "Chat", theme, chat.active_preview.is_none(), |chat| {
+                chat.active_preview = None;
+            }));
+        for (index, file) in chat.file_previews.iter().enumerate() {
+            let name = file.name.clone();
+            tabs = tabs.child(row().center_y().gap(3.0).h(30.0).radius(5.0)
+                .fill(if chat.active_preview == Some(index) { tone("#e1e1e1") } else { tone("#f6f6f6") })
+                .child(el().key(format!("file-tab-{index}")).role("button").label(name.clone()).focusable(true)
+                    .h(30.0).px(7.0).center()
+                    .child(text(name).font(type_::LABEL).color(theme.text))
+                    .on_press(move |chat: &mut Chat| chat.active_preview = Some(index)))
+                .child(el().key(format!("close-file-{index}")).role("button")
+                    .label(format!("Close {}", file.name)).focusable(true).h(30.0).px(6.0).center()
+                    .child(text("×").font(type_::LABEL).color(theme.text_secondary))
+                    .on_press(move |chat: &mut Chat| chat.close_file(index))));
+        }
+        workspace = workspace.child(col().key("workspace-content").grow(1.0).shrink().min_w(0.0).h_full()
+            .child(tabs)
+            .child(el().w_full().h(1.0).fill(tone("#dedede")))
+            .child(centerpiece));
+    }
     if chat.inspector {
         workspace = workspace.child(divider()).child(inspector(chat, theme));
     }

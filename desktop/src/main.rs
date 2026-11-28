@@ -19,6 +19,12 @@ struct Turn {
     expanded: bool,
 }
 
+struct FilePreview {
+    path: std::path::PathBuf,
+    name: String,
+    body: String,
+}
+
 struct Chat {
     draft: TextEdit,
     search: TextEdit,
@@ -41,7 +47,8 @@ struct Chat {
     selected_folder: Option<std::path::PathBuf>,
     folder_entries: Vec<projects::FolderEntry>,
     folder_error: Option<String>,
-    file_preview: Option<(String, String)>,
+    file_previews: Vec<FilePreview>,
+    active_preview: Option<usize>,
     inspector: bool,
     inspector_tab: workspace::InspectorTab,
     state: workspace::BotState,
@@ -76,7 +83,8 @@ impl Default for Chat {
             selected_folder: None,
             folder_entries: Vec::new(),
             folder_error: None,
-            file_preview: None,
+            file_previews: Vec::new(),
+            active_preview: None,
             inspector: true,
             inspector_tab: workspace::InspectorTab::Details,
             state: workspace::BotState::Idle,
@@ -106,9 +114,27 @@ impl Chat {
 
     fn open_file(&mut self, path: &std::path::Path, name: &str) {
         if let Some(root) = self.selected_worktree.and_then(|index| self.worktrees.get(index)) {
+            if let Some(index) = self.file_previews.iter().position(|file| file.path == path) {
+                self.active_preview = Some(index);
+                return;
+            }
             let body = projects::read_preview(&root.path, path).unwrap_or_else(|error| error.to_string());
-            self.file_preview = Some((name.to_owned(), body));
+            self.active_preview = Some(self.file_previews.len());
+            self.file_previews.push(FilePreview { path: path.to_owned(), name: name.to_owned(), body });
         }
+    }
+
+    fn close_file(&mut self, index: usize) {
+        if index >= self.file_previews.len() {
+            return;
+        }
+        self.file_previews.remove(index);
+        self.active_preview = match self.active_preview {
+            Some(_) if self.file_previews.is_empty() => None,
+            Some(active) if active > index => Some(active - 1),
+            Some(active) if active == index => Some(active.min(self.file_previews.len() - 1)),
+            other => other,
+        };
     }
 
     fn open_worktree(&mut self, index: usize) {
@@ -116,8 +142,11 @@ impl Chat {
             return;
         };
         let root = worktree.path.clone();
+        if self.selected_worktree != Some(index) {
+            self.file_previews.clear();
+            self.active_preview = None;
+        }
         self.selected_worktree = Some(index);
-        self.file_preview = None;
         self.selected_folder = None;
         self.folder_entries.clear();
         self.open_folder(root);
@@ -250,7 +279,7 @@ impl Chat {
         self.shutdown.request();
         self.events.take();
         self.conversation = id.clone();
-        self.file_preview = None;
+        self.active_preview = None;
         self.turns.clear();
         self.history = None;
         self.draft = TextEdit::new("");
