@@ -50,6 +50,7 @@ interface DreamDraft {
 
 const DRAFT_KIND = 'memory_dream_draft'
 const DRAFT_HISTORY_KIND = 'memory_dream_history'
+const PENDING_AUTO_DREAM_KIND = 'memory_dream_pending'
 const MAX_DRAFT_HISTORY = 20
 
 /** Host-owned scopes expose virtual text paths only. No command touches host filesystem paths. */
@@ -81,7 +82,7 @@ export class MemoryNotes {
   }
 
   /** Caller owns a transaction including scope, cursor and snapshot checks. */
-  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[]): void {
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], publish: boolean): void {
     const id = scopeId(scope)
     const original = this.loadDocument(id)
     const files = original.files.map(file => ({ ...file }))
@@ -96,7 +97,7 @@ export class MemoryNotes {
     }
     for (const { path, text } of edits) getFile(files, path).text = this.redact(inputText(text, 'consolidated note'))
     validateLimits(files)
-    this.recordDraft(id, sessionId, original, files, true, 'automatic')
+    this.recordDraft(id, sessionId, original, files, publish, 'automatic')
   }
 
   execute(scope: string, args: Record<string, unknown>): string {
@@ -166,7 +167,17 @@ export class MemoryNotes {
     }
     this.store.putDoc(DRAFT_KIND, draftId, draft)
     this.store.putDoc(DRAFT_HISTORY_KIND, id, history)
+    if (!publish && source === 'automatic') this.store.putDoc(PENDING_AUTO_DREAM_KIND, id, draftId)
     return draftId
+  }
+
+  pendingAutomaticDreamOwner(scope: string): string | undefined {
+    const id = scopeId(scope)
+    const draftId = this.store.getDoc<string>(PENDING_AUTO_DREAM_KIND, id)
+    if (!draftId) return undefined
+    const draft = this.store.getDoc<DreamDraft>(DRAFT_KIND, draftId)
+    return draft?.scope === id && draft.source === 'automatic' && draft.status === 'pending'
+      && this.loadDocument(id).revision === draft.beforeRevision ? draft.sessionId : undefined
   }
 
   listDrafts(scope: string, sessionId: string) {
@@ -206,6 +217,9 @@ export class MemoryNotes {
       draft.status = action === 'accept' ? 'published' : 'discarded'
     }
     this.store.putDoc(DRAFT_KIND, draftId, draft)
+    if (this.store.getDoc<string>(PENDING_AUTO_DREAM_KIND, id) === draftId) {
+      this.store.deleteDoc(PENDING_AUTO_DREAM_KIND, id)
+    }
     return { id: draftId, status: draft.status }
   }
 

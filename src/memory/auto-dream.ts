@@ -67,6 +67,7 @@ export class AutoDream {
     private readonly modelFor: (role: Role) => Model | undefined,
     private readonly redact: (text: string) => string,
     private readonly log: (line: string) => void,
+    private readonly reviewRequired = false,
   ) {}
 
   async tick(now: number): Promise<void> {
@@ -150,7 +151,7 @@ export class AutoDream {
         if ((progress.retryAt ?? 0) > now) continue
         const scope = this.memory.consolidationScope(session)
         const model = this.modelFor(session.role)
-        if (!scope || !model) continue
+        if (!scope || !model || this.memory.hasPendingAutomaticDream(scope)) continue
         const held = this.store.getDoc<Lease>(LEASE_KIND, scope)
         if (held && held.expires > now) continue
         const scopeThrough = this.store.getDoc<number>(SCOPE_KIND, scope) ?? 0
@@ -262,7 +263,7 @@ export class AutoDream {
         || this.memory.consolidationScope(work.session) !== work.scope
         || this.memory.revision(work.scope) !== work.revision) return
       if (plan.page !== undefined || plan.edits.length) {
-        this.memory.applyConsolidation(work.scope, work.session.sessionId, plan.page, plan.edits)
+        this.memory.applyConsolidation(work.scope, work.session.sessionId, plan.page, plan.edits, !this.reviewRequired)
       }
       this.store.putDoc(STATE_KIND, work.session.sessionId, { through: work.through })
       this.store.putDoc(SCOPE_KIND, work.scope, work.entries.at(-1)!.id)

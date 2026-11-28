@@ -180,8 +180,17 @@ export class SessionMemory {
     return this.notes.readEditableNotes(scope)
   }
 
-  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[]): void {
-    this.notes.applyConsolidation(scope, sessionId, page, edits)
+  hasPendingAutomaticDream(scope: string): boolean {
+    const id = this.notes.pendingAutomaticDreamOwner(scope)
+    if (!id) return false
+    const session = this.store.listSessions().find(row => row.id === id)
+    return session !== undefined && this.consolidationScope({
+      sessionId: session.id, role: session.role, ticketId: session.ticketId ?? undefined,
+    }) === scope
+  }
+
+  applyConsolidation(scope: string, sessionId: string, page: string | undefined, edits: Note[], publish: boolean): void {
+    this.notes.applyConsolidation(scope, sessionId, page, edits, publish)
   }
 
   transcript(sessionId: string, args: Record<string, unknown>) {

@@ -161,3 +161,5 @@ node --import tsx scripts/memory-live-acceptance.ts 1 4
 `lofibot memory dream --session <id> --draft` 生成待审阅草稿并返回 `draftId`。模型异常退出或达到执行上限时，已提出的修改不会发布。省略 `--draft` 时，模型成功结束后原子提交并保留恢复点。
 
 `lofibot memory draft --session <id> --id <draftId>` 显示改动前后的笔记。通过 `--action accept` 发布、`--action discard` 丢弃，或用 `--action restore` 恢复已发布草稿的输入版本。接受和恢复会重新检查作用域及完整版本，检测到并发内容发生变化时会拒绝操作。`lofibot memory drafts --session <id>` 可列出该会话的手动草稿和自动整理恢复点。每个作用域保留最近 20 个草稿，后台整理后的恢复不会重新重放已处理的证据。
+
+设置 `LOFIBOT_AUTO_DREAM_REVIEW=1` 时，后台仍会自动整理，但先保存待审阅产物。使用 `memory drafts` 查看，再执行 `memory draft --action accept` 或 `discard`。线上笔记在接受前保持原样。同一个作用域有可接受的后台草稿时会等待审阅，其他作用域继续运行。
