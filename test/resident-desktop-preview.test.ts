@@ -149,10 +149,11 @@ describe.skipIf(!process.getuid)('resident desktop reply preview', () => {
     const frames: { type: string; text: string }[] = []
     const abort = new AbortController()
     const secret = 'fixture-resident-secret-1234'
-    const final = 'The investigation is complete and the result is ready to review.'
+    const draft = 'The investigation is complete and the result is ready to review.'
+    const result = draft + ' [redacted]'
     const stream = vi.fn(async (request: VisibleStreamRequest) => {
-      request.onText('The investigation is complete and the result is ready to review. ' + secret.slice(0, 12))
-      request.onText(secret.slice(12) + ' .')
+      expect(request.messages.at(-1)?.content).toBe(result)
+      request.onText(draft)
       await vi.waitFor(() => expect(frames.some(frame => frame.type === 'preview' && frame.text.includes('investigation is complete'))).toBe(true))
       expect(frames.some(frame => frame.type === 'reply')).toBe(false)
       if (disconnect) {
@@ -160,10 +161,22 @@ describe.skipIf(!process.getuid)('resident desktop reply preview', () => {
         await vi.waitFor(() => expect(request.signal?.aborted).toBe(true))
         request.signal?.throwIfAborted()
       }
+      request.onText(' [redacted]')
     })
     const resident = Runtime.create({
       home,
-      model: Object.assign(new MockModel(), { streamVisible: stream }),
+      model: Object.assign(new MockModel(), {
+        async complete(request: Parameters<MockModel['complete']>[0]) {
+          const reply = await MockModel.prototype.complete.call(this, request)
+          for (const tool of reply.toolCalls ?? []) {
+            if (tool.name === 'reply_user' && tool.args.text === 'ready: investigation recorded') {
+              tool.args.text = draft + ' ' + secret
+            }
+          }
+          return reply
+        },
+        streamVisible: stream,
+      }),
       env: { FIXTURE_TOKEN: secret },
     })
     const foreground = Runtime.create({ home, model: new MockModel(), env: {} })
@@ -190,7 +203,6 @@ describe.skipIf(!process.getuid)('resident desktop reply preview', () => {
       const preview = frames.filter(frame => frame.type === 'preview').map(frame => frame.text).join('')
       expect(preview).toContain('investigation is complete')
       expect(preview).not.toContain(secret.slice(0, 12))
-      const result = disconnect ? 'ready: investigation recorded' : final + ' [redacted] .'
       expect(frames.filter(frame => frame.type === 'reply')).toEqual([{ type: 'reply', text: result }])
       expect(frames.at(-1)?.type).toBe('reply')
       expect(resident.store.listReplies({ desktopThread: session }).filter(reply => reply.text === result)).toHaveLength(1)

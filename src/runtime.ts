@@ -2040,7 +2040,7 @@ export class Runtime {
             { role: 'user', content: expectedText },
           ],
         })
-        return { text: text ?? draft, previewId, eligible: () => eligible() && scope.ownsTicket(ticketId) }
+        return { text: text ?? expectedText, previewId, eligible: () => eligible() && scope.ownsTicket(ticketId) }
       },
       routerTurn: prompt => {
         if (!late.harness) throw new Error('harness is not ready')
