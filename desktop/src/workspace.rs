@@ -206,9 +206,9 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         }))
 }
 
-fn conversation_title(chat: &Chat) -> &str {
+fn conversation_title<'a>(chat: &'a Chat, id: &str) -> &'a str {
     chat.conversations.iter()
-        .find(|conversation| conversation.id == chat.conversation)
+        .find(|conversation| conversation.id == id)
         .map(|conversation| conversation.title.as_str())
         .unwrap_or("LofiBot")
 }
@@ -220,7 +220,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         &chat.timeline.transcript.session,
         Some(&chat.timeline.transcript),
     );
-    let conversation_title = conversation_title(chat);
+    let conversation_title = conversation_title(chat, &chat.conversation);
     let input = text_input(&chat.draft, type_::BODY)
         .key("composer")
         .label("Message")
@@ -346,7 +346,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         .child(row().key("inspector-header").w_full().min_h(40.0).center_y().gap(9.0)
             .child(main_avatar(chat, 36.0))
             .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
-                .child(text(conversation_title(chat)).font(type_::BODY).color(theme.text))
+                .child(text(conversation_title(chat, &chat.conversation)).font(type_::BODY).color(theme.text))
                 .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary)))
             .child(el().key("close-details").role("button").label("Close details").focusable(true)
                 .w(28.0).h(28.0).center().radius(5.0).hover(tone("#e0e0e0"))
@@ -416,15 +416,29 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
             false,
             |chat| chat.sidebar = !chat.sidebar,
         ));
-    let title = conversation_title(chat);
-    let mut tabs = row().center_y().gap(3.0)
-        .child(row().key("conversation-tab").role("button").label(title)
-            .focusable(true).center_y().gap(5.0).h(30.0).px(7.0).radius(5.0)
-            .fill(if chat.active_preview.is_none() { tone("#e4e4e4") } else { Color::TRANSPARENT })
-            .hover(tone("#e0e0e0"))
-            .child(main_avatar(chat, 20.0))
-            .child(text(title).key("conversation-title").font(type_::LABEL).color(theme.text))
-            .on_press(|chat: &mut Chat| chat.active_preview = None));
+    let mut tabs = row().center_y().gap(3.0);
+    for id in &chat.conversation_tabs {
+        let title = conversation_title(chat, id);
+        let active = id == &chat.conversation;
+        let tab_id = id.clone();
+        let mut tab = row().center_y().h(30.0).radius(5.0)
+            .fill(if active && chat.active_preview.is_none() { tone("#e4e4e4") } else { Color::TRANSPARENT })
+            .child(row().key(if active { "conversation-tab".to_owned() } else { format!("open-chat-{id}") })
+                .role("button").label(title).focusable(active || !chat.busy)
+                .center_y().gap(5.0).h(30.0).px(7.0)
+                .hover(tone("#e0e0e0"))
+                .child(main_avatar(chat, 20.0))
+                .child(text(title).font(type_::LABEL).color(theme.text))
+                .on_press(move |chat: &mut Chat| chat.open_conversation(tab_id.clone())));
+        if chat.conversation_tabs.len() > 1 && !chat.busy {
+            let tab_id = id.clone();
+            tab = tab.child(el().key(format!("close-chat-{id}")).role("button")
+                .label(format!("Close {title}")).focusable(true).h(30.0).px(6.0).center()
+                .child(text("×").font(type_::LABEL).color(theme.text_secondary))
+                .on_press(move |chat: &mut Chat| chat.close_conversation_tab(&tab_id)));
+        }
+        tabs = tabs.child(tab);
+    }
     for (index, file) in chat.file_previews.iter().enumerate() {
         let name = file.name.clone();
         tabs = tabs.child(row().center_y().gap(3.0).h(30.0).radius(5.0)

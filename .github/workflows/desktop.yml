@@ -67,6 +67,27 @@ jobs:
           grep -F 'Hello from Rune!' /tmp/lofibot.json
           grep -F 'Message LofiBot' /tmp/lofibot-chat.json
           grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json
+      - name: Verify conversation tabs through the native bridge
+        run: |
+          export LOFIBOT_HOME="$(mktemp -d)"
+          trap 'rm -rf "$LOFIBOT_HOME"' EXIT
+          export LOFIBOT_ALLOW_MOCK_FIXTURE=1
+          export LOFIBOT_DESKTOP_CONVERSATION=local
+          for frame in 1.8 2.8 3.8; do
+            desktop/target/debug/lofibot-desktop --script desktop/scripts/conversation-tabs-smoke.json --at "$frame" --realtime --tree "/tmp/lofibot-conversations-$frame.json"
+          done
+          python3 - <<'PYTHON'
+          import json
+
+          def keys(frame):
+              with open(f'/tmp/lofibot-conversations-{frame}.json') as tree:
+                  return {item.get('key') or '' for item in json.load(tree)['elements']}
+
+          created, restored, closed = map(keys, ('1.8', '2.8', '3.8'))
+          assert 'open-chat-local' in created and 'close-chat-local' in created
+          assert 'open-chat-local' not in restored and any(key.startswith('open-chat-chat-') for key in restored)
+          assert 'close-chat-local' not in closed and 'conversation-tab' in closed
+          PYTHON
       - name: Verify the inspector can close and reopen
         run: |
           for frame in 0.6 1.3; do

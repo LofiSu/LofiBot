@@ -1,0 +1,5 @@
+[
+  { "t": 1.0, "type": "click", "key": "new-conversation" },
+  { "t": 2.0, "type": "click", "key": "open-chat-local" },
+  { "t": 3.0, "type": "click", "key": "close-chat-local" }
+]

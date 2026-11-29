@@ -6,6 +6,7 @@ mod sound;
 mod timeline;
 mod workspace;
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 
 use bridge::{Event, HistoryEntry};
@@ -58,11 +59,14 @@ struct Chat {
     waker: Option<Waker>,
     conversation: String,
     conversations: Vec<bridge::Conversation>,
+    conversation_tabs: Vec<String>,
+    conversation_drafts: HashMap<String, TextEdit>,
     next_conversation: u32,
 }
 
 impl Default for Chat {
     fn default() -> Self {
+        let conversation = std::env::var("LOFIBOT_DESKTOP_CONVERSATION").unwrap_or_else(|_| "local".into());
         Self {
             draft: TextEdit::new(""),
             search: TextEdit::new(""),
@@ -94,7 +98,9 @@ impl Default for Chat {
             state: workspace::BotState::Idle,
             avatars: None,
             waker: None,
-            conversation: std::env::var("LOFIBOT_DESKTOP_CONVERSATION").unwrap_or_else(|_| "local".into()),
+            conversation_tabs: vec![conversation.clone()],
+            conversation,
+            conversation_drafts: HashMap::new(),
             conversations: Vec::new(),
             next_conversation: 0,
         }
@@ -281,7 +287,11 @@ impl Chat {
     }
 
     fn open_conversation(&mut self, id: String) {
-        if self.busy || self.conversation == id {
+        if self.conversation == id {
+            self.active_preview = None;
+            return;
+        }
+        if self.busy {
             return;
         }
         let Some(waker) = self.waker.clone() else {
@@ -290,14 +300,21 @@ impl Chat {
         self.requests.take();
         self.shutdown.request();
         self.events.take();
-        self.conversation = id.clone();
+        let draft = self.conversation_drafts.remove(&id).unwrap_or_else(|| TextEdit::new(""));
+        let previous_draft = std::mem::replace(&mut self.draft, draft);
+        let previous = std::mem::replace(&mut self.conversation, id.clone());
+        if !previous_draft.text.is_empty() {
+            self.conversation_drafts.insert(previous, previous_draft);
+        }
+        if !self.conversation_tabs.contains(&id) {
+            self.conversation_tabs.push(id.clone());
+        }
         self.active_preview = None;
         self.turns.clear();
         self.history = None;
         self.timeline.transcript.session.clone_from(&id);
         self.timeline_view = session_view::ViewState::default();
         self.timeline_view.setup(waker.clone(), false);
-        self.draft = TextEdit::new("");
         self.connection_error = None;
         self.model = None;
         self.checking_model = true;
@@ -308,6 +325,23 @@ impl Chat {
         self.requests = Some(requests);
         self.events = Some(events);
         self.shutdown = shutdown;
+    }
+
+    fn close_conversation_tab(&mut self, id: &str) {
+        if self.busy || self.conversation_tabs.len() < 2 {
+            return;
+        }
+        let Some(index) = self.conversation_tabs.iter().position(|tab| tab == id) else {
+            return;
+        };
+        if self.conversation == id {
+            let other = if index > 0 { index - 1 } else { index + 1 };
+            self.open_conversation(self.conversation_tabs[other].clone());
+            if self.conversation == id {
+                return;
+            }
+        }
+        self.conversation_tabs.remove(index);
     }
 
     fn new_conversation(&mut self) {
