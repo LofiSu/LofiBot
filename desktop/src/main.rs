@@ -312,9 +312,12 @@ impl Chat {
         } else {
             (&mut self.previous_conversations, &mut self.next_conversations)
         };
-        if let Some(id) = source.pop() {
-            destination.push(self.conversation.clone());
-            self.switch_conversation(id);
+        while let Some(id) = source.pop() {
+            if id != self.conversation {
+                destination.push(self.conversation.clone());
+                self.switch_conversation(id);
+                return;
+            }
         }
     }
 

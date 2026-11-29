@@ -73,7 +73,7 @@ jobs:
           trap 'rm -rf "$LOFIBOT_HOME"' EXIT
           export LOFIBOT_ALLOW_MOCK_FIXTURE=1
           export LOFIBOT_DESKTOP_CONVERSATION=local
-          for frame in 1.8 2.8 3.8; do
+          for frame in 1.8 2.8 3.8 4.8 5.8; do
             desktop/target/debug/lofibot-desktop --script desktop/scripts/conversation-tabs-smoke.json --at "$frame" --realtime --tree "/tmp/lofibot-conversations-$frame.json"
           done
           python3 - <<'PYTHON'
@@ -85,15 +85,17 @@ jobs:
               keys = {item.get('key') or '' for item in snapshot['elements']}
               return keys, json.dumps(snapshot['accessibility'])
 
-          (created, new_draft), (restored, original_draft), (closed, final_draft) = map(state, ('1.8', '2.8', '3.8'))
-          for tabs in (created, restored):
-              assert 'conversation-tab-local' in tabs and 'close-chat-local' in tabs
-              assert any(key.startswith('conversation-tab-chat-') for key in tabs)
-          assert 'conversation-tab-local' not in closed and 'close-chat-local' not in closed
-          assert any(key.startswith('conversation-tab-chat-') for key in closed)
-          assert 'Draft for the new conversation' in new_draft and 'Draft for the original conversation' not in new_draft
-          assert 'Draft for the original conversation' in original_draft and 'Draft for the new conversation' not in original_draft
-          assert 'Draft for the new conversation' in final_draft and 'Draft for the original conversation' not in final_draft
+          original = 'Draft for the original conversation'
+          new = 'Draft for the new conversation'
+          for frame, expected, other in (
+              ('1.8', new, original), ('2.8', original, new), ('3.8', new, original),
+              ('4.8', original, new), ('5.8', new, original),
+          ):
+              tabs, accessibility = state(frame)
+              assert ('conversation-tab-local' in tabs) == (frame != '5.8'), frame
+              assert ('close-chat-local' in tabs) == (frame != '5.8'), frame
+              assert any(key.startswith('conversation-tab-chat-') for key in tabs), frame
+              assert expected in accessibility and other not in accessibility, frame
           PYTHON
       - name: Verify the inspector can close and reopen
         run: |

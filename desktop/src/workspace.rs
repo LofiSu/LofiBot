@@ -419,8 +419,8 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
     if chat.sidebar {
         brand = brand.child(el().grow(1.0));
         for (forward, key, label, glyph, available) in [
-            (false, "workspace-back", "Previous conversation", "‹", !chat.previous_conversations.is_empty()),
-            (true, "workspace-forward", "Next conversation", "›", !chat.next_conversations.is_empty()),
+            (false, "workspace-back", "Previous conversation", "‹", chat.previous_conversations.iter().any(|id| id != &chat.conversation)),
+            (true, "workspace-forward", "Next conversation", "›", chat.next_conversations.iter().any(|id| id != &chat.conversation)),
         ] {
             let enabled = available && !chat.busy;
             let button = el().key(key).role("button").label(label).focusable(enabled)
