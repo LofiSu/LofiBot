@@ -41,7 +41,9 @@ export const transcriptSpec: ToolSpec = {
     + 'Use scope: memory to browse or search human evidence in authorized sibling conversations. '
     + 'Pass a returned ref or an Evidence rows number as ref.id to retrieve a source. '
     + 'Pass the returned before cursor with the same query to check older evidence, including after an empty page. '
-    + 'For conflicting or incomplete evidence, verify each qualifier in the request before answering. Assistant statements may be unverified.',
+    + 'When records describe the same fact at different times, compare their dates and use the latest applicable update. '
+    + 'Verify every qualifier in the current request. If the evidence supports only a different event or fact, say the requested answer is unavailable. '
+    + 'Assistant statements may be unverified.',
   parameters: {
     type: 'object',
     additionalProperties: false,
