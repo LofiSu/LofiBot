@@ -64,8 +64,10 @@ jobs:
             /tmp/lofibot.png
             /tmp/lofibot.json
             /tmp/lofibot-chat.json
+      - name: Prepare the native executable for local verification
+        run: strip -S -o /tmp/lofibot-desktop desktop/target/debug/lofibot-desktop
       - uses: actions/upload-artifact@v4
         with:
           name: lofibot-native-macos-debug
-          path: desktop/target/debug/lofibot-desktop
+          path: /tmp/lofibot-desktop
           if-no-files-found: error
