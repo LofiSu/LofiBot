@@ -332,11 +332,30 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(text(chat.model.as_deref().unwrap_or("No active model"))
                 .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full()),
         InspectorTab::Activity => {
-            let mut body = col().w_full().gap(7.0);
-            for status in chat.turns.iter().flat_map(|turn| &turn.progress) {
-                body = body.child(text(status.clone()).font(type_::LABEL).color(theme.text_secondary).w_full());
+            let mut body = col().w_full().gap(10.0);
+            for (index, turn) in chat.turns.iter().enumerate().rev() {
+                if turn.started_at == 0 && turn.progress.is_empty() {
+                    continue;
+                }
+                let status = match turn.completed_at {
+                    Some(end) if turn.started_at > 0 => {
+                        let elapsed = end.saturating_sub(turn.started_at);
+                        let outcome = if turn.failed { "Failed" } else { "Completed" };
+                        format!("{outcome} · {:.1}s", elapsed as f64 / 1000.0)
+                    }
+                    _ => String::from("Working"),
+                };
+                let mut activity = col().key(format!("activity-turn-{index}")).w_full().gap(5.0)
+                    .child(row().w_full().center_y().gap(8.0)
+                        .child(main_avatar(chat, 22.0))
+                        .child(text("LofiBot").font(type_::BODY).color(theme.text))
+                        .child(text(status).font(type_::LABEL).color(theme.text_secondary)));
+                for update in &turn.progress {
+                    activity = activity.child(text(update.clone()).font(type_::LABEL).color(theme.text_secondary).w_full());
+                }
+                body = body.child(activity);
             }
-            if chat.turns.iter().all(|turn| turn.progress.is_empty()) {
+            if chat.turns.iter().all(|turn| turn.started_at == 0 && turn.progress.is_empty()) {
                 body = body.child(text("No task events yet").font(type_::LABEL).color(theme.text_secondary));
             }
             body
