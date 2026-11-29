@@ -39,7 +39,7 @@ impl Timeline {
                     id,
                     text: entry.text.clone(),
                 },
-                HistoryRole::Assistant => assistant(id, &[], &entry.text, false, false),
+                HistoryRole::Assistant => assistant(id, &[], &entry.text, false, 0, Some(0)),
             }
         }));
         for (index, turn) in turns.iter().enumerate() {
@@ -52,16 +52,23 @@ impl Timeline {
                 &turn.progress,
                 &turn.reply,
                 turn.failed,
-                busy && index + 1 == turns.len(),
+                turn.started_at,
+                if busy && index + 1 == turns.len() {
+                    None
+                } else {
+                    turn.completed_at.or(Some(0))
+                },
             ));
         }
     }
 }
 
-fn assistant(id: String, progress: &[String], reply: &str, failed: bool, open: bool) -> Message {
+fn assistant(id: String, progress: &[String], reply: &str, failed: bool, created: i64, completed: Option<i64>) -> Message {
     let mut message = Assistant {
         id,
-        completed: (!open).then_some(0),
+        created,
+        completed,
+        agent: Some("LofiBot".into()),
         error: failed.then(|| reply.to_owned()),
         ..Assistant::default()
     };
@@ -144,6 +151,8 @@ mod tests {
             progress: vec!["Queued".into()],
             reply: "live output".into(),
             failed: false,
+            started_at: 900,
+            completed_at: None,
         }];
 
         timeline.rebuild(&history, &turns, true);
@@ -155,6 +164,8 @@ mod tests {
         assert_eq!(text, "first\nrequest");
         assert!(saved.completed.is_some());
         assert!(live.completed.is_none());
+        assert_eq!(live.created, 900);
+        assert_eq!(live.agent.as_deref(), Some("LofiBot"));
         assert_eq!(live.text_phase(0), Some(TextPhase::Commentary));
         assert_eq!(live.text_phase(1), Some(TextPhase::FinalAnswer));
         assert!(matches!(&live.parts[1], Part::Text { text } if text == "live output"));
@@ -167,12 +178,15 @@ mod tests {
             prompt: "test".into(),
             reply: "offline".into(),
             failed: true,
+            started_at: 900,
+            completed_at: Some(1200),
             ..Turn::default()
         }], false);
         let Some(Message::Assistant(failed)) = timeline.transcript.messages.last() else {
             panic!("expected assistant error");
         };
         assert_eq!(failed.error.as_deref(), Some("offline"));
+        assert_eq!(failed.completed, Some(1200));
         assert!(failed.parts.is_empty());
     }
 }

@@ -18,6 +18,16 @@ struct Turn {
     reply: String,
     failed: bool,
     progress: Vec<String>,
+    started_at: i64,
+    completed_at: Option<i64>,
+}
+
+fn unix_time_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 struct FilePreview {
@@ -195,6 +205,7 @@ impl Chat {
         self.draft.focused = true;
         self.turns.push(Turn {
             prompt: prompt.clone(),
+            started_at: unix_time_millis(),
             ..Turn::default()
         });
         self.busy = true;
@@ -277,6 +288,7 @@ impl Chat {
             }
             Event::Reply(body) => {
                 turn.reply = body;
+                turn.completed_at = Some(unix_time_millis().max(turn.started_at));
                 let awaiting_approval = self.status.starts_with("Needs approval");
                 if !awaiting_approval {
                     self.state = workspace::BotState::Done;
@@ -291,6 +303,7 @@ impl Chat {
                 self.state = workspace::BotState::Idle;
                 turn.failed = true;
                 turn.reply = body;
+                turn.completed_at = Some(unix_time_millis().max(turn.started_at));
                 self.status = "Request failed".into();
                 self.busy = false;
                 if self.audio && !self.fixture {
@@ -389,10 +402,7 @@ impl Chat {
         if self.busy || self.waker.is_none() {
             return;
         }
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
+        let millis = unix_time_millis();
         self.next_conversation = self.next_conversation.wrapping_add(1);
         let id = format!("chat-{millis}-{}", self.next_conversation);
         self.conversations.push(bridge::Conversation {
