@@ -143,6 +143,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clicking_task_changes_dispatches_the_catalogued_task_conversation_and_project() {
+        #[derive(Default)]
+        struct Fixture {
+            catalog: TaskCatalog,
+            opened: Option<(String, String, std::path::PathBuf)>,
+        }
+        let mut state = Fixture::default();
+        state.catalog.tasks = Some(vec![TaskSummary {
+            id: "ticket_7".into(),
+            conversation_id: "work".into(),
+            title: "Fixture task".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            state: TaskState::Finished,
+            pending_approvals: 0,
+            outcome: None,
+            workspace_project: Some("/fixture/project".into()),
+        }]);
+        let mut view = rune::Runtime::new(state, |state, _| {
+            super::view(
+                &state.catalog, rune::tok::theme(true), true, |_| {}, |_, _| {},
+                |state: &mut Fixture, task, conversation, project| {
+                    state.opened = Some((task.into(), conversation.into(), project.to_owned()));
+                },
+            )
+        }, (480.0, 320.0), rune::Env::new(true, 1.0));
+        view.frame(0.0);
+        let (x, y) = view.find("changes-task-ticket_7").expect("task changes button");
+        view.pointer_down(x, y);
+        view.pointer_up(x, y);
+        view.frame(0.016);
+        assert_eq!(view.state.opened, Some(("ticket_7".into(), "work".into(), "/fixture/project".into())));
+    }
+
+    #[test]
     fn refresh_is_capability_gated_and_stale_responses_are_ignored() {
         let mut catalog = TaskCatalog::default();
         let (send, receive) = std::sync::mpsc::channel();
