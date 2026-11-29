@@ -34,7 +34,7 @@ struct Turn {
     preview_retired: bool,
     active_preview: Option<String>,
     committed_previews: HashSet<String>,
-    failed: bool,
+    error: Option<String>,
     progress: Vec<String>,
 }
 
@@ -752,9 +752,9 @@ impl Chat {
                 self.cancellation.active_task = None;
                 self.submitted_draft_revision = None;
                 self.state = workspace::BotState::Idle;
-                turn.failed = true;
+                turn.error = Some(body);
                 turn.preview.clear();
-                turn.reply = body;
+                turn.active_preview = None;
                 self.status = if self.cancellation.stopped { "Task stopped" } else { "Request failed" }.into();
                 self.busy = false;
                 if self.audio && !self.fixture {
@@ -1264,6 +1264,29 @@ mod tests {
         chat.apply(Event::ReplyCommit(frame("second", "\n\nFinal two")));
         assert!(chat.turns[0].preview.is_empty());
         assert_eq!(chat.turns[0].reply, "Final one\n\nFinal two");
+    }
+
+    #[test]
+    fn a_disconnect_preserves_a_committed_reply_and_discards_the_next_preview() {
+        let mut chat = Chat { busy: true, ..Default::default() };
+        chat.draft = TextEdit::new("Unsent edits");
+        chat.turns.push(Turn::default());
+        chat.apply(Event::ReplyCommit(bridge::ReplyPreviewFrame {
+            preview_id: "first".into(), text: "Saved answer".into(),
+        }));
+        chat.apply(Event::PreviewFrame(bridge::ReplyPreviewFrame {
+            preview_id: "second".into(), text: "Temporary preview".into(),
+        }));
+        assert_eq!(chat.turns[0].preview, "Temporary preview");
+
+        chat.apply(Event::ConnectionError("Connection lost".into()));
+        let turn = &chat.turns[0];
+        assert_eq!(turn.reply, "Saved answer");
+        assert_eq!(turn.error.as_deref(), Some("Connection lost"));
+        assert!(turn.preview.is_empty());
+        assert!(turn.active_preview.is_none());
+        assert_eq!(chat.draft.text, "Unsent edits");
+        assert!(!chat.busy);
     }
 
     #[test]
