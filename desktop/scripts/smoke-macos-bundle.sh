@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+
+if [ "$(uname -s)" != "Darwin" ]; then
+    echo "The macOS bundle smoke test must run on macOS." >&2
+    exit 1
+fi
+
+desktop_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+source_app=${1:-"$desktop_dir/target/LofiBot.app"}
+test -d "$source_app/Contents" || {
+    echo "Build the LofiBot bundle before running its smoke test." >&2
+    exit 1
+}
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+app="$scratch/Relocated LofiBot.app"
+test_home="$scratch/home"
+mkdir "$test_home"
+# APFS clone copies keep the relocation test inexpensive and preserve symlinks.
+cp -cR "$source_app" "$app"
+
+launcher="$app/Contents/Resources/backend/launch-cli"
+printf '%s\n' '{"text":"Please investigate and write a note"}' |
+    env -i PATH=/usr/bin:/bin HOME="$test_home" LOFIBOT_ALLOW_MOCK_FIXTURE=1 \
+        LOFIBOT_DESKTOP_PROTOCOL=1 LOFIBOT_DESKTOP_CONVERSATION=smoke-restore "$launcher" desktop-bridge > "$scratch/bridge.jsonl"
+grep -qF '"type":"hello"' "$scratch/bridge.jsonl"
+grep -qF '"type":"model","text":"Offline fixture"' "$scratch/bridge.jsonl"
+grep -qF '"type":"reply","text":"ready: investigation recorded"' "$scratch/bridge.jsonl"
+test -s "$test_home/Library/Application Support/LofiBot/Agent/lofibot.db"
+test ! -e "$app/Contents/Resources/backend/.lofibot"
+
+mkdir "$scratch/unrelated"
+(
+    cd "$scratch/unrelated"
+    env -i PATH=/usr/bin:/bin HOME="$test_home" LOFIBOT_ALLOW_MOCK_FIXTURE=1 \
+        LOFIBOT_DESKTOP_CONVERSATION=smoke-restore "$app/Contents/MacOS/launch" \
+        --settle --tree "$scratch/window.json"
+)
+grep -qF 'Conversations' "$scratch/window.json"
+grep -qF 'Please investigate and write a note' "$scratch/window.json"
+grep -qF 'ready: investigation recorded' "$scratch/window.json"
+test ! -e "$scratch/unrelated/.lofibot"
+echo 'Relocated native window, bundled Node bridge, and restored user state verified.'
