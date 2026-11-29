@@ -36,6 +36,51 @@ impl TerminalLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) enum Pane {
+    Sidebar,
+    Inspector,
+}
+
+impl Pane {
+    pub(crate) fn width(self, value: f32) -> f32 {
+        match self {
+            Self::Sidebar => value.clamp(196.0, 328.0),
+            Self::Inspector => value.clamp(224.0, 356.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+pub(crate) struct PaneWidths {
+    pub(crate) sidebar: f32,
+    pub(crate) inspector: f32,
+}
+
+impl Default for PaneWidths {
+    fn default() -> Self {
+        Self { sidebar: 288.0, inspector: 320.0 }
+    }
+}
+
+impl PaneWidths {
+    pub(crate) fn get(self, pane: Pane) -> f32 {
+        pane.width(match pane {
+            Pane::Sidebar => self.sidebar,
+            Pane::Inspector => self.inspector,
+        })
+    }
+
+    pub(crate) fn set(&mut self, pane: Pane, width: f32) {
+        if width.is_finite() {
+            match pane {
+                Pane::Sidebar => self.sidebar = pane.width(width),
+                Pane::Inspector => self.inspector = pane.width(width),
+            }
+        }
+    }
+}
+
 pub(crate) struct WorkspaceSettings {
     pub(crate) audio: bool,
     pub(crate) inspector: bool,
@@ -43,6 +88,7 @@ pub(crate) struct WorkspaceSettings {
     pub(crate) conversation: Option<String>,
     pub(crate) project: Option<u64>,
     pub(crate) terminals: HashMap<u64, TerminalLayout>,
+    pub(crate) panes: HashMap<u64, PaneWidths>,
 }
 
 pub(crate) enum Change {
@@ -52,6 +98,7 @@ pub(crate) enum Change {
     Conversation(String),
     Project(Option<u64>),
     Terminal(u64, TerminalChange),
+    PaneWidth(u64, Pane, f32),
 }
 
 enum WriteCommand {
@@ -85,7 +132,11 @@ impl Writer {
                             Change::Terminal(project, field) => Some((*project, std::mem::discriminant(field))),
                             _ => None,
                         };
-                        let key = (std::mem::discriminant(&change), project);
+                        let pane = match &change {
+                            Change::PaneWidth(project, pane, _) => Some((*project, *pane)),
+                            _ => None,
+                        };
+                        let key = (std::mem::discriminant(&change), project, pane);
                         let additive = matches!(change, Change::Terminal(_, TerminalChange::Shells(_)));
                         if persist(&home, change).is_ok() {
                             if !additive {
@@ -148,6 +199,7 @@ pub(crate) fn load(home: &Path) -> WorkspaceSettings {
         conversation: stored.get::<String>("conversation").filter(|id| crate::projects::valid_conversation(id)),
         project: stored.get("project").filter(|id| *id > 0),
         terminals: stored.get("terminals").unwrap_or_default(),
+        panes: stored.get("panes").unwrap_or_default(),
     }
 }
 
@@ -164,6 +216,11 @@ fn save(home: &Path, change: Change) -> io::Result<()> {
         Change::Tab(tab) => stored.set("inspector_tab", &tab),
         Change::Conversation(id) => stored.set("conversation", &id),
         Change::Project(id) => stored.set("project", &id),
+        Change::PaneWidth(project, pane, width) => {
+            let mut panes: HashMap<u64, PaneWidths> = stored.get("panes").unwrap_or_default();
+            panes.entry(project).or_default().set(pane, width);
+            stored.set("panes", &panes)
+        }
         Change::Terminal(project, field) => {
             let mut layouts: HashMap<u64, TerminalLayout> =
                 stored.get("terminals").unwrap_or_default();
@@ -314,6 +371,27 @@ mod tests {
         assert_eq!(layouts.get(&4), Some(&first));
         assert_eq!(layouts.get(&7), Some(&second));
         assert!(load(&other_home).terminals.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pane_widths_reload_per_project_without_overwriting_the_other_pane() {
+        let root = std::env::temp_dir().join(format!(
+            "lofibot-pane-settings-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let first = Writer::open(root.clone(), Arc::new(|| {})).unwrap();
+        let second = Writer::open(root.clone(), Arc::new(|| {})).unwrap();
+        assert!(first.set(Change::PaneWidth(4, Pane::Sidebar, 900.0)));
+        assert!(second.set(Change::PaneWidth(4, Pane::Inspector, 255.0)));
+        assert!(second.set(Change::PaneWidth(7, Pane::Inspector, 10.0)));
+        assert!(first.finish());
+        assert!(second.finish());
+        let loaded = load(&root);
+        assert_eq!(loaded.panes[&4].get(Pane::Sidebar), 328.0);
+        assert_eq!(loaded.panes[&4].get(Pane::Inspector), 255.0);
+        assert_eq!(loaded.panes[&7].get(Pane::Sidebar), 288.0);
+        assert_eq!(loaded.panes[&7].get(Pane::Inspector), 224.0);
         fs::remove_dir_all(root).unwrap();
     }
 
