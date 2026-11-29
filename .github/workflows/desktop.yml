@@ -171,6 +171,29 @@ jobs:
               for progress in ('Checking the task list', 'Preparing the task summary'):
                   assert any(progress in label for label in visible) == (frame == '1.4'), (frame, progress)
           PYTHON
+      - name: Verify a new bot is saved and restored
+        run: |
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          export LOFIBOT_HOME="$stage/profile" LOFIBOT_ALLOW_MOCK_FIXTURE=1
+          desktop/target/debug/lofibot-desktop --size 1266x794 --script desktop/scripts/create-bot-smoke.json --at 3 --realtime --tree "$stage/created.json"
+          desktop/target/debug/lofibot-desktop --size 1266x794 --at 2 --realtime --tree "$stage/reopened.json"
+          python3 - "$stage" <<'PYTHON'
+          import json
+          from pathlib import Path
+          import sys
+
+          stage = Path(sys.argv[1])
+          files = list((stage / 'profile/desktop/bots').glob('bot-*.json'))
+          assert len(files) == 1, files
+          record = json.loads(files[0].read_text())
+          assert record['name'] == 'Review Bot', record
+          for name in ('created', 'reopened'):
+              snapshot = json.loads((stage / (name + '.json')).read_text())
+              assert 'Review Bot' in json.dumps(snapshot['accessibility']), name
+              assert any(element.get('key') == 'conversation-tab-' + record['id']
+                         for element in snapshot['elements']), name
+          PYTHON
       - name: Verify the inspector can close and reopen
         run: |
           for frame in 0.9 2.0 2.8 3.6; do
