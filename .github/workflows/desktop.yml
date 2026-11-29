@@ -54,6 +54,15 @@ jobs:
           cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --snap /tmp/lofibot.png --tree /tmp/lofibot.json
           cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --script desktop/scripts/chat-smoke.json --at 0.5 --tree /tmp/lofibot-chat.json
           grep -F 'Conversations' /tmp/lofibot.json
+          python3 - <<'PYTHON'
+          import json
+          with open('/tmp/lofibot.json') as tree:
+              rects = {item.get('key'): item['rect'] for item in json.load(tree)['elements']}
+          left, top, width, height = rects['file-tabstrip']
+          assert (top, height) == (rects['workspace-titlebar'][1], rects['workspace-titlebar'][3])
+          assert abs(left - rects['desktop-conversation'][0]) < 1
+          assert abs(left + width + 1 - rects['desktop-inspector'][0]) < 1
+          PYTHON
           grep -F 'Hello from Rune!' /tmp/lofibot.json
           grep -F 'Message LofiBot' /tmp/lofibot-chat.json
           grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json

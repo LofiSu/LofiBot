@@ -191,7 +191,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         );
     }
     col().key("desktop-sidebar")
-        .w(281.0)
+        .w(SIDEBAR_WIDTH)
         .h_full()
         .padding(14.0)
         .gap(14.0)
@@ -230,13 +230,6 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .on_edit(|state: &mut Chat| &mut state.draft)
         .on_submit(|state: &mut Chat, _| state.send());
     col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
-        .child(row().w_full().h(38.0).center_y().px(8.0)
-            .child(row().key("conversation-profile").role("button").label("LofiBot details")
-                .focusable(true).center_y().gap(7.0).px(12.0).h(38.0)
-                .radius(5.0).fill(tone("#f3f3f3"))
-                .child(main_avatar(chat, 22.0))
-                .child(text(conversation_title).key("conversation-title").font(type_::BODY).color(theme.text))
-                .on_press(|state: &mut Chat| state.inspector = !state.inspector)))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
             .child(col().w_full().min_h(94.0).padding(6.0).gap(4.0)
@@ -342,7 +335,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(text("Workspace").font(type_::LABEL).color(theme.text_secondary))
             .child(text(worktree.path.display().to_string()).font(type_::BODY).selectable(true).color(theme.text).w_full());
     }
-    col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#f3f3f3"))
+    col().key("desktop-inspector").w(INSPECTOR_WIDTH).h_full().padding(14.0).gap(12.0).fill(tone("#f3f3f3"))
         .child(row().w_full().child(el().grow(1.0))
             .child(control("close-details", "Close", theme, false, |chat| chat.inspector = false)))
         .child(col().w_full().center_y().gap(10.0)
@@ -354,6 +347,9 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
 
 // Workspace chrome dimensions in logical pixels.
 const TOP_CHROME_HEIGHT: f32 = 36.0;
+const RAIL_WIDTH: f32 = 39.0;
+const SIDEBAR_WIDTH: f32 = 281.0;
+const INSPECTOR_WIDTH: f32 = 339.0;
 const STATUS_BAR_HEIGHT: f32 = 24.0;
 
 fn chrome_button(
@@ -378,24 +374,43 @@ fn chrome_button(
 }
 
 fn titlebar(chat: &Chat, theme: Theme) -> El {
-    row().key("workspace-titlebar").w_full().h(TOP_CHROME_HEIGHT).px(10.0)
-        .center_y().gap(5.0).fill(tone("#f7f7f7"))
+    let brand_width = if chat.sidebar { RAIL_WIDTH + SIDEBAR_WIDTH + 2.0 } else { 138.0 };
+    let brand = row().w(brand_width).h_full().px(10.0)
+        .center_y().gap(5.0).fill(tone("#f3f3f3"))
         .child(main_avatar(chat, 21.0))
         .child(text("LofiBot").font(type_::LABEL).color(theme.text))
         .child(chrome_button("toggle-sidebar", "Sidebar", theme, chat.sidebar, |chat| {
             chat.sidebar = !chat.sidebar;
-        }))
-        .child(el().grow(1.0))
-        .child(chrome_button("workspace-activity", "Activity", theme,
-            chat.inspector && chat.inspector_tab == InspectorTab::Activity, |chat| {
-                chat.inspector = true;
-                chat.inspector_tab = InspectorTab::Activity;
-            }))
-        .child(chrome_button("workspace-settings", "Settings", theme,
-            chat.inspector && chat.inspector_tab == InspectorTab::Settings, |chat| {
-                chat.inspector = true;
-                chat.inspector_tab = InspectorTab::Settings;
-            }))
+        }));
+    let title = chat.conversations.iter()
+        .find(|conversation| conversation.id == chat.conversation)
+        .map(|conversation| conversation.title.as_str())
+        .unwrap_or("LofiBot");
+    let mut tabs = row().key("file-tabstrip").h_full().grow(1.0).shrink().min_w(0.0)
+        .center_y().gap(3.0).px(6.0).fill(tone("#fdfdfd"))
+        .child(row().key("conversation-tab").role("button").label(title)
+            .focusable(true).center_y().gap(5.0).h(30.0).px(7.0).radius(5.0)
+            .fill(if chat.active_preview.is_none() { tone("#e4e4e4") } else { Color::TRANSPARENT })
+            .hover(tone("#e0e0e0"))
+            .child(main_avatar(chat, 20.0))
+            .child(text(title).key("conversation-title").font(type_::LABEL).color(theme.text))
+            .on_press(|chat: &mut Chat| chat.active_preview = None));
+    for (index, file) in chat.file_previews.iter().enumerate() {
+        let name = file.name.clone();
+        tabs = tabs.child(row().center_y().gap(3.0).h(30.0).radius(5.0)
+            .fill(if chat.active_preview == Some(index) { tone("#e1e1e1") } else { tone("#f6f6f6") })
+            .child(el().key(format!("file-tab-{index}")).role("button").label(name.clone()).focusable(true)
+                .h(30.0).px(7.0).center()
+                .child(text(name).font(type_::LABEL).color(theme.text))
+                .on_press(move |chat: &mut Chat| chat.active_preview = Some(index)))
+            .child(el().key(format!("close-file-{index}")).role("button")
+                .label(format!("Close {}", file.name)).focusable(true).h(30.0).px(6.0).center()
+                .child(text("×").font(type_::LABEL).color(theme.text_secondary))
+                .on_press(move |chat: &mut Chat| chat.close_file(index))));
+    }
+    let inspector_width = if chat.inspector { INSPECTOR_WIDTH + 1.0 } else { 81.0 };
+    let inspector_controls = row().w(inspector_width).h_full().px(8.0).center_y().gap(3.0)
+        .fill(tone("#f3f3f3"))
         .child(chrome_button("toggle-inspector", "Details", theme,
             chat.inspector && chat.inspector_tab == InspectorTab::Details, |chat| {
                 if chat.inspector && chat.inspector_tab == InspectorTab::Details {
@@ -404,7 +419,12 @@ fn titlebar(chat: &Chat, theme: Theme) -> El {
                     chat.inspector = true;
                     chat.inspector_tab = InspectorTab::Details;
                 }
-            }))
+            }));
+    row().key("workspace-titlebar").w_full().h(TOP_CHROME_HEIGHT)
+        .fill(tone("#f7f7f7"))
+        .child(brand)
+        .child(tabs)
+        .child(inspector_controls)
 }
 
 fn status_bar(chat: &Chat, theme: Theme) -> El {
@@ -422,7 +442,7 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     let mut workspace = row().w_full().grow(1.0).shrink().min_h(0.0)
         .fill(tone("#fdfdfd"));
     if chat.sidebar {
-        let rail = col().key("workspace-navigation").w(39.0).h_full()
+        let rail = col().key("workspace-navigation").w(RAIL_WIDTH).h_full()
             .center_y().gap(8.0).py(8.0).fill(tone("#f3f3f3"))
             .child(chrome_button("rail-conversations", "▤", theme, true, |chat| {
                 chat.sidebar = !chat.sidebar;
@@ -445,31 +465,7 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     } else {
         conversation(chat, theme)
     };
-    if chat.file_previews.is_empty() {
-        workspace = workspace.child(centerpiece);
-    } else {
-        let mut tabs = row().key("file-tabstrip").w_full().h(38.0).center_y().gap(3.0).px(8.0)
-            .child(chrome_button("conversation-tab", "Chat", theme, chat.active_preview.is_none(), |chat| {
-                chat.active_preview = None;
-            }));
-        for (index, file) in chat.file_previews.iter().enumerate() {
-            let name = file.name.clone();
-            tabs = tabs.child(row().center_y().gap(3.0).h(30.0).radius(5.0)
-                .fill(if chat.active_preview == Some(index) { tone("#e1e1e1") } else { tone("#f6f6f6") })
-                .child(el().key(format!("file-tab-{index}")).role("button").label(name.clone()).focusable(true)
-                    .h(30.0).px(7.0).center()
-                    .child(text(name).font(type_::LABEL).color(theme.text))
-                    .on_press(move |chat: &mut Chat| chat.active_preview = Some(index)))
-                .child(el().key(format!("close-file-{index}")).role("button")
-                    .label(format!("Close {}", file.name)).focusable(true).h(30.0).px(6.0).center()
-                    .child(text("×").font(type_::LABEL).color(theme.text_secondary))
-                    .on_press(move |chat: &mut Chat| chat.close_file(index))));
-        }
-        workspace = workspace.child(col().key("workspace-content").grow(1.0).shrink().min_w(0.0).h_full()
-            .child(tabs)
-            .child(el().w_full().h(1.0).fill(tone("#dedede")))
-            .child(centerpiece));
-    }
+    workspace = workspace.child(centerpiece);
     if chat.inspector {
         workspace = workspace.child(divider()).child(inspector(chat, theme));
     }
