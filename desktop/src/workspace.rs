@@ -263,10 +263,10 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .fill(if can_send { tone("#242424") } else { tone("#8f8f8f") })
         .child(text(if chat.busy { "…" } else { "↑" }).font(type_::BODY).color(tone("#ffffff")));
     let send = if can_send { send.on_press(Chat::send) } else { send };
-    col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
+    let column = col().key("conversation-column").w_full().max_w(762.0).h_full().gap(12.0)
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(16.0)
-            .child(col().w_full().min_h(94.0).padding(6.0).gap(4.0)
+            .child(col().key("conversation-composer-box").w_full().min_h(94.0).padding(6.0).gap(4.0)
                 .radius(14.0).fill(tone("#ffffff")).border(1.0, tone("#dddddd"))
                 .child(row().w_full().child(input))
                 .child(row().key("composer-toolbar").w_full().center_y().gap(5.0).px(4.0)
@@ -280,8 +280,10 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(text(conversation_title).font(type_::LABEL).color(theme.text_secondary))
                 .child(el().grow(1.0))
                 .child(text(chat.connection_error.as_ref().unwrap_or(&chat.status).clone())
-                    .key("status").font(type_::LABEL).color(theme.text_secondary))))
-
+                    .key("status").font(type_::LABEL).color(theme.text_secondary))));
+    row().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full()
+        .center()
+        .child(column)
 }
 
 fn file_explorer(chat: &Chat, theme: Theme) -> El {

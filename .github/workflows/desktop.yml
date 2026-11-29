@@ -163,6 +163,11 @@ jobs:
           assert 'inspector-header' not in closed and 'inspector-header' in opened
           assert 'workspace-files' in opened
           assert closed['desktop-conversation'][2] > opened['desktop-conversation'][2]
+          pane_x, _, pane_width, _ = closed['desktop-conversation']
+          column_x, _, column_width, _ = closed['conversation-column']
+          assert abs(column_width - 762) < 1, column_width
+          assert abs((column_x + column_width / 2) - (pane_x + pane_width / 2)) < 1
+          assert closed['conversation-composer-box'][2] < pane_width
           PYTHON
       - name: Verify workspace search keeps the selected worktree identity
         run: |
