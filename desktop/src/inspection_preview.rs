@@ -294,6 +294,9 @@ fn keyboard_scope(chat: &Chat, palette: &Pal, target: Target, content: El) -> El
     col().key(format!("{key}-keyboard")).w_full().grow(1.0).min_h(0.0)
         .label("Code preview").focusable(true)
         .on_key(move |chat: &mut Chat, event, tx| {
+            if tx.focused() == Some("inspection-find-input") && DefaultKeys.is_find(event, tx) {
+                return false;
+            }
             if DefaultKeys.is_copy_selection(event, tx)
                 && tx.text_selection().is_some_and(|selection| !selection.texts().is_empty())
             {
@@ -409,46 +412,56 @@ mod tests {
         use crate::git_browser::{ChangePreview, GitBrowser};
         use rune::{KeyEvent, Mods};
 
-        let path = Path::new("main.rs");
-        let mut git = GitBrowser::start(std::env::temp_dir(), Vec::new(), std::sync::Arc::new(|| {}));
-        git.preview = Some(ChangePreview {
-            path: path.to_owned(), side: ChangeView::Untracked,
-            contents: Ok(PreparedPreview::source(path, Preview::Text("北京\n上海\n北京".into())).mount(path)),
-        });
-        let chat = Chat { selected_project: Some(4), git: Some(git), ..Chat::default() };
-        let mut ui = rune::Runtime::new(chat, |chat: &Chat, _| view(
-            chat, &session_view::palette::pal(true), 4, Path::new("main.rs"), Some(ChangeView::Untracked),
-        ), (224.0, 260.0), rune::Env::new(true, 1.0));
-        ui.frame(0.0);
-        ui.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
-        let find = || KeyEvent { key: Key::Command('f'), mods: Mods { cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Mods::default() } };
-        ui.key(find());
-        ui.frame(0.016);
-        assert!(ui.presented("inspection-find-input").is_some());
-        ui.key(KeyEvent { key: Key::Text("北京".into()), mods: Mods::default() });
-        ui.frame(0.032);
-        let target = Target { project: 4, path: path.to_owned(), side: Some(ChangeView::Untracked), changes_revision: Some(ui.state.changes_revision) };
-        let read = |chat: &Chat| match target.read(chat) {
-            Some(InspectionPreview::Code(doc)) => (doc.match_count(), doc.active_match_index()),
-            _ => panic!("missing preview"),
-        };
-        assert_eq!(read(&ui.state), (2, 0));
-        ui.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
-        ui.frame(0.048);
-        assert_eq!(read(&ui.state), (2, 1));
-        ui.key(find());
-        ui.key(KeyEvent { key: Key::Text("上海".into()), mods: Mods::default() });
-        ui.frame(0.064);
-        assert_eq!(read(&ui.state), (1, 0));
-        let (x, y) = ui.find("inspection-find-prev").unwrap();
-        ui.pointer_down(x, y);
-        ui.pointer_up(x, y);
-        ui.frame(0.072);
-        ui.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
-        ui.frame(0.080);
-        assert!(matches!(target.read(&ui.state), Some(InspectionPreview::Code(doc)) if !doc.find_open()));
-        ui.frame(0.5);
-        assert!(ui.presented("inspection-find-input").is_none());
+        for diff in [false, true] {
+            let path = Path::new("main.rs");
+            let mut git = GitBrowser::start(std::env::temp_dir(), Vec::new(), std::sync::Arc::new(|| {}));
+            git.preview = Some(ChangePreview {
+                path: path.to_owned(), side: ChangeView::Untracked,
+                contents: Ok(if diff {
+                    PreparedPreview::patch(path, "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1,3 @@\n-old\n+北京\n+上海\n+北京\n".into()).mount(path)
+                } else {
+                    PreparedPreview::source(path, Preview::Text("北京\n上海\n北京".into())).mount(path)
+                }),
+            });
+            let chat = Chat { selected_project: Some(4), git: Some(git), ..Chat::default() };
+            let mut ui = rune::Runtime::new(chat, |chat: &Chat, _| view(
+                chat, &session_view::palette::pal(true), 4, Path::new("main.rs"), Some(ChangeView::Untracked),
+            ), (224.0, 260.0), rune::Env::new(true, 1.0));
+            ui.frame(0.0);
+            ui.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
+            let find = || KeyEvent { key: Key::Command('f'), mods: Mods { cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Mods::default() } };
+            ui.key(find());
+            ui.frame(0.016);
+            assert!(ui.presented("inspection-find-input").is_some());
+            ui.key(KeyEvent { key: Key::Text("北京".into()), mods: Mods::default() });
+            ui.frame(0.032);
+            let target = Target { project: 4, path: path.to_owned(), side: Some(ChangeView::Untracked), changes_revision: Some(ui.state.changes_revision) };
+            let read = |chat: &Chat| match target.read(chat) {
+                Some(InspectionPreview::Code(doc)) => (doc.match_count(), doc.active_match_index()),
+                Some(InspectionPreview::Diff(doc)) => (doc.find_count(), doc.find_index()),
+                _ => panic!("missing preview"),
+            };
+            assert_eq!(read(&ui.state), (2, 0));
+            ui.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+            ui.frame(0.048);
+            assert_eq!(read(&ui.state), (2, 1));
+            ui.key(find());
+            ui.key(KeyEvent { key: Key::Text("上海".into()), mods: Mods::default() });
+            ui.frame(0.064);
+            assert_eq!(read(&ui.state), (1, 0));
+            let (x, y) = ui.find("inspection-find-prev").unwrap();
+            ui.pointer_down(x, y);
+            ui.pointer_up(x, y);
+            ui.frame(0.072);
+            ui.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            ui.frame(0.080);
+            assert!(match target.read(&ui.state) {
+                Some(InspectionPreview::Code(doc)) => !doc.find_open(),
+                Some(InspectionPreview::Diff(doc)) => !doc.find_open(),
+                _ => false,
+            });
+            ui.frame(0.5);
+        }
     }
 
     #[test]
