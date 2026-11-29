@@ -67,9 +67,8 @@ pub(crate) struct Drafts {
 }
 
 impl Drafts {
-    pub(crate) fn open(waker: rune::Waker) -> io::Result<Self> {
-        let home = crate::bridge::agent_home()?;
-        Self::at(profile_drafts(&home), waker)
+    pub(crate) fn open(home: &Path, waker: rune::Waker) -> io::Result<Self> {
+        Self::at(profile_drafts(home), waker)
     }
 
     fn at(root: PathBuf, waker: rune::Waker) -> io::Result<Self> {

@@ -9,6 +9,7 @@ mod project_git;
 mod drafts;
 mod projects;
 mod sound;
+mod settings;
 mod timeline;
 mod task_catalog;
 mod workspace;
@@ -106,6 +107,8 @@ struct Chat {
     checking_model: bool,
     busy: bool,
     audio: bool,
+    settings_writer: Option<settings::Writer>,
+    settings_error: bool,
     fixture: bool,
     requests: Option<Sender<Request>>,
     approvals: Approvals,
@@ -129,6 +132,7 @@ struct Chat {
     git: Option<git_browser::GitBrowser>,
     inspection_fallback: inspection_preview::ViewerFallback,
     file_error: Option<String>,
+    startup_project: Option<u64>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     terminal: terminal_panel::Panel,
 }
@@ -155,6 +159,8 @@ impl Default for Chat {
             checking_model: true,
             busy: false,
             audio: false,
+            settings_writer: None,
+            settings_error: false,
             fixture: false,
             requests: None,
             approvals: Approvals::default(),
@@ -178,6 +184,7 @@ impl Default for Chat {
             git: None,
             inspection_fallback: inspection_preview::ViewerFallback::default(),
             file_error: None,
+            startup_project: None,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             terminal: terminal_panel::Panel::default(),
         }
@@ -212,6 +219,21 @@ impl Chat {
         self.selected_project.is_none() || self.projects.as_ref()
             .and_then(|catalog| catalog.project_for(&self.conversation))
             .map(|project| project.id) == self.selected_project
+    }
+
+    fn restore_desktop_profile(&mut self, home: std::path::PathBuf, explicit_conversation: bool, waker: Waker) {
+        self.restore_workspace_settings(&home, explicit_conversation);
+        match drafts::Drafts::open(&home, waker.clone()) {
+            Ok(drafts) => {
+                self.drafts = Some(drafts);
+                self.load_draft();
+            }
+            Err(_) => self.draft_save_failed = true,
+        }
+        match settings::Writer::open(home, waker) {
+            Ok(writer) => self.settings_writer = Some(writer),
+            Err(_) => self.settings_error = true,
+        }
     }
 
     fn load_draft(&mut self) {
@@ -781,6 +803,7 @@ impl Chat {
         self.shutdown.request();
         self.events.take();
         self.conversation = id.clone();
+        self.save_setting(settings::Change::Conversation(id.clone()));
         self.turns.clear();
         self.history = None;
         self.history_pager = HistoryPager::default();
@@ -876,6 +899,14 @@ impl Chat {
         if self.selected_project == project {
             return;
         }
+        self.apply_project_selection(project);
+        self.save_setting(settings::Change::Project(project));
+    }
+
+    fn apply_project_selection(&mut self, project: Option<u64>) {
+        if self.selected_project == project {
+            return;
+        }
         self.selected_project = project;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
@@ -930,6 +961,49 @@ impl Chat {
         }
     }
 
+    fn restore_workspace_settings(&mut self, home: &std::path::Path, explicit_conversation: bool) {
+        let stored = settings::load(home);
+        self.audio = stored.audio;
+        self.inspector = stored.inspector;
+        self.inspector_tab = stored.tab;
+        if !explicit_conversation {
+            if let Some(conversation) = stored.conversation {
+                self.conversation = conversation;
+                self.timeline.transcript.session.clone_from(&self.conversation);
+            }
+            self.startup_project = stored.project;
+        }
+    }
+
+    fn save_setting(&mut self, change: settings::Change) {
+        if self.settings_writer.as_ref().is_some_and(|writer| !writer.set(change)) {
+            self.settings_error = true;
+        }
+    }
+
+    fn set_inspector(&mut self, visible: bool) {
+        if self.inspector != visible {
+            self.inspector = visible;
+            self.save_setting(settings::Change::Inspector(visible));
+        }
+    }
+
+    fn toggle_inspector(&mut self) {
+        self.set_inspector(!self.inspector);
+    }
+
+    fn toggle_audio(&mut self) {
+        self.audio = !self.audio;
+        self.save_setting(settings::Change::Audio(self.audio));
+    }
+
+    fn set_inspector_tab(&mut self, tab: workspace::InspectorTab) {
+        if self.inspector_tab != tab {
+            self.inspector_tab = tab;
+            self.save_setting(settings::Change::Tab(tab));
+        }
+    }
+
     fn task_panel_ready(&self) -> bool {
         !self.fixture && !self.busy && !self.checking_model && self.model.is_some()
             && self.approvals.pending.is_none() && self.cancellation.pending.is_none() && self.project_events.is_none()
@@ -952,7 +1026,7 @@ impl Chat {
             return;
         }
         self.update_projects(ProjectOperation::OpenTaskConversation(id.to_owned()));
-        self.inspector_tab = workspace::InspectorTab::Details;
+        self.set_inspector_tab(workspace::InspectorTab::Details);
     }
 
     fn choose_project(&mut self, tx: &mut Tx) {
@@ -978,6 +1052,9 @@ impl Chat {
         }
         self.requests.take();
         self.shutdown.request();
+        if let Some(writer) = self.settings_writer.take() && !writer.finish() {
+            eprintln!("Could not flush desktop settings before closing.");
+        }
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
@@ -985,6 +1062,11 @@ impl Chat {
         let git_changed = self.git.as_mut().is_some_and(git_browser::GitBrowser::poll);
         let drafts_changed = self.poll_drafts();
         let mut changed = false;
+        if let Some(saved) = self.settings_writer.as_ref().and_then(settings::Writer::result) {
+            let was_error = self.settings_error;
+            self.settings_error = !saved;
+            changed = self.settings_error != was_error;
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let terminal_changed = self.terminal.poll();
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -1004,14 +1086,20 @@ impl Chat {
                 Ok(update) => {
                     let roots_changed = self.projects.as_ref().map(|catalog| catalog.projects()) != Some(update.catalog.projects());
                     self.projects = Some(update.catalog);
+                    let restored = self.startup_project.take().filter(|project| {
+                        self.projects.as_ref().is_some_and(|catalog| catalog.projects().iter().any(|entry| entry.id == *project))
+                    });
+                    let selection = update.selection.or_else(|| restored.map(Some));
                     if roots_changed && self.git.is_some() {
                         self.git = None;
-                        if update.selection.is_none_or(|selection| selection == self.selected_project) {
+                        if selection.is_none_or(|selection| selection == self.selected_project) {
                             self.open_project_changes();
                         }
                     }
                     if let Some(selection) = update.selection {
                         self.select_project(selection);
+                    } else if restored.is_some() {
+                        self.apply_project_selection(restored);
                     }
                     if let Some(id) = update.conversation {
                         self.activate_conversation(id);
@@ -1061,12 +1149,16 @@ fn main() {
             chat.timeline_view.setup(waker.clone(), chat.fixture);
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
-                match drafts::Drafts::open(waker.clone()) {
-                    Ok(drafts) => {
-                        chat.drafts = Some(drafts);
-                        chat.load_draft();
+                match bridge::agent_home() {
+                    Ok(home) => chat.restore_desktop_profile(
+                        home,
+                        std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION").is_some(),
+                        waker.clone(),
+                    ),
+                    Err(_) => {
+                        chat.settings_error = true;
+                        chat.draft_save_failed = true;
                     }
-                    Err(_) => chat.draft_save_failed = true,
                 }
                 chat.waker = Some(waker);
                 chat.update_projects(ProjectOperation::Load);
@@ -1366,6 +1458,63 @@ mod tests {
             assert_eq!(chat.submitted_draft_revision, None);
             assert!(!chat.busy);
         }
+    }
+
+    #[test]
+    fn desktop_startup_restores_profile_selection_before_loading_history() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("lofibot-startup-settings-{}-{stamp}", std::process::id()));
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(dir);
+        let writer = settings::Writer::open(temp.0.clone(), std::sync::Arc::new(|| {})).unwrap();
+        assert!(writer.set(settings::Change::Conversation("previous-conversation".into())));
+        assert!(writer.set(settings::Change::Project(Some(7))));
+        assert!(writer.finish());
+
+        let drafts = drafts::Drafts::open(&temp.0, std::sync::Arc::new(|| {})).unwrap();
+        assert!(drafts.save("previous-conversation".into(), drafts::Draft::new("未发送的草稿".into())));
+        drafts.finish().unwrap();
+
+        let (wake, events) = std::sync::mpsc::channel();
+        let mut reopened = Chat::default();
+        reopened.restore_desktop_profile(temp.0.clone(), false, std::sync::Arc::new(move || {
+            let _ = wake.send(());
+        }));
+        events.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(reopened.poll_drafts());
+        assert_eq!(reopened.draft.text, "未发送的草稿");
+        assert!(reopened.settings_writer.take().unwrap().finish());
+        assert_eq!(reopened.conversation, "previous-conversation");
+        assert_eq!(reopened.timeline.transcript.session, reopened.conversation);
+        assert_eq!(reopened.startup_project, Some(7));
+
+        let mut explicit = Chat { conversation: "requested-session".into(), ..Chat::default() };
+        explicit.restore_workspace_settings(&temp.0, true);
+        assert_eq!(explicit.conversation, "requested-session");
+        assert_eq!(explicit.startup_project, None);
+
+        let mut catalog = projects::ProjectCatalog::open(temp.0.join("projects.json")).unwrap();
+        let older = catalog.add_project(&temp.0).unwrap().id;
+        let newer = older.wrapping_add(1);
+        reopened.startup_project = Some(older);
+        let writer = settings::Writer::open(temp.0.clone(), std::sync::Arc::new(|| {})).unwrap();
+        assert!(writer.set(settings::Change::Project(Some(newer))));
+        assert!(writer.finish());
+
+        reopened.settings_writer = Some(settings::Writer::open(
+            temp.0.clone(), std::sync::Arc::new(|| {}),
+        ).unwrap());
+        let (send, receive) = std::sync::mpsc::channel();
+        reopened.project_events = Some(receive);
+        send.send(Ok(ProjectUpdate { catalog, selection: None, conversation: None })).unwrap();
+        reopened.poll(0.0, &mut Tx::default());
+        assert_eq!(reopened.selected_project, Some(older));
+        assert!(reopened.settings_writer.take().unwrap().finish());
+        assert_eq!(settings::load(&temp.0).project, Some(newer));
     }
 
     #[test]
