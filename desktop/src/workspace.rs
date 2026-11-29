@@ -421,9 +421,9 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
         let title = conversation_title(chat, id);
         let active = id == &chat.conversation;
         let tab_id = id.clone();
-        let mut tab = row().center_y().h(30.0).radius(5.0)
+        let mut tab = row().key(format!("workspace-chat-{id}")).center_y().h(30.0).radius(5.0)
             .fill(if active && chat.active_preview.is_none() { tone("#e4e4e4") } else { Color::TRANSPARENT })
-            .child(row().key(if active { "conversation-tab".to_owned() } else { format!("open-chat-{id}") })
+            .child(row().key(format!("conversation-tab-{id}"))
                 .role("button").label(title).focusable(active || !chat.busy)
                 .center_y().gap(5.0).h(30.0).px(7.0)
                 .hover(tone("#e0e0e0"))

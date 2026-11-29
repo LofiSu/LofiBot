@@ -4,6 +4,6 @@
   { "t": 1.0, "type": "click", "key": "new-conversation" },
   { "t": 1.4, "type": "click", "key": "composer" },
   { "t": 1.5, "paste": "Draft for the new conversation" },
-  { "t": 2.0, "type": "click", "key": "open-chat-local" },
+  { "t": 2.0, "type": "click", "key": "conversation-tab-local" },
   { "t": 3.0, "type": "click", "key": "close-chat-local" }
 ]

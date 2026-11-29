@@ -86,9 +86,11 @@ jobs:
               return keys, json.dumps(snapshot['accessibility'])
 
           (created, new_draft), (restored, original_draft), (closed, final_draft) = map(state, ('1.8', '2.8', '3.8'))
-          assert 'open-chat-local' in created and 'close-chat-local' in created
-          assert 'open-chat-local' not in restored and any(key.startswith('open-chat-chat-') for key in restored)
-          assert 'close-chat-local' not in closed and 'conversation-tab' in closed
+          for tabs in (created, restored):
+              assert 'conversation-tab-local' in tabs and 'close-chat-local' in tabs
+              assert any(key.startswith('conversation-tab-chat-') for key in tabs)
+          assert 'conversation-tab-local' not in closed and 'close-chat-local' not in closed
+          assert any(key.startswith('conversation-tab-chat-') for key in closed)
           assert 'Draft for the new conversation' in new_draft and 'Draft for the original conversation' not in new_draft
           assert 'Draft for the original conversation' in original_draft and 'Draft for the new conversation' not in original_draft
           assert 'Draft for the new conversation' in final_draft and 'Draft for the original conversation' not in final_draft
