@@ -261,6 +261,11 @@ export async function runDesktopChat(home: string): Promise<void> {
     try {
       selection = resolveDesktopModel()
     } catch {
+      if (protocol !== undefined) {
+        const bots = listDesktopBots(home)
+        const profiles = [...bots, ...listDesktopGroups(home, bots)]
+        emit('catalog', profiles.map(profile => ({ id: profile.id, title: profile.name, lastAt: null })))
+      }
       emit('error', 'No usable desktop model configuration. Run lofibot setup or configure a model provider, then reopen LofiBot.')
       return
     }

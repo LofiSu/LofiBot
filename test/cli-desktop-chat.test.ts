@@ -440,6 +440,34 @@ describe('desktop chat bridge', () => {
     }
   }, 30_000)
 
+  it('lists saved bots in a negotiated connection when no model is configured', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-no-model-catalog-'))
+    const id = 'bot-00000000-0000-4000-8000-000000000001'
+    try {
+      const directory = path.join(home, 'desktop', 'bots')
+      fs.mkdirSync(directory, { recursive: true })
+      fs.writeFileSync(path.join(directory, id + '.json'), JSON.stringify({ id, name: 'Review', description: '' }))
+      const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+        encoding: 'utf8',
+        input: '',
+        env: {
+          PATH: process.env.PATH,
+          NODE_NO_WARNINGS: '1',
+          LOFIBOT_HOME: home,
+          LOFIBOT_DESKTOP_PROTOCOL: '1',
+        },
+        timeout: 10_000,
+      })
+      expect(result.status, result.stderr).toBe(0)
+      expect(result.stdout.trim().split('\n').map(line => JSON.parse(line))).toEqual([
+        { type: 'catalog', text: [{ id, title: 'Review', lastAt: null }] },
+        { type: 'error', text: expect.stringContaining('lofibot setup') },
+      ])
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('keeps saved desktop bots visible before their first message', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-bots-'))
     const id = 'bot-00000000-0000-4000-8000-000000000001'

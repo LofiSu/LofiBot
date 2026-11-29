@@ -681,6 +681,14 @@ impl Bridge {
                     emit(Event::ConnectionError(message));
                     return Ok(None);
                 }
+                Event::Catalog(catalog) => {
+                    let Event::Error(message) = bridge.read_event()? else {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing offline connection status"));
+                    };
+                    emit(Event::Catalog(catalog));
+                    emit(Event::ConnectionError(message));
+                    return Ok(None);
+                }
                 Event::Model(label) if project.is_none() => (
                     ProtocolHello { version: 0, capabilities: Vec::new() },
                     Event::Model(label),
