@@ -41,6 +41,7 @@ struct Turn {
     model: Option<String>,
     started_at: i64,
     completed_at: Option<i64>,
+    stopped: bool,
 }
 
 fn unix_time_millis() -> i64 {
@@ -917,6 +918,8 @@ impl Chat {
                 turn.preview.clear();
                 turn.reply = body;
                 turn.progress.push("Task stopped".into());
+                turn.stopped = true;
+                turn.completed_at = Some(unix_time_millis().max(turn.started_at));
                 self.state = workspace::BotState::Idle;
                 self.status = "Task stopped".into();
                 self.busy = false;

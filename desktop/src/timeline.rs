@@ -91,7 +91,13 @@ impl Timeline {
             });
             if let Some(end) = turn.completed_at.filter(|_| turn.started_at > 0) {
                 let elapsed = end.saturating_sub(turn.started_at) as f64 / 1000.0;
-                let status = if turn.error.is_some() { "Failed after" } else { "Worked for" };
+                let status = if turn.stopped {
+                    "Stopped after"
+                } else if turn.error.is_some() {
+                    "Failed after"
+                } else {
+                    "Worked for"
+                };
                 messages.push(Message::Notice(Notice {
                     id: format!("reply-header-{index}"),
                     kind: NoticeKind::Text(format!("LofiBot · {status} {elapsed:.1}s")),
