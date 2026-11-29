@@ -406,7 +406,7 @@ fn panel_toggle(
 
 fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
     let brand_width = if chat.sidebar { RAIL_WIDTH + SIDEBAR_WIDTH + 2.0 } else { 138.0 + leading_inset };
-    let brand = row().w(brand_width).h_full().pl(10.0 + leading_inset).pr(10.0)
+    let mut brand = row().w(brand_width).h_full().pl(10.0 + leading_inset).pr(10.0)
         .center_y().gap(5.0).fill(tone(SIDEBAR_BG))
         .child(main_avatar(chat, 21.0))
         .child(text("LofiBot").font(type_::LABEL).color(theme.text))
@@ -416,6 +416,23 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
             false,
             |chat| chat.sidebar = !chat.sidebar,
         ));
+    if chat.sidebar {
+        brand = brand.child(el().grow(1.0));
+        for (forward, key, label, glyph, available) in [
+            (false, "workspace-back", "Previous conversation", "‹", !chat.previous_conversations.is_empty()),
+            (true, "workspace-forward", "Next conversation", "›", !chat.next_conversations.is_empty()),
+        ] {
+            let enabled = available && !chat.busy;
+            let button = el().key(key).role("button").label(label).focusable(enabled)
+                .w(26.0).h(28.0).center().radius(5.0)
+                .child(text(glyph).font(type_::BODY).color(if enabled { theme.text } else { tone("#adadad") }));
+            brand = brand.child(if enabled {
+                button.hover(tone("#e0e0e0")).on_press(move |chat: &mut Chat| chat.navigate_conversation(forward))
+            } else {
+                button
+            });
+        }
+    }
     let mut tabs = row().center_y().gap(3.0);
     for id in &chat.conversation_tabs {
         let title = conversation_title(chat, id);

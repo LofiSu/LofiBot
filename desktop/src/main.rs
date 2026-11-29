@@ -60,6 +60,8 @@ struct Chat {
     conversation: String,
     conversations: Vec<bridge::Conversation>,
     conversation_tabs: Vec<String>,
+    previous_conversations: Vec<String>,
+    next_conversations: Vec<String>,
     conversation_drafts: HashMap<String, TextEdit>,
     next_conversation: u32,
 }
@@ -99,6 +101,8 @@ impl Default for Chat {
             avatars: None,
             waker: None,
             conversation_tabs: vec![conversation.clone()],
+            previous_conversations: Vec::new(),
+            next_conversations: Vec::new(),
             conversation,
             conversation_drafts: HashMap::new(),
             conversations: Vec::new(),
@@ -291,9 +295,30 @@ impl Chat {
             self.active_preview = None;
             return;
         }
-        if self.busy {
+        if self.busy || self.waker.is_none() {
             return;
         }
+        self.previous_conversations.push(self.conversation.clone());
+        self.next_conversations.clear();
+        self.switch_conversation(id);
+    }
+
+    fn navigate_conversation(&mut self, forward: bool) {
+        if self.busy || self.waker.is_none() {
+            return;
+        }
+        let (source, destination) = if forward {
+            (&mut self.next_conversations, &mut self.previous_conversations)
+        } else {
+            (&mut self.previous_conversations, &mut self.next_conversations)
+        };
+        if let Some(id) = source.pop() {
+            destination.push(self.conversation.clone());
+            self.switch_conversation(id);
+        }
+    }
+
+    fn switch_conversation(&mut self, id: String) {
         let Some(waker) = self.waker.clone() else {
             return;
         };
@@ -342,6 +367,8 @@ impl Chat {
             }
         }
         self.conversation_tabs.remove(index);
+        self.previous_conversations.retain(|entry| entry != id);
+        self.next_conversations.retain(|entry| entry != id);
     }
 
     fn new_conversation(&mut self) {
