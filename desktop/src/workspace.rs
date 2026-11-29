@@ -931,22 +931,23 @@ const WORKSPACE_BG: &str = "#ffffff";
 
 fn chrome_button(
     key: &'static str,
-    title: &'static str,
+    label: &'static str,
+    glyph: &'static str,
     theme: Theme,
     selected: bool,
     action: impl Fn(&mut Chat) + 'static,
 ) -> El {
     el().key(key)
         .role("button")
-        .label(title)
+        .label(label)
         .focusable(true)
+        .w(28.0)
         .h(28.0)
-        .px(9.0)
         .center()
         .radius(5.0)
         .fill(if selected { tone("#e4e4e4") } else { Color::TRANSPARENT })
         .hover(tone("#e0e0e0"))
-        .child(text(title).font(type_::LABEL).color(theme.text))
+        .child(text(glyph).font(type_::LABEL).color(theme.text))
         .on_press(action)
 }
 
@@ -1086,18 +1087,27 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     if chat.sidebar {
         let rail = col().key("workspace-navigation").w(RAIL_WIDTH).h_full()
             .center_y().gap(8.0).py(8.0).fill(tone(SIDEBAR_BG))
-            .child(chrome_button("rail-conversations", "▤", theme, true, |chat| {
-                chat.sidebar = !chat.sidebar;
-            }))
-            .child(chrome_button("rail-activity", "≡", theme, false, |chat| {
-                chat.set_inspector(true);
-                chat.set_inspector_tab(InspectorTab::Activity);
-            }))
+            .child(chrome_button(
+                "rail-conversations", "Hide conversations sidebar", "▤", theme, true,
+                |chat| chat.sidebar = false,
+            ))
+            .child(chrome_button(
+                "rail-activity", "Activity", "≡", theme,
+                chat.inspector && chat.inspector_tab == InspectorTab::Activity,
+                |chat| {
+                    chat.set_inspector(true);
+                    chat.set_inspector_tab(InspectorTab::Activity);
+                },
+            ))
             .child(el().grow(1.0))
-            .child(chrome_button("rail-settings", "⚙", theme, false, |chat| {
-                chat.set_inspector(true);
-                chat.set_inspector_tab(InspectorTab::Settings);
-            }));
+            .child(chrome_button(
+                "rail-settings", "Settings", "⚙", theme,
+                chat.inspector && chat.inspector_tab == InspectorTab::Settings,
+                |chat| {
+                    chat.set_inspector(true);
+                    chat.set_inspector_tab(InspectorTab::Settings);
+                },
+            ));
         workspace = workspace.child(rail).child(divider()).child(sidebar(chat, theme)).child(resize_divider(chat, crate::settings::Pane::Sidebar));
     }
     let centerpiece = if let Some(file) = chat.active_preview.and_then(|index| chat.file_previews.get(index)) {
