@@ -111,7 +111,7 @@ jobs:
                   return {item.get('key'): item['rect'] for item in json.load(tree)['elements']}
 
           before, after = rects(7), rects(9)
-          assert before['scrollable-tabs'] == after['scrollable-tabs']
+          assert before['scrollable-tabs'] == after['scrollable-tabs'], (before['scrollable-tabs'], after['scrollable-tabs'])
           assert before['desktop-inspector'] == after['desktop-inspector']
           assert after['file-tab-4'][0] < before['file-tab-4'][0]
           PYTHON

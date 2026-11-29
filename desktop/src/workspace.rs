@@ -412,7 +412,7 @@ fn titlebar(chat: &Chat, theme: Theme) -> El {
     }
     let mut tabstrip = row().key("file-tabstrip").h_full().grow(1.0).shrink().min_w(0.0)
         .center_y().gap(3.0).px(6.0).fill(tone("#fdfdfd"))
-        .child(col().key("scrollable-tabs").h_full().shrink().min_w(0.0)
+        .child(col().key("scrollable-tabs").h_full().grow(1.0).shrink().min_w(0.0)
             .scroll_x().child(tabs.h_full()));
     if !chat.fixture && !chat.busy {
         tabstrip = tabstrip.child(el().key("new-conversation").role("button").label("New conversation")
