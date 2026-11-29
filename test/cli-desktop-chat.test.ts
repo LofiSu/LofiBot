@@ -122,7 +122,7 @@ describe('desktop chat bridge', () => {
     }
   })
 
-  it('announces a resident-owned task for the durable trigger and emits a stopped terminal event', async () => {
+  it.each(['stored', 'queued'] as const)('emits a stopped event when a resident turn returns %s', async result => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
     const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
     try {
@@ -144,7 +144,7 @@ describe('desktop chat bridge', () => {
           const timeout = setTimeout(resolve, 1000)
           settle = () => { clearTimeout(timeout); resolve() }
         })
-        return 'stored'
+        return result
       })
       const events: { type: string; text: string }[] = []
       await chatTurn(runtime, 'desktop-test', 'Stop after starting', (type, text) => {

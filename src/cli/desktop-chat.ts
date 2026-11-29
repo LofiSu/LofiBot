@@ -98,6 +98,7 @@ export async function chatTurn(
       if (scopedIds.has(ticketId)) emit('status', 'Task ' + outcome)
     }
   }
+  const stopped = (): boolean => [...ids].some(id => scopedTicket(id)?.ended?.outcome === 'stopped')
   const stopCreated = runtime.lifecycle.subscribe('ticket.created', ({ payload }) => {
     const event = payload as { ticketId: string; threads: string[] }
     if (!event.threads.includes(key) || !scopedTicket(event.ticketId)) return
@@ -140,6 +141,12 @@ export async function chatTurn(
       ownsTicket: id => scopedTicket(id) !== undefined,
     }, submit) : submit())
     if (result === 'queued') {
+      if (collectError) throw collectError
+      collect()
+      if (stopped()) {
+        emit('stopped', replies.join('\n\n'))
+        return
+      }
       emit('reply', 'Message queued. The Agent will work on it when the inbox is available.')
       return
     }
@@ -156,7 +163,7 @@ export async function chatTurn(
       emit('status', message)
       replies.push(message)
     }
-    if ([...ids].some(id => scopedTicket(id)?.ended?.outcome === 'stopped')) {
+    if (stopped()) {
       emit('stopped', replies.join('\n\n'))
       return
     }
