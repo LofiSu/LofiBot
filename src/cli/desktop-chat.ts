@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { Console } from 'node:console'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
@@ -10,6 +10,7 @@ import { desktopTicketConversation, listDesktopConversations, readDesktopHistory
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
+import { OWNER_INBOX_ID } from '../store/sqlite.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
 
 const DESKTOP_PROTOCOL_VERSION = '1'
@@ -17,7 +18,7 @@ const DESKTOP_PROTOCOL_VERSION = '1'
 import { desktopPreviewScope, receiveDesktopPreviewFrames } from '../harness/desktop-reply-preview.ts'
 import { receiveResidentPreview } from '../harness/resident-desktop-preview.ts'
 
-type EventType = 'model' | 'status' | 'task' | 'stopped' | 'preview' | 'delta' | 'reply' | 'error'
+type EventType = 'model' | 'status' | 'task' | 'stopped' | 'preview' | 'delta' | 'reply' | 'receipt' | 'error'
 
 function emit(type: EventType | 'history' | 'catalog', text: unknown): void {
   emitFrame({ type, text })
@@ -35,19 +36,39 @@ function requestText(request: unknown): string {
   return request.text.trim()
 }
 
+function requestId(request: unknown): string | undefined {
+  if (request === null || typeof request !== 'object' || !('requestId' in request)) return undefined
+  if (typeof request.requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(request.requestId)) {
+    throw new Error('Invalid desktop message identifier.')
+  }
+  return request.requestId
+}
+
 export async function chatTurn(
   runtime: Runtime,
   session: string,
   text: string,
-  emit: (type: EventType, text: string, previewId?: string) => void,
+  emit: (type: EventType, text: string, previewId?: string, replyId?: string) => void,
   workspaceRoot?: string,
   previewSignal?: AbortSignal,
+  clientRequestId?: string,
 ): Promise<void> {
-  const trigger = cliTrigger({ id: 'trg_desktop_' + randomUUID(), text })
+  const identity = clientRequestId
+    ? createHash('sha256').update(JSON.stringify([session, clientRequestId])).digest('hex')
+    : randomUUID()
+  const trigger = cliTrigger({ id: 'trg_desktop_' + identity, text })
+  const receiptState = () => clientRequestId && runtime.store.inboxEventState(OWNER_INBOX_ID, {
+    source: trigger.source, sourceEventId: trigger.id,
+  })
+  const prior = receiptState()
+  if (prior) {
+    emit('receipt', prior)
+    return
+  }
   const thread = { source: 'cli', id: session }
   const key = threadKey(thread)
   trigger.threads = [thread]
-  trigger.channel = { source: 'cli', thread: session, address: { desktop: '1', ...(workspaceRoot ? { workspaceRoot } : {}) } }
+  trigger.channel = { source: 'cli', thread: session, address: { desktop: '1', ...(workspaceRoot ? { workspaceRoot } : {}), ...(clientRequestId ? { desktopRequestId: clientRequestId } : {}) } }
 
   const ids = new Set<string>()
   // Ingress can append to an existing ticket. Its prior replies belong to earlier turns.
@@ -90,7 +111,7 @@ export async function chatTurn(
       if (reply.purpose === 'acknowledgement') {
         emit('status', reply.text)
       } else {
-        emit('delta', (replies.length ? '\n\n' : '') + reply.text, reply.previewId)
+        emit('delta', (replies.length ? '\n\n' : '') + reply.text, reply.previewId, reply.id)
         replies.push(reply.text)
       }
     }
@@ -150,7 +171,16 @@ export async function chatTurn(
       emit('reply', 'Message queued. The Agent will work on it when the inbox is available.')
       return
     }
-    if (result !== 'stored') throw new Error('The Agent did not accept this message.')
+    if (result !== 'stored') {
+      // Simultaneous retries may both observe an empty inbox before one inserts the
+      // durable row. The other's differing timestamp/preview lease conflicts with it.
+      const existing = result === 'failed' ? receiptState() : undefined
+      if (existing) {
+        emit('receipt', existing)
+        return
+      }
+      throw new Error('The Agent did not accept this message.')
+    }
     await runtime.assessmentsSettled()
     if (collectError) throw collectError
     collect()
@@ -301,7 +331,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         type: 'hello',
         text: {
           version: Number(DESKTOP_PROTOCOL_VERSION),
-          capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel'],
+          capabilities: ['chat', 'chat.receipt', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel'],
         },
       })
     }
@@ -333,15 +363,19 @@ export async function runDesktopChat(home: string): Promise<void> {
           continue
         }
         const store = runtime.store
-        await chatTurn(runtime, session, requestText(request), (type, text, previewId) => {
-          if (type === 'reply' || type === 'stopped') emit('catalog', listDesktopConversations(store, conversation))
-          if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')
-          else if (previewId && protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW_IDS === '1'
+        await chatTurn(runtime, session, requestText(request), (type, text, previewId, replyId) => {
+          const frameId = type === 'delta' ? previewId ?? replyId : previewId
+          if (type === 'reply' || type === 'stopped' || type === 'receipt') {
+            emit('catalog', listDesktopConversations(store, conversation))
+          }
+          if (type === 'receipt') emit(type, { state: text, history: readDesktopHistory(store, session) })
+          else if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')
+          else if (frameId && protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW_IDS === '1'
             && (type === 'preview' || type === 'delta')) {
-            emitFrame({ type: type === 'preview' ? 'previewframe' : 'replycommit', text: { previewId, text } })
+            emitFrame({ type: type === 'preview' ? 'previewframe' : 'replycommit', text: { previewId: frameId, text } })
           } else if (type !== 'task' || protocol !== undefined) emit(type, text)
         }, workspaceSourceRepo, protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW === '1'
-          ? bridgeLifetime.signal : undefined)
+          ? bridgeLifetime.signal : undefined, requestId(request))
       } catch (error) {
         emit('error', error instanceof Error ? error.message : 'Chat failed.')
       }
