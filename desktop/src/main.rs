@@ -117,6 +117,7 @@ struct ProjectUpdate {
 #[derive(Default)]
 struct BotDraft {
     name: TextEdit,
+    avatar: usize,
     description: TextEdit,
     error: Option<String>,
 }
@@ -1084,7 +1085,8 @@ impl Chat {
             return;
         }
         let id = format!("bot-{}", uuid::Uuid::new_v4());
-        let profile = serde_json::json!({ "id": id, "name": name, "description": description });
+        let avatar = draft.avatar;
+        let profile = serde_json::json!({ "id": id, "name": name, "description": description, "avatar": avatar });
         let result = Self::save_desktop_profile("bots", &id, &profile);
         if result.is_err() {
             if let Some(draft) = &mut self.bot_draft {
@@ -1093,7 +1095,7 @@ impl Chat {
             return;
         }
         self.bot_draft = None;
-        self.open_saved_conversation(id, name);
+        self.open_saved_conversation(id, name, Some(avatar));
     }
 
     fn create_group(&mut self) {
@@ -1114,7 +1116,7 @@ impl Chat {
             return;
         }
         self.group_draft = None;
-        self.open_saved_conversation(id, name);
+        self.open_saved_conversation(id, name, None);
     }
 
     fn save_desktop_profile(
@@ -1131,12 +1133,13 @@ impl Chat {
         Ok(())
     }
 
-    fn open_saved_conversation(&mut self, id: String, name: String) {
+    fn open_saved_conversation(&mut self, id: String, name: String, avatar: Option<usize>) {
         self.conversations.push(bridge::Conversation {
             id: id.clone(),
             title: name,
             last_at: None,
             last_at_ms: None,
+            avatar,
         });
         if let Some(project) = self.selected_project {
             self.update_projects(ProjectOperation::NewConversation { id, project });
@@ -1156,6 +1159,7 @@ impl Chat {
             title: format!("New conversation {}", self.next_conversation),
             last_at: None,
             last_at_ms: None,
+            avatar: None,
         });
         if let Some(project) = self.selected_project {
             self.update_projects(ProjectOperation::NewConversation { id, project });

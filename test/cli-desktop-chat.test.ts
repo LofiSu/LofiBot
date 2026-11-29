@@ -474,7 +474,7 @@ describe('desktop chat bridge', () => {
     try {
       const directory = path.join(home, 'desktop', 'bots')
       fs.mkdirSync(directory, { recursive: true })
-      fs.writeFileSync(path.join(directory, id + '.json'), JSON.stringify({ id, name: 'Review', description: 'Reviews changes' }))
+      fs.writeFileSync(path.join(directory, id + '.json'), JSON.stringify({ id, name: 'Review', description: 'Reviews changes', avatar: 2 }))
       const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
         encoding: 'utf8',
         input: '',
@@ -492,7 +492,7 @@ describe('desktop chat bridge', () => {
         type: 'catalog',
         text: [
           { id: 'local', title: 'New conversation', lastAt: null },
-          { id, title: 'Review', lastAt: null },
+          { id, title: 'Review', lastAt: null, avatar: 2 },
         ],
       })
     } finally {

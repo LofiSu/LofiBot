@@ -4,7 +4,7 @@ import { Console } from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
-import { listDesktopBots, listDesktopGroups, routeDesktopGroupMessage } from '../harness/desktop-bots.ts'
+import { listDesktopBots, listDesktopGroups, routeDesktopGroupMessage, type DesktopBot, type DesktopGroup } from '../harness/desktop-bots.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
 import { runDesktopCancelRequest, runDesktopTasksRequest } from './desktop-tasks.ts'
 import { desktopTicketConversation, listDesktopConversations, readDesktopHistory, runDesktopHistoryPageRequest, validDesktopConversationId } from './desktop-history.ts'
@@ -12,6 +12,13 @@ import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } f
 import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
+
+function profileConversation(profile: DesktopBot | DesktopGroup) {
+  return {
+    id: profile.id, title: profile.name, lastAt: null,
+    ...('avatar' in profile ? { avatar: profile.avatar } : {}),
+  }
+}
 
 const DESKTOP_PROTOCOL_VERSION = '1'
 
@@ -264,7 +271,7 @@ export async function runDesktopChat(home: string): Promise<void> {
       if (protocol !== undefined) {
         const bots = listDesktopBots(home)
         const profiles = [...bots, ...listDesktopGroups(home, bots)]
-        emit('catalog', profiles.map(profile => ({ id: profile.id, title: profile.name, lastAt: null })))
+        emit('catalog', profiles.map(profileConversation))
       }
       emit('error', 'No usable desktop model configuration. Run lofibot setup or configure a model provider, then reopen LofiBot.')
       return
@@ -310,13 +317,16 @@ export async function runDesktopChat(home: string): Promise<void> {
     const groups = listDesktopGroups(home, bots)
     const group = groups.find(entry => entry.id === conversation)
     const profiles = [...bots, ...groups]
-    const profileNames = new Map(profiles.map(profile => [profile.id, profile.name]))
+    const profileEntries = new Map(profiles.map(profile => [profile.id, profileConversation(profile)]))
     const conversationCatalog = (store: Runtime['store']) => {
       const entries = listDesktopConversations(store, conversation)
-      const summaries = entries.map(entry => ({ ...entry, title: profileNames.get(entry.id) ?? entry.title }))
+      const summaries = entries.map(entry => {
+        const profile = profileEntries.get(entry.id)
+        return profile ? { ...profile, ...entry, title: profile.title } : entry
+      })
       const present = new Set(entries.map(entry => entry.id))
-      for (const profile of profiles) {
-        if (!present.has(profile.id)) summaries.push({ id: profile.id, title: profile.name, lastAt: null })
+      for (const profile of profileEntries.values()) {
+        if (!present.has(profile.id)) summaries.push(profile)
       }
       return summaries
     }

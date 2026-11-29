@@ -2,5 +2,6 @@
   {"t":0.3,"type":"click","key":"new-bot"},
   {"t":0.6,"type":"click","key":"bot-name"},
   {"t":0.7,"paste":"Review Bot"},
+  {"t":0.9,"type":"click","key":"bot-avatar-2"},
   {"t":1.1,"type":"click","key":"create-bot"}
 ]

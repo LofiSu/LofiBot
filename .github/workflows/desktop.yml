@@ -187,7 +187,7 @@ jobs:
           files = list((stage / 'profile/desktop/bots').glob('bot-*.json'))
           assert len(files) == 1, files
           record = json.loads(files[0].read_text())
-          assert record['name'] == 'Review Bot', record
+          assert record['name'] == 'Review Bot' and record['avatar'] == 2, record
           for name in ('created', 'reopened'):
               snapshot = json.loads((stage / (name + '.json')).read_text())
               assert 'Review Bot' in json.dumps(snapshot['accessibility']), name

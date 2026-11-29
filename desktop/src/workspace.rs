@@ -191,6 +191,12 @@ fn projects_section(chat: &Chat, theme: Theme, query: &str) -> El {
     project
 }
 
+fn conversation_avatar(chat: &Chat, id: &str, size: f32) -> El {
+    chat.conversations.iter().find(|entry| entry.id == id)
+        .and_then(|entry| entry.avatar).and_then(|index| BotState::ALL.get(index))
+        .map_or_else(|| main_avatar(chat, size), |state| state_avatar(chat, *state, size))
+}
+
 fn conversation_age(last_at: i64, now: i64) -> String {
     let minutes = now.saturating_sub(last_at).max(0) / 60_000;
     match minutes {
@@ -229,7 +235,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .w_full().min_h(48.0).center_y().gap(9.0).padding(6.0).radius(10.0)
             .fill(if active { tone("#e1e1e1") } else { tone(SIDEBAR_BG) })
             .focusable(!chat.busy).role("button").label(session.title.clone())
-            .child(main_avatar(chat, 32.0))
+            .child(conversation_avatar(chat, &session.id, 32.0))
             .child(text(session.title.clone()).font(type_::BODY).color(theme.text)
                 .grow(1.0).shrink().truncate())
             .children(session.last_at_ms.map(|last_at| {
@@ -901,7 +907,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     };
     col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).shrink().min_w(224.0).h_full().padding(14.0).gap(12.0).fill(tone(INSPECTOR_BG))
         .child(row().key("inspector-header").w_full().min_h(40.0).center_y().gap(9.0)
-            .child(main_avatar(chat, 36.0))
+            .child(conversation_avatar(chat, &chat.conversation, 36.0))
             .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                 .child(text(conversation_title(chat, &chat.conversation)).font(type_::BODY).color(theme.text))
                 .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary)))
@@ -1036,7 +1042,7 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
                 .role("button").label(title).focusable(active || !chat.busy)
                 .center_y().gap(5.0).h(30.0).px(7.0)
                 .hover(tone("#e0e0e0"))
-                .child(main_avatar(chat, 20.0))
+                .child(conversation_avatar(chat, &id, 20.0))
                 .child(text(title).font(type_::LABEL).color(theme.text))
                 .on_press(move |chat: &mut Chat| chat.open_conversation(tab_id.clone())));
         if chat.conversation_tabs.len() > 1 && !chat.busy {
@@ -1133,8 +1139,21 @@ fn bot_dialog(chat: &Chat, theme: Theme) -> Option<El> {
             .child(text("New bot").font(type_::BODY).color(theme.text))
             .child(chrome_button("close-new-bot", "Close", "×", theme, false, close)))
         .child(row().w_full().center_y().gap(12.0)
-            .child(main_avatar(chat, 60.0))
+            .child(state_avatar(chat, BotState::ALL[draft.avatar], 60.0))
             .child(name.grow(1.0).shrink().min_w(0.0)))
+        .child(row().w_full().gap(6.0).children(BotState::ALL.into_iter().map(|state| {
+            let index = state.index();
+            el().key(format!("bot-avatar-{index}")).role("button").label(state.name())
+                .focusable(true).size(38.0, 38.0).center().radius(8.0)
+                .fill(tone(if index == draft.avatar { "#dedede" } else { "#f5f5f5" }))
+                .hover(tone("#e9e9e9"))
+                .child(state_avatar(chat, state, 28.0))
+                .on_press(move |chat: &mut Chat| {
+                    if let Some(draft) = &mut chat.bot_draft {
+                        draft.avatar = index;
+                    }
+                })
+        })))
         .child(description)
         .children(draft.error.as_ref().map(|error| text(error.clone()).font(type_::LABEL).color(theme.text_secondary)))
         .child(row().w_full().justify_end().gap(8.0)
@@ -1158,7 +1177,7 @@ fn group_dialog(chat: &Chat, theme: Theme) -> Option<El> {
         row().key(format!("group-member-{id}")).role("checkbox").checked(checked)
             .label(entry.title.clone()).focusable(true).w_full().h(40.0).center_y().gap(8.0).px(8.0)
             .hover(tone("#eeeeee"))
-            .child(main_avatar(chat, 26.0))
+            .child(conversation_avatar(chat, &entry.id, 26.0))
             .child(text(entry.title.clone()).font(type_::BODY).color(theme.text).grow(1.0).shrink().truncate())
             .child(text(if checked { "☑" } else { "☐" }).font(type_::BODY).color(theme.text))
             .on_press(move |chat: &mut Chat| {

@@ -8,6 +8,7 @@ export interface DesktopBot {
   id: string
   name: string
   description: string
+  avatar?: number
 }
 
 /** Only exclusive desktop tickets may receive an isolated identity or history. */
@@ -28,7 +29,11 @@ export function readDesktopBot(home: string, id: string): DesktopBot | undefined
     if (profile?.id !== id || typeof profile.name !== 'string' || typeof profile.description !== 'string') return undefined
     const name = profile.name.trim()
     if (!name || name.length > 80 || profile.description.length > 4000) return undefined
-    return { id, name, description: profile.description }
+    const avatar = profile.avatar
+    return {
+      id, name, description: profile.description,
+      ...(typeof avatar === 'number' && Number.isInteger(avatar) && avatar >= 0 && avatar < 4 ? { avatar } : {}),
+    }
   } catch (error) {
     if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return undefined
