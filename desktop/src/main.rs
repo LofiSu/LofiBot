@@ -242,6 +242,7 @@ impl Default for Chat {
             conversation_tabs: vec![conversation.clone()],
             previous_conversations: Vec::new(),
             next_conversations: Vec::new(),
+            next_conversation: 0,
             conversation,
             conversations: Vec::new(),
             projects: None,
