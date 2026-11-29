@@ -180,7 +180,13 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
     }
     roster = roster.child(text("Bot states").font(type_::LABEL).color(theme.text_secondary));
 
-    for state in BotState::ALL {
+    let mut states = BotState::ALL.into_iter().filter(|state| {
+        state.name().to_lowercase().contains(&query) || state.label().to_lowercase().contains(&query)
+    }).peekable();
+    if states.peek().is_none() {
+        roster = roster.child(text("No matching bot states").font(type_::LABEL).color(theme.text_secondary));
+    }
+    for state in states {
         roster = roster.child(
             row().key(format!("status-{}", state.index()))
                 .w_full()
@@ -203,7 +209,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         .fill(tone(SIDEBAR_BG))
         .child(text_input(&chat.search, type_::BODY)
             .key("session-search")
-            .label("Search conversations and worktrees")
+            .label("Search conversations, bot states, and worktrees")
             .single_line()
             .placeholder("Search", theme.text_secondary)
             .color(theme.text)

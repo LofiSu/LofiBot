@@ -173,7 +173,7 @@ jobs:
           git -C "$fixture/root" worktree add -q -b bravo-workspace "$fixture/linked-sample"
           printf 'Filtered worktree fixture\n' > "$fixture/linked-sample/bravo.txt"
           export LOFIBOT_WORKSPACE="$fixture/root"
-          for frame in 0.5 0.9 1.2 1.8; do
+          for frame in 0.5 0.9 1.2 1.8 2.3 2.9; do
             desktop/target/debug/lofibot-desktop --scene example --script desktop/scripts/workspace-search-smoke.json --at "$frame" --tree "/tmp/lofibot-search-$frame.json"
           done
           python3 - <<'PYTHON'
@@ -188,6 +188,9 @@ jobs:
               assert 'worktree-1' in result and 'worktree-0' not in result, frame
           assert 'bravo.txt' in accessibility('1.2')
           assert 'No matching worktrees' in accessibility('1.8')
+          for frame in ('2.3', '2.9'):
+              result = accessibility(frame)
+              assert 'status-1' in result and 'status-0' not in result and 'status-2' not in result, frame
           PYTHON
       - name: Verify the workspace file tabs
         run: |
