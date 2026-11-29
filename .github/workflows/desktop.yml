@@ -150,7 +150,7 @@ jobs:
       - name: Verify the inspector can close and reopen
         run: |
           for frame in 0.6 1.3; do
-            desktop/target/debug/lofibot-desktop --scene example --script desktop/scripts/inspector-smoke.json --at "$frame" --tree "/tmp/lofibot-inspector-$frame.json"
+            desktop/target/debug/lofibot-desktop --scene example --size 1266x794 --scale 2 --theme light --script desktop/scripts/inspector-smoke.json --at "$frame" --tree "/tmp/lofibot-inspector-$frame.json" --snap "/tmp/lofibot-inspector-$frame.png"
           done
           python3 - <<'PYTHON'
           import json
@@ -254,6 +254,8 @@ jobs:
             /tmp/lofibot.json
             /tmp/lofibot-chat.json
             /tmp/lofibot-activity.png
+            /tmp/lofibot-inspector-0.6.png
+            /tmp/lofibot-inspector-1.3.png
       - name: Prepare the native executable for local verification
         run: strip -S -o /tmp/lofibot-desktop desktop/target/debug/lofibot-desktop
       - uses: actions/upload-artifact@v4
