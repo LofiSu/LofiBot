@@ -211,7 +211,9 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     );
 
     let viewing_active_project = chat.selected_project_contains_active_conversation();
-    let status = if viewing_active_project {
+    let status = if chat.reconnecting && viewing_active_project {
+        chat.status.clone()
+    } else if viewing_active_project {
         chat.connection_error.as_ref().unwrap_or(&chat.status).clone()
     } else {
         "Select a conversation in this project or start a new one.".into()
@@ -251,6 +253,10 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .child(col().w_full().gap(6.0).padding(14.0)
             .child(text(status)
                 .key("status").font(type_::LABEL).color(theme.text_secondary))
+            .children(chat.can_reconnect().then(||
+                control("reconnect-agent", "Reconnect", theme, true, Chat::reconnect)))
+            .children(chat.interrupted_send_notice().filter(|_| viewing_active_project)
+                .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
             .children(chat.cancellation.notice.as_ref()
                 .map(|message| text(message.clone()).font(type_::LABEL).color(theme.text_secondary)))
             .children(chat.history_pager.error.as_ref().map(|message| {
@@ -264,8 +270,14 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(input)
                 .children(chat.can_cancel_active_task().then(||
                     control("stop-task", "Stop task", theme, false, Chat::cancel_active_task)))
-                .child(control("send", if waiting { "Working…" } else { "Send" },
-                    theme, !waiting && !chat.checking_model, Chat::send))))
+                .child(control("send", if waiting {
+                    "Working…"
+                } else if chat.requires_resend_confirmation() {
+                    "Send again"
+                } else {
+                    "Send"
+                }, theme, chat.can_send(), Chat::submit_draft)
+                    .disabled(!chat.can_send()).focusable(chat.can_send()))))
         .children(terminal)
 }
 

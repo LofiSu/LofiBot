@@ -29,12 +29,15 @@ use rune::{App, AppSpec, TextEdit, Tx, Waker};
 
 #[derive(Default)]
 struct Turn {
+    request_id: Option<uuid::Uuid>,
+    restored_prompt: bool,
     prompt: String,
     reply: String,
     preview: String,
     preview_retired: bool,
     active_preview: Option<String>,
     committed_previews: HashSet<String>,
+    committed_reply_frames: Vec<(String, String)>,
     error: Option<String>,
     progress: Vec<String>,
 }
@@ -94,6 +97,16 @@ struct ProjectUpdate {
     task_changes: Option<(String, Option<std::path::PathBuf>)>,
 }
 
+struct InterruptedSend {
+    request_id: uuid::Uuid,
+    prompt: String,
+    draft_revision: u64,
+    draft_generation: Option<String>,
+    accepted: bool,
+    retry_supported: bool,
+    failed: bool,
+}
+
 struct Chat {
     draft: TextEdit,
     drafts: Option<drafts::Drafts>,
@@ -103,6 +116,7 @@ struct Chat {
     draft_recovery: drafts::RecoveryInventory,
     draft_save_failed: bool,
     submitted_draft_revision: Option<u64>,
+    submitted_draft_generation: Option<String>,
     timeline: timeline::Timeline,
     timeline_view: session_view::ViewState,
     turns: Vec<Turn>,
@@ -111,6 +125,9 @@ struct Chat {
     status: String,
     model: Option<String>,
     connection_error: Option<String>,
+    reconnecting: bool,
+    retry_supported: bool,
+    interrupted_sends: HashMap<String, InterruptedSend>,
     checking_model: bool,
     busy: bool,
     audio: bool,
@@ -163,6 +180,7 @@ impl Default for Chat {
             draft_recovery: drafts::RecoveryInventory::default(),
             draft_save_failed: false,
             submitted_draft_revision: None,
+            submitted_draft_generation: None,
             timeline: timeline::Timeline::default(),
             timeline_view: session_view::ViewState::default(),
             turns: Vec::new(),
@@ -171,6 +189,9 @@ impl Default for Chat {
             status: "Checking model…".into(),
             model: None,
             connection_error: None,
+            reconnecting: false,
+            retry_supported: false,
+            interrupted_sends: HashMap::new(),
             checking_model: true,
             busy: false,
             audio: false,
@@ -332,6 +353,7 @@ impl Chat {
                             });
                             self.draft = TextEdit::new(text);
                             self.draft.focused = focused;
+                            self.clear_confirmed_interrupted_draft();
                         }
                         Err(_) => self.draft_error = Some("Could not restore the draft."),
                     }
@@ -358,26 +380,105 @@ impl Chat {
         changed
     }
 
-    fn send(&mut self) {
-        let prompt = self.draft.text.trim().to_owned();
-        if self.checking_model
-            || self.busy
-            || self.approvals.pending.is_some()
-            || self.cancellation.pending.is_some()
-            || self.project_events.is_some()
-            || !self.selected_project_contains_active_conversation()
-            || prompt.is_empty()
+    fn can_send(&self) -> bool {
+        !self.checking_model
+            && self.connection_error.is_none()
+            && !self.reconnecting
+            && !self.busy
+            && self.approvals.pending.is_none()
+            && self.cancellation.pending.is_none()
+            && self.project_events.is_none()
+            && self.selected_project_contains_active_conversation()
+            && !self.draft.text.trim().is_empty()
+            && (!self.requires_resend_confirmation() || self.can_retry_interrupted_draft())
+    }
+
+    fn interrupted_send(&self) -> Option<&InterruptedSend> {
+        self.interrupted_sends.get(&self.conversation)
+    }
+
+    fn requires_resend_confirmation(&self) -> bool {
+        self.interrupted_send().is_some_and(|send| self.draft.text.trim() == send.prompt)
+    }
+
+    fn can_retry_interrupted_draft(&self) -> bool {
+        self.retry_supported && self.interrupted_send().is_some_and(|send| send.retry_supported && !send.failed)
+    }
+
+    fn interrupted_send_notice(&self) -> Option<&'static str> {
+        let send = self.interrupted_send()?;
+        Some(if send.failed {
+            "The earlier request failed. Edit the draft to send a new request."
+        } else if !self.can_retry_interrupted_draft() && self.connection_error.is_none() {
+            "The last send was interrupted. Check the conversation. This Agent cannot safely retry the unchanged draft."
+        } else {
+            "The last send was interrupted. Check the conversation before sending the draft again."
+        })
+    }
+
+    fn guard_interrupted_draft(&mut self, failed: bool) {
+        if let (Some(turn), Some(draft_revision)) = (self.turns.last(), self.submitted_draft_revision)
+            && let Some(request_id) = turn.request_id
         {
+            self.interrupted_sends.insert(self.conversation.clone(), InterruptedSend {
+                request_id,
+                prompt: turn.prompt.clone(),
+                draft_revision,
+                draft_generation: self.submitted_draft_generation.clone(),
+                accepted: false,
+                retry_supported: self.retry_supported,
+                failed,
+            });
+        }
+    }
+
+    fn clear_confirmed_interrupted_draft(&mut self) {
+        let Some(send) = self.interrupted_send().filter(|send| send.accepted) else {
+            return;
+        };
+        let unchanged = (send.draft_revision == self.draft_revision
+            || send.draft_generation.as_ref().is_some_and(|generation| Some(generation) == self.draft_generation.as_ref()))
+            && self.draft.text.trim() == send.prompt;
+        if unchanged {
+            self.clear_accepted_draft();
+        } else if self.drafts.is_some() && self.draft_generation.is_none() {
+            // The session's persisted draft may still be loading.
             return;
         }
+        self.interrupted_sends.remove(&self.conversation);
+    }
+
+    fn send(&mut self) {
+        if !self.requires_resend_confirmation() {
+            self.submit_draft();
+        }
+    }
+
+    fn submit_draft(&mut self) {
+        if !self.can_send() {
+            return;
+        }
+        let prompt = self.draft.text.trim().to_owned();
+        let request_id = if self.requires_resend_confirmation() {
+            self.interrupted_send().expect("interrupted draft").request_id
+        } else {
+            self.interrupted_sends.remove(&self.conversation);
+            uuid::Uuid::new_v4()
+        };
         self.submitted_draft_revision = Some(self.draft_revision);
+        self.submitted_draft_generation = self.draft_generation.clone();
         if let Some(drafts) = &self.drafts && !drafts.flush() {
             self.draft_save_failed = true;
         }
-        self.turns.push(Turn {
-            prompt: prompt.clone(),
-            ..Turn::default()
-        });
+        if let Some(turn) = self.turns.last_mut().filter(|turn| turn.request_id == Some(request_id)) {
+            turn.error = None;
+        } else {
+            self.turns.push(Turn {
+                request_id: Some(request_id),
+                prompt: prompt.clone(),
+                ..Turn::default()
+            });
+        }
         self.cancellation.active_task = None;
         self.cancellation.notice = None;
         self.cancellation.stopped = false;
@@ -391,9 +492,9 @@ impl Chat {
         } else if !self
             .requests
             .as_ref()
-            .is_some_and(|sender| sender.send(Request::Chat(prompt)).is_ok())
+            .is_some_and(|sender| sender.send(Request::Chat { text: prompt, request_id }).is_ok())
         {
-            self.apply(Event::Error("Could not connect to the Agent.".into()));
+            self.apply(Event::ConnectionError("Could not connect to the Agent.".into()));
         }
         self.sync_timeline();
     }
@@ -618,8 +719,10 @@ impl Chat {
                 let Some(history) = self.history.as_mut() else { return };
                 let mut known: std::collections::HashSet<String> = history.iter().map(|entry| entry.id.clone()).collect();
                 entries.retain(|entry| known.insert(entry.id.clone()));
-                entries.append(history);
-                *history = entries;
+                let insert_at = self.history_pager.before.as_ref()
+                    .and_then(|cursor| history.iter().position(|entry| &entry.id == cursor))
+                    .unwrap_or(0);
+                history.splice(insert_at..insert_at, entries);
                 self.history_pager.before = before.filter(|_| has_more);
             }
             bridge::HistoryResponse::Error { message, .. } => self.history_pager.error = Some(message),
@@ -629,6 +732,7 @@ impl Chat {
     fn apply(&mut self, event: Event) {
         let event = match event {
             Event::Hello(hello) => {
+                self.retry_supported = hello.supports("chat.receipt");
                 self.cancellation.supported = hello.supports("task.cancel");
                 self.tasks.accept_hello(&hello);
                 self.history_pager.supported = hello.supports("history.page");
@@ -639,14 +743,20 @@ impl Chat {
                 return;
             }
             Event::History(entries) => {
-                if self.history.is_none() && entries.len() >= INITIAL_HISTORY_LIMIT {
-                    self.history_pager.before = entries.first().map(|entry| entry.id.clone());
+                if self.reconnecting {
+                    self.restore_reconnected_history(entries);
+                } else if self.history.is_none() {
+                    if entries.len() >= INITIAL_HISTORY_LIMIT {
+                        self.history_pager.before = entries.first().map(|entry| entry.id.clone());
+                    }
+                    self.history = Some(entries);
                 }
-                self.history.get_or_insert(entries);
+                self.reconcile_saved_turns();
                 return;
             }
             Event::HistoryPage(page) => {
                 self.apply_history_page(page);
+                self.reconcile_saved_turns();
                 return;
             }
             Event::Catalog(conversations) => {
@@ -672,7 +782,13 @@ impl Chat {
                 self.refresh_visible_tasks();
                 return;
             }
+            Event::Receipt(receipt) => {
+                self.apply_chat_receipt(receipt);
+                return;
+            }
             Event::Model(label) => {
+                // Bridge emits Model only after a validated Hello and a full History snapshot.
+                self.reconnecting = false;
                 self.checking_model = false;
                 self.model = Some(label);
                 self.connection_error = None;
@@ -684,6 +800,9 @@ impl Chat {
                 return;
             }
             Event::ConnectionError(message) => {
+                self.guard_interrupted_draft(false);
+                self.retry_supported = false;
+                self.reconnecting = false;
                 self.tasks.disconnect();
                 if self.cancellation.pending.take().is_some() {
                     self.cancellation.notice = Some("Connection lost. Check the task before retrying.".into());
@@ -711,7 +830,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::HistoryPage(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) | Event::Tasks(_) | Event::Task(_) | Event::Cancel(_) => unreachable!(),
+            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::HistoryPage(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Receipt(_) | Event::Approval(_) | Event::Tasks(_) | Event::Task(_) | Event::Cancel(_) => unreachable!(),
             Event::Preview(body) => {
                 if body.is_empty() {
                     turn.preview.clear();
@@ -748,6 +867,7 @@ impl Chat {
                     turn.active_preview = None;
                 }
                 turn.reply.push_str(&frame.text);
+                turn.committed_reply_frames.push((frame.preview_id, frame.text));
             }
             Event::Delta(body) => {
                 turn.preview_retired = true;
@@ -782,6 +902,8 @@ impl Chat {
                 if self.submitted_draft_revision.take() == Some(self.draft_revision) {
                     self.clear_accepted_draft();
                 }
+                self.submitted_draft_generation = None;
+                self.interrupted_sends.remove(&self.conversation);
                 let awaiting_approval = self.status.starts_with("Needs approval");
                 if !awaiting_approval {
                     self.state = workspace::BotState::Done;
@@ -824,6 +946,108 @@ impl Chat {
         }
     }
 
+    fn apply_chat_receipt(&mut self, receipt: bridge::ChatReceipt) {
+        use bridge::ChatReceiptState::{Failed, Finished, Queued, Running};
+        let Some(turn) = self.turns.last_mut().filter(|_| self.busy) else {
+            return;
+        };
+        let (accepted, message) = match receipt.state {
+            Queued | Running => (true, "This message was already queued or running."),
+            Finished => (true, "This message was already accepted. Check the conversation and tasks."),
+            Failed => (false, "The earlier request failed. Edit the draft to send a new request."),
+        };
+        turn.error = None;
+        turn.progress.push(message.into());
+        self.busy = false;
+        self.cancellation.active_task = None;
+        self.state = workspace::BotState::Idle;
+        self.status = message.into();
+        if accepted {
+            self.interrupted_sends.remove(&self.conversation);
+            if self.submitted_draft_revision == Some(self.draft_revision) {
+                self.clear_accepted_draft();
+            }
+        } else {
+            self.guard_interrupted_draft(true);
+        }
+        self.submitted_draft_revision = None;
+        self.submitted_draft_generation = None;
+        self.restore_reconnected_history(receipt.history);
+        self.reconcile_saved_turns();
+        self.refresh_approvals();
+        self.refresh_visible_tasks();
+    }
+
+    fn can_reconnect(&self) -> bool {
+        !self.fixture && self.connection_error.is_some()
+            && !self.reconnecting && self.waker.is_some()
+            && self.project_events.is_none()
+            && self.selected_project_contains_active_conversation()
+    }
+
+    fn reconnect(&mut self) {
+        if !self.can_reconnect() {
+            return;
+        }
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        self.requests.take();
+        self.shutdown.request();
+        self.events.take();
+        self.reconnecting = true;
+        self.checking_model = true;
+        self.status = "Reconnecting and restoring conversation…".into();
+        self.connect_active_conversation(waker);
+    }
+
+    fn restore_reconnected_history(&mut self, mut entries: Vec<HistoryEntry>) {
+        let mut previous = self.history.take().unwrap_or_default();
+        let refreshed_ids: std::collections::HashSet<&str> =
+            entries.iter().map(|entry| entry.id.as_str()).collect();
+        let overlaps = previous.iter().any(|entry| refreshed_ids.contains(entry.id.as_str()));
+        // A disjoint full page may have a gap from the older visible transcript.
+        if previous.is_empty() || (!overlaps && entries.len() >= INITIAL_HISTORY_LIMIT) {
+            self.history_pager.before = entries.first()
+                .filter(|_| entries.len() >= INITIAL_HISTORY_LIMIT)
+                .map(|entry| entry.id.clone());
+        }
+        previous.retain(|entry| !refreshed_ids.contains(entry.id.as_str()));
+        previous.append(&mut entries);
+        self.history = Some(previous);
+    }
+
+    fn reconcile_saved_turns(&mut self) {
+        let Some(history) = self.history.as_ref() else {
+            return;
+        };
+        let saved_requests: HashSet<uuid::Uuid> = history.iter()
+            .filter(|entry| matches!(entry.role, bridge::HistoryRole::User))
+            .filter_map(|entry| entry.request_id.as_deref()?.parse().ok())
+            .collect();
+        let saved_replies: HashSet<&str> = history.iter()
+            .filter(|entry| matches!(entry.role, bridge::HistoryRole::Assistant))
+            .map(|entry| entry.preview_id.as_deref().unwrap_or(&entry.id))
+            .collect();
+        if let Some(send) = self.interrupted_sends.get_mut(&self.conversation) {
+            send.accepted |= !send.failed && saved_requests.contains(&send.request_id);
+        }
+        self.turns.retain_mut(|turn| {
+            if !turn.request_id.is_some_and(|id| saved_requests.contains(&id)) {
+                return true;
+            }
+            turn.restored_prompt = true;
+            let framed: String = turn.committed_reply_frames.iter().map(|(_, text)| text.as_str()).collect();
+            if let Some(suffix) = turn.reply.strip_prefix(framed.trim_start_matches("\n\n")) {
+                turn.committed_reply_frames.retain(|(key, _)| !saved_replies.contains(key.as_str()));
+                let remaining: String = turn.committed_reply_frames.iter().map(|(_, text)| text.as_str()).collect();
+                turn.reply = format!("{}{}", remaining.trim_start_matches("\n\n"), suffix);
+            }
+            !turn.reply.is_empty()
+        });
+        self.clear_confirmed_interrupted_draft();
+    }
+
     fn open_conversation(&mut self, id: String) {
         if !self.busy && self.approvals.pending.is_none() && self.cancellation.pending.is_none() && self.conversation != id {
             self.update_projects(ProjectOperation::OpenConversation(id));
@@ -854,7 +1078,9 @@ impl Chat {
         self.draft = TextEdit::new("");
         self.load_draft();
         self.connection_error = None;
+        self.reconnecting = false;
         self.model = None;
+        self.retry_supported = false;
         self.checking_model = true;
         self.status = "Opening conversation…".into();
         self.state = workspace::BotState::Idle;
@@ -1760,7 +1986,7 @@ mod tests {
         let (requests, incoming) = std::sync::mpsc::channel();
         let mut chat = Chat { requests: Some(requests), ..Default::default() };
         chat.history_pager.supported = true;
-        let entry = |id: &str| HistoryEntry { id: id.into(), role: bridge::HistoryRole::User, text: id.into() };
+        let entry = |id: &str| HistoryEntry { id: id.into(), role: bridge::HistoryRole::User, request_id: None, preview_id: None, text: id.into() };
         let latest = (0..INITIAL_HISTORY_LIMIT).map(|index| entry(&format!("new-{index}"))).collect();
         chat.apply(Event::History(latest));
         chat.load_older_history();
@@ -1792,19 +2018,19 @@ mod tests {
         chat.approvals.unavailable = true;
         chat.draft = TextEdit::new("  Same draft  ");
         chat.send();
-        assert!(matches!(incoming.try_recv(), Ok(Request::Chat(prompt)) if prompt == "Same draft"));
+        assert!(matches!(incoming.try_recv(), Ok(Request::Chat { text: prompt, .. }) if prompt == "Same draft"));
         chat.apply(Event::Error("Rejected".into()));
         assert_eq!(chat.draft.text, "  Same draft  ");
 
         chat.send();
-        assert!(matches!(incoming.try_recv(), Ok(Request::Chat(_))));
+        assert!(matches!(incoming.try_recv(), Ok(Request::Chat { .. })));
         chat.draft = TextEdit::new("Changed while waiting");
         chat.save_draft();
         chat.apply(Event::Reply("Accepted".into()));
         assert_eq!(chat.draft.text, "Changed while waiting");
 
         chat.send();
-        assert!(matches!(incoming.try_recv(), Ok(Request::Chat(_))));
+        assert!(matches!(incoming.try_recv(), Ok(Request::Chat { .. })));
         chat.apply(Event::Reply("Accepted".into()));
         assert!(chat.draft.text.is_empty());
     }
@@ -1948,7 +2174,7 @@ mod tests {
         ));
         chat.draft = TextEdit::new("Start another request");
         chat.send();
-        assert!(matches!(receive.try_recv().unwrap(), Request::Chat(_)));
+        assert!(matches!(receive.try_recv().unwrap(), Request::Chat { .. }));
         assert!(chat.busy);
         chat.apply(Event::Approval(ApprovalResponse::Snapshot {
             request_id: "2".into(),
@@ -2032,6 +2258,229 @@ mod tests {
         assert!(chat.approvals.entries.is_empty());
         assert!(chat.approvals.pending.is_none());
         assert_eq!(chat.approvals.notice.as_deref(), Some("Decision saved. The Agent could not resume the task."));
+    }
+
+    #[test]
+    fn reconnect_restores_saved_history_before_sending_without_replaying_the_draft() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let entry = |id: &str, role, text: &str| HistoryEntry { id: id.into(), role, request_id: None, preview_id: None, text: text.into() };
+        use bridge::HistoryRole::{Assistant, User};
+
+        let mut chat = Chat {
+            history: Some(vec![entry("older", Assistant, "Already visible")]),
+            checking_model: false,
+            model: Some("Before".into()),
+            draft: TextEdit::new("Interrupted prompt"),
+            requests: Some(sender),
+            ..Chat::default()
+        };
+        chat.send();
+        let Request::Chat { text, request_id } = receiver.try_recv().unwrap() else {
+            panic!("expected a chat request");
+        };
+        assert_eq!(text, "Interrupted prompt");
+        chat.apply(Event::ReplyCommit(bridge::ReplyPreviewFrame {
+            preview_id: "saved-reply-frame".into(),
+            text: "Result saved before bridge exit".into(),
+        }));
+        chat.apply(Event::ConnectionError("Bridge exited".into()));
+        assert!(chat.requires_resend_confirmation());
+        assert_eq!(chat.draft.text, "Interrupted prompt");
+        chat.send();
+        assert!(receiver.try_recv().is_err());
+
+        // Reconnect replaces the transport while retaining this conversation's state.
+        chat.reconnecting = true;
+        chat.checking_model = true;
+        chat.apply(Event::History(vec![
+            entry("older", Assistant, "Already visible"),
+            HistoryEntry {
+                request_id: Some(uuid::Uuid::new_v4().to_string()),
+                ..entry("other-window", User, "Interrupted prompt")
+            },
+            HistoryEntry {
+                request_id: Some(request_id.to_string()),
+                ..entry("user", User, "Interrupted prompt")
+            },
+            entry("interleaved", User, "New message from another window"),
+            HistoryEntry {
+                preview_id: Some("saved-reply-frame".into()),
+                ..entry("assistant", Assistant, "Result saved before bridge exit")
+            },
+        ]));
+        assert!(!chat.can_send());
+        assert!(chat.turns.is_empty());
+        assert_eq!(chat.history.as_ref().unwrap().len(), 5);
+
+        chat.approvals.unavailable = true;
+        chat.apply(Event::Model("After".into()));
+        assert_eq!(chat.draft.text, "");
+        assert!(!chat.requires_resend_confirmation());
+        assert!(receiver.try_recv().is_err());
+        chat.draft = TextEdit::new("Next prompt");
+        chat.save_draft();
+        chat.send();
+        assert!(matches!(receiver.try_recv(), Ok(Request::Chat { text: prompt, .. }) if prompt == "Next prompt"));
+    }
+
+    #[test]
+    fn reconnect_never_treats_another_windows_identical_message_as_a_receipt() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut chat = Chat {
+            checking_model: false,
+            retry_supported: true,
+            draft: TextEdit::new("Repeated prompt"),
+            requests: Some(sender),
+            ..Chat::default()
+        };
+        chat.send();
+        let Request::Chat { request_id, .. } = receiver.try_recv().unwrap() else {
+            panic!("expected a chat request");
+        };
+        chat.apply(Event::Delta("Visible committed response".into()));
+        chat.apply(Event::ConnectionError("Bridge exited".into()));
+        let original_conversation = chat.conversation.clone();
+        chat.conversation = "another-conversation".into();
+        assert!(!chat.requires_resend_confirmation());
+        chat.conversation = original_conversation;
+        assert!(chat.requires_resend_confirmation());
+        chat.reconnecting = true;
+        chat.apply(Event::History(vec![HistoryEntry {
+            id: "other-window-request".into(),
+            role: bridge::HistoryRole::User,
+            request_id: Some(uuid::Uuid::new_v4().to_string()),
+            preview_id: None,
+            text: "Repeated prompt".into(),
+        }]));
+        assert_eq!(chat.turns[0].reply, "Visible committed response");
+        chat.approvals.unavailable = true;
+        chat.retry_supported = true;
+        chat.apply(Event::Model("After".into()));
+        assert!(chat.requires_resend_confirmation());
+        chat.send();
+        assert!(receiver.try_recv().is_err());
+        chat.submit_draft();
+        let Request::Chat { text, request_id: new_id } = receiver.try_recv().unwrap() else {
+            panic!("expected an explicitly resubmitted message");
+        };
+        assert_eq!(text, "Repeated prompt");
+        assert_eq!(request_id, new_id);
+        assert_eq!(chat.turns.len(), 1);
+        chat.apply(Event::Receipt(bridge::ChatReceipt {
+            state: bridge::ChatReceiptState::Queued,
+            history: vec![],
+        }));
+        assert!(!chat.busy);
+        assert!(chat.draft.text.is_empty());
+        assert!(!chat.requires_resend_confirmation());
+        assert_eq!(chat.turns.len(), 1);
+        assert_eq!(chat.turns[0].reply, "Visible committed response");
+        assert_eq!(chat.status, "This message was already queued or running.");
+    }
+
+    #[test]
+    fn retrying_after_either_side_uses_a_legacy_bridge_requires_a_fresh_edit() {
+        for (original, recovered) in [(false, true), (true, false), (false, false)] {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let mut chat = Chat {
+                checking_model: false,
+                retry_supported: original,
+                draft: TextEdit::new("Interrupted prompt"),
+                requests: Some(sender),
+                ..Chat::default()
+            };
+            chat.send();
+            assert!(matches!(receiver.try_recv(), Ok(Request::Chat { .. })));
+            chat.apply(Event::ConnectionError("Bridge exited".into()));
+            chat.approvals.unavailable = true;
+            chat.retry_supported = recovered;
+            chat.apply(Event::Model("Ready".into()));
+            assert!(chat.requires_resend_confirmation());
+            assert!(!chat.can_send());
+            chat.submit_draft();
+            assert!(receiver.try_recv().is_err());
+            chat.draft = TextEdit::new("Edited prompt");
+            chat.send();
+            assert!(matches!(receiver.try_recv(), Ok(Request::Chat { text, .. }) if text == "Edited prompt"));
+        }
+    }
+
+    #[test]
+    fn a_failed_receipt_requires_editing_the_draft_before_a_new_delivery() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut chat = Chat {
+            checking_model: false,
+            retry_supported: true,
+            draft: TextEdit::new("Earlier request"),
+            requests: Some(sender),
+            ..Chat::default()
+        };
+        chat.approvals.unavailable = true;
+        chat.send();
+        assert!(matches!(receiver.try_recv(), Ok(Request::Chat { .. })));
+        chat.apply(Event::Receipt(bridge::ChatReceipt {
+            state: bridge::ChatReceiptState::Failed,
+            history: vec![],
+        }));
+        assert!(chat.requires_resend_confirmation());
+        assert!(!chat.can_send());
+        chat.submit_draft();
+        assert!(receiver.try_recv().is_err());
+        chat.draft = TextEdit::new("Updated request");
+        chat.send();
+        assert!(matches!(receiver.try_recv(), Ok(Request::Chat { text, .. }) if text == "Updated request"));
+    }
+
+    #[test]
+    fn older_page_receipt_clears_the_unchanged_interrupted_draft() {
+        let id = uuid::Uuid::new_v4();
+        let mut chat = Chat {
+            draft: TextEdit::new("Interrupted prompt"),
+            history: Some(vec![]),
+            ..Chat::default()
+        };
+        chat.interrupted_sends.insert(chat.conversation.clone(), InterruptedSend {
+            request_id: id,
+            prompt: "Interrupted prompt".into(),
+            draft_revision: chat.draft_revision,
+            draft_generation: None,
+            accepted: false,
+            retry_supported: true,
+            failed: false,
+        });
+        chat.history_pager.pending = Some("page".into());
+        chat.apply(Event::HistoryPage(bridge::HistoryResponse::Page {
+            request_id: "page".into(), has_more: false, before: None,
+            entries: vec![HistoryEntry {
+                id: "durable".into(),
+                request_id: Some(id.to_string()),
+                preview_id: None,
+                role: bridge::HistoryRole::User,
+                text: "Interrupted prompt".into(),
+            }],
+        }));
+        assert!(chat.draft.text.is_empty());
+        assert!(chat.interrupted_send().is_none());
+    }
+
+    #[test]
+    fn reconnect_history_fills_a_gap_between_preserved_and_new_pages() {
+        use bridge::HistoryRole::User;
+        let entry = |id: String| HistoryEntry { text: id.clone(), id, role: User, request_id: None, preview_id: None };
+        let mut chat = Chat {
+            history: Some(vec![entry("old".into())]),
+            ..Chat::default()
+        };
+        chat.restore_reconnected_history((0..INITIAL_HISTORY_LIMIT).map(|i| entry(format!("new-{i}"))).collect());
+        assert_eq!(chat.history_pager.before.as_deref(), Some("new-0"));
+        chat.history_pager.pending = Some("page".into());
+        chat.apply_history_page(bridge::HistoryResponse::Page {
+            request_id: "page".into(), entries: vec![entry("old".into()), entry("gap".into())],
+            has_more: false, before: None,
+        });
+        let history = chat.history.as_ref().unwrap();
+        assert_eq!(history.iter().take(3).map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+            ["old", "gap", "new-0"]);
     }
 
     #[test]

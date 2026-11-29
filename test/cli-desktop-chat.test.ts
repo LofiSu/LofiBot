@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { describe, expect, it, vi } from 'vitest'
 import { cliTrigger } from '../src/channels/cli.ts'
 import { chatTurn } from '../src/cli/desktop-chat.ts'
+import { readDesktopHistory } from '../src/cli/desktop-history.ts'
 import { MockModel, type VisibleStreamRequest } from '../src/harness/model.ts'
 import { Runtime } from '../src/runtime.ts'
 import { threadKey, type Thread, type Ticket } from '../src/shared/types.ts'
@@ -70,6 +71,40 @@ describe('desktop chat bridge', () => {
       expect(runtime.store.listReplies({ desktopThread: session }).filter(reply => reply.text === committed))
         .toEqual([expect.objectContaining({ previewId })])
     } finally {
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('returns one durable receipt when a desktop send is retried before history is available', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-request-retry-'))
+    const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
+    const clientRequestId = '0ab9061f-40c3-4be7-b52c-ea4c18eaf166'
+    const frames: { type: string; text: string }[] = []
+    const record = (type: string, text: string): void => { frames.push({ type, text }) }
+    const submit = runtime.submitInboxTrigger.bind(runtime)
+    const observer = vi.spyOn(runtime, 'submitInboxTrigger')
+      .mockImplementation((trigger, _wait, options) => submit(trigger, 0, options))
+    try {
+      runtime.store.setInboxClaimsPaused(true)
+      await chatTurn(runtime, 'desktop-first', 'Please investigate and write a note', record, undefined, undefined, clientRequestId)
+      expect(runtime.store.alwaysOnStatus().queued).toBe(1)
+      expect(readDesktopHistory(runtime.store, 'desktop-first')).toEqual([])
+      expect(frames.at(-1)).toEqual({ type: 'reply', text: expect.stringContaining('Message queued') })
+
+      // A new timestamp and preview listener must not make the retry a second delivery.
+      await new Promise(resolve => setTimeout(resolve, 5))
+      await chatTurn(runtime, 'desktop-first', 'Please investigate and write a note', record, undefined,
+        new AbortController().signal, clientRequestId)
+      expect(frames.at(-1)).toEqual({ type: 'receipt', text: 'queued' })
+      expect(observer).toHaveBeenCalledTimes(1)
+      expect(runtime.store.alwaysOnStatus().queued).toBe(1)
+
+      await chatTurn(runtime, 'desktop-second', 'Please investigate and write a note', record, undefined, undefined, clientRequestId)
+      expect(runtime.store.alwaysOnStatus().queued).toBe(2)
+      expect(observer.mock.calls[0][0].id).not.toEqual(observer.mock.calls[1][0].id)
+    } finally {
+      observer.mockRestore()
       await runtime.finish()
       fs.rmSync(home, { recursive: true, force: true })
     }
@@ -280,7 +315,7 @@ describe('desktop chat bridge', () => {
       await once(model, 'listening')
       const address = model.address()
       if (!address || typeof address === 'string') throw new Error('Model fixture has no port')
-      const run = async (conversation: string, text: string): Promise<unknown> => {
+      const run = async (conversation: string, text: string, requestId?: string): Promise<unknown> => {
         const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
           env: {
             PATH: process.env.PATH, NODE_NO_WARNINGS: '1', LOFIBOT_HOME: home,
@@ -294,7 +329,7 @@ describe('desktop chat bridge', () => {
         let stderr = ''
         child.stdout.on('data', chunk => { stdout += String(chunk) })
         child.stderr.on('data', chunk => { stderr += String(chunk) })
-        child.stdin.end(JSON.stringify({ text }) + '\n')
+        child.stdin.end(JSON.stringify({ text, requestId }) + '\n')
         const [code, signal] = await once(child, 'close')
         expect([code, signal], stderr).toEqual([0, null])
         const events = stdout.trim().split('\n').map(line => JSON.parse(line))
@@ -307,10 +342,11 @@ describe('desktop chat bridge', () => {
         })
         return events[1]?.text
       }
-      expect(await run('local', source)).toEqual([])
+      const clientRequestId = '56f06d92-4dac-4da3-82b6-0b361da93b87'
+      expect(await run('local', source, clientRequestId)).toEqual([])
       expect(await run('local', 'Please investigate the desktop inbox again and search for the original inbox evidence.'))
         .toEqual(expect.arrayContaining([
-          expect.objectContaining({ role: 'user', text: source }),
+          expect.objectContaining({ role: 'user', text: source, requestId: clientRequestId }),
           expect.objectContaining({ role: 'assistant', text: 'Recorded.' }),
         ]))
       expect(await run('new-chat', 'Please investigate this isolated desktop inbox and search for the original inbox evidence.'))
@@ -569,7 +605,7 @@ it('negotiates the desktop protocol and rejects an unknown version before creati
     expect(frames.map(frame => frame.type)).toEqual(['hello', 'model', 'history', 'catalog', 'status'])
     expect(frames[0]).toEqual({
       type: 'hello',
-      text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel'] },
+      text: { version: 1, capabilities: ['chat', 'chat.receipt', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel'] },
     })
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })

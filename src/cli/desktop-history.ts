@@ -82,6 +82,8 @@ export function listDesktopConversations(store: Store, currentId: string): Deskt
 export interface DesktopHistoryEntry {
   id: string
   role: 'user' | 'assistant'
+  requestId?: string
+  previewId?: string
   text: string
   at: string
 }
@@ -98,6 +100,8 @@ interface HistoryRow extends DesktopHistoryEntry {
 
 function resolveHistoryText(store: Store, row: HistoryRow): DesktopHistoryEntry {
   const { trigger, ...entry } = row
+  const requestId = trigger?.channel?.address?.desktopRequestId
+  if (typeof requestId === 'string') entry.requestId = requestId
   const spillId = trigger?.meta.spillId
   if (!trigger || typeof spillId !== 'string') return entry
 
@@ -133,7 +137,7 @@ function readScopedHistory<T>(store: Store, session: string, select: (entries: H
       for (const reply of store.listReplies({ desktopThread: session })) {
         if (ticketIds.has(reply.ticketId) && reply.channel === 'cli' && reply.status === 'sent'
           && !/^acknowledgement(?: |$)/.test(reply.purpose)) {
-          entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt })
+          entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt, ...(reply.previewId ? { previewId: reply.previewId } : {}) })
         }
       }
     }
