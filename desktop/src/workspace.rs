@@ -170,9 +170,6 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .child(text(session.title.clone()).font(type_::BODY).color(theme.text).shrink().min_w(0.0))
             .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
     }
-    if !chat.fixture && !chat.busy {
-        roster = roster.child(control("new-conversation", "New conversation", theme, false, Chat::new_conversation));
-    }
     roster = roster.child(text("Bot states").font(type_::LABEL).color(theme.text_secondary));
 
     for state in BotState::ALL {
@@ -413,6 +410,13 @@ fn titlebar(chat: &Chat, theme: Theme) -> El {
                 .label(format!("Close {}", file.name)).focusable(true).h(30.0).px(6.0).center()
                 .child(text("×").font(type_::LABEL).color(theme.text_secondary))
                 .on_press(move |chat: &mut Chat| chat.close_file(index))));
+    }
+    if !chat.fixture && !chat.busy {
+        tabs = tabs.child(el().key("new-conversation").role("button").label("New conversation")
+            .focusable(true).w(30.0).h(30.0).center().radius(5.0)
+            .hover(tone("#e0e0e0"))
+            .child(text("+").font(type_::BODY).color(theme.text_secondary))
+            .on_press(Chat::new_conversation));
     }
     let inspector_width = if chat.inspector { INSPECTOR_WIDTH + 1.0 } else { 81.0 };
     let inspector_controls = row().w(inspector_width).h_full().px(8.0).center_y().gap(3.0)

@@ -66,6 +66,31 @@ jobs:
           grep -F 'Hello from Rune!' /tmp/lofibot.json
           grep -F 'Message LofiBot' /tmp/lofibot-chat.json
           grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json
+      - name: Verify the workspace file tabs
+        run: |
+          fixture="$(mktemp -d)"
+          trap 'rm -rf "$fixture"' EXIT
+          git -C "$fixture" init -q -b workspace-fixture
+          printf 'Alpha preview fixture\n' > "$fixture/alpha.txt"
+          printf 'Beta preview fixture\n' > "$fixture/beta.txt"
+          export LOFIBOT_WORKSPACE="$fixture"
+          for frame in 4 5 9; do
+            desktop/target/debug/lofibot-desktop --scene example --script desktop/scripts/file-tabs-smoke.json --at "0.$frame" --tree "/tmp/lofibot-tabs-$frame.json"
+          done
+          python3 - <<'PYTHON'
+          import json
+
+          def accessibility(frame):
+              with open(f'/tmp/lofibot-tabs-{frame}.json') as tree:
+                  return json.dumps(json.load(tree)['accessibility'])
+
+          both_tabs = accessibility(4)
+          assert all(label in both_tabs for label in ('Close alpha.txt', 'Close beta.txt', 'Beta preview fixture'))
+          assert 'Alpha preview fixture' in accessibility(5)
+          chat = accessibility(9)
+          assert 'Close beta.txt' in chat and 'Close alpha.txt' not in chat
+          assert 'Beta preview fixture' not in chat and 'Summarize the tasks' in chat
+          PYTHON
       - uses: actions/upload-artifact@v4
         with:
           name: lofibot-native-workspace
