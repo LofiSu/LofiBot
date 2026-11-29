@@ -1,0 +1,11 @@
+[
+  {"t":0.5,"type":"click","key":"new-group"},
+  {"t":0.7,"type":"click","key":"group-name"},
+  {"t":0.8,"paste":"Review Crew"},
+  {"t":1.0,"type":"click","key":"group-member-bot-00000000-0000-4000-8000-000000000001"},
+  {"t":1.2,"type":"click","key":"group-member-bot-00000000-0000-4000-8000-000000000002"},
+  {"t":1.4,"type":"click","key":"create-group"},
+  {"t":2.7,"type":"click","key":"input"},
+  {"t":2.9,"paste":"@Build: Please investigate and write a note"},
+  {"t":3.3,"type":"click","key":"send"}
+]
