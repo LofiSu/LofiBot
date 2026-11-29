@@ -24,6 +24,8 @@ The local build uses an ad-hoc app signature. Public distribution requires a Dev
 
 Run `sh desktop/scripts/smoke-macos-bundle.sh` after packaging to verify a relocated copy. The check uses only the bundled Node runtime, an isolated home and the offline model fixture. Pass the current and previous app paths as the first and second arguments to exercise upgrade and rollback. The previous app must be a portable bundle containing the bundled Node launcher.
 
+Open **Workspace details → Tasks** to view desktop tasks from the current Agent profile. Select a row to return to its conversation, or refresh the list to see newly saved task state.
+
 Select a project, open **Terminal**, then choose **New shell** to start a shell in that project. Each tab keeps its original directory and process when you switch projects or hide the panel. **Close shell** ends the selected shell. Drag the panel edge to resize it. Terminal paste currently accepts a single line.
 
 Composer drafts are stored per conversation in the active Agent profile. If another window saved a newer version, **Recovered drafts** keeps the conflicting text available to copy. Quitting gives pending draft writes a short flush window.
