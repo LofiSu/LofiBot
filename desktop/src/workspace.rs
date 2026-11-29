@@ -384,15 +384,35 @@ fn chrome_button(
         .on_press(action)
 }
 
+fn panel_toggle(
+    key: &'static str,
+    label: &'static str,
+    right: bool,
+    action: impl Fn(&mut Chat) + 'static,
+) -> El {
+    let panel = el().w(4.0).h_full().fill(tone("#666666"));
+    let rest = el().grow(1.0);
+    let icon = row().w(14.0).h(11.0).radius(2.0).border(1.0, tone("#666666"));
+    let icon = if right { icon.child(rest).child(panel) } else { icon.child(panel).child(rest) };
+    el().key(key).role("button").label(label).focusable(true)
+        .w(28.0).h(28.0).center().radius(5.0)
+        .hover(tone("#e0e0e0"))
+        .child(icon)
+        .on_press(action)
+}
+
 fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
     let brand_width = if chat.sidebar { RAIL_WIDTH + SIDEBAR_WIDTH + 2.0 } else { 138.0 + leading_inset };
     let brand = row().w(brand_width).h_full().pl(10.0 + leading_inset).pr(10.0)
         .center_y().gap(5.0).fill(tone("#f3f3f3"))
         .child(main_avatar(chat, 21.0))
         .child(text("LofiBot").font(type_::LABEL).color(theme.text))
-        .child(chrome_button("toggle-sidebar", "Sidebar", theme, chat.sidebar, |chat| {
-            chat.sidebar = !chat.sidebar;
-        }));
+        .child(panel_toggle(
+            "toggle-sidebar",
+            if chat.sidebar { "Hide sidebar" } else { "Show sidebar" },
+            false,
+            |chat| chat.sidebar = !chat.sidebar,
+        ));
     let title = conversation_title(chat);
     let mut tabs = row().center_y().gap(3.0)
         .child(row().key("conversation-tab").role("button").label(title)
@@ -429,11 +449,11 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
     let inspector_width = if chat.inspector { INSPECTOR_WIDTH + 1.0 } else { 81.0 };
     let inspector_controls = row().w(inspector_width).h_full().px(8.0).center_y().gap(3.0)
         .fill(tone("#f3f3f3"))
-        .child(chrome_button(
+        .child(el().grow(1.0))
+        .child(panel_toggle(
             "toggle-inspector",
             if chat.inspector { "Hide panel" } else { "Show panel" },
-            theme,
-            chat.inspector,
+            true,
             |chat| chat.inspector = !chat.inspector,
         ));
     row().key("workspace-titlebar").w_full().h(TOP_CHROME_HEIGHT)
