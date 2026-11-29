@@ -67,6 +67,8 @@ describe('router prompt', () => {
     expect(prompt).toContain('For a REPORT marked deliver=false, keep it internal.')
     expect(prompt).toContain('Handle separately issued owner clarification requests through the existing approval flow.')
     expect(systemPrompt('worker')).toContain('call request_approval with clarification=true and the exact question before ending the task')
+    expect(systemPrompt('worker')).toContain('If a normal (non-speculative) ticket is blocked')
+    expect(systemPrompt('worker')).toContain('For a speculative ticket, report what you tried and what is blocked without requesting owner clarification.')
   })
 
   it('does not mark a group chat as a direct conversation', () => {
