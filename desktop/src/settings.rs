@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -9,12 +10,39 @@ use rune::prefs::Prefs;
 
 use crate::workspace::InspectorTab;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct TerminalLayout {
+    pub(crate) open: bool,
+    pub(crate) height: Option<f32>,
+    pub(crate) shells: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TerminalChange {
+    Open(bool),
+    Height(Option<f32>),
+    Shells(i32),
+}
+
+impl TerminalLayout {
+    pub(crate) fn apply(&mut self, change: TerminalChange) {
+        match change {
+            TerminalChange::Open(open) => self.open = open,
+            TerminalChange::Height(height) => self.height = height,
+            TerminalChange::Shells(delta) => {
+                self.shells = self.shells.saturating_add_signed(delta as isize).min(12);
+            }
+        }
+    }
+}
+
 pub(crate) struct WorkspaceSettings {
     pub(crate) audio: bool,
     pub(crate) inspector: bool,
     pub(crate) tab: InspectorTab,
     pub(crate) conversation: Option<String>,
     pub(crate) project: Option<u64>,
+    pub(crate) terminals: HashMap<u64, TerminalLayout>,
 }
 
 pub(crate) enum Change {
@@ -23,10 +51,11 @@ pub(crate) enum Change {
     Tab(InspectorTab),
     Conversation(String),
     Project(Option<u64>),
+    Terminal(u64, TerminalChange),
 }
 
 enum WriteCommand {
-    Save(Change),
+    Save(Change, Option<Arc<fs::File>>),
     Finish(Sender<bool>),
 }
 
@@ -51,10 +80,17 @@ impl Writer {
             let mut failed = HashSet::new();
             for command in incoming {
                 match command {
-                    WriteCommand::Save(change) => {
-                        let key = std::mem::discriminant(&change);
+                    WriteCommand::Save(change, _terminal_claim) => {
+                        let project = match &change {
+                            Change::Terminal(project, field) => Some((*project, std::mem::discriminant(field))),
+                            _ => None,
+                        };
+                        let key = (std::mem::discriminant(&change), project);
+                        let additive = matches!(change, Change::Terminal(_, TerminalChange::Shells(_)));
                         if persist(&home, change).is_ok() {
-                            failed.remove(&key);
+                            if !additive {
+                                failed.remove(&key);
+                            }
                         } else {
                             failed.insert(key);
                         }
@@ -73,7 +109,11 @@ impl Writer {
     }
 
     pub(crate) fn set(&self, change: Change) -> bool {
-        self.commands.send(WriteCommand::Save(change)).is_ok()
+        self.commands.send(WriteCommand::Save(change, None)).is_ok()
+    }
+
+    pub(crate) fn set_owned_terminal(&self, project: u64, change: TerminalChange, claim: Arc<fs::File>) -> bool {
+        self.commands.send(WriteCommand::Save(Change::Terminal(project, change), Some(claim))).is_ok()
     }
 
     pub(crate) fn result(&self) -> Option<bool> {
@@ -85,6 +125,14 @@ impl Writer {
         self.commands.send(WriteCommand::Finish(done)).is_ok()
             && wait.recv_timeout(Duration::from_millis(300)) == Ok(true)
     }
+}
+
+pub(crate) fn claim_terminal_layout(home: &Path, project: u64) -> io::Result<fs::File> {
+    fs::create_dir_all(home)?;
+    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(home.join(format!("desktop-terminal-{project}.lock")))?;
+    lock.try_lock().map_err(io::Error::other)?;
+    Ok(lock)
 }
 
 fn prefs(home: &Path) -> Prefs {
@@ -99,6 +147,7 @@ pub(crate) fn load(home: &Path) -> WorkspaceSettings {
         tab: stored.get("inspector_tab").unwrap_or_default(),
         conversation: stored.get::<String>("conversation").filter(|id| crate::projects::valid_conversation(id)),
         project: stored.get("project").filter(|id| *id > 0),
+        terminals: stored.get("terminals").unwrap_or_default(),
     }
 }
 
@@ -115,6 +164,12 @@ fn save(home: &Path, change: Change) -> io::Result<()> {
         Change::Tab(tab) => stored.set("inspector_tab", &tab),
         Change::Conversation(id) => stored.set("conversation", &id),
         Change::Project(id) => stored.set("project", &id),
+        Change::Terminal(project, field) => {
+            let mut layouts: HashMap<u64, TerminalLayout> =
+                stored.get("terminals").unwrap_or_default();
+            layouts.entry(project).or_default().apply(field);
+            stored.set("terminals", &layouts)
+        }
     };
     result.map_err(io::Error::other)
 }
@@ -179,6 +234,87 @@ mod tests {
         assert!(restored.tab == InspectorTab::Settings);
         assert_eq!(restored.project, Some(7));
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn queued_terminal_write_holds_ownership_until_it_finishes() {
+        let home = std::env::temp_dir().join(format!(
+            "lofibot-terminal-pending-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let claim = Arc::new(claim_terminal_layout(&home, 4).unwrap());
+        let (entered, writing) = mpsc::channel();
+        let (release, unblocked) = mpsc::channel();
+        let (completed, finished) = mpsc::channel();
+        let writer = Writer::with_save(home.clone(), Arc::new(|| {}), move |home, change| {
+            entered.send(()).unwrap();
+            unblocked.recv().unwrap();
+            let result = save(home, change);
+            completed.send(()).unwrap();
+            result
+        }).unwrap();
+        assert!(writer.set_owned_terminal(4, TerminalChange::Shells(1), claim.clone()));
+        writing.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!writer.finish());
+        drop(claim);
+        assert!(claim_terminal_layout(&home, 4).is_err());
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(2)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let claim = loop {
+            if let Ok(claim) = claim_terminal_layout(&home, 4) {
+                break claim;
+            }
+            assert!(std::time::Instant::now() < deadline, "Completed write still owns the layout");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(load(&home).terminals[&4].shells, 1);
+        drop(claim);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn only_one_window_owns_a_project_terminal_layout_at_a_time() {
+        let home = std::env::temp_dir().join(format!(
+            "lofibot-terminal-owner-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let first = claim_terminal_layout(&home, 4).unwrap();
+        assert!(claim_terminal_layout(&home, 4).is_err());
+        let second = claim_terminal_layout(&home, 7).unwrap();
+        drop(first);
+        let reopened = claim_terminal_layout(&home, 4).unwrap();
+        drop((second, reopened));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn terminal_layout_is_scoped_to_project_and_profile() {
+        let root = std::env::temp_dir().join(format!(
+            "lofibot-terminal-settings-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let home = root.join("first");
+        let other_home = root.join("second");
+        let first = TerminalLayout { open: true, height: Some(340.0), shells: 2 };
+        let second = TerminalLayout { open: false, height: Some(160.0), shells: 1 };
+        use TerminalChange::{Height, Open, Shells};
+        use std::sync::Arc;
+        let writer_a = Writer::open(home.clone(), Arc::new(|| {})).unwrap();
+        let writer_b = Writer::open(home.clone(), Arc::new(|| {})).unwrap();
+        assert!(writer_a.set(Change::Terminal(4, Open(true))));
+        assert!(writer_a.set(Change::Terminal(4, Shells(1))));
+        assert!(writer_b.set(Change::Terminal(4, Height(Some(340.0)))));
+        assert!(writer_b.set(Change::Terminal(4, Shells(1))));
+        assert!(writer_b.set(Change::Terminal(7, Height(Some(160.0)))));
+        assert!(writer_b.set(Change::Terminal(7, Shells(1))));
+        assert!(writer_a.finish());
+        assert!(writer_b.finish());
+        let layouts = load(&home).terminals;
+        assert_eq!(layouts.get(&4), Some(&first));
+        assert_eq!(layouts.get(&7), Some(&second));
+        assert!(load(&other_home).terminals.is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
