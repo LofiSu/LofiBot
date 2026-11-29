@@ -286,7 +286,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .auto_grow(2, 6)
         .plain()
         .on_edit(|state: &mut Chat| &mut state.draft)
-        .on_input_change(|state: &mut Chat, _| state.save_draft())
+        .on_change(|state: &mut Chat, _| state.save_draft())
         .on_submit(|state: &mut Chat, _| {
             state.draft.insert("\n");
             state.save_draft();
