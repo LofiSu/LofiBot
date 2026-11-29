@@ -73,7 +73,7 @@ jobs:
           trap 'rm -rf "$LOFIBOT_HOME"' EXIT
           export LOFIBOT_ALLOW_MOCK_FIXTURE=1
           export LOFIBOT_DESKTOP_CONVERSATION=local
-          for frame in 1.8 2.8 3.8 4.8 5.8; do
+          for frame in 1.8 2.8 3.8 4.8 5.8 9.0; do
             desktop/target/debug/lofibot-desktop --script desktop/scripts/conversation-tabs-smoke.json --at "$frame" --realtime --tree "/tmp/lofibot-conversations-$frame.json"
           done
           python3 - <<'PYTHON'
@@ -97,6 +97,11 @@ jobs:
               assert any(key.startswith('conversation-tab-chat-') for key in tabs), frame
               assert expected in accessibility and other not in accessibility, frame
               assert "New conversation 1" in accessibility, frame
+
+          tabs, sent = state('9.0')
+          assert any(key.startswith('conversation-tab-chat-') for key in tabs)
+          assert new in sent and 'New conversation 1' not in sent
+          assert 'Message LofiBot' in sent
           PYTHON
       - name: Verify the inspector can close and reopen
         run: |
