@@ -484,18 +484,22 @@ impl Chat {
         changed
     }
 
+    fn can_send(&self) -> bool {
+        !self.checking_model
+            && self.connection_error.is_none()
+            && !self.busy
+            && self.approvals.pending.is_none()
+            && self.cancellation.pending.is_none()
+            && self.project_events.is_none()
+            && self.selected_project_contains_active_conversation()
+            && !self.draft.text.trim().is_empty()
+    }
+
     fn send(&mut self) {
-        let prompt = self.draft.text.trim().to_owned();
-        if self.checking_model
-            || self.busy
-            || self.approvals.pending.is_some()
-            || self.cancellation.pending.is_some()
-            || self.project_events.is_some()
-            || !self.selected_project_contains_active_conversation()
-            || prompt.is_empty()
-        {
+        if !self.can_send() {
             return;
         }
+        let prompt = self.draft.text.trim().to_owned();
         self.submitted_draft_revision = Some(self.draft_revision);
         if let Some(drafts) = &self.drafts && !drafts.flush() {
             self.draft_save_failed = true;
@@ -2078,6 +2082,21 @@ mod tests {
         assert_eq!(history[0].id, "old");
         assert_eq!(history[1].id, "new-0");
         assert!(!chat.can_load_older_history());
+    }
+
+    #[test]
+    fn does_not_submit_a_draft_while_the_model_connection_is_unavailable() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat::default();
+        chat.checking_model = false;
+        chat.requests = Some(requests);
+        chat.connection_error = Some("No configured model".into());
+        chat.draft = TextEdit::new("Keep this draft");
+        assert!(!chat.can_send());
+        chat.send();
+        assert!(incoming.try_recv().is_err());
+        assert!(chat.turns.is_empty());
+        assert_eq!(chat.draft.text, "Keep this draft");
     }
 
     #[test]

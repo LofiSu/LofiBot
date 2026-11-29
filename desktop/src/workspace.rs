@@ -310,7 +310,6 @@ fn conversation_title<'a>(chat: &'a Chat, id: &str) -> &'a str {
 }
 
 fn conversation(chat: &Chat, theme: Theme) -> El {
-    let waiting = chat.busy || chat.approvals.pending.is_some();
     let transcript = session_view::read_only(
         chat,
         session_view::palette::pal(false),
@@ -381,7 +380,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .build(&rune_kit::Kit::neutral(false))
         .key("composer")
         .grow(1.0).shrink().min_w(0.0);
-    let can_send = viewing_active_project && !waiting && !chat.checking_model && !chat.draft.text.trim().is_empty();
+    let can_send = chat.can_send();
     let send = el().key("send").role("button")
         .label(if chat.busy { "Working" } else { "Send" })
         .focusable(can_send).w(32.0).h(32.0).center().radius(16.0)
