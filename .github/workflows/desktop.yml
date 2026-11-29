@@ -72,6 +72,8 @@ jobs:
           for frame in 0.6 1.2; do
             desktop/target/debug/lofibot-desktop --scene example --script desktop/scripts/multiline-composer-smoke.json --at "$frame" --tree "/tmp/lofibot-composer-$frame.json"
           done
+          sed 's/"cmd": true/"ctrl": true/' desktop/scripts/multiline-composer-smoke.json > /tmp/lofibot-composer-control.json
+          desktop/target/debug/lofibot-desktop --scene example --script /tmp/lofibot-composer-control.json --at 1.2 --tree /tmp/lofibot-composer-control-tree.json
           python3 - <<'PYTHON'
           import json
 
@@ -85,12 +87,17 @@ jobs:
                   return json.load(tree)['accessibility']
 
           draft, sent = snapshot('0.6'), snapshot('1.2')
-          before, after = composer(draft), composer(sent)
-          print('Composer before and after submit:', before, after)
+          before = composer(draft)
           assert before and before.get('value') == 'First line\nSecond line'
           assert '2 tasks completed, 1 pending' not in json.dumps(draft)
-          assert '2 tasks completed, 1 pending' in json.dumps(sent)
-          assert after and after.get('value', '') == ''
+          with open('/tmp/lofibot-composer-control-tree.json') as tree:
+              control_sent = json.load(tree)['accessibility']
+          for modifier, submitted in (('Command', sent), ('Control', control_sent)):
+              rendered = json.dumps(submitted)
+              assert json.dumps('First line\nSecond line') in rendered, modifier
+              assert '2 tasks completed, 1 pending' in rendered, modifier
+              after = composer(submitted)
+              assert after and after.get('value', '') == '', (modifier, after)
           PYTHON
       - name: Verify conversation tabs through the native bridge
         run: |
