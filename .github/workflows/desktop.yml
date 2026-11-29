@@ -51,7 +51,7 @@ jobs:
           cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml -- exchanges_catalog_and_reply_with_the_built_node_backend --ignored
       - name: Verify the native workspace
         run: |
-          cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --snap /tmp/lofibot.png --tree /tmp/lofibot.json
+          cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --size 1266x794 --scale 2 --theme light --snap /tmp/lofibot.png --tree /tmp/lofibot.json
           cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --script desktop/scripts/chat-smoke.json --at 0.5 --tree /tmp/lofibot-chat.json
           grep -F 'Conversations' /tmp/lofibot.json
           python3 - <<'PYTHON'

@@ -361,7 +361,7 @@ const TOP_CHROME_HEIGHT: f32 = 36.0;
 const RAIL_WIDTH: f32 = 39.0;
 const SIDEBAR_WIDTH: f32 = 279.5;
 const INSPECTOR_WIDTH: f32 = 335.5;
-const STATUS_BAR_HEIGHT: f32 = 24.0;
+const STATUS_BAR_HEIGHT: f32 = 15.0;
 
 fn chrome_button(
     key: &'static str,
