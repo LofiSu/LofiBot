@@ -22,6 +22,8 @@ On macOS, run `desktop/scripts/bundle-macos.sh` and double-click the resulting a
 
 Select a project, open **Terminal**, then choose **New shell** to start a shell in that project. Each tab keeps its original directory and process when you switch projects or hide the panel. **Close shell** ends the selected shell. Drag the panel edge to resize it. Terminal paste currently accepts a single line.
 
+Composer drafts are stored per conversation in the active Agent profile. If another window saved a newer version, **Recovered drafts** keeps the conflicting text available to copy. Quitting gives pending draft writes a short flush window.
+
 ## Headless preview
 
 The example scene runs offline and renders the same view as the desktop window.
