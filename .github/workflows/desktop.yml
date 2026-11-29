@@ -1,6 +1,8 @@
 name: Native desktop
 
 on:
+  push:
+    branches: [codex/native-workspace-integration]
   pull_request:
     branches: [main]
     paths:

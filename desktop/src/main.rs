@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod projects;
 mod sound;
 mod timeline;
 mod workspace;
@@ -18,8 +19,15 @@ struct Turn {
     progress: Vec<String>,
 }
 
+struct FilePreview {
+    path: std::path::PathBuf,
+    name: String,
+    body: String,
+}
+
 struct Chat {
     draft: TextEdit,
+    search: TextEdit,
     timeline: timeline::Timeline,
     timeline_view: session_view::ViewState,
     turns: Vec<Turn>,
@@ -34,6 +42,15 @@ struct Chat {
     requests: Option<Sender<String>>,
     events: Option<Receiver<Event>>,
     shutdown: bridge::Shutdown,
+    sidebar: bool,
+    projects_open: bool,
+    worktrees: Vec<projects::ProjectWorktree>,
+    selected_worktree: Option<usize>,
+    selected_folder: Option<std::path::PathBuf>,
+    folder_entries: Vec<projects::FolderEntry>,
+    folder_error: Option<String>,
+    file_previews: Vec<FilePreview>,
+    active_preview: Option<usize>,
     inspector: bool,
     inspector_tab: workspace::InspectorTab,
     state: workspace::BotState,
@@ -48,6 +65,7 @@ impl Default for Chat {
     fn default() -> Self {
         Self {
             draft: TextEdit::new(""),
+            search: TextEdit::new(""),
             timeline: timeline::Timeline::default(),
             timeline_view: session_view::ViewState::default(),
             turns: Vec::new(),
@@ -62,6 +80,15 @@ impl Default for Chat {
             requests: None,
             events: None,
             shutdown: bridge::Shutdown::default(),
+            sidebar: true,
+            projects_open: true,
+            worktrees: Vec::new(),
+            selected_worktree: None,
+            selected_folder: None,
+            folder_entries: Vec::new(),
+            folder_error: None,
+            file_previews: Vec::new(),
+            active_preview: None,
             inspector: true,
             inspector_tab: workspace::InspectorTab::Details,
             state: workspace::BotState::Idle,
@@ -75,6 +102,62 @@ impl Default for Chat {
 }
 
 impl Chat {
+    fn open_folder(&mut self, folder: std::path::PathBuf) {
+        let Some(root) = self.selected_worktree.and_then(|index| self.worktrees.get(index)) else {
+            return;
+        };
+        match projects::read_folder(&root.path, &folder) {
+            Ok(entries) => {
+                self.selected_folder = Some(folder);
+                self.folder_entries = entries;
+                self.folder_error = None;
+            }
+            Err(error) => self.folder_error = Some(error.to_string()),
+        }
+    }
+
+    fn open_file(&mut self, path: &std::path::Path, name: &str) {
+        if let Some(root) = self.selected_worktree.and_then(|index| self.worktrees.get(index)) {
+            if let Some(index) = self.file_previews.iter().position(|file| file.path == path) {
+                self.active_preview = Some(index);
+                return;
+            }
+            let body = projects::read_preview(&root.path, path).unwrap_or_else(|error| error.to_string());
+            self.active_preview = Some(self.file_previews.len());
+            self.file_previews.push(FilePreview { path: path.to_owned(), name: name.to_owned(), body });
+        }
+    }
+
+    fn close_file(&mut self, index: usize) {
+        if index >= self.file_previews.len() {
+            return;
+        }
+        self.file_previews.remove(index);
+        self.active_preview = match self.active_preview {
+            Some(_) if self.file_previews.is_empty() => None,
+            Some(active) if active > index => Some(active - 1),
+            Some(active) if active == index => Some(active.min(self.file_previews.len() - 1)),
+            other => other,
+        };
+    }
+
+    fn open_worktree(&mut self, index: usize) {
+        let Some(worktree) = self.worktrees.get(index) else {
+            return;
+        };
+        let root = worktree.path.clone();
+        if self.selected_worktree != Some(index) {
+            self.file_previews.clear();
+            self.active_preview = None;
+        }
+        self.selected_worktree = Some(index);
+        self.selected_folder = None;
+        self.folder_entries.clear();
+        self.open_folder(root);
+        self.inspector = true;
+        self.inspector_tab = workspace::InspectorTab::Files;
+    }
+
     fn fixture(&mut self) {
         self.fixture = true;
         self.checking_model = false;
@@ -208,6 +291,7 @@ impl Chat {
         self.shutdown.request();
         self.events.take();
         self.conversation = id.clone();
+        self.active_preview = None;
         self.turns.clear();
         self.history = None;
         self.timeline.transcript.session.clone_from(&id);
@@ -265,6 +349,7 @@ fn main() {
         setup: Some(|chat, waker| {
             chat.timeline_view.setup(waker.clone(), chat.fixture);
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
+            chat.worktrees = projects::load_worktrees();
             if !chat.fixture {
                 chat.waker = Some(waker.clone());
                 let (requests, events, shutdown) = bridge::connect(waker);
