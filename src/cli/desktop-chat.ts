@@ -11,6 +11,7 @@ import { desktopTicketConversation, listDesktopConversations, readDesktopHistory
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
+import { Store } from '../store/sqlite.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
 
 function profileConversation(profile: DesktopBot | DesktopGroup) {
@@ -19,6 +20,19 @@ function profileConversation(profile: DesktopBot | DesktopGroup) {
     ...('avatar' in profile ? { avatar: profile.avatar } : {}),
     ...('members' in profile ? { members: profile.members } : {}),
   }
+}
+
+function conversationCatalog(
+  store: Store, conversation: string, profiles: readonly (DesktopBot | DesktopGroup)[],
+) {
+  const entries = listDesktopConversations(store, conversation)
+  const profilesById = new Map(profiles.map(profile => [profile.id, profileConversation(profile)]))
+  const summaries = entries.map(entry => {
+    const profile = profilesById.get(entry.id)
+    profilesById.delete(entry.id)
+    return profile ? { ...profile, ...entry, title: profile.title } : entry
+  })
+  return [...summaries, ...profilesById.values()]
 }
 
 const DESKTOP_PROTOCOL_VERSION = '1'
@@ -265,6 +279,9 @@ export async function runDesktopChat(home: string): Promise<void> {
       emit('error', 'Unsupported desktop bridge protocol. Update the LofiBot client and backend together.')
       return
     }
+    const conversation = process.env.LOFIBOT_DESKTOP_CONVERSATION ?? 'local'
+    if (!validDesktopConversationId(conversation)) throw new Error('Invalid desktop conversation ID.')
+    const session = 'desktop-' + conversation
     let selection: ReturnType<typeof resolveDesktopModel>
     try {
       selection = resolveDesktopModel()
@@ -272,7 +289,21 @@ export async function runDesktopChat(home: string): Promise<void> {
       if (protocol !== undefined) {
         const bots = listDesktopBots(home)
         const profiles = [...bots, ...listDesktopGroups(home, bots)]
-        emit('catalog', profiles.map(profileConversation))
+        let catalog: ReturnType<typeof conversationCatalog> = profiles.map(profileConversation)
+        let history: ReturnType<typeof readDesktopHistory> | undefined
+        try {
+          const store = Store.openReadOnly(home)
+          try {
+            catalog = conversationCatalog(store, conversation, profiles)
+            history = readDesktopHistory(store, session, new Map(bots.map(bot => [bot.id, bot.name])))
+          } finally {
+            store.close()
+          }
+        } catch {
+          // A new profile may not have a database yet.
+        }
+        emit('catalog', catalog)
+        if (history) emit('history', history)
       }
       emit('error', 'No usable desktop model configuration. Run lofibot setup or configure a model provider, then reopen LofiBot.')
       return
@@ -290,11 +321,6 @@ export async function runDesktopChat(home: string): Promise<void> {
       jobDelayMs: 20,
       watchdogIntervalMs: 60_000,
     })
-    const conversation = process.env.LOFIBOT_DESKTOP_CONVERSATION ?? 'local'
-    if (!validDesktopConversationId(conversation)) {
-      throw new Error('Invalid desktop conversation ID.')
-    }
-    const session = 'desktop-' + conversation
     runtime.startForegroundChat(threadKey({ source: 'cli', id: session }))
     input = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false })
     const activeRuntime = runtime
@@ -318,20 +344,7 @@ export async function runDesktopChat(home: string): Promise<void> {
     const groups = listDesktopGroups(home, bots)
     const group = groups.find(entry => entry.id === conversation)
     const profiles = [...bots, ...groups]
-    const profileEntries = new Map(profiles.map(profile => [profile.id, profileConversation(profile)]))
-    const conversationCatalog = (store: Runtime['store']) => {
-      const entries = listDesktopConversations(store, conversation)
-      const summaries = entries.map(entry => {
-        const profile = profileEntries.get(entry.id)
-        return profile ? { ...profile, ...entry, title: profile.title } : entry
-      })
-      const present = new Set(entries.map(entry => entry.id))
-      for (const profile of profileEntries.values()) {
-        if (!present.has(profile.id)) summaries.push(profile)
-      }
-      return summaries
-    }
-    const conversations = conversationCatalog(runtime.store)
+    const conversations = conversationCatalog(runtime.store, conversation, profiles)
     if (protocol !== undefined) {
       emitFrame({
         type: 'hello',
@@ -377,7 +390,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         const author = botNames.get(routed?.botId ?? conversation)
         if (author && protocol !== undefined) emitFrame({ type: 'author', text: author })
         await chatTurn(runtime, session, routed?.text ?? text, (type, text, previewId) => {
-          if (type === 'reply' || type === 'stopped') emit('catalog', conversationCatalog(store))
+          if (type === 'reply' || type === 'stopped') emit('catalog', conversationCatalog(store, conversation, profiles))
           if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')
           else if (previewId && protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW_IDS === '1'
             && (type === 'preview' || type === 'delta')) {

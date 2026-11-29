@@ -443,6 +443,40 @@ describe('desktop chat bridge', () => {
     }
   }, 30_000)
 
+  it('reads the active conversation history without opening a model', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-read-only-'))
+    try {
+      const store = new Store(home)
+      try {
+        const turn = cliTrigger({ id: 'saved-turn', text: 'A saved desktop message' })
+        turn.threads = [{ source: 'cli', id: 'desktop-local' }]
+        turn.channel = { source: 'cli', thread: 'desktop-local', address: { desktop: '1' } }
+        store.putDoc('trigger', turn.id, turn)
+      } finally {
+        store.close()
+      }
+      const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+        encoding: 'utf8',
+        input: '',
+        env: {
+          PATH: process.env.PATH,
+          NODE_NO_WARNINGS: '1',
+          LOFIBOT_HOME: home,
+          LOFIBOT_DESKTOP_PROTOCOL: '1',
+        },
+        timeout: 10_000,
+      })
+      expect(result.status, result.stderr).toBe(0)
+      expect(result.stdout.trim().split('\n').map(line => JSON.parse(line))).toEqual([
+        { type: 'catalog', text: [expect.objectContaining({ id: 'local', title: 'A saved desktop message' })] },
+        { type: 'history', text: [expect.objectContaining({ id: 'saved-turn', text: 'A saved desktop message' })] },
+        { type: 'error', text: expect.stringContaining('lofibot setup') },
+      ])
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('lists saved bots in a negotiated connection when no model is configured', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-no-model-catalog-'))
     const id = 'bot-00000000-0000-4000-8000-000000000001'

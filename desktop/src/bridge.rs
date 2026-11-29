@@ -689,9 +689,19 @@ impl Bridge {
                     return Ok(None);
                 }
                 Event::Catalog(catalog) => {
-                    let Event::Error(message) = bridge.read_event()? else {
+                    let mut status = bridge.read_event()?;
+                    let history = if let Event::History(entries) = status {
+                        status = bridge.read_event()?;
+                        Some(entries)
+                    } else {
+                        None
+                    };
+                    let Event::Error(message) = status else {
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing offline connection status"));
                     };
+                    if let Some(entries) = history {
+                        emit(Event::History(entries));
+                    }
                     emit(Event::Catalog(catalog));
                     emit(Event::ConnectionError(message));
                     return Ok(None);

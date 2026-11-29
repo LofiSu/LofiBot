@@ -239,7 +239,7 @@ jobs:
               else:
                   assert 'Build' in labels, labels
           no_model = json.dumps(json.loads((stage / 'no-model.json').read_text())['accessibility'])
-          for label in ('Review Crew', 'Review', 'Build', 'No usable desktop model configuration'):
+          for label in ('Review Crew', 'Review', 'Build', 'ready: investigation recorded', 'No usable desktop model configuration'):
               assert label in no_model, label
           PYTHON
       - name: Verify the inspector can close and reopen
