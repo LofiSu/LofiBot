@@ -362,6 +362,38 @@ describe('desktop chat bridge', () => {
     }
   }, 15_000)
 
+  it('keeps saved desktop bots visible before their first message', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-bots-'))
+    const id = 'bot-00000000-0000-4000-8000-000000000001'
+    try {
+      const directory = path.join(home, 'desktop', 'bots')
+      fs.mkdirSync(directory, { recursive: true })
+      fs.writeFileSync(path.join(directory, id + '.json'), JSON.stringify({ id, name: 'Review', description: 'Reviews changes' }))
+      const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+        encoding: 'utf8',
+        input: '',
+        env: {
+          PATH: process.env.PATH,
+          NODE_NO_WARNINGS: '1',
+          LOFIBOT_HOME: home,
+          LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
+        },
+        timeout: 10_000,
+      })
+      expect(result.status, result.stderr).toBe(0)
+      const events = result.stdout.trim().split('\n').map(line => JSON.parse(line))
+      expect(events).toContainEqual({
+        type: 'catalog',
+        text: [
+          { id: 'local', title: 'New conversation', lastAt: null },
+          { id, title: 'Review', lastAt: null },
+        ],
+      })
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('emits protocol-only stdout and handles two turns after an invalid request', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
     try {

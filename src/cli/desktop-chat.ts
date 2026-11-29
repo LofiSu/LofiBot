@@ -4,6 +4,7 @@ import { Console } from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
+import { listDesktopBots } from './desktop-bots.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
 import { runDesktopCancelRequest, runDesktopTasksRequest } from './desktop-tasks.ts'
 import { desktopTicketConversation, listDesktopConversations, readDesktopHistory, runDesktopHistoryPageRequest, validDesktopConversationId } from './desktop-history.ts'
@@ -295,7 +296,18 @@ export async function runDesktopChat(home: string): Promise<void> {
       }
     })
     const history = readDesktopHistory(runtime.store, session)
-    const conversations = listDesktopConversations(runtime.store, conversation)
+    const bots = listDesktopBots(home)
+    const botNames = new Map(bots.map(bot => [bot.id, bot.name]))
+    const conversationCatalog = (store: Runtime['store']) => {
+      const entries = listDesktopConversations(store, conversation)
+      const summaries = entries.map(entry => ({ ...entry, title: botNames.get(entry.id) ?? entry.title }))
+      const present = new Set(entries.map(entry => entry.id))
+      for (const bot of bots) {
+        if (!present.has(bot.id)) summaries.push({ id: bot.id, title: bot.name, lastAt: null })
+      }
+      return summaries
+    }
+    const conversations = conversationCatalog(runtime.store)
     if (protocol !== undefined) {
       emitFrame({
         type: 'hello',
@@ -334,7 +346,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         }
         const store = runtime.store
         await chatTurn(runtime, session, requestText(request), (type, text, previewId) => {
-          if (type === 'reply' || type === 'stopped') emit('catalog', listDesktopConversations(store, conversation))
+          if (type === 'reply' || type === 'stopped') emit('catalog', conversationCatalog(store))
           if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')
           else if (previewId && protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW_IDS === '1'
             && (type === 'preview' || type === 'delta')) {
