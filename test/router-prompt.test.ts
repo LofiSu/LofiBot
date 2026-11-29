@@ -55,6 +55,12 @@ describe('router prompt', () => {
     expect(prompt).not.toContain('message=')
   })
 
+  it('explains that the Worker can read a spilled instruction without asking the user to resend it', () => {
+    const guidance = 'Do not ask the user to resend it just because the title is abbreviated.'
+    expect(routerPromptFor(ticket({ spillId: 'spill_2' }))).toContain(guidance)
+    expect(routerPromptFor(ticket())).not.toContain(guidance)
+  })
+
   it('does not mark a group chat as a direct conversation', () => {
     const group = ticket({
       threadKeys: ['imessage:group:g1'],
