@@ -1288,6 +1288,7 @@ impl Chat {
         self.terminal.restore_layouts(home, stored.terminals);
         if !explicit_conversation {
             if let Some(conversation) = stored.conversation {
+                self.conversation_tabs = vec![conversation.clone()];
                 self.conversation = conversation;
                 self.timeline.transcript.session.clone_from(&self.conversation);
             }
