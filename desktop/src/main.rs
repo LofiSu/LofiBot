@@ -113,9 +113,17 @@ struct ProjectUpdate {
     task_changes: Option<(String, Option<std::path::PathBuf>)>,
 }
 
+#[derive(Default)]
+struct BotDraft {
+    name: TextEdit,
+    description: TextEdit,
+    error: Option<String>,
+}
+
 struct Chat {
     draft: TextEdit,
     search: TextEdit,
+    bot_draft: Option<BotDraft>,
     drafts: Option<drafts::Drafts>,
     draft_revision: u64,
     draft_generation: Option<String>,
@@ -191,6 +199,7 @@ impl Default for Chat {
         Self {
             draft: TextEdit::new(""),
             search: TextEdit::new(""),
+            bot_draft: None,
             drafts: None,
             draft_revision: 0,
             draft_generation: None,
@@ -1052,6 +1061,46 @@ impl Chat {
         self.conversations.retain(|entry| entry.id != id || entry.last_at.is_some());
         self.previous_conversations.retain(|entry| entry != id);
         self.next_conversations.retain(|entry| entry != id);
+    }
+
+    fn create_bot(&mut self) {
+        let Some(draft) = &self.bot_draft else { return };
+        let name = draft.name.text.trim().to_owned();
+        let description = draft.description.text.trim();
+        if name.is_empty() || name.encode_utf16().count() > 80 || description.encode_utf16().count() > 4000 {
+            return;
+        }
+        let id = format!("bot-{}", uuid::Uuid::new_v4());
+        let result = (|| -> std::io::Result<()> {
+            let folder = bridge::agent_home()?.join("desktop").join("bots");
+            std::fs::create_dir_all(&folder)?;
+            let pending = folder.join(format!(".{id}.tmp"));
+            let profile = serde_json::json!({ "id": id, "name": name, "description": description });
+            std::fs::write(&pending, serde_json::to_vec(&profile)?)?;
+            if let Err(error) = std::fs::rename(&pending, folder.join(format!("{id}.json"))) {
+                let _ = std::fs::remove_file(pending);
+                return Err(error);
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            if let Some(draft) = &mut self.bot_draft {
+                draft.error = Some("Could not save the bot profile.".into());
+            }
+            return;
+        }
+        self.bot_draft = None;
+        self.conversations.push(bridge::Conversation {
+            id: id.clone(),
+            title: name,
+            last_at: None,
+            last_at_ms: None,
+        });
+        if let Some(project) = self.selected_project {
+            self.update_projects(ProjectOperation::NewConversation { id, project });
+        } else {
+            self.open_conversation(id);
+        }
     }
 
     fn new_conversation(&mut self) {

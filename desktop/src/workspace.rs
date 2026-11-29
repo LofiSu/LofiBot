@@ -204,7 +204,13 @@ fn conversation_age(last_at: i64, now: i64) -> String {
 fn sidebar(chat: &Chat, theme: Theme) -> El {
     let query = chat.search.text.trim().to_lowercase();
     let mut roster = col().w_full().gap(6.0);
-    roster = roster.child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
+    roster = roster.child(row().w_full().center_y().justify_between()
+        .child(text("Conversations").font(type_::LABEL).color(theme.text_secondary))
+        .children((!chat.fixture && !chat.busy && chat.project_events.is_none()).then(|| {
+            chrome_button("new-bot", "New bot", "+", theme, false, |chat| {
+                chat.bot_draft = Some(crate::BotDraft::default());
+            })
+        })));
     for session in &chat.conversations {
         let project = chat.projects.as_ref().and_then(|catalog| catalog.project_for(&session.id));
         if chat.selected_project.is_some() && project.map(|project| project.id) != chat.selected_project {
@@ -1095,6 +1101,45 @@ fn status_bar(chat: &Chat, theme: Theme) -> El {
         .child(text(model).font(type_::LABEL).color(theme.text_secondary))
 }
 
+fn bot_dialog(chat: &Chat, theme: Theme) -> Option<El> {
+    let draft = chat.bot_draft.as_ref()?;
+    let close = |chat: &mut Chat| chat.bot_draft = None;
+    let name = text_input(&draft.name, type_::BODY)
+        .key("bot-name").label("Name").single_line().autofocus()
+        .placeholder("Name", theme.text_secondary)
+        .w_full().h(38.0).px(10.0).radius(8.0).border(1.0, tone("#ddd"))
+        .on_edit(|chat: &mut Chat| &mut chat.bot_draft.as_mut().expect("open bot dialog").name);
+    let description = rune_kit::TextArea::new(&draft.description)
+        .label("Description").placeholder("Who it is and what it does")
+        .width(None).auto_grow(4, 7)
+        .on_edit(|chat: &mut Chat| &mut chat.bot_draft.as_mut().expect("open bot dialog").description)
+        .build(&rune_kit::Kit::neutral(false)).key("bot-description").w_full();
+    let can_create = !draft.name.text.trim().is_empty()
+        && draft.name.text.trim().encode_utf16().count() <= 80
+        && draft.description.text.trim().encode_utf16().count() <= 4000;
+    let create = el().key("create-bot").role("button").label("Create").focusable(can_create)
+        .h(34.0).px(14.0).center().radius(7.0)
+        .fill(tone(if can_create { "#171717" } else { "#888888" }))
+        .child(text("Create").font(type_::LABEL).color(tone("#ffffff")));
+    let create = if can_create { create.on_press(Chat::create_bot) } else { create };
+    let dialog = col().key("new-bot-dialog").role("dialog").label("New bot").modal(true, close)
+        .w(475.0).max_w(500.0).padding(20.0).gap(12.0)
+        .radius(10.0).fill(tone("#fafafa")).border(1.0, tone("#dedede"))
+        .child(row().w_full().center_y().justify_between()
+            .child(text("New bot").font(type_::BODY).color(theme.text))
+            .child(chrome_button("close-new-bot", "Close", "×", theme, false, close)))
+        .child(row().w_full().center_y().gap(12.0)
+            .child(main_avatar(chat, 60.0))
+            .child(name.grow(1.0).shrink().min_w(0.0)))
+        .child(description)
+        .children(draft.error.as_ref().map(|error| text(error.clone()).font(type_::LABEL).color(theme.text_secondary)))
+        .child(row().w_full().justify_end().gap(8.0)
+            .child(control("cancel-new-bot", "Cancel", theme, false, close))
+            .child(create));
+    Some(el().key("new-bot-scrim").absolute(0.0, 0.0).w_full().h_full().center()
+        .fill(tone("#00000088")).child(dialog).raise())
+}
+
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     let theme = tok::theme(false);
     let divider = || el().w(1.0).h_full().fill(tone("#dfdfdf"));
@@ -1146,6 +1191,7 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
         .child(horizontal_rule())
         .child(status_bar(chat, theme))
         .children(session_view::overlays(chat, session_view::palette::pal(false), cx))
+        .children(bot_dialog(chat, theme))
 }
 
 #[cfg(test)]
@@ -1172,6 +1218,24 @@ mod tests {
             assert!(x >= left && x + w <= left + width, "{key} does not fit horizontally");
             assert!(y >= top && y + h <= top + height, "{key} does not fit vertically");
         }
+    }
+
+    #[test]
+    fn opens_and_cancels_the_new_bot_dialog() {
+        let mut ui = rune::Runtime::new(Chat::default(), view, (1266.0, 794.0), rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        let (x, y) = ui.find("new-bot").unwrap();
+        ui.pointer_down(x, y);
+        ui.pointer_up(x, y);
+        ui.frame(0.016);
+        assert!(ui.find("new-bot-dialog").is_some());
+        assert!(ui.find("bot-name").is_some());
+        assert!(ui.state.bot_draft.is_some());
+        let (x, y) = ui.find("cancel-new-bot").unwrap();
+        ui.pointer_down(x, y);
+        ui.pointer_up(x, y);
+        ui.frame(0.032);
+        assert!(ui.state.bot_draft.is_none());
     }
 
     #[test]
