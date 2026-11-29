@@ -212,6 +212,7 @@ jobs:
           PYTHON
           desktop/target/debug/lofibot-desktop --size 1266x794 --script desktop/scripts/create-group-smoke.json --at 25 --realtime --tree "$stage/created.json"
           desktop/target/debug/lofibot-desktop --size 1266x794 --at 3 --realtime --tree "$stage/reopened.json"
+          env -u LOFIBOT_ALLOW_MOCK_FIXTURE desktop/target/debug/lofibot-desktop --size 1266x794 --at 3 --realtime --tree "$stage/no-model.json"
           python3 - "$stage" <<'PYTHON'
           import json
           from pathlib import Path
@@ -234,6 +235,9 @@ jobs:
                   assert any(label.startswith('Build · Worked for ') for label in labels), labels
               else:
                   assert 'Build' in labels, labels
+          no_model = json.dumps(json.loads((stage / 'no-model.json').read_text())['accessibility'])
+          for label in ('Review Crew', 'Review', 'Build', 'No usable desktop model configuration'):
+              assert label in no_model, label
           PYTHON
       - name: Verify the inspector can close and reopen
         run: |
