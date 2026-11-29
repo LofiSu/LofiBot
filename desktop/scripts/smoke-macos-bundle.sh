@@ -23,7 +23,7 @@ if [ "$#" -ge 2 ]; then
     fi
 fi
 
-scratch=$(mktemp -d)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/lofibot-bundle-smoke.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 app="$scratch/Relocated LofiBot.app"
 test_home="$scratch/home"
