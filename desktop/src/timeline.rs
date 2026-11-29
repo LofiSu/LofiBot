@@ -204,6 +204,10 @@ impl TimelineHost for Chat {
             placement: Placement::Separate,
             expanded: false,
         });
+        detail.set(Category::Commentary, Activity {
+            placement: Placement::Grouped,
+            expanded: false,
+        });
         detail
     }
 
