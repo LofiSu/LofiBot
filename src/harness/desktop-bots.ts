@@ -107,10 +107,13 @@ export function desktopTicketBot(home: string, ticket: Ticket | undefined): Desk
 }
 
 export function routeDesktopGroupMessage(
-  group: DesktopGroup, bots: readonly DesktopBot[], text: string,
+  group: DesktopGroup, bots: readonly DesktopBot[], text: string, preferredMember?: string,
 ): { botId: string; text: string } {
   const members = group.members.map(id => bots.find(bot => bot.id === id)).filter(bot => bot !== undefined)
-  if (!text.startsWith('@')) return { botId: group.members[0]!, text }
+  if (!text.startsWith('@')) {
+    if (preferredMember && !group.members.includes(preferredMember)) throw new Error('Select a bot that belongs to this group.')
+    return { botId: preferredMember ?? group.members[0]!, text }
+  }
   const normalized = text.toLowerCase()
   const candidates = members.filter(bot => {
     const mention = '@' + bot.name.toLowerCase()

@@ -134,6 +134,7 @@ struct Chat {
     search: TextEdit,
     bot_draft: Option<BotDraft>,
     group_draft: Option<GroupDraft>,
+    group_reply_member: Option<String>,
     drafts: Option<drafts::Drafts>,
     draft_revision: u64,
     draft_generation: Option<String>,
@@ -211,6 +212,7 @@ impl Default for Chat {
             search: TextEdit::new(""),
             bot_draft: None,
             group_draft: None,
+            group_reply_member: None,
             drafts: None,
             draft_revision: 0,
             draft_generation: None,
@@ -519,7 +521,13 @@ impl Chat {
         } else if !self
             .requests
             .as_ref()
-            .is_some_and(|sender| sender.send(Request::Chat(prompt)).is_ok())
+            .is_some_and(|sender| {
+                let request = match &self.group_reply_member {
+                    Some(member) => Request::GroupChat { text: prompt, member: member.clone() },
+                    None => Request::Chat(prompt),
+                };
+                sender.send(request).is_ok()
+            })
         {
             self.apply(Event::Error("Could not connect to the Agent.".into()));
         }
@@ -1019,6 +1027,7 @@ impl Chat {
         self.shutdown.request();
         self.events.take();
         self.conversation = id.clone();
+        self.group_reply_member = None;
         self.save_setting(settings::Change::Conversation(id.clone()));
         if !self.conversation_tabs.contains(&id) {
             self.conversation_tabs.push(id.clone());

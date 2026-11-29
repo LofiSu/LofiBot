@@ -371,7 +371,9 @@ export async function runDesktopChat(home: string): Promise<void> {
         const store = runtime.store
         const text = requestText(request)
         if (conversation.startsWith('group-') && !group) throw new Error('This group is unavailable.')
-        const routed = group ? routeDesktopGroupMessage(group, bots, text) : undefined
+        const member = request && typeof request === 'object' && 'member' in request && typeof request.member === 'string'
+          ? request.member : undefined
+        const routed = group ? routeDesktopGroupMessage(group, bots, text, member) : undefined
         const author = botNames.get(routed?.botId ?? conversation)
         if (author && protocol !== undefined) emitFrame({ type: 'author', text: author })
         await chatTurn(runtime, session, routed?.text ?? text, (type, text, previewId) => {

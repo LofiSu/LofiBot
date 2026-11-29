@@ -284,6 +284,7 @@ enum TaskCancelRequest {
 
 pub enum Request {
     Chat(String),
+    GroupChat { text: String, member: String },
     Approval(ApprovalRequest),
     Tasks(TaskRequest),
     #[doc(hidden)]
@@ -581,6 +582,9 @@ impl Bridge {
             }
             Request::CollectCancel { sequence, written } => return self.collect_cancel(*sequence, written, emit),
             Request::Chat(text) => self.write_request(&serde_json::json!({ "text": text }))?,
+            Request::GroupChat { text, member } => {
+                self.write_request(&serde_json::json!({ "text": text, "member": member }))?;
+            }
         }
         loop {
             let event: Event = self.read_reply(emit)?;

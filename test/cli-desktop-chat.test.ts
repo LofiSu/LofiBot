@@ -414,6 +414,9 @@ describe('desktop chat bridge', () => {
       expect(() => routeDesktopGroupMessage(group, bots, '@Unknown hello')).toThrow('belongs to this group')
       const routed = routeDesktopGroupMessage(group, bots, '@Build: Please investigate a local note')
       expect(routed.botId).toBe(bots[1]!.id)
+      expect(routeDesktopGroupMessage(group, bots, 'Hello', bots[1]!.id).botId).toBe(bots[1]!.id)
+      expect(routeDesktopGroupMessage(group, bots, '@Review Hello', bots[1]!.id).botId).toBe(bots[0]!.id)
+      expect(() => routeDesktopGroupMessage(group, bots, 'Hello', 'outside')).toThrow('belongs to this group')
       const session = 'desktop-' + group.id
       runtime.startForegroundChat(threadKey({ source: 'cli', id: session }))
       const results: string[] = []

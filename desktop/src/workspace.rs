@@ -327,12 +327,35 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     let title = conversation_title(chat, &chat.conversation);
     let group = chat.conversation.starts_with("group-");
     let placeholder = if group { "Message the group, @ to mention a bot".into() } else { format!("Message {title}") };
-    let responder = if group {
-        chat.conversations.iter().find(|entry| entry.id == chat.conversation)
-            .and_then(|entry| entry.members.first())
-            .map(|id| conversation_title(chat, id)).unwrap_or(title)
+    let members = chat.conversations.iter().find(|entry| entry.id == chat.conversation)
+        .map(|entry| entry.members.as_slice()).unwrap_or_default();
+    let member = chat.group_reply_member.as_ref().filter(|member| members.contains(member))
+        .or_else(|| members.first());
+    let responder = member.map(|id| conversation_title(chat, id)).unwrap_or(title);
+    let responder_label = format!("Replies: {responder}");
+    let responder_text = text(responder_label.clone()).font(type_::LABEL)
+        .color(theme.text_secondary).shrink().truncate();
+    let responder_control = if members.is_empty() {
+        responder_text
     } else {
-        title
+        let menu = rune::PopupMenu::new().items(members.iter().map(|id| {
+            rune::PopupItem::new(id.clone(), conversation_title(chat, id))
+                .checked(member == Some(id))
+        }));
+        let conversation = chat.conversation.clone();
+        row().key("group-reply-picker").role("button").label(responder_label)
+            .focusable(true).center_y().gap(4.0).h(28.0).px(4.0).radius(5.0)
+            .shrink().hover(tone("#ededed"))
+            .child(responder_text)
+            .child(text("⌄").font(type_::LABEL).color(theme.text_secondary))
+            .on_press_tx(move |_: &mut Chat, tx| {
+                let conversation = conversation.clone();
+                tx.popup_menu(menu.clone(), "group-reply-picker", move |chat: &mut Chat, picked, _| {
+                    if chat.conversation == conversation && let Some(id) = picked {
+                        chat.group_reply_member = Some(id.to_owned());
+                    }
+                });
+            })
     };
     let input = rune_kit::TextArea::new(&chat.draft)
         .label("Message")
@@ -391,7 +414,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .radius(14.0).fill(tone("#ffffff")).border(1.0, tone("#dddddd"))
                 .child(row().w_full().child(input))
                 .child(row().key("composer-toolbar").w_full().center_y().gap(5.0).px(4.0)
-                    .child(text(format!("Replies: {responder}")).font(type_::LABEL).color(theme.text_secondary).shrink().truncate())
+                    .child(responder_control)
                     .child(el().grow(1.0))
                     .child(text(chat.model.as_deref().unwrap_or("No active model"))
                         .font(type_::LABEL).color(theme.text_secondary).shrink().truncate())
