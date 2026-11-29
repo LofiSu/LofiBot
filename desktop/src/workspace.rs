@@ -1343,6 +1343,34 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sends_to_the_member_selected_in_the_native_reply_menu() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat::default();
+        chat.conversation = "group-test".into();
+        chat.checking_model = false;
+        chat.requests = Some(requests);
+        chat.conversations = serde_json::from_value(serde_json::json!([
+            {"id": "bot-review", "title": "Review"},
+            {"id": "bot-build", "title": "Build"},
+            {"id": "group-test", "title": "Crew", "members": ["bot-review", "bot-build"]}
+        ])).unwrap();
+        chat.draft = rune::TextEdit::new("Check this");
+        let mut ui = rune::Runtime::new(chat, view, (1266.0, 794.0), rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        let (x, y) = ui.find("group-reply-picker").unwrap();
+        ui.pointer_down(x, y);
+        ui.pointer_up(x, y);
+        ui.frame(0.016);
+        assert!(ui.popup_menu().is_some());
+        ui.resolve_popup(Some("bot-build")).unwrap();
+        ui.frame(0.032);
+        ui.state.send();
+        assert!(matches!(incoming.try_recv(), Ok(crate::bridge::Request::GroupChat { text, member })
+            if text == "Check this" && member == "bot-build"));
+    }
+
     #[test]
     fn opens_and_cancels_the_new_bot_dialog() {
         let mut ui = rune::Runtime::new(Chat::default(), view, (1266.0, 794.0), rune::Env::new(true, 1.0));
