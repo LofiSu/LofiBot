@@ -753,7 +753,6 @@ impl Chat {
                 self.apply_history_page(page);
                 return;
             }
-            Event::Catalog(conversations) => {
             Event::Catalog(mut conversations) => {
                 for previous in &self.conversations {
                     if !self.conversation_tabs.contains(&previous.id) {
