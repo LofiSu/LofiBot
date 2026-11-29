@@ -44,7 +44,8 @@ impl BotState {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum InspectorTab {
     #[default]
     Details,
@@ -196,9 +197,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text)))
         .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
-        .child(control("sidebar-inspector", "Workspace details", theme, false, |chat| {
-            chat.inspector = !chat.inspector;
-        }))
+        .child(control("sidebar-inspector", "Workspace details", theme, false, Chat::toggle_inspector))
 }
 
 fn conversation(chat: &Chat, theme: Theme) -> El {
@@ -232,7 +231,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .radius(19.0).fill(tone("#202020"))
                 .child(main_avatar(chat, 22.0))
                 .child(text("LofiBot").font(type_::BODY).color(theme.text))
-                .on_press(|state: &mut Chat| state.inspector = !state.inspector)))
+                .on_press(Chat::toggle_inspector)))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
             .child(text(status)
@@ -578,7 +577,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         (InspectorTab::Settings, "settings-tab", "Settings"),
     ] {
         let button = control(key, label, theme, chat.inspector_tab == tab, move |chat| {
-            chat.inspector_tab = tab;
+            chat.set_inspector_tab(tab);
             match tab {
                 InspectorTab::Files => chat.open_project_files(),
                 InspectorTab::Changes => chat.open_project_changes(),
@@ -612,9 +611,16 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         }
         InspectorTab::Files => project_files_panel(chat, theme),
         InspectorTab::Changes => project_changes_panel(chat, theme),
-        InspectorTab::Settings => col().w_full().gap(9.0)
-            .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
-                |state| state.audio = !state.audio)),
+        InspectorTab::Settings => {
+            let panel = col().w_full().gap(9.0)
+                .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" },
+                    theme, chat.audio, Chat::toggle_audio));
+            if chat.settings_error {
+                panel.child(text("Could not save desktop settings.").font(type_::LABEL).color(theme.text_secondary))
+            } else {
+                panel
+            }
+        }
     };
     let scroll_key = if chat.inspector_tab == InspectorTab::Files
         && chat.files.as_ref().is_some_and(|files| files.preview.is_some())
@@ -646,7 +652,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     };
     col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
         .child(row().w_full().child(el().grow(1.0))
-            .child(control("close-details", "Close", theme, false, |chat| chat.inspector = false)))
+            .child(control("close-details", "Close", theme, false, |chat| chat.set_inspector(false))))
         .child(col().w_full().center_y().gap(10.0)
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))

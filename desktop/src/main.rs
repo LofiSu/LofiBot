@@ -8,6 +8,7 @@ mod project_files;
 mod project_git;
 mod projects;
 mod sound;
+mod settings;
 mod timeline;
 mod workspace;
 
@@ -63,6 +64,8 @@ struct Chat {
     checking_model: bool,
     busy: bool,
     audio: bool,
+    settings_writer: Option<settings::Writer>,
+    settings_error: bool,
     fixture: bool,
     requests: Option<Sender<Request>>,
     approvals: Approvals,
@@ -84,6 +87,7 @@ struct Chat {
     git: Option<git_browser::GitBrowser>,
     inspection_fallback: inspection_preview::ViewerFallback,
     file_error: Option<String>,
+    startup_project: Option<u64>,
 }
 
 impl Default for Chat {
@@ -100,6 +104,8 @@ impl Default for Chat {
             checking_model: true,
             busy: false,
             audio: false,
+            settings_writer: None,
+            settings_error: false,
             fixture: false,
             requests: None,
             approvals: Approvals::default(),
@@ -121,6 +127,7 @@ impl Default for Chat {
             git: None,
             inspection_fallback: inspection_preview::ViewerFallback::default(),
             file_error: None,
+            startup_project: None,
         }
     }
 }
@@ -432,6 +439,7 @@ impl Chat {
         self.shutdown.request();
         self.events.take();
         self.conversation = id.clone();
+        self.save_setting(settings::Change::Conversation(id.clone()));
         self.turns.clear();
         self.history = None;
         self.approvals = Approvals::default();
@@ -520,6 +528,7 @@ impl Chat {
             return;
         }
         self.selected_project = project;
+        self.save_setting(settings::Change::Project(project));
         // The worker's reply receiver is owned by this selection. Abandoning it prevents
         // a directory or preview from the previous project appearing in the new one.
         self.files = None;
@@ -564,6 +573,49 @@ impl Chat {
         }
     }
 
+    fn restore_workspace_settings(&mut self, home: &std::path::Path, explicit_conversation: bool) {
+        let stored = settings::load(home);
+        self.audio = stored.audio;
+        self.inspector = stored.inspector;
+        self.inspector_tab = stored.tab;
+        if !explicit_conversation {
+            if let Some(conversation) = stored.conversation {
+                self.conversation = conversation;
+                self.timeline.transcript.session.clone_from(&self.conversation);
+            }
+            self.startup_project = stored.project;
+        }
+    }
+
+    fn save_setting(&mut self, change: settings::Change) {
+        if self.settings_writer.as_ref().is_some_and(|writer| !writer.set(change)) {
+            self.settings_error = true;
+        }
+    }
+
+    fn set_inspector(&mut self, visible: bool) {
+        if self.inspector != visible {
+            self.inspector = visible;
+            self.save_setting(settings::Change::Inspector(visible));
+        }
+    }
+
+    fn toggle_inspector(&mut self) {
+        self.set_inspector(!self.inspector);
+    }
+
+    fn toggle_audio(&mut self) {
+        self.audio = !self.audio;
+        self.save_setting(settings::Change::Audio(self.audio));
+    }
+
+    fn set_inspector_tab(&mut self, tab: workspace::InspectorTab) {
+        if self.inspector_tab != tab {
+            self.inspector_tab = tab;
+            self.save_setting(settings::Change::Tab(tab));
+        }
+    }
+
     fn choose_project(&mut self, tx: &mut Tx) {
         if self.project_events.is_some() {
             return;
@@ -580,12 +632,20 @@ impl Chat {
     fn close(&mut self, _: &mut Tx) {
         self.requests.take();
         self.shutdown.request();
+        if let Some(writer) = self.settings_writer.take() && !writer.finish() {
+            eprintln!("Could not flush desktop settings before closing.");
+        }
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let files_changed = self.files.as_mut().is_some_and(file_browser::FileBrowser::poll);
         let git_changed = self.git.as_mut().is_some_and(git_browser::GitBrowser::poll);
         let mut changed = false;
+        if let Some(saved) = self.settings_writer.as_ref().and_then(settings::Writer::result) {
+            let was_error = self.settings_error;
+            self.settings_error = !saved;
+            changed = self.settings_error != was_error;
+        }
         if let Some(projects) = self.project_events.as_ref().and_then(|events| {
             match events.try_recv() {
                 Ok(result) => Some(result),
@@ -601,14 +661,18 @@ impl Chat {
                 Ok(update) => {
                     let roots_changed = self.projects.as_ref().map(|catalog| catalog.projects()) != Some(update.catalog.projects());
                     self.projects = Some(update.catalog);
+                    let restored = self.startup_project.take().filter(|project| {
+                        self.projects.as_ref().is_some_and(|catalog| catalog.projects().iter().any(|entry| entry.id == *project))
+                    });
+                    let selection = update.selection.or(restored);
                     if roots_changed && self.git.is_some() {
                         self.git = None;
-                        if update.selection.is_none() || update.selection == self.selected_project {
+                        if selection.is_none() || selection == self.selected_project {
                             self.open_project_changes();
                         }
                     }
-                    if update.selection.is_some() {
-                        self.select_project(update.selection);
+                    if selection.is_some() {
+                        self.select_project(selection);
                     }
                     if let Some(id) = update.conversation {
                         self.activate_conversation(id);
@@ -651,6 +715,16 @@ fn main() {
             chat.timeline_view.setup(waker.clone(), chat.fixture);
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
+                if let Ok(home) = bridge::agent_home() {
+                    chat.restore_workspace_settings(
+                        &home,
+                        std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION").is_some(),
+                    );
+                    match settings::Writer::open(home, waker.clone()) {
+                        Ok(writer) => chat.settings_writer = Some(writer),
+                        Err(_) => chat.settings_error = true,
+                    }
+                }
                 chat.waker = Some(waker);
                 chat.update_projects(ProjectOperation::Load);
             }
@@ -825,6 +899,33 @@ mod tests {
             Ok(InspectionPreview::Code(doc)) if doc.text().contains("<<<<<<<") && doc.text().contains("Other")));
         chat.select_project(None);
         assert!(chat.git.is_none());
+    }
+
+    #[test]
+    fn desktop_startup_restores_profile_selection_before_loading_history() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("lofibot-startup-settings-{}-{stamp}", std::process::id()));
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(dir);
+        let writer = settings::Writer::open(temp.0.clone(), std::sync::Arc::new(|| {})).unwrap();
+        assert!(writer.set(settings::Change::Conversation("previous-conversation".into())));
+        assert!(writer.set(settings::Change::Project(Some(7))));
+        assert!(writer.finish());
+
+        let mut reopened = Chat::default();
+        reopened.restore_workspace_settings(&temp.0, false);
+        assert_eq!(reopened.conversation, "previous-conversation");
+        assert_eq!(reopened.timeline.transcript.session, reopened.conversation);
+        assert_eq!(reopened.startup_project, Some(7));
+
+        let mut explicit = Chat { conversation: "requested-session".into(), ..Chat::default() };
+        explicit.restore_workspace_settings(&temp.0, true);
+        assert_eq!(explicit.conversation, "requested-session");
+        assert_eq!(explicit.startup_project, None);
     }
 
     #[test]
