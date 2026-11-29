@@ -16,8 +16,11 @@ test -d "$source_app/Contents" || {
 previous_app=
 if [ "$#" -ge 2 ]; then
     previous_app=$(CDPATH= cd -- "$2" && pwd)
-    test -x "$previous_app/Contents/Resources/backend/launch-cli"
-    test -x "$previous_app/Contents/MacOS/launch"
+    if [ ! -x "$previous_app/Contents/Resources/backend/launch-cli" ] ||
+        [ ! -x "$previous_app/Contents/MacOS/launch" ]; then
+        echo "The previous app must be a portable LofiBot bundle with the bundled Node launcher." >&2
+        exit 1
+    fi
 fi
 
 scratch=$(mktemp -d)

@@ -22,7 +22,7 @@ On macOS, run `desktop/scripts/bundle-macos.sh` and double-click the resulting a
 
 The local build uses an ad-hoc app signature. Public distribution requires a Developer ID signature and notarization.
 
-Run `sh desktop/scripts/smoke-macos-bundle.sh` after packaging to verify a relocated copy. The check uses only the bundled Node runtime, an isolated home and the offline model fixture. Pass the current and previous app paths as the first and second arguments to exercise upgrade and rollback.
+Run `sh desktop/scripts/smoke-macos-bundle.sh` after packaging to verify a relocated copy. The check uses only the bundled Node runtime, an isolated home and the offline model fixture. Pass the current and previous app paths as the first and second arguments to exercise upgrade and rollback. The previous app must be a portable bundle containing the bundled Node launcher.
 
 Select a project, open **Terminal**, then choose **New shell** to start a shell in that project. Each tab keeps its original directory and process when you switch projects or hide the panel. **Close shell** ends the selected shell. Drag the panel edge to resize it. Terminal paste currently accepts a single line.
 

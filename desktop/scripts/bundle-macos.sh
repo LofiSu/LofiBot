@@ -103,6 +103,7 @@ cat > "$bundle/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+codesign --force --sign - "$bundle/MacOS/lofibot-desktop"
 codesign --force --sign - "$built_app"
 codesign --verify --deep --strict "$built_app"
 "$backend/launch-cli" --version
