@@ -238,7 +238,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         );
     }
     col().key("desktop-sidebar")
-        .w(chat.pane_width(crate::settings::Pane::Sidebar))
+        .w(chat.pane_width(crate::settings::Pane::Sidebar)).shrink().min_w(196.0)
         .h_full()
         .padding(14.0)
         .gap(14.0)
@@ -335,10 +335,10 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .radius(14.0).fill(tone("#ffffff")).border(1.0, tone("#dddddd"))
                 .child(row().w_full().child(input))
                 .child(row().key("composer-toolbar").w_full().center_y().gap(5.0).px(4.0)
-                    .child(text("Replies: LofiBot").font(type_::LABEL).color(theme.text_secondary))
+                    .child(text("Replies: LofiBot").font(type_::LABEL).color(theme.text_secondary).shrink().truncate())
                     .child(el().grow(1.0))
                     .child(text(chat.model.as_deref().unwrap_or("No active model"))
-                        .font(type_::LABEL).color(theme.text_secondary))
+                        .font(type_::LABEL).color(theme.text_secondary).shrink().truncate())
                     .children(terminal_toggle)
                     .children(chat.can_cancel_active_task().then(||
                         control("stop-task", "Stop task", theme, false, Chat::cancel_active_task)))
@@ -349,7 +349,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(el().grow(1.0))
                 .child(text(status)
                     .key("status").font(type_::LABEL).color(theme.text_secondary))));
-    row().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full()
+    row().key("desktop-conversation").grow(1.0).shrink().min_w(224.0).h_full()
         .center()
         .child(column.children(terminal))
 }
@@ -779,7 +779,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             tabs = tabs.child(button);
         }
     }
-    let mut body = match chat.inspector_tab {
+    let body = match chat.inspector_tab {
         InspectorTab::Details => col().w_full().gap(9.0)
             .child(text("Current status").font(type_::LABEL).color(theme.text_secondary))
             .child(row().center_y().gap(10.0).padding(10.0).fill(tone(SIDEBAR_BG)).radius(9.0)
@@ -872,7 +872,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     } else {
         body.key(scroll_key).scroll(ScrollSpec::default())
     };
-    col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone(INSPECTOR_BG))
+    col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).shrink().min_w(224.0).h_full().padding(14.0).gap(12.0).fill(tone(INSPECTOR_BG))
         .child(row().key("inspector-header").w_full().min_h(40.0).center_y().gap(9.0)
             .child(main_avatar(chat, 36.0))
             .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
@@ -967,7 +967,7 @@ fn panel_toggle(
 
 fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
     let brand_width = if chat.sidebar { RAIL_WIDTH + chat.pane_width(crate::settings::Pane::Sidebar) + 7.0 } else { 138.0 + leading_inset };
-    let mut brand = row().w(brand_width).h_full().pl(10.0 + leading_inset).pr(10.0)
+    let brand = row().w(brand_width).h_full().pl(10.0 + leading_inset).pr(10.0)
         .center_y().gap(5.0).fill(tone(SIDEBAR_BG))
         .child(main_avatar(chat, 21.0))
         .child(text("LofiBot").font(type_::LABEL).color(theme.text))
@@ -977,6 +977,7 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
             false,
             |chat| chat.sidebar = !chat.sidebar,
         ));
+    let mut brand = if chat.sidebar { brand.shrink().min_w(RAIL_WIDTH + 203.0) } else { brand };
     if chat.sidebar {
         brand = brand.child(el().grow(1.0));
         for (forward, key, label, glyph, available) in [
@@ -1051,6 +1052,14 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
             true,
             Chat::toggle_inspector,
         ));
+    if chat.inspector {
+        tabstrip = tabstrip.min_w(224.0);
+    }
+    let inspector_controls = if chat.inspector {
+        inspector_controls.shrink().min_w(230.0)
+    } else {
+        inspector_controls
+    };
     row().key("workspace-titlebar").w_full().h(TOP_CHROME_HEIGHT)
         .fill(tone(WORKSPACE_BG))
         .child(brand)
@@ -1129,7 +1138,7 @@ mod tests {
         ui.frame(0.0);
         let ([left, top, width, height], _) = ui.presented("desktop-conversation").unwrap();
         assert!(width >= 224.0);
-        for key in ["conversation-profile", "toggle-project-terminal", "load-older-history"] {
+        for key in ["send", "toggle-project-terminal", "load-older-history"] {
             let ([x, y, w, h], _) = ui.presented(key).unwrap();
             assert!(x >= left && x + w <= left + width, "{key} does not fit horizontally");
             assert!(y >= top && y + h <= top + height, "{key} does not fit vertically");
