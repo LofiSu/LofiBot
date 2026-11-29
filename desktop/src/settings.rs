@@ -38,6 +38,7 @@ impl TerminalLayout {
 
 pub(crate) struct WorkspaceSettings {
     pub(crate) audio: bool,
+    pub(crate) notifications: bool,
     pub(crate) inspector: bool,
     pub(crate) tab: InspectorTab,
     pub(crate) conversation: Option<String>,
@@ -47,6 +48,7 @@ pub(crate) struct WorkspaceSettings {
 
 pub(crate) enum Change {
     Audio(bool),
+    Notifications(bool),
     Inspector(bool),
     Tab(InspectorTab),
     Conversation(String),
@@ -143,6 +145,7 @@ pub(crate) fn load(home: &Path) -> WorkspaceSettings {
     let stored = prefs(home);
     WorkspaceSettings {
         audio: stored.get("audio").unwrap_or(false),
+        notifications: stored.get("notifications").unwrap_or(false),
         inspector: stored.get("inspector").unwrap_or(true),
         tab: stored.get("inspector_tab").unwrap_or_default(),
         conversation: stored.get::<String>("conversation").filter(|id| crate::projects::valid_conversation(id)),
@@ -160,6 +163,7 @@ fn save(home: &Path, change: Change) -> io::Result<()> {
     let mut stored = prefs(home);
     let result = match change {
         Change::Audio(enabled) => stored.set("audio", &enabled),
+        Change::Notifications(enabled) => stored.set("notifications", &enabled),
         Change::Inspector(visible) => stored.set("inspector", &visible),
         Change::Tab(tab) => stored.set("inspector_tab", &tab),
         Change::Conversation(id) => stored.set("conversation", &id),
