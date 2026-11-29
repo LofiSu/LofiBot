@@ -86,21 +86,38 @@ export interface DesktopHistoryEntry {
   at: string
 }
 
-/** Read a flat transcript for the full desktop session ID used by the bridge. */
-export function readDesktopHistory(store: Store, session: string): DesktopHistoryEntry[] {
+interface DesktopHistoryPage {
+  entries: DesktopHistoryEntry[]
+  hasMore: boolean
+  before: string | null
+}
+
+interface HistoryRow extends DesktopHistoryEntry {
+  trigger?: Trigger
+}
+
+function resolveHistoryText(store: Store, row: HistoryRow): DesktopHistoryEntry {
+  const { trigger, ...entry } = row
+  const spillId = trigger?.meta.spillId
+  if (!trigger || typeof spillId !== 'string') return entry
+
+  const selfRef = (ref: { kind: string; id: string; spillId?: string }): boolean =>
+    ref.kind === 'trigger' && ref.id === 'trigger:' + trigger.id && ref.spillId === spillId
+  if (trigger.refs?.some(selfRef) && store.getSpillRefs(spillId).some(selfRef)) {
+    entry.text = store.getSpill(spillId) ?? entry.text
+  }
+  return entry
+}
+
+function readScopedHistory<T>(store: Store, session: string, select: (entries: HistoryRow[]) => T): T {
   const matchesChannel = (channel: ChannelRef | undefined): boolean =>
     channel?.source === 'cli' && channel.thread === session && channel.address?.desktop === '1'
 
   return store.readSnapshot(() => {
-    const entries: DesktopHistoryEntry[] = []
+    const entries: HistoryRow[] = []
     for (const trigger of store.listDocs<Trigger>('trigger')) {
       if (desktopPromptSession(trigger) === session) {
-        const spillId = trigger.meta.spillId
-        const selfRef = (ref: { kind: string; id: string; spillId?: string }): boolean =>
-          ref.kind === 'trigger' && ref.id === 'trigger:' + trigger.id && ref.spillId === spillId
-        const fullText = typeof spillId === 'string' && trigger.refs?.some(selfRef)
-          && store.getSpillRefs(spillId).some(selfRef) ? store.getSpill(spillId) : undefined
-        entries.push({ id: trigger.id, role: 'user', text: fullText ?? trigger.text, at: trigger.at })
+        entries.push({ id: trigger.id, role: 'user', text: trigger.text, at: trigger.at, trigger })
       }
     }
 
@@ -122,6 +139,56 @@ export function readDesktopHistory(store: Store, session: string): DesktopHistor
     }
 
     // Stable sorting preserves insertion order within each row stream on timestamp ties.
-    return entries.sort((left, right) => left.at.localeCompare(right.at)).slice(-HISTORY_LIMIT)
+    return select(entries.sort((left, right) => left.at.localeCompare(right.at)))
   })
+}
+
+/** Read the newest entries for the full desktop session ID used by the bridge. */
+export function readDesktopHistory(store: Store, session: string): DesktopHistoryEntry[] {
+  return readScopedHistory(store, session, rows =>
+    rows.slice(-HISTORY_LIMIT).map(row => resolveHistoryText(store, row)),
+  )
+}
+
+/** The cursor is the first durable entry ID of a page already loaded by the client. */
+export function readDesktopHistoryPage(
+  store: Store,
+  session: string,
+  before: string,
+): DesktopHistoryPage | undefined {
+  return readScopedHistory(store, session, rows => {
+    const end = rows.findIndex(row => row.id === before)
+    if (end < 0 || rows.some((row, index) => index !== end && row.id === before)) return undefined
+    const start = Math.max(0, end - HISTORY_LIMIT)
+    const entries = rows.slice(start, end).map(row => resolveHistoryText(store, row))
+    const hasMore = start > 0
+    return { entries, hasMore, before: hasMore ? entries[0].id : null }
+  })
+}
+
+export function runDesktopHistoryPageRequest(
+  store: Store,
+  session: string,
+  negotiated: boolean,
+  request: Record<string, unknown>,
+  emit: (value: object) => void,
+): void {
+  const id = request.requestId
+  const requestId = typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id) ? id : null
+  const reject = (code: string, message: string) => emit({ type: 'request.error', requestId, code, message })
+  const before = request.before
+  if (!negotiated || !requestId || typeof before !== 'string' || !before.trim() || before.length > 512) {
+    reject('invalid_request', 'Invalid desktop history request.')
+    return
+  }
+  try {
+    const page = readDesktopHistoryPage(store, session, before)
+    if (!page) {
+      reject('history_cursor_invalid', 'History cursor is unavailable in this conversation.')
+      return
+    }
+    emit({ type: 'history.page', requestId, ...page })
+  } catch {
+    reject('request_failed', 'Could not load desktop history.')
+  }
 }

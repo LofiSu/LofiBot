@@ -467,7 +467,7 @@ it('negotiates the desktop protocol and rejects an unknown version before creati
     expect(frames.map(frame => frame.type)).toEqual(['hello', 'model', 'history', 'catalog', 'status'])
     expect(frames[0]).toEqual({
       type: 'hello',
-      text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog'] },
+      text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page'] },
     })
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })
