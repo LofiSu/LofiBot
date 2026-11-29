@@ -1,3 +1,4 @@
+import { desktopPreviewScope } from './desktop-reply-preview.ts'
 import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
 import type { MemoryImage } from '../memory/image.ts'
 import { APPROVAL_ANSWERS } from '../core/approval-card.ts'
@@ -72,6 +73,8 @@ export interface ToolDeps {
   log: (line: string) => void
   scheduleJob: (job: { id: string; sessionId: string; ticketId: string }) => void
   routerTurn: (prompt: string) => Promise<void>
+  finalizeDesktopReply?: (ticketId: string, draft: string, thread: string | undefined) =>
+    Promise<{ text: string; eligible: () => boolean; previewId?: string } | { held: true } | undefined>
   /** Start a Worker for a ticket the Router just opened. */
   launchWork?: (ticketId: string) => void
   /** Append a nudge to the worker session journal (same effect as Watchdog.nudge). */
@@ -378,8 +381,19 @@ function mainAgentTools(
         const text = String(args.text ?? '')
         const purpose = String(args.purpose ?? 'result')
         const thread = typeof args.thread === 'string' && args.thread ? args.thread : undefined
+        const final = purpose === 'result' && desktopPreviewScope.getStore()
+          ? await deps.finalizeDesktopReply?.(ticketId, text, thread) : undefined
+        const held = { sent: false, held: true, ticketId }
+        const sent = { sent: true, ticketId, purpose, thread: thread ?? null }
+        if (!store.isOpen || (final && 'held' in final)) return held
+        if (final) return store.atomic(() => {
+          assertShardOwner(store, ctx.sessionId, { ticketId })
+          if (!final.eligible()) return held
+          ports.reply(ticketId, final.text, purpose, thread, final.previewId)
+          return sent
+        })
         ports.reply(ticketId, text, purpose, thread)
-        return { sent: true, ticketId, purpose, thread: thread ?? null }
+        return sent
       }),
     },
     {

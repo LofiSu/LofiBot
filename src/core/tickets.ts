@@ -135,7 +135,7 @@ export class Tickets {
   }
 
   /** End a live ticket from Eval or the Router. A stopped ticket is not resumed by the next report. */
-  stop(ticketId: string, reason: string, by: 'human' | 'router' = 'human'): void {
+  stop(ticketId: string, reason: string, by: 'human' | 'router' = 'human', suppressReplies = false): void {
     const ticket = this.host.repo.getDoc<Ticket>('ticket', ticketId)
     if (!ticket) throw new UserError(`unknown ticket ${ticketId}`)
     if (ticket.ended) return
@@ -165,7 +165,10 @@ export class Tickets {
         this.host.log(`[speculate] scratch cleanup failed ticketId=${ticket.id} error=${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    ticket.ended = { at: now, outcome: 'stopped', by, silent: wasSpeculative }
+    ticket.ended = {
+      at: now, outcome: 'stopped', by, silent: wasSpeculative,
+      ...(suppressReplies ? { suppressReplies: true } : {}),
+    }
     this.host.repo.workflows.cancelForTicket(ticket.id, Date.parse(now))
     this.host.repo.putDoc('ticket', ticket.id, ticket)
     this.host.repo.addEvent('ticket.ended', { ticketId: ticket.id, outcome: 'stopped', by })
