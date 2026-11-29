@@ -2,7 +2,7 @@
   { "t": 0.1, "type": "click", "key": "input" },
   { "t": 0.2, "type": "key", "name": "a", "cmd": true },
   { "t": 0.3, "paste": "First line" },
-  { "t": 0.4, "type": "key", "name": "enter" },
+  { "t": 0.4, "type": "key", "name": "Enter" },
   { "t": 0.5, "paste": "Second line" },
-  { "t": 0.9, "type": "key", "name": "enter", "cmd": true }
+  { "t": 0.9, "type": "key", "name": "Enter", "cmd": true }
 ]
