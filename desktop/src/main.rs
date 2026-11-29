@@ -18,6 +18,7 @@ struct Turn {
     reply: String,
     failed: bool,
     progress: Vec<String>,
+    model: Option<String>,
     started_at: i64,
     completed_at: Option<i64>,
 }
@@ -205,6 +206,7 @@ impl Chat {
         self.draft.focused = true;
         self.turns.push(Turn {
             prompt: prompt.clone(),
+            model: self.model.clone(),
             started_at: unix_time_millis(),
             ..Turn::default()
         });

@@ -1,4 +1,4 @@
-use opencode_kit::model::{Assistant, Message, Part, TextPhase, Transcript};
+use opencode_kit::model::{Assistant, Message, ModelRef, Part, TextPhase, Transcript};
 use rune_knobs::Knobs;
 use session_view::TimelineHost;
 
@@ -39,7 +39,7 @@ impl Timeline {
                     id,
                     text: entry.text.clone(),
                 },
-                HistoryRole::Assistant => assistant(id, &[], &entry.text, false, 0, Some(0)),
+                HistoryRole::Assistant => assistant(id, &[], &entry.text, false, None, 0, Some(0)),
             }
         }));
         for (index, turn) in turns.iter().enumerate() {
@@ -52,6 +52,7 @@ impl Timeline {
                 &turn.progress,
                 &turn.reply,
                 turn.failed,
+                turn.model.as_deref(),
                 turn.started_at,
                 if busy && index + 1 == turns.len() {
                     None
@@ -63,12 +64,21 @@ impl Timeline {
     }
 }
 
-fn assistant(id: String, progress: &[String], reply: &str, failed: bool, created: i64, completed: Option<i64>) -> Message {
+fn assistant(
+    id: String,
+    progress: &[String],
+    reply: &str,
+    failed: bool,
+    model: Option<&str>,
+    created: i64,
+    completed: Option<i64>,
+) -> Message {
     let mut message = Assistant {
         id,
         created,
         completed,
         agent: Some("LofiBot".into()),
+        model: model.map(|id| ModelRef { id: id.into(), ..ModelRef::default() }),
         error: failed.then(|| reply.to_owned()),
         ..Assistant::default()
     };
@@ -151,6 +161,7 @@ mod tests {
             progress: vec!["Queued".into()],
             reply: "live output".into(),
             failed: false,
+            model: Some("Test model".into()),
             started_at: 900,
             completed_at: None,
         }];
@@ -166,6 +177,7 @@ mod tests {
         assert!(live.completed.is_none());
         assert_eq!(live.created, 900);
         assert_eq!(live.agent.as_deref(), Some("LofiBot"));
+        assert_eq!(live.model.as_ref().map(|model| model.id.as_str()), Some("Test model"));
         assert_eq!(live.text_phase(0), Some(TextPhase::Commentary));
         assert_eq!(live.text_phase(1), Some(TextPhase::FinalAnswer));
         assert!(matches!(&live.parts[1], Part::Text { text } if text == "live output"));
