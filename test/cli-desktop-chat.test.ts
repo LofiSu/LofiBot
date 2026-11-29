@@ -387,8 +387,8 @@ describe('desktop chat bridge', () => {
       ])
       const catalogs = events.filter(event => event.type === 'catalog').map(event => event.text)
       expect(catalogs.slice(1)).toEqual([
-        [{ id: 'local', title: 'Please investigate and write a note', lastAt: expect.any(String) }],
-        [{ id: 'local', title: 'Please investigate and write a note', lastAt: expect.any(String) }],
+        [{ id: 'local', title: 'Please investigate and write a note', lastAt: expect.any(String), lastAtMs: expect.any(Number) }],
+        [{ id: 'local', title: 'Please investigate and write a note', lastAt: expect.any(String), lastAtMs: expect.any(Number) }],
       ])
       expect(events.filter(event => event.type === 'error')).toHaveLength(1)
       const statuses = events.filter(event => event.type === 'status').map(event => event.text)

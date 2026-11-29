@@ -191,6 +191,16 @@ fn projects_section(chat: &Chat, theme: Theme, query: &str) -> El {
     project
 }
 
+fn conversation_age(last_at: i64, now: i64) -> String {
+    let minutes = now.saturating_sub(last_at).max(0) / 60_000;
+    match minutes {
+        0 => "now".into(),
+        1..=59 => format!("{minutes}m"),
+        60..=1439 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    }
+}
+
 fn sidebar(chat: &Chat, theme: Theme) -> El {
     let query = chat.search.text.trim().to_lowercase();
     let mut roster = col().w_full().gap(6.0);
@@ -210,7 +220,12 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .fill(if active { tone("#e1e1e1") } else { tone(SIDEBAR_BG) })
             .focusable(!chat.busy).role("button").label(session.title.clone())
             .child(main_avatar(chat, 32.0))
-            .child(text(session.title.clone()).font(type_::BODY).color(theme.text).shrink().min_w(0.0))
+            .child(text(session.title.clone()).font(type_::BODY).color(theme.text)
+                .grow(1.0).shrink().truncate())
+            .children(session.last_at_ms.map(|last_at| {
+                text(conversation_age(last_at, crate::unix_time_millis()))
+                    .font(type_::LABEL).color(theme.text_secondary)
+            }))
             .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
     }
     roster = roster.child(text("Bot states").font(type_::LABEL).color(theme.text_secondary));

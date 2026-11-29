@@ -296,6 +296,8 @@ pub struct Conversation {
     pub title: String,
     #[serde(rename = "lastAt")]
     pub last_at: Option<String>,
+    #[serde(rename = "lastAtMs")]
+    pub last_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

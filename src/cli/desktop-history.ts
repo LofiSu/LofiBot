@@ -10,6 +10,7 @@ export interface DesktopConversation {
   id: string
   title: string
   lastAt: string | null
+  lastAtMs?: number
 }
 
 export function validDesktopConversationId(value: string): boolean {
@@ -65,7 +66,7 @@ export function listDesktopConversations(store: Store, currentId: string): Deskt
   }
 
   const conversations = [...prompts].map(([id, { first, lastAt }]) => ({
-    id, title: titleFromPrompt(first.text), lastAt,
+    id, title: titleFromPrompt(first.text), lastAt, lastAtMs: Date.parse(lastAt),
   })).sort((left, right) => {
     if (left.lastAt !== right.lastAt) return left.lastAt < right.lastAt ? 1 : -1
     if (left.id === right.id) return 0

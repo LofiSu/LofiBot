@@ -1064,6 +1064,7 @@ impl Chat {
             id: id.clone(),
             title: format!("New conversation {}", self.next_conversation),
             last_at: None,
+            last_at_ms: None,
         });
         if let Some(project) = self.selected_project {
             self.update_projects(ProjectOperation::NewConversation { id, project });
