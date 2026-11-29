@@ -135,6 +135,18 @@ jobs:
           assert new in sent and 'New conversation 1' not in sent
           assert 'Message LofiBot' in sent
           PYTHON
+      - name: Verify completed reply activity is visible
+        run: |
+          desktop/target/debug/lofibot-desktop --scene example --size 1266x794 --scale 2 --theme light --script desktop/scripts/activity-smoke.json --at 0.8 --tree /tmp/lofibot-activity.json --snap /tmp/lofibot-activity.png
+          python3 - <<'PYTHON'
+          import json
+          import re
+          with open('/tmp/lofibot-activity.json') as tree:
+              elements = json.load(tree)['elements']
+          labels = [element.get('text', '') for element in elements if '/activity-turn-1/' in element['path']]
+          assert 'LofiBot' in labels, labels
+          assert any(re.fullmatch(r'Completed · [0-9]+\.[0-9]s', label) for label in labels), labels
+          PYTHON
       - name: Verify the inspector can close and reopen
         run: |
           for frame in 0.6 1.3; do
@@ -208,6 +220,7 @@ jobs:
             /tmp/lofibot.png
             /tmp/lofibot.json
             /tmp/lofibot-chat.json
+            /tmp/lofibot-activity.png
       - name: Prepare the native executable for local verification
         run: strip -S -o /tmp/lofibot-desktop desktop/target/debug/lofibot-desktop
       - uses: actions/upload-artifact@v4
