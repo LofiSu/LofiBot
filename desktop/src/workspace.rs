@@ -221,15 +221,18 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         Some(&chat.timeline.transcript),
     );
     let conversation_title = conversation_title(chat, &chat.conversation);
-    let input = text_input(&chat.draft, type_::BODY)
-        .key("composer")
+    let input = rune_kit::TextArea::new(&chat.draft)
         .label("Message")
-        .placeholder("Message LofiBot", theme.text_secondary)
-        .color(theme.text)
-        .grow(1.0).shrink().min_w(0.0)
-        .h(40.0).px(9.0)
+        .description("Press Command or Control and Enter to send")
+        .placeholder("Message LofiBot")
+        .width(None)
+        .auto_grow(2, 6)
+        .plain()
         .on_edit(|state: &mut Chat| &mut state.draft)
-        .on_submit(|state: &mut Chat, _| state.send());
+        .on_submit(|state: &mut Chat, _| state.send())
+        .build(&rune_kit::Kit::neutral(false))
+        .key("composer")
+        .grow(1.0).shrink().min_w(0.0);
     let can_send = !chat.busy && !chat.checking_model && !chat.draft.text.trim().is_empty();
     let send = el().key("send").role("button")
         .label(if chat.busy { "Working" } else { "Send" })
