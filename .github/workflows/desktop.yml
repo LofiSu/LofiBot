@@ -91,6 +91,30 @@ jobs:
           assert 'Close beta.txt' in chat and 'Close alpha.txt' not in chat
           assert 'Beta preview fixture' not in chat and 'Summarize the tasks' in chat
           PYTHON
+      - name: Verify tab overflow can scroll without moving the inspector
+        run: |
+          fixture="$(mktemp -d)"
+          trap 'rm -rf "$fixture"' EXIT
+          git -C "$fixture" init -q -b workspace-fixture
+          for index in 0 1 2 3 4; do
+            printf 'Preview %s\n' "$index" > "$fixture/${index}-a-long-workspace-file-name-to-fill-the-tab-strip.txt"
+          done
+          export LOFIBOT_WORKSPACE="$fixture"
+          for frame in 7 9; do
+            desktop/target/debug/lofibot-desktop --scene example --script desktop/scripts/file-tabs-overflow.json --at "0.$frame" --tree "/tmp/lofibot-overflow-$frame.json"
+          done
+          python3 - <<'PYTHON'
+          import json
+
+          def rects(frame):
+              with open(f'/tmp/lofibot-overflow-{frame}.json') as tree:
+                  return {item.get('key'): item['rect'] for item in json.load(tree)['elements']}
+
+          before, after = rects(7), rects(9)
+          assert before['scrollable-tabs'] == after['scrollable-tabs']
+          assert before['desktop-inspector'] == after['desktop-inspector']
+          assert after['file-tab-4'][0] < before['file-tab-4'][0]
+          PYTHON
       - uses: actions/upload-artifact@v4
         with:
           name: lofibot-native-workspace

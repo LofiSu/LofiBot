@@ -1,0 +1,9 @@
+[
+  {"t": 0.1, "type": "click", "key": "worktree-0"},
+  {"t": 0.2, "type": "click", "key": "folder-entry-0"},
+  {"t": 0.3, "type": "click", "key": "folder-entry-1"},
+  {"t": 0.4, "type": "click", "key": "folder-entry-2"},
+  {"t": 0.5, "type": "click", "key": "folder-entry-3"},
+  {"t": 0.6, "type": "click", "key": "folder-entry-4"},
+  {"t": 0.75, "type": "scroll", "key": "scrollable-tabs", "dx": -480, "dur": 0.1}
+]
