@@ -227,6 +227,13 @@ jobs:
               assert any(element.get('key') == 'conversation-tab-' + record['id']
                          for element in snapshot['elements']), name
               assert 'ready: investigation recorded' in json.dumps(snapshot['accessibility']), name
+
+              labels = [element.get('text') or '' for element in snapshot['elements']
+                        if '/notice/' in element['path']]
+              if name == 'created':
+                  assert any(label.startswith('Build · Worked for ') for label in labels), labels
+              else:
+                  assert 'Build' in labels, labels
           PYTHON
       - name: Verify the inspector can close and reopen
         run: |
