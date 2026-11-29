@@ -124,7 +124,7 @@ fn control(
         .on_press(action)
 }
 
-fn projects_section(chat: &Chat, theme: Theme) -> El {
+fn projects_section(chat: &Chat, theme: Theme, query: &str) -> El {
     let mut project = col().key("project-section").w_full().gap(4.0)
         .child(el().w_full().h(1.0).fill(tone("#dedede")))
         .child(row().key("toggle-projects").role("button")
@@ -137,7 +137,15 @@ fn projects_section(chat: &Chat, theme: Theme) -> El {
         if chat.worktrees.is_empty() {
             return project.child(text("No local worktrees").font(type_::LABEL).color(theme.text_secondary));
         }
-        for (index, worktree) in chat.worktrees.iter().enumerate() {
+        let mut worktrees = chat.worktrees.iter().enumerate().filter(|(_, worktree)| {
+            query.is_empty()
+                || worktree.label.to_lowercase().contains(query)
+                || worktree.path.to_string_lossy().to_lowercase().contains(query)
+        }).peekable();
+        if worktrees.peek().is_none() {
+            return project.child(text("No matching worktrees").font(type_::LABEL).color(theme.text_secondary));
+        }
+        for (index, worktree) in worktrees {
             project = project.child(row().key(format!("worktree-{index}")).role("button")
                 .label(worktree.label.clone()).focusable(true).w_full().min_h(36.0)
                 .center_y().gap(8.0).px(7.0).radius(7.0)
@@ -195,12 +203,13 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         .fill(tone(SIDEBAR_BG))
         .child(text_input(&chat.search, type_::BODY)
             .key("session-search")
-            .label("Search conversations")
+            .label("Search conversations and worktrees")
+            .single_line()
             .placeholder("Search", theme.text_secondary)
             .color(theme.text)
             .w_full().h(32.0).px(10.0).radius(8.0).fill(tone("#e9e9e9"))
             .on_edit(|state: &mut Chat| &mut state.search))
-        .child(roster.child(projects_section(chat, theme)).grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
+        .child(roster.child(projects_section(chat, theme, &query)).grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
         .child(control("sidebar-inspector", "Workspace details", theme, false, |chat| {
             chat.inspector = !chat.inspector;
         }))
