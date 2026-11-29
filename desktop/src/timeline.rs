@@ -90,7 +90,7 @@ impl Timeline {
                 text: turn.prompt.clone(),
             });
             if let Some(end) = turn.completed_at.filter(|_| turn.started_at > 0) {
-                let elapsed = end.saturating_sub(turn.started_at) as f64 / 1000.0;
+                let elapsed = activity_duration(end.saturating_sub(turn.started_at).max(0));
                 let status = if turn.stopped {
                     "Stopped after"
                 } else if turn.error.is_some() {
@@ -100,7 +100,7 @@ impl Timeline {
                 };
                 messages.push(Message::Notice(Notice {
                     id: format!("reply-header-{index}"),
-                    kind: NoticeKind::Text(format!("LofiBot · {status} {elapsed:.1}s")),
+                    kind: NoticeKind::Text(format!("LofiBot · {status} {elapsed}")),
                 }));
             }
             let response = match (turn.reply.is_empty(), turn.preview.is_empty()) {
@@ -125,6 +125,15 @@ impl Timeline {
         messages.extend(replies.map(|(_, reply)| {
             assistant(format!("saved-{}", reply.id), &[], &reply.text, None, None, 0, Some(0))
         }));
+    }
+}
+
+fn activity_duration(millis: i64) -> String {
+    let seconds = millis / 1000;
+    match seconds {
+        0 => format!("{millis}ms"),
+        1..=59 => format!("{seconds}s"),
+        _ => format!("{}m {}s", seconds / 60, seconds % 60),
     }
 }
 
@@ -313,6 +322,13 @@ mod tests {
     }
 
     #[test]
+    fn measures_reply_activity_in_readable_units() {
+        assert_eq!(activity_duration(300), "300ms");
+        assert_eq!(activity_duration(12_400), "12s");
+        assert_eq!(activity_duration(61_000), "1m 1s");
+    }
+
+    #[test]
     fn displays_a_committed_reply_and_terminal_error_together() {
         let mut timeline = Timeline::default();
         timeline.rebuild(&[], &[Turn {
@@ -329,7 +345,7 @@ mod tests {
         assert_eq!(failed.error.as_deref(), Some("offline"));
         assert_eq!(failed.completed, Some(1200));
         assert!(matches!(&timeline.transcript.messages[1], Message::Notice(header)
-            if header.kind == NoticeKind::Text("LofiBot · Failed after 0.3s".into())));
+            if header.kind == NoticeKind::Text("LofiBot · Failed after 300ms".into())));
         assert!(matches!(failed.parts.as_slice(), [Part::Text { text }] if text == "Saved answer"));
     }
 }
