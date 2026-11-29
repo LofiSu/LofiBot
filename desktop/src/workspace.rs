@@ -140,6 +140,31 @@ fn projects_section(chat: &Chat, theme: Theme, query: &str) -> El {
             .child(text("Projects").font(type_::LABEL).color(theme.text_secondary))
             .on_press(|chat: &mut Chat| chat.projects_open = !chat.projects_open));
     if chat.projects_open {
+        if !chat.fixture {
+            project = project.child(el().key("open-project").role("button").label("Open folder")
+                .focusable(true).padding(9.0).radius(8.0).fill(tone("#f3f3f3"))
+                .child(text("Open folder").font(type_::LABEL).color(theme.text))
+                .on_press_tx(Chat::choose_project));
+            project = project.child(control("project-all", "All conversations", theme,
+                chat.selected_project.is_none(), |chat| chat.select_project(None)));
+            for saved in chat.projects.iter().flat_map(|catalog| catalog.projects()) {
+                let id = saved.id;
+                let name = saved.root.file_name().unwrap_or(saved.root.as_os_str()).to_string_lossy().into_owned();
+                if !name.to_lowercase().contains(&query)
+                    && !saved.root.to_string_lossy().to_lowercase().contains(&query)
+                {
+                    continue;
+                }
+                project = project.child(el().key(format!("project-{id}")).role("button").label(name.clone())
+                    .focusable(true).padding(9.0).radius(8.0)
+                    .fill(tone(if chat.selected_project == Some(id) { "#e1e1e1" } else { "#f3f3f3" }))
+                    .child(text(name).font(type_::LABEL).color(theme.text))
+                    .on_press(move |chat: &mut Chat| chat.select_project(Some(id))));
+            }
+            if let Some(error) = &chat.project_error {
+                project = project.child(text(error.clone()).font(type_::LABEL).color(theme.text_secondary));
+            }
+        }
         if chat.worktrees.is_empty() {
             return project.child(text("No local worktrees").font(type_::LABEL).color(theme.text_secondary));
         }
@@ -169,32 +194,6 @@ fn projects_section(chat: &Chat, theme: Theme, query: &str) -> El {
 fn sidebar(chat: &Chat, theme: Theme) -> El {
     let query = chat.search.text.trim().to_lowercase();
     let mut roster = col().w_full().gap(6.0);
-    if !chat.fixture {
-        roster = roster.child(text("Projects").font(type_::LABEL).color(theme.text_secondary));
-        roster = roster.child(el().key("open-project").role("button").label("Open folder")
-            .focusable(true).padding(9.0).radius(8.0).fill(tone("#f3f3f3"))
-            .child(text("Open folder").font(type_::LABEL).color(theme.text))
-            .on_press_tx(Chat::choose_project));
-        roster = roster.child(control("project-all", "All conversations", theme,
-            chat.selected_project.is_none(), |chat| chat.select_project(None)));
-        for project in chat.projects.iter().flat_map(|catalog| catalog.projects()) {
-            let id = project.id;
-            let name = project.root.file_name().unwrap_or(project.root.as_os_str()).to_string_lossy().into_owned();
-            if !name.to_lowercase().contains(&query)
-                && !project.root.to_string_lossy().to_lowercase().contains(&query)
-            {
-                continue;
-            }
-            roster = roster.child(el().key(format!("project-{id}")).role("button").label(name.clone())
-                .focusable(true).padding(9.0).radius(8.0)
-                .fill(tone(if chat.selected_project == Some(id) { "#e1e1e1" } else { "#f3f3f3" }))
-                .child(text(name).font(type_::LABEL).color(theme.text))
-                .on_press(move |chat: &mut Chat| chat.select_project(Some(id))));
-        }
-        if let Some(error) = &chat.project_error {
-            roster = roster.child(text(error.clone()).font(type_::LABEL).color(theme.text_secondary));
-        }
-    }
     roster = roster.child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
     for session in &chat.conversations {
         let project = chat.projects.as_ref().and_then(|catalog| catalog.project_for(&session.id));
@@ -1157,6 +1156,20 @@ mod tests {
             assert!(x >= left && x + w <= left + width, "{key} does not fit horizontally");
             assert!(y >= top && y + h <= top + height, "{key} does not fit vertically");
         }
+    }
+
+    #[test]
+    fn project_controls_collapse_with_the_project_section() {
+        let mut ui = rune::Runtime::new(Chat::default(), view, (1266.0, 794.0), rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        assert!(ui.find("open-project").is_some());
+        assert!(ui.find("project-all").is_some());
+        let (x, y) = ui.find("toggle-projects").unwrap();
+        ui.pointer_down(x, y);
+        ui.pointer_up(x, y);
+        ui.frame(0.016);
+        assert!(ui.find("open-project").is_none());
+        assert!(ui.find("project-all").is_none());
     }
 
     #[test]
