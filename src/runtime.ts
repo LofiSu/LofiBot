@@ -72,7 +72,7 @@ import { TeamRegistry } from './harness/team.ts'
 import { createModelFromEnv, HttpAnthropic, HttpOpenAI, roleModelsFromEnv, type Model } from './harness/model.ts'
 import { directChatRouterShard, SessionJournal, workerSessionId, type DeferredToolResolution } from './harness/session.ts'
 import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
-import { desktopBotId, readDesktopBot } from './harness/desktop-bots.ts'
+import { desktopTicketBot } from './harness/desktop-bots.ts'
 import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
 import { SkillRegistry } from './env/skills.ts'
 import { persistToolPermissions, preflightToolPermissions, storedRestrictedToolPermissions } from './harness/tool-permissions.ts'
@@ -2089,10 +2089,8 @@ export class Runtime {
       jobDelayMs: opts.jobDelayMs ?? 40,
       prompts: promptFiles,
       ticketPrompts: ticketId => {
-        const id = desktopBotId(store.getDoc<Ticket>('ticket', ticketId))
-        if (!id) return undefined
         try {
-          const bot = readDesktopBot(opts.home, id)
+          const bot = desktopTicketBot(opts.home, store.getDoc<Ticket>('ticket', ticketId))
           return bot ? { ...promptFiles, identity: ['Name: ' + bot.name, bot.description].filter(Boolean).join('\n') } : undefined
         } catch {
           log.info('[desktop] Could not read the bot profile.')

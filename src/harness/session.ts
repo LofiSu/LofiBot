@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { sanitizeApprovalText } from '../core/collab.ts'
-import { desktopBotId } from './desktop-bots.ts'
+import { desktopProfileId } from './desktop-bots.ts'
 import type { ToolCall } from './model.ts'
 import type { Store } from '../store/sqlite.ts'
 import type { DeferredClarificationCall, Ticket } from '../shared/types.ts'
@@ -30,8 +30,8 @@ export function routerSessionId(shard?: string): string {
  * chatting at once can bleed into each other's replies.
  */
 export function directChatRouterShard(ticket: Ticket): string | undefined {
-  const bot = desktopBotId(ticket)
-  if (bot) return 'desktop:' + bot
+  const profile = desktopProfileId(ticket)
+  if (profile) return 'desktop:' + profile
   const thread = directChatThread(ticket)
   return thread ? `thread:${thread}` : undefined
 }

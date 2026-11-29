@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { describe, expect, it, vi } from 'vitest'
 import { cliTrigger } from '../src/channels/cli.ts'
 import { chatTurn } from '../src/cli/desktop-chat.ts'
+import { routeDesktopGroupMessage } from '../src/harness/desktop-bots.ts'
 import { MockModel, type VisibleStreamRequest } from '../src/harness/model.ts'
 import { Runtime } from '../src/runtime.ts'
 import { threadKey, type Thread, type Ticket } from '../src/shared/types.ts'
@@ -387,6 +388,47 @@ describe('desktop chat bridge', () => {
       expect(complete.mock.calls.every(([request]) =>
         request.messages.every(message => !message.content.includes(description)),
       )).toBe(true)
+    } finally {
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it('routes a group mention to the selected member without changing the group history', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-group-'))
+    const bots = [
+      { id: 'bot-00000000-0000-4000-8000-000000000001', name: 'Review', description: 'REVIEW-811' },
+      { id: 'bot-00000000-0000-4000-8000-000000000002', name: 'Build', description: 'BUILD-811' },
+    ]
+    const group = { id: 'group-00000000-0000-4000-8000-000000000003', name: 'Team', members: bots.map(bot => bot.id) }
+    for (const [collection, entries] of [['bots', bots], ['groups', [group]]] as const) {
+      const directory = path.join(home, 'desktop', collection)
+      fs.mkdirSync(directory, { recursive: true })
+      for (const entry of entries) fs.writeFileSync(path.join(directory, entry.id + '.json'), JSON.stringify(entry))
+    }
+    const model = new MockModel()
+    const complete = vi.spyOn(model, 'complete')
+    const runtime = Runtime.create({ home, model, jobDelayMs: 1 })
+    try {
+      expect(() => routeDesktopGroupMessage(group, bots, '@Unknown hello')).toThrow('belongs to this group')
+      const routed = routeDesktopGroupMessage(group, bots, '@Build: Please investigate a local note')
+      expect(routed.botId).toBe(bots[1]!.id)
+      const session = 'desktop-' + group.id
+      runtime.startForegroundChat(threadKey({ source: 'cli', id: session }))
+      const results: string[] = []
+      await chatTurn(runtime, session, routed.text, (type, text) => {
+        if (type === 'reply') results.push(text)
+      }, undefined, undefined, routed.botId)
+      expect(results).toContain('ready: investigation recorded')
+      const systemPrompts = complete.mock.calls.flatMap(([request]) =>
+        request.messages.filter(message => message.role === 'system').map(message => message.content),
+      )
+      expect(systemPrompts.some(prompt => prompt.includes('BUILD-811'))).toBe(true)
+      expect(systemPrompts.some(prompt => prompt.includes('REVIEW-811'))).toBe(false)
+      expect(runtime.store.listReplies({ desktopThread: session })).toEqual(
+        expect.arrayContaining([expect.objectContaining({ text: 'ready: investigation recorded' })]),
+      )
+      expect(runtime.store.listReplies({ desktopThread: 'desktop-' + bots[1]!.id })).toEqual([])
     } finally {
       await runtime.finish()
       fs.rmSync(home, { recursive: true, force: true })

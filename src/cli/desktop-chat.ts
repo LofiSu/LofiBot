@@ -4,7 +4,7 @@ import { Console } from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
-import { listDesktopBots, listDesktopGroups } from '../harness/desktop-bots.ts'
+import { listDesktopBots, listDesktopGroups, routeDesktopGroupMessage } from '../harness/desktop-bots.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
 import { runDesktopCancelRequest, runDesktopTasksRequest } from './desktop-tasks.ts'
 import { desktopTicketConversation, listDesktopConversations, readDesktopHistory, runDesktopHistoryPageRequest, validDesktopConversationId } from './desktop-history.ts'
@@ -43,12 +43,16 @@ export async function chatTurn(
   emit: (type: EventType, text: string, previewId?: string) => void,
   workspaceRoot?: string,
   previewSignal?: AbortSignal,
+  desktopBot?: string,
 ): Promise<void> {
   const trigger = cliTrigger({ id: 'trg_desktop_' + randomUUID(), text })
   const thread = { source: 'cli', id: session }
   const key = threadKey(thread)
   trigger.threads = [thread]
-  trigger.channel = { source: 'cli', thread: session, address: { desktop: '1', ...(workspaceRoot ? { workspaceRoot } : {}) } }
+  trigger.channel = {
+    source: 'cli', thread: session,
+    address: { desktop: '1', ...(workspaceRoot ? { workspaceRoot } : {}), ...(desktopBot ? { desktopBot } : {}) },
+  }
 
   const ids = new Set<string>()
   // Ingress can append to an existing ticket. Its prior replies belong to earlier turns.
@@ -297,7 +301,9 @@ export async function runDesktopChat(home: string): Promise<void> {
     })
     const history = readDesktopHistory(runtime.store, session)
     const bots = listDesktopBots(home)
-    const profiles = [...bots, ...listDesktopGroups(home, bots)]
+    const groups = listDesktopGroups(home, bots)
+    const group = groups.find(entry => entry.id === conversation)
+    const profiles = [...bots, ...groups]
     const profileNames = new Map(profiles.map(profile => [profile.id, profile.name]))
     const conversationCatalog = (store: Runtime['store']) => {
       const entries = listDesktopConversations(store, conversation)
@@ -346,7 +352,10 @@ export async function runDesktopChat(home: string): Promise<void> {
           continue
         }
         const store = runtime.store
-        await chatTurn(runtime, session, requestText(request), (type, text, previewId) => {
+        const text = requestText(request)
+        if (conversation.startsWith('group-') && !group) throw new Error('This group is unavailable.')
+        const routed = group ? routeDesktopGroupMessage(group, bots, text) : undefined
+        await chatTurn(runtime, session, routed?.text ?? text, (type, text, previewId) => {
           if (type === 'reply' || type === 'stopped') emit('catalog', conversationCatalog(store))
           if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')
           else if (previewId && protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW_IDS === '1'
@@ -354,7 +363,7 @@ export async function runDesktopChat(home: string): Promise<void> {
             emitFrame({ type: type === 'preview' ? 'previewframe' : 'replycommit', text: { previewId, text } })
           } else if (type !== 'task' || protocol !== undefined) emit(type, text)
         }, workspaceSourceRepo, protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW === '1'
-          ? bridgeLifetime.signal : undefined)
+          ? bridgeLifetime.signal : undefined, routed?.botId)
       } catch (error) {
         emit('error', error instanceof Error ? error.message : 'Chat failed.')
       }

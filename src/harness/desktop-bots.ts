@@ -10,11 +10,11 @@ export interface DesktopBot {
   description: string
 }
 
-/** Only exclusive desktop tickets may receive a bot identity. */
-export function desktopBotId(ticket: Ticket | undefined): string | undefined {
+/** Only exclusive desktop tickets may receive an isolated identity or history. */
+export function desktopProfileId(ticket: Ticket | undefined): string | undefined {
   const thread = ticket?.channels[0]?.thread
   const id = thread?.startsWith('desktop-') ? thread.slice('desktop-'.length) : undefined
-  if (!id || !BOT_ID.test(id)) return undefined
+  if (!id || (!BOT_ID.test(id) && !GROUP_ID.test(id))) return undefined
   return ticket?.channels.every(channel =>
     channel.source === 'cli' && channel.thread === thread && channel.address?.desktop === '1',
   ) ? id : undefined
@@ -88,4 +88,35 @@ export function listDesktopGroups(home: string, bots: readonly DesktopBot[]): De
     }
   }
   return groups
+}
+
+export function desktopTicketBot(home: string, ticket: Ticket | undefined): DesktopBot | undefined {
+  const profile = desktopProfileId(ticket)
+  if (!profile) return undefined
+  if (BOT_ID.test(profile)) return readDesktopBot(home, profile)
+  const botId = ticket?.channels[0]?.address?.desktopBot
+  if (!botId || !ticket?.channels.every(channel => channel.address?.desktopBot === botId)) return undefined
+  const bots = listDesktopBots(home)
+  const group = listDesktopGroups(home, bots).find(entry => entry.id === profile)
+  return group?.members.includes(botId) ? bots.find(bot => bot.id === botId) : undefined
+}
+
+export function routeDesktopGroupMessage(
+  group: DesktopGroup, bots: readonly DesktopBot[], text: string,
+): { botId: string; text: string } {
+  const members = group.members.map(id => bots.find(bot => bot.id === id)).filter(bot => bot !== undefined)
+  if (!text.startsWith('@')) return { botId: group.members[0]!, text }
+  const normalized = text.toLowerCase()
+  const candidates = members.filter(bot => {
+    const mention = '@' + bot.name.toLowerCase()
+    return normalized.startsWith(mention) && /[\s,:，：]/.test(normalized.charAt(mention.length) || ' ')
+  }).sort((first, second) => second.name.length - first.name.length)
+  const bot = candidates[0]
+  if (!bot) throw new Error('Mention a bot that belongs to this group.')
+  if (candidates[1]?.name.toLowerCase() === bot.name.toLowerCase()) {
+    throw new Error('More than one group member has that name.')
+  }
+  const message = text.slice(bot.name.length + 1).replace(/^[\s,:，：]+/, '')
+  if (!message) throw new Error('Enter a message after the mention.')
+  return { botId: bot.id, text: message }
 }
