@@ -6,9 +6,12 @@ mod git_browser;
 mod inspection_preview;
 mod project_files;
 mod project_git;
+mod drafts;
 mod projects;
 mod sound;
+mod settings;
 mod timeline;
+mod task_catalog;
 mod workspace;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod local_pty;
@@ -60,17 +63,25 @@ enum ProjectOperation {
     Load,
     Add(std::path::PathBuf),
     OpenConversation(String),
+    OpenTaskConversation(String),
     NewConversation { id: String, project: u64 },
 }
 
 struct ProjectUpdate {
     catalog: projects::ProjectCatalog,
-    selection: Option<u64>,
+    selection: Option<Option<u64>>,
     conversation: Option<String>,
 }
 
 struct Chat {
     draft: TextEdit,
+    drafts: Option<drafts::Drafts>,
+    draft_revision: u64,
+    draft_generation: Option<String>,
+    draft_error: Option<&'static str>,
+    draft_recovery: drafts::RecoveryInventory,
+    draft_save_failed: bool,
+    submitted_draft_revision: Option<u64>,
     timeline: timeline::Timeline,
     timeline_view: session_view::ViewState,
     turns: Vec<Turn>,
@@ -82,6 +93,8 @@ struct Chat {
     checking_model: bool,
     busy: bool,
     audio: bool,
+    settings_writer: Option<settings::Writer>,
+    settings_error: bool,
     fixture: bool,
     requests: Option<Sender<Request>>,
     approvals: Approvals,
@@ -90,6 +103,7 @@ struct Chat {
     shutdown: bridge::Shutdown,
     inspector: bool,
     inspector_tab: workspace::InspectorTab,
+    tasks: task_catalog::TaskCatalog,
     state: workspace::BotState,
     avatars: Option<workspace::Avatars>,
     waker: Option<Waker>,
@@ -103,6 +117,7 @@ struct Chat {
     git: Option<git_browser::GitBrowser>,
     inspection_fallback: inspection_preview::ViewerFallback,
     file_error: Option<String>,
+    startup_project: Option<u64>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     terminal: terminal_panel::Panel,
 }
@@ -111,6 +126,13 @@ impl Default for Chat {
     fn default() -> Self {
         Self {
             draft: TextEdit::new(""),
+            drafts: None,
+            draft_revision: 0,
+            draft_generation: None,
+            draft_error: None,
+            draft_recovery: drafts::RecoveryInventory::default(),
+            draft_save_failed: false,
+            submitted_draft_revision: None,
             timeline: timeline::Timeline::default(),
             timeline_view: session_view::ViewState::default(),
             turns: Vec::new(),
@@ -122,6 +144,8 @@ impl Default for Chat {
             checking_model: true,
             busy: false,
             audio: false,
+            settings_writer: None,
+            settings_error: false,
             fixture: false,
             requests: None,
             approvals: Approvals::default(),
@@ -130,6 +154,7 @@ impl Default for Chat {
             shutdown: bridge::Shutdown::default(),
             inspector: true,
             inspector_tab: workspace::InspectorTab::Details,
+            tasks: task_catalog::TaskCatalog::default(),
             state: workspace::BotState::Idle,
             avatars: None,
             waker: None,
@@ -143,6 +168,7 @@ impl Default for Chat {
             git: None,
             inspection_fallback: inspection_preview::ViewerFallback::default(),
             file_error: None,
+            startup_project: None,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             terminal: terminal_panel::Panel::default(),
         }
@@ -179,6 +205,110 @@ impl Chat {
             .map(|project| project.id) == self.selected_project
     }
 
+    fn restore_desktop_profile(&mut self, home: std::path::PathBuf, explicit_conversation: bool, waker: Waker) {
+        self.restore_workspace_settings(&home, explicit_conversation);
+        match drafts::Drafts::open(&home, waker.clone()) {
+            Ok(drafts) => {
+                self.drafts = Some(drafts);
+                self.load_draft();
+            }
+            Err(_) => self.draft_save_failed = true,
+        }
+        match settings::Writer::open(home, waker) {
+            Ok(writer) => self.settings_writer = Some(writer),
+            Err(_) => self.settings_error = true,
+        }
+    }
+
+    fn load_draft(&mut self) {
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        self.draft_generation = None;
+        self.draft_error = None;
+        self.draft_recovery.entries.clear();
+        if let Some(drafts) = &self.drafts
+            && !drafts.load(self.conversation.clone(), self.draft_revision)
+        {
+            self.draft_error = Some("Could not restore the draft.");
+        }
+    }
+
+    fn save_draft(&mut self) {
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        if let Some(drafts) = &self.drafts {
+            let draft = drafts::Draft::new(self.draft.text.clone());
+            self.draft_generation = Some(draft.generation.clone());
+            if !drafts.save(self.conversation.clone(), draft) {
+                self.draft_save_failed = true;
+            }
+        }
+    }
+
+    fn clear_accepted_draft(&mut self) {
+        self.draft = TextEdit::new("");
+        self.draft.focused = true;
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        if let Some(drafts) = &self.drafts
+            && let Some(generation) = self.draft_generation.take()
+        {
+            if drafts.clear(self.conversation.clone(), generation.clone()) {
+                self.draft_recovery.begin_clear(generation);
+            } else {
+                self.draft_save_failed = true;
+            }
+        }
+    }
+
+    fn poll_drafts(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(event) = self.drafts.as_ref().and_then(drafts::Drafts::next) {
+            match event {
+                drafts::Event::Loaded { conversation, revision, result, recovery } if conversation == self.conversation => {
+                    if let Some(snapshots) = recovery {
+                        self.draft_recovery.replace(snapshots);
+                        changed = true;
+                    }
+                    if revision != self.draft_revision {
+                        continue;
+                    }
+                    match result {
+                        Ok(draft) => {
+                            let generation = draft.as_ref().map(|draft| draft.generation.clone());
+                            if self.drafts.as_ref().is_some_and(|drafts| !drafts.observe(conversation, generation)) {
+                                self.draft_save_failed = true;
+                            }
+                            let focused = self.draft.focused;
+                            let text = draft.map_or_else(String::new, |draft| {
+                                self.draft_generation = Some(draft.generation);
+                                draft.text
+                            });
+                            self.draft = TextEdit::new(text);
+                            self.draft.focused = focused;
+                        }
+                        Err(_) => self.draft_error = Some("Could not restore the draft."),
+                    }
+                    changed = true;
+                }
+                drafts::Event::Recovery { conversation, snapshots, cleared } => {
+                    // Filter pending clears before acknowledging the current one.
+                    // Earlier snapshots from this worker can still be queued.
+                    if conversation == self.conversation && let Some(snapshots) = snapshots {
+                        self.draft_recovery.replace(snapshots);
+                        changed = true;
+                    }
+                    if let Some(generation) = cleared {
+                        self.draft_recovery.finish_clear(&generation);
+                    }
+                }
+                drafts::Event::Loaded { .. } => {}
+                drafts::Event::SaveFailed(failed) => {
+                    self.draft_save_failed = failed;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     fn send(&mut self) {
         let prompt = self.draft.text.trim().to_owned();
         if self.checking_model
@@ -190,8 +320,10 @@ impl Chat {
         {
             return;
         }
-        self.draft = TextEdit::new("");
-        self.draft.focused = true;
+        self.submitted_draft_revision = Some(self.draft_revision);
+        if let Some(drafts) = &self.drafts && !drafts.flush() {
+            self.draft_save_failed = true;
+        }
         self.turns.push(Turn {
             prompt: prompt.clone(),
             ..Turn::default()
@@ -217,7 +349,9 @@ impl Chat {
         &mut self,
         make_request: impl FnOnce(String) -> ApprovalRequest,
     ) {
-        if self.fixture || self.busy || self.checking_model || self.approvals.unavailable || self.approvals.pending.is_some() {
+        if self.fixture || self.busy || self.checking_model || self.approvals.unavailable
+            || self.approvals.pending.is_some() || self.project_events.is_some()
+        {
             return;
         }
         self.next_approval_request = self.next_approval_request.wrapping_add(1);
@@ -389,6 +523,7 @@ impl Chat {
     fn apply(&mut self, event: Event) {
         let event = match event {
             Event::Hello(hello) => {
+                self.tasks.accept_hello(&hello);
                 self.history_pager.supported = hello.supports("history.page");
                 self.approvals.unavailable = !hello.supports("approvals");
                 if self.approvals.unavailable {
@@ -411,8 +546,13 @@ impl Chat {
                 self.conversations = conversations;
                 return;
             }
+            Event::Tasks(response) => {
+                self.tasks.apply(response);
+                return;
+            }
             Event::Approval(response) => {
                 self.apply_approval(response);
+                self.refresh_visible_tasks();
                 return;
             }
             Event::Model(label) => {
@@ -422,10 +562,12 @@ impl Chat {
                 if !self.busy {
                     self.status = "Ready".into();
                     self.refresh_approvals();
+                    self.refresh_visible_tasks();
                 }
                 return;
             }
             Event::ConnectionError(message) => {
+                self.tasks.disconnect();
                 self.history_pager.pending = None;
                 self.history_pager.supported = false;
                 self.checking_model = false;
@@ -449,7 +591,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::HistoryPage(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) => unreachable!(),
+            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) | Event::Tasks(_) | Event::HistoryPage(_) => unreachable!(),
             Event::Delta(body) => turn.reply.push_str(&body),
             Event::Status(status) => {
                 if status.starts_with("Needs approval") {
@@ -467,6 +609,9 @@ impl Chat {
             }
             Event::Reply(body) => {
                 turn.reply = body;
+                if self.submitted_draft_revision.take() == Some(self.draft_revision) {
+                    self.clear_accepted_draft();
+                }
                 let awaiting_approval = self.status.starts_with("Needs approval");
                 if !awaiting_approval {
                     self.state = workspace::BotState::Done;
@@ -477,8 +622,10 @@ impl Chat {
                     sound::play();
                 }
                 self.refresh_approvals();
+                self.refresh_visible_tasks();
             }
             Event::Error(body) => {
+                self.submitted_draft_revision = None;
                 self.state = workspace::BotState::Idle;
                 turn.failed = true;
                 turn.reply = body;
@@ -508,14 +655,17 @@ impl Chat {
         self.shutdown.request();
         self.events.take();
         self.conversation = id.clone();
+        self.save_setting(settings::Change::Conversation(id.clone()));
         self.turns.clear();
         self.history = None;
         self.history_pager = HistoryPager::default();
         self.approvals = Approvals::default();
+        self.tasks.disconnect();
         self.timeline.transcript.session.clone_from(&id);
         self.timeline_view = session_view::ViewState::default();
         self.timeline_view.setup(waker.clone(), false);
         self.draft = TextEdit::new("");
+        self.load_draft();
         self.connection_error = None;
         self.model = None;
         self.checking_model = true;
@@ -565,11 +715,15 @@ impl Chat {
             let result = catalog.and_then(|mut catalog| {
                 let (selection, conversation) = match operation {
                     ProjectOperation::Load => (None, None),
-                    ProjectOperation::Add(root) => (Some(catalog.add_checkout(&root)?.id), None),
+                    ProjectOperation::Add(root) => (Some(Some(catalog.add_checkout(&root)?.id)), None),
                     ProjectOperation::OpenConversation(id) => (None, Some(id)),
+                    ProjectOperation::OpenTaskConversation(id) => {
+                        let project = catalog.project_for(&id).map(|entry| entry.id);
+                        (Some(project), Some(id))
+                    }
                     ProjectOperation::NewConversation { id, project } => {
                         catalog.assign_conversation(&id, project)?;
-                        (Some(project), Some(id))
+                        (Some(Some(project)), Some(id))
                     }
                 };
                 Ok(ProjectUpdate { catalog, selection, conversation })
@@ -593,6 +747,14 @@ impl Chat {
     }
 
     fn select_project(&mut self, project: Option<u64>) {
+        if self.selected_project == project {
+            return;
+        }
+        self.apply_project_selection(project);
+        self.save_setting(settings::Change::Project(project));
+    }
+
+    fn apply_project_selection(&mut self, project: Option<u64>) {
         if self.selected_project == project {
             return;
         }
@@ -650,6 +812,74 @@ impl Chat {
         }
     }
 
+    fn restore_workspace_settings(&mut self, home: &std::path::Path, explicit_conversation: bool) {
+        let stored = settings::load(home);
+        self.audio = stored.audio;
+        self.inspector = stored.inspector;
+        self.inspector_tab = stored.tab;
+        if !explicit_conversation {
+            if let Some(conversation) = stored.conversation {
+                self.conversation = conversation;
+                self.timeline.transcript.session.clone_from(&self.conversation);
+            }
+            self.startup_project = stored.project;
+        }
+    }
+
+    fn save_setting(&mut self, change: settings::Change) {
+        if self.settings_writer.as_ref().is_some_and(|writer| !writer.set(change)) {
+            self.settings_error = true;
+        }
+    }
+
+    fn set_inspector(&mut self, visible: bool) {
+        if self.inspector != visible {
+            self.inspector = visible;
+            self.save_setting(settings::Change::Inspector(visible));
+        }
+    }
+
+    fn toggle_inspector(&mut self) {
+        self.set_inspector(!self.inspector);
+    }
+
+    fn toggle_audio(&mut self) {
+        self.audio = !self.audio;
+        self.save_setting(settings::Change::Audio(self.audio));
+    }
+
+    fn set_inspector_tab(&mut self, tab: workspace::InspectorTab) {
+        if self.inspector_tab != tab {
+            self.inspector_tab = tab;
+            self.save_setting(settings::Change::Tab(tab));
+        }
+    }
+
+    fn task_panel_ready(&self) -> bool {
+        !self.fixture && !self.busy && !self.checking_model && self.model.is_some()
+            && self.approvals.pending.is_none() && self.project_events.is_none()
+    }
+
+    fn refresh_tasks(&mut self) {
+        if self.task_panel_ready() {
+            self.tasks.refresh(self.requests.as_ref());
+        }
+    }
+
+    fn refresh_visible_tasks(&mut self) {
+        if self.inspector && self.inspector_tab == workspace::InspectorTab::Tasks {
+            self.refresh_tasks();
+        }
+    }
+
+    fn open_task_conversation(&mut self, id: &str) {
+        if !self.task_panel_ready() {
+            return;
+        }
+        self.update_projects(ProjectOperation::OpenTaskConversation(id.to_owned()));
+        self.set_inspector_tab(workspace::InspectorTab::Details);
+    }
+
     fn choose_project(&mut self, tx: &mut Tx) {
         if self.project_events.is_some() {
             return;
@@ -666,14 +896,28 @@ impl Chat {
     fn close(&mut self, _: &mut Tx) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.terminal.shutdown();
+        if let Some(drafts) = self.drafts.take()
+            && drafts.finish().is_err()
+        {
+            eprintln!("LofiBot draft flush did not complete before shutdown.");
+        }
         self.requests.take();
         self.shutdown.request();
+        if let Some(writer) = self.settings_writer.take() && !writer.finish() {
+            eprintln!("Could not flush desktop settings before closing.");
+        }
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let files_changed = self.files.as_mut().is_some_and(file_browser::FileBrowser::poll);
         let git_changed = self.git.as_mut().is_some_and(git_browser::GitBrowser::poll);
+        let drafts_changed = self.poll_drafts();
         let mut changed = false;
+        if let Some(saved) = self.settings_writer.as_ref().and_then(settings::Writer::result) {
+            let was_error = self.settings_error;
+            self.settings_error = !saved;
+            changed = self.settings_error != was_error;
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let terminal_changed = self.terminal.poll();
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -693,14 +937,20 @@ impl Chat {
                 Ok(update) => {
                     let roots_changed = self.projects.as_ref().map(|catalog| catalog.projects()) != Some(update.catalog.projects());
                     self.projects = Some(update.catalog);
+                    let restored = self.startup_project.take().filter(|project| {
+                        self.projects.as_ref().is_some_and(|catalog| catalog.projects().iter().any(|entry| entry.id == *project))
+                    });
+                    let selection = update.selection.or_else(|| restored.map(Some));
                     if roots_changed && self.git.is_some() {
                         self.git = None;
-                        if update.selection.is_none() || update.selection == self.selected_project {
+                        if selection.is_none_or(|selection| selection == self.selected_project) {
                             self.open_project_changes();
                         }
                     }
-                    if update.selection.is_some() {
-                        self.select_project(update.selection);
+                    if let Some(selection) = update.selection {
+                        self.select_project(selection);
+                    } else if restored.is_some() {
+                        self.apply_project_selection(restored);
                     }
                     if let Some(id) = update.conversation {
                         self.activate_conversation(id);
@@ -731,7 +981,7 @@ impl Chat {
         }
         self.poll_approvals(now, tx);
         self.timeline.clock = now;
-        changed | terminal_changed | files_changed | git_changed | session_view::poll(self, now, tx)
+        changed | terminal_changed | files_changed | git_changed | drafts_changed | session_view::poll(self, now, tx)
     }
 }
 
@@ -750,6 +1000,17 @@ fn main() {
             chat.timeline_view.setup(waker.clone(), chat.fixture);
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
+                match bridge::agent_home() {
+                    Ok(home) => chat.restore_desktop_profile(
+                        home,
+                        std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION").is_some(),
+                        waker.clone(),
+                    ),
+                    Err(_) => {
+                        chat.settings_error = true;
+                        chat.draft_save_failed = true;
+                    }
+                }
                 chat.waker = Some(waker);
                 chat.update_projects(ProjectOperation::Load);
             }
@@ -758,6 +1019,9 @@ fn main() {
         ..AppSpec::new("LofiBot", (1280.0, 724.0), Chat::default, workspace::view)
     })
     .on_ime(terminal_ime)
+    .settle_ready(std::time::Duration::from_secs(10), |chat| {
+        chat.fixture || chat.history.is_some() || chat.connection_error.is_some()
+    })
     .on_close(Chat::close)
     .on_quit(Chat::close)
     .run();
@@ -928,6 +1192,63 @@ mod tests {
     }
 
     #[test]
+    fn desktop_startup_restores_profile_selection_before_loading_history() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("lofibot-startup-settings-{}-{stamp}", std::process::id()));
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(dir);
+        let writer = settings::Writer::open(temp.0.clone(), std::sync::Arc::new(|| {})).unwrap();
+        assert!(writer.set(settings::Change::Conversation("previous-conversation".into())));
+        assert!(writer.set(settings::Change::Project(Some(7))));
+        assert!(writer.finish());
+
+        let drafts = drafts::Drafts::open(&temp.0, std::sync::Arc::new(|| {})).unwrap();
+        assert!(drafts.save("previous-conversation".into(), drafts::Draft::new("未发送的草稿".into())));
+        drafts.finish().unwrap();
+
+        let (wake, events) = std::sync::mpsc::channel();
+        let mut reopened = Chat::default();
+        reopened.restore_desktop_profile(temp.0.clone(), false, std::sync::Arc::new(move || {
+            let _ = wake.send(());
+        }));
+        events.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(reopened.poll_drafts());
+        assert_eq!(reopened.draft.text, "未发送的草稿");
+        assert!(reopened.settings_writer.take().unwrap().finish());
+        assert_eq!(reopened.conversation, "previous-conversation");
+        assert_eq!(reopened.timeline.transcript.session, reopened.conversation);
+        assert_eq!(reopened.startup_project, Some(7));
+
+        let mut explicit = Chat { conversation: "requested-session".into(), ..Chat::default() };
+        explicit.restore_workspace_settings(&temp.0, true);
+        assert_eq!(explicit.conversation, "requested-session");
+        assert_eq!(explicit.startup_project, None);
+
+        let mut catalog = projects::ProjectCatalog::open(temp.0.join("projects.json")).unwrap();
+        let older = catalog.add_project(&temp.0).unwrap().id;
+        let newer = older.wrapping_add(1);
+        reopened.startup_project = Some(older);
+        let writer = settings::Writer::open(temp.0.clone(), std::sync::Arc::new(|| {})).unwrap();
+        assert!(writer.set(settings::Change::Project(Some(newer))));
+        assert!(writer.finish());
+
+        reopened.settings_writer = Some(settings::Writer::open(
+            temp.0.clone(), std::sync::Arc::new(|| {}),
+        ).unwrap());
+        let (send, receive) = std::sync::mpsc::channel();
+        reopened.project_events = Some(receive);
+        send.send(Ok(ProjectUpdate { catalog, selection: None, conversation: None })).unwrap();
+        reopened.poll(0.0, &mut Tx::default());
+        assert_eq!(reopened.selected_project, Some(older));
+        assert!(reopened.settings_writer.take().unwrap().finish());
+        assert_eq!(settings::load(&temp.0).project, Some(newer));
+    }
+
+    #[test]
     fn history_pages_prepend_unique_entries_and_ignore_other_receipts() {
         let (requests, incoming) = std::sync::mpsc::channel();
         let mut chat = Chat { requests: Some(requests), ..Default::default() };
@@ -955,6 +1276,33 @@ mod tests {
         assert!(!chat.can_load_older_history());
     }
 
+    #[test]
+    fn preserves_the_composer_on_rejection_and_does_not_clear_new_edits() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat::default();
+        chat.checking_model = false;
+        chat.requests = Some(requests);
+        chat.approvals.unavailable = true;
+        chat.draft = TextEdit::new("  Same draft  ");
+        chat.send();
+        assert!(matches!(incoming.try_recv(), Ok(Request::Chat(prompt)) if prompt == "Same draft"));
+        chat.apply(Event::Error("Rejected".into()));
+        assert_eq!(chat.draft.text, "  Same draft  ");
+
+        chat.send();
+        assert!(matches!(incoming.try_recv(), Ok(Request::Chat(_))));
+        chat.draft = TextEdit::new("Changed while waiting");
+        chat.save_draft();
+        chat.apply(Event::Reply("Accepted".into()));
+        assert_eq!(chat.draft.text, "Changed while waiting");
+
+        chat.send();
+        assert!(matches!(incoming.try_recv(), Ok(Request::Chat(_))));
+        chat.apply(Event::Reply("Accepted".into()));
+        assert!(chat.draft.text.is_empty());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn an_unconfirmed_approval_keeps_its_source_conversation_open() {
         let mut chat = Chat::default();
@@ -1022,6 +1370,18 @@ mod tests {
         let update = chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         assert_eq!(update.conversation.as_deref(), Some("other-window"));
         assert_eq!(update.catalog.project_for("other-window"), Some(&project));
+
+        chat.checking_model = false;
+        chat.model = Some("Offline fixture".into());
+        chat.open_task_conversation("other-window");
+        let update = chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(update.conversation.as_deref(), Some("other-window"));
+        assert_eq!(update.selection, Some(Some(project.id)));
+
+        chat.open_task_conversation("unassigned");
+        let update = chat.project_events.take().unwrap().recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(update.conversation.as_deref(), Some("unassigned"));
+        assert_eq!(update.selection, Some(None));
     }
 
     #[test]
@@ -1131,6 +1491,13 @@ mod tests {
         chat.approvals.notes.get_mut(&("approval".into(), "action".into())).unwrap().text = "Test folder".into();
         chat.decide_approval("task", "approval", "earlier-action", Decision::Approved);
         assert!(receive.try_recv().is_err());
+        let (_project_sender, project_events) = std::sync::mpsc::channel();
+        chat.project_events = Some(project_events);
+        chat.refresh_approvals();
+        chat.decide_approval("task", "approval", "action", Decision::Approved);
+        assert!(receive.try_recv().is_err());
+        assert!(chat.approvals.pending.is_none());
+        chat.project_events = None;
         chat.decide_approval("task", "approval", "action", Decision::Approved);
         chat.decide_approval("task", "approval", "action", Decision::Denied);
         assert!(matches!(

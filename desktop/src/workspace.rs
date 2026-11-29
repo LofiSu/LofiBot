@@ -44,13 +44,15 @@ impl BotState {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum InspectorTab {
     #[default]
     Details,
     Activity,
     Files,
     Changes,
+    Tasks,
     Settings,
 }
 
@@ -196,9 +198,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text)))
         .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
-        .child(control("sidebar-inspector", "Workspace details", theme, false, |chat| {
-            chat.inspector = !chat.inspector;
-        }))
+        .child(control("sidebar-inspector", "Workspace details", theme, false, Chat::toggle_inspector))
 }
 
 fn conversation(chat: &Chat, theme: Theme) -> El {
@@ -224,6 +224,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .grow(1.0).shrink().min_w(0.0)
         .h(40.0).px(9.0)
         .on_edit(|state: &mut Chat| &mut state.draft)
+        .on_input_change(|state: &mut Chat, _| state.save_draft())
         .on_submit(|state: &mut Chat, _| state.send());
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let terminal_toggle = crate::terminal_panel::toggle(chat, theme);
@@ -240,7 +241,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .radius(19.0).fill(tone("#202020"))
                 .child(main_avatar(chat, 22.0))
                 .child(text("LofiBot").font(type_::BODY).color(theme.text))
-                .on_press(|state: &mut Chat| state.inspector = !state.inspector))
+                .on_press(Chat::toggle_inspector))
             .children(terminal_toggle)
             .children(chat.can_load_older_history().then(||
                 control("load-older-history", "Load older messages", theme, false, Chat::load_older_history)))
@@ -253,6 +254,9 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .children(chat.history_pager.error.as_ref().map(|message| {
                 text(message.clone()).font(type_::LABEL).color(theme.text_secondary)
             }))
+            .children(chat.draft_error.or(chat.draft_save_failed.then_some("Could not save the draft."))
+                .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
+            .children(recovered_drafts(chat, theme))
             .child(row().w_full().h(46.0).center_y().gap(5.0).px(5.0)
                 .radius(19.0).fill(tone("#202020")).border(1.0, tone("#343434"))
                 .child(input)
@@ -261,8 +265,33 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .children(terminal)
 }
 
+fn recovered_drafts(chat: &Chat, theme: Theme) -> Option<El> {
+    if chat.draft_recovery.entries.is_empty() {
+        return None;
+    }
+    let mut items = col().w_full().gap(4.0);
+    for draft in &chat.draft_recovery.entries {
+        let generation = draft.generation.clone();
+        let preview: String = draft.text.trim().chars().take(48).map(|character| if character.is_whitespace() { ' ' } else { character }).collect();
+        let label = if preview.is_empty() { "Copy recovered draft" } else { &preview };
+        items = items.child(el().key(format!("copy-recovered-draft-{generation}"))
+            .role("button").label(format!("Copy recovered draft: {label}")).focusable(true)
+            .w_full().h(28.0).px(6.0).radius(7.0).fill(tone("#282828"))
+            .child(text(label.to_owned()).font(type_::LABEL).color(theme.text))
+            .on_press_tx(move |chat: &mut Chat, tx| {
+                if let Some(draft) = chat.draft_recovery.entries.iter().find(|draft| draft.generation == generation) {
+                    tx.copy(draft.text.clone());
+                }
+            }));
+    }
+    Some(col().w_full().gap(4.0)
+        .child(text("Recovered drafts · Select to copy").font(type_::LABEL).color(theme.text_secondary))
+        .child(items.max_h(100.0).scroll(ScrollSpec::default())))
+}
+
 fn approval_panel(chat: &Chat, theme: Theme) -> El {
-    let available = !chat.approvals.unavailable && !chat.busy && !chat.checking_model && chat.approvals.pending.is_none();
+    let available = !chat.approvals.unavailable && !chat.busy && !chat.checking_model
+        && chat.approvals.pending.is_none() && chat.project_events.is_none();
     let mut panel = col().key("approval-panel").w_full().gap(8.0)
         .child(text("Approvals").font(type_::LABEL).color(theme.text_secondary));
     if let Some(notice) = &chat.approvals.notice {
@@ -592,13 +621,15 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         (InspectorTab::Activity, "activity-tab", "Activity"),
         (InspectorTab::Files, "files-tab", "Files"),
         (InspectorTab::Changes, "changes-tab", "Changes"),
+        (InspectorTab::Tasks, "tasks-tab", "Tasks"),
         (InspectorTab::Settings, "settings-tab", "Settings"),
     ] {
         let button = control(key, label, theme, chat.inspector_tab == tab, move |chat| {
-            chat.inspector_tab = tab;
+            chat.set_inspector_tab(tab);
             match tab {
                 InspectorTab::Files => chat.open_project_files(),
                 InspectorTab::Changes => chat.open_project_changes(),
+                InspectorTab::Tasks => chat.refresh_tasks(),
                 _ => {}
             }
         });
@@ -629,9 +660,19 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         }
         InspectorTab::Files => project_files_panel(chat, theme),
         InspectorTab::Changes => project_changes_panel(chat, theme),
-        InspectorTab::Settings => col().w_full().gap(9.0)
-            .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
-                |state| state.audio = !state.audio)),
+        InspectorTab::Tasks => crate::task_catalog::view(
+            &chat.tasks, theme, chat.task_panel_ready(), Chat::refresh_tasks, Chat::open_task_conversation,
+        ),
+        InspectorTab::Settings => {
+            let panel = col().w_full().gap(9.0)
+                .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" },
+                    theme, chat.audio, Chat::toggle_audio));
+            if chat.settings_error {
+                panel.child(text("Could not save desktop settings.").font(type_::LABEL).color(theme.text_secondary))
+            } else {
+                panel
+            }
+        }
     };
     let scroll_key = if chat.inspector_tab == InspectorTab::Files
         && chat.files.as_ref().is_some_and(|files| files.preview.is_some())
@@ -663,7 +704,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     };
     col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
         .child(row().w_full().child(el().grow(1.0))
-            .child(control("close-details", "Close", theme, false, |chat| chat.inspector = false)))
+            .child(control("close-details", "Close", theme, false, |chat| chat.set_inspector(false))))
         .child(col().w_full().center_y().gap(10.0)
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
