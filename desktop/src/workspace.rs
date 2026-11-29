@@ -224,6 +224,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .grow(1.0).shrink().min_w(0.0)
         .h(40.0).px(9.0)
         .on_edit(|state: &mut Chat| &mut state.draft)
+        .on_input_change(|state: &mut Chat, _| state.save_draft())
         .on_submit(|state: &mut Chat, _| state.send());
     col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
         .child(row().w_full().h(48.0).center()
@@ -244,11 +245,38 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .children(chat.history_pager.error.as_ref().map(|message| {
                 text(message.clone()).font(type_::LABEL).color(theme.text_secondary)
             }))
+            .children(chat.draft_error.or(chat.draft_save_failed.then_some("Could not save the draft."))
+                .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
+            .children(recovered_drafts(chat, theme))
             .child(row().w_full().h(46.0).center_y().gap(5.0).px(5.0)
                 .radius(19.0).fill(tone("#202020")).border(1.0, tone("#343434"))
                 .child(input)
                 .child(control("send", if waiting { "Working…" } else { "Send" },
                     theme, !waiting && !chat.checking_model, Chat::send))))
+}
+
+fn recovered_drafts(chat: &Chat, theme: Theme) -> Option<El> {
+    if chat.draft_recovery.entries.is_empty() {
+        return None;
+    }
+    let mut items = col().w_full().gap(4.0);
+    for draft in &chat.draft_recovery.entries {
+        let generation = draft.generation.clone();
+        let preview: String = draft.text.trim().chars().take(48).map(|character| if character.is_whitespace() { ' ' } else { character }).collect();
+        let label = if preview.is_empty() { "Copy recovered draft" } else { &preview };
+        items = items.child(el().key(format!("copy-recovered-draft-{generation}"))
+            .role("button").label(format!("Copy recovered draft: {label}")).focusable(true)
+            .w_full().h(28.0).px(6.0).radius(7.0).fill(tone("#282828"))
+            .child(text(label.to_owned()).font(type_::LABEL).color(theme.text))
+            .on_press_tx(move |chat: &mut Chat, tx| {
+                if let Some(draft) = chat.draft_recovery.entries.iter().find(|draft| draft.generation == generation) {
+                    tx.copy(draft.text.clone());
+                }
+            }));
+    }
+    Some(col().w_full().gap(4.0)
+        .child(text("Recovered drafts · Select to copy").font(type_::LABEL).color(theme.text_secondary))
+        .child(items.max_h(100.0).scroll(ScrollSpec::default())))
 }
 
 fn approval_panel(chat: &Chat, theme: Theme) -> El {

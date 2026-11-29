@@ -18,6 +18,8 @@ Use the same local home and model configuration as `lofibot chat`. The bridge re
 
 On macOS, run `desktop/scripts/bundle-macos.sh` and double-click the resulting app under `desktop/target`. The app icon is generated from `desktop/assets/app-icon.png`. The development bundle uses the checkout's built CLI and local Node installation. Configure the model through the CLI's persisted configuration for Finder launches. The window shows the configured default model or a configuration error. Individual Agent roles may have their own configured models. To use the offline fixture explicitly, launch from the terminal with `LOFIBOT_ALLOW_MOCK_FIXTURE=1`. The headless example below needs no model setup.
 
+Composer drafts are stored per conversation in the active Agent profile. If another window saved a newer version, **Recovered drafts** keeps the conflicting text available to copy. Quitting gives pending draft writes a short flush window.
+
 ## Headless preview
 
 The example scene runs offline and renders the same view as the desktop window.
