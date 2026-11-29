@@ -80,7 +80,8 @@ jobs:
                   return json.dumps(json.load(tree)['accessibility'])
 
           draft = accessibility('0.6')
-          assert r'\nSecond line' in draft
+          expected = json.dumps('First line\nSecond line')
+          assert expected in draft, draft[draft.find('"multiline-text-input"'):][:480]
           assert '2 tasks completed, 1 pending' not in draft
           sent = accessibility('1.2')
           assert '2 tasks completed, 1 pending' in sent
