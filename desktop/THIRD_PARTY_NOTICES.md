@@ -5,6 +5,8 @@ Parts of `src/sound.rs` are adapted from the OpenCode (Rune) project's MIT-licen
 - [`features/egg/src/sound/dsp.rs`](https://github.com/anomalyco/opencode-rune/blob/b56739b1f6bdcf69701a4201cd0cedfbd108fa09/features/egg/src/sound/dsp.rs)
 - [`features/egg/src/sound/synth.rs`](https://github.com/anomalyco/opencode-rune/blob/b56739b1f6bdcf69701a4201cd0cedfbd108fa09/features/egg/src/sound/synth.rs)
 
+The terminal keyboard mapping in `src/terminal_panel.rs` is adapted from [OpenCode Rune terminal-surface input](https://github.com/anomalyco/opencode-rune/blob/b56739b1f6bdcf69701a4201cd0cedfbd108fa09/features/terminal-surface/src/input.rs).
+
 MIT License
 
 Copyright (c) 2026 Anomaly

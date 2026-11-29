@@ -226,6 +226,14 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .h(40.0).px(9.0)
         .on_edit(|state: &mut Chat| &mut state.draft)
         .on_submit(|state: &mut Chat, _| state.send());
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let terminal_toggle = crate::terminal_panel::toggle(chat, theme);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let terminal_toggle: Option<El> = None;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let terminal = crate::terminal_panel::view(chat, theme);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let terminal: Option<El> = None;
     col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
         .child(row().w_full().h(48.0).center()
             .child(row().key("conversation-profile").role("button").label("LofiBot details")
@@ -234,6 +242,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(main_avatar(chat, 22.0))
                 .child(text("LofiBot").font(type_::BODY).color(theme.text))
                 .on_press(|state: &mut Chat| state.inspector = !state.inspector))
+            .children(terminal_toggle)
             .children(chat.can_load_older_history().then(||
                 control("load-older-history", "Load older messages", theme, false, Chat::load_older_history)))
             .children(chat.history_pager.pending.is_some().then(||
@@ -250,6 +259,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(input)
                 .child(control("send", if waiting { "Working…" } else { "Send" },
                     theme, !waiting && !chat.checking_model, Chat::send))))
+        .children(terminal)
 }
 
 fn approval_panel(chat: &Chat, theme: Theme) -> El {
