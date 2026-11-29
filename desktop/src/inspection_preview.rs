@@ -2,7 +2,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use opencode_code_view::{
-    CodeDocState, CodeViewer, DefaultKeys, DiffDocState, DiffViewer, Prepared, PreparedDiffDoc, Prior,
+    CodeDocState, CodeViewer, DefaultKeys, DiffDocState, DiffViewer, KeyMatch, Prepared, PreparedDiffDoc, Prior,
 };
 use rune::{El, Key, TextEdit, TextStyle, Tx, col, row, text, text_input};
 use rune_kit::diff::parse;
@@ -230,8 +230,17 @@ fn compact_find_bar(palette: &Pal, key: &str, input: &TextEdit, count: usize, in
         .on_edit(move |chat: &mut Chat| find_edit(chat, &edit))
         .on_input_change(move |chat: &mut Chat, tx| find_changed(chat, &changed, tx))
         .on_input_key(move |chat: &mut Chat, event, tx| {
-            if !matches!(event.key, Key::Escape | Key::Enter) || find_edit(chat, &keyboard).is_composing() {
+            let is_find = DefaultKeys.is_find(event, tx);
+            if !is_find && !matches!(event.key, Key::Escape | Key::Enter) {
                 return false;
+            }
+            let field = find_edit(chat, &keyboard);
+            if field.is_composing() {
+                return false;
+            }
+            if is_find {
+                field.set_selection(0, field.text.len());
+                return true;
             }
             if event.key == Key::Escape {
                 find_close(chat, &keyboard, tx);
@@ -277,6 +286,11 @@ fn keyboard_scope(chat: &Chat, palette: &Pal, target: Target, content: El) -> El
     col().key(format!("{key}-keyboard")).w_full().grow(1.0).min_h(0.0)
         .label("Code preview").focusable(true)
         .on_key(move |chat: &mut Chat, event, tx| {
+            if DefaultKeys.is_copy_selection(event, tx)
+                && tx.text_selection().is_some_and(|selection| !selection.texts().is_empty())
+            {
+                return false;
+            }
             match target.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git) {
                 Some(InspectionPreview::Code(doc)) if doc.content().is_text() => {
                     doc.handle_key(&format!("{key}-scroll"), event, tx, &DefaultKeys)
@@ -399,7 +413,8 @@ mod tests {
         ), (224.0, 260.0), rune::Env::new(true, 1.0));
         ui.frame(0.0);
         ui.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
-        ui.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Mods::default() } });
+        let find = || KeyEvent { key: Key::Command('f'), mods: Mods { cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Mods::default() } };
+        ui.key(find());
         ui.frame(0.016);
         assert!(ui.presented("inspection-find-input").is_some());
         ui.key(KeyEvent { key: Key::Text("北京".into()), mods: Mods::default() });
@@ -413,8 +428,12 @@ mod tests {
         ui.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
         ui.frame(0.048);
         assert_eq!(read(&ui.state), (2, 1));
-        ui.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        ui.key(find());
+        ui.key(KeyEvent { key: Key::Text("上海".into()), mods: Mods::default() });
         ui.frame(0.064);
+        assert_eq!(read(&ui.state), (1, 0));
+        ui.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        ui.frame(0.080);
         assert!(matches!(target.read(&ui.state), Some(InspectionPreview::Code(doc)) if !doc.find_open()));
         ui.frame(0.5);
         assert!(ui.presented("inspection-find-input").is_none());
