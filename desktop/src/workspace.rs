@@ -883,7 +883,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(el().key("close-details").role("button").label("Close details").focusable(true)
                 .w(28.0).h(28.0).center().radius(5.0).hover(tone("#e0e0e0"))
                 .child(text("×").font(type_::BODY).color(theme.text_secondary))
-                .on_press(|chat: &mut Chat| chat.inspector = false)))
+                .on_press(|chat: &mut Chat| chat.set_inspector(false))))
         .child(tabs)
         .child(project_tabs)
         .child(body)
@@ -1090,13 +1090,13 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
                 chat.sidebar = !chat.sidebar;
             }))
             .child(chrome_button("rail-activity", "≡", theme, false, |chat| {
-                chat.inspector = true;
-                chat.inspector_tab = InspectorTab::Activity;
+                chat.set_inspector(true);
+                chat.set_inspector_tab(InspectorTab::Activity);
             }))
             .child(el().grow(1.0))
             .child(chrome_button("rail-settings", "⚙", theme, false, |chat| {
-                chat.inspector = true;
-                chat.inspector_tab = InspectorTab::Settings;
+                chat.set_inspector(true);
+                chat.set_inspector_tab(InspectorTab::Settings);
             }));
         workspace = workspace.child(rail).child(divider()).child(sidebar(chat, theme)).child(resize_divider(chat, crate::settings::Pane::Sidebar));
     }
