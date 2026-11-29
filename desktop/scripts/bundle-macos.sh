@@ -7,19 +7,48 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 desktop_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-node_dir=$(dirname "$(command -v node)")
+node_bin=$(node -p "process.execPath")
+node_dir=$(dirname "$node_bin")
 cd "$desktop_dir/.."
-repo_dir=$(pwd)
 pnpm build
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$desktop_dir/target}"
 cargo build --locked --manifest-path "$desktop_dir/Cargo.toml"
+if [ ! -x "$CARGO_TARGET_DIR/debug/lofibot-desktop" ]; then
+    echo "The native build did not produce a runnable executable." >&2
+    exit 1
+fi
 
 app="$desktop_dir/target/LofiBot.app"
-bundle="$app/Contents"
+mkdir -p "$desktop_dir/target"
+staging=$(mktemp -d "$desktop_dir/target/.lofibot-bundle.XXXXXX")
+publish_lock=
+cleanup() {
+    if [ -n "$publish_lock" ]; then
+        if [ ! -e "$app" ] && [ -e "$staging/previous.app" ]; then
+            mv "$staging/previous.app" "$app" || :
+        fi
+        rmdir "$publish_lock"
+    fi
+    if [ ! -e "$staging/previous.app" ] || [ -e "$app" ]; then
+        rm -rf "$staging"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+built_app="$staging/LofiBot.app"
+bundle="$built_app/Contents"
 mkdir -p "$bundle/MacOS" "$bundle/Resources"
-icon_dir=$(mktemp -d)
-trap 'rm -rf "$icon_dir"' EXIT
-iconset="$icon_dir/LofiBot.iconset"
+backend="$bundle/Resources/backend"
+mkdir -p "$backend/bin"
+cp -c "$node_bin" "$backend/bin/node"
+cp "$node_dir/../LICENSE" "$backend/NODE-LICENSE"
+cp "$desktop_dir/../LICENSE" "$backend/LOFIBOT-LICENSE"
+cp "$desktop_dir/../package.json" "$desktop_dir/../pnpm-lock.yaml" "$backend/"
+cp -R "$desktop_dir/../dist" "$backend/"
+pnpm --dir "$backend" install --prod --frozen-lockfile --ignore-scripts \
+    --config.node-linker=isolated --config.virtual-store-dir=node_modules/.pnpm \
+    --config.package-import-method=copy
+iconset="$staging/LofiBot.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$desktop_dir/assets/app-icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
@@ -27,16 +56,34 @@ for size in 16 32 128 256 512; do
     sips -z "$double" "$double" "$desktop_dir/assets/app-icon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$bundle/Resources/LofiBot.icns"
-cp "$CARGO_TARGET_DIR/debug/lofibot-desktop" "$bundle/MacOS/lofibot-desktop"
-printf '%s\n' "$node_dir" > "$bundle/Resources/node-dir"
-printf '%s\n' "$repo_dir" > "$bundle/Resources/repo-dir"
+cp -c "$CARGO_TARGET_DIR/debug/lofibot-desktop" "$bundle/MacOS/lofibot-desktop"
+cat > "$backend/launch-cli" <<'CLI'
+#!/bin/sh
+set -eu
+backend=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+: "${LOFIBOT_HOME:=$HOME/Library/Application Support/LofiBot/Agent}"
+case "$LOFIBOT_HOME" in
+    /*) ;;
+    *) LOFIBOT_HOME="$(pwd)/$LOFIBOT_HOME" ;;
+esac
+export LOFIBOT_HOME
+# The bundled backend can sit inside a source checkout during local development.
+cd /
+exec "$backend/bin/node" "$backend/dist/cli/main.js" "$@"
+CLI
+chmod +x "$backend/launch-cli"
 cat > "$bundle/MacOS/launch" <<'LAUNCH'
 #!/bin/sh
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-PATH="$(cat "$here/../Resources/node-dir"):$PATH"
-export PATH
-cd "$(cat "$here/../Resources/repo-dir")"
+: "${LOFIBOT_DESKTOP_CLI:=$here/../Resources/backend/launch-cli}"
+# Rust resolves the project catalog before starting the backend.
+: "${LOFIBOT_HOME:=$HOME/Library/Application Support/LofiBot/Agent}"
+case "$LOFIBOT_HOME" in
+    /*) ;;
+    *) LOFIBOT_HOME="$(pwd)/$LOFIBOT_HOME" ;;
+esac
+export LOFIBOT_DESKTOP_CLI LOFIBOT_HOME
 exec "$here/lofibot-desktop" "$@"
 LAUNCH
 chmod +x "$bundle/MacOS/launch"
@@ -56,4 +103,21 @@ cat > "$bundle/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+codesign --force --sign - "$bundle/MacOS/lofibot-desktop"
+codesign --force --sign - "$built_app"
+codesign --verify --deep --strict "$built_app"
+"$backend/launch-cli" --version
+# Verify the staged executable before replacing a previously usable bundle.
+"$bundle/MacOS/launch" --scene example --tree "$staging/window.json"
+grep -qF 'Conversations' "$staging/window.json"
+lock="$desktop_dir/target/.lofibot-bundle-publish"
+if ! mkdir "$lock"; then
+    echo "Another build is publishing the macOS bundle." >&2
+    exit 1
+fi
+publish_lock="$lock"
+if [ -e "$app" ]; then
+    mv "$app" "$staging/previous.app"
+fi
+mv "$built_app" "$app"
 printf '%s\n' "$app"
