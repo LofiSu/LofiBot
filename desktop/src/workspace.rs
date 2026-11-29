@@ -823,7 +823,9 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             }
             body
         }
-        InspectorTab::Files if chat.selected_project.is_none() => file_explorer(chat, theme),
+        InspectorTab::Files if chat.selected_project.is_none() => {
+            col().w_full().child(file_explorer(chat, theme))
+        }
         InspectorTab::Files => project_files_panel(chat, theme),
         InspectorTab::Changes => project_changes_panel(chat, theme),
         InspectorTab::Tasks => crate::task_catalog::view(
