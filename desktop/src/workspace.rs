@@ -206,6 +206,13 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         }))
 }
 
+fn conversation_title(chat: &Chat) -> &str {
+    chat.conversations.iter()
+        .find(|conversation| conversation.id == chat.conversation)
+        .map(|conversation| conversation.title.as_str())
+        .unwrap_or("LofiBot")
+}
+
 fn conversation(chat: &Chat, theme: Theme) -> El {
     let transcript = session_view::read_only(
         chat,
@@ -213,10 +220,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         &chat.timeline.transcript.session,
         Some(&chat.timeline.transcript),
     );
-    let conversation_title = chat.conversations.iter()
-        .find(|conversation| conversation.id == chat.conversation)
-        .map(|conversation| conversation.title.as_str())
-        .unwrap_or("LofiBot");
+    let conversation_title = conversation_title(chat);
     let input = text_input(&chat.draft, type_::BODY)
         .key("composer")
         .label("Message")
@@ -339,11 +343,15 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(text(worktree.path.display().to_string()).font(type_::BODY).selectable(true).color(theme.text).w_full());
     }
     col().key("desktop-inspector").w(INSPECTOR_WIDTH).h_full().padding(14.0).gap(12.0).fill(tone("#f3f3f3"))
-        .child(row().w_full().child(el().grow(1.0))
-            .child(control("close-details", "Close", theme, false, |chat| chat.inspector = false)))
-        .child(col().w_full().center_y().gap(10.0)
-            .child(main_avatar(chat, 56.0))
-            .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
+        .child(row().key("inspector-header").w_full().min_h(40.0).center_y().gap(9.0)
+            .child(main_avatar(chat, 36.0))
+            .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
+                .child(text(conversation_title(chat)).font(type_::BODY).color(theme.text))
+                .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary)))
+            .child(el().key("close-details").role("button").label("Close details").focusable(true)
+                .w(28.0).h(28.0).center().radius(5.0).hover(tone("#e0e0e0"))
+                .child(text("×").font(type_::BODY).color(theme.text_secondary))
+                .on_press(|chat: &mut Chat| chat.inspector = false)))
         .child(tabs)
         .child(body.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
 }
@@ -385,10 +393,7 @@ fn titlebar(chat: &Chat, theme: Theme) -> El {
         .child(chrome_button("toggle-sidebar", "Sidebar", theme, chat.sidebar, |chat| {
             chat.sidebar = !chat.sidebar;
         }));
-    let title = chat.conversations.iter()
-        .find(|conversation| conversation.id == chat.conversation)
-        .map(|conversation| conversation.title.as_str())
-        .unwrap_or("LofiBot");
+    let title = conversation_title(chat);
     let mut tabs = row().center_y().gap(3.0)
         .child(row().key("conversation-tab").role("button").label(title)
             .focusable(true).center_y().gap(5.0).h(30.0).px(7.0).radius(5.0)
