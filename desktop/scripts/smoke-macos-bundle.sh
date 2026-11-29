@@ -13,6 +13,13 @@ test -d "$source_app/Contents" || {
     exit 1
 }
 
+app_minimum=$(plutil -extract LSMinimumSystemVersion raw "$source_app/Contents/Info.plist")
+native_minimum=$(xcrun vtool -show-build "$source_app/Contents/MacOS/lofibot-desktop" | awk '$1 == "minos" { print $2 }')
+if [ "$app_minimum" != "13.0" ] || [ "$native_minimum" != "$app_minimum" ]; then
+    echo "Expected macOS 13.0 deployment metadata in both Info.plist and the native executable." >&2
+    exit 1
+fi
+
 previous_app=
 if [ "$#" -ge 2 ]; then
     previous_app=$(CDPATH= cd -- "$2" && pwd)
