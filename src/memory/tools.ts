@@ -7,7 +7,7 @@ import { UserError } from '../shared/errors.ts'
 import { threadKey, type ChannelRef, type Role, type Ticket } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { memoryNoteResult, MemoryNotes, type Note, type WikiChange } from './notes.ts'
-import { readMemoryTranscript, readScopedMemoryTranscript } from './transcript.ts'
+import { MAX_ENTRIES, readMemoryTranscript, readScopedMemoryTranscript } from './transcript.ts'
 
 export const memorySpec: ToolSpec = {
   anthropicType: 'memory_20250818',
@@ -40,7 +40,8 @@ export const transcriptSpec: ToolSpec = {
   description: 'Read original conversation evidence in this session, newest first. '
     + 'Use scope: memory to browse or search human evidence in authorized sibling conversations. '
     + 'Pass a returned ref or an Evidence rows number as ref.id to retrieve a source. '
-    + 'Use before for older evidence. Assistant statements may be unverified.',
+    + 'Pass the returned before cursor with the same query to check older evidence, including after an empty page. '
+    + 'For conflicting or incomplete evidence, verify each qualifier in the request before answering. Assistant statements may be unverified.',
   parameters: {
     type: 'object',
     additionalProperties: false,
@@ -55,7 +56,7 @@ export const transcriptSpec: ToolSpec = {
         },
       },
       before: { type: 'integer', minimum: 1 },
-      limit: { type: 'integer', minimum: 1 },
+      limit: { type: 'integer', minimum: 1, maximum: MAX_ENTRIES },
     },
   },
 }
