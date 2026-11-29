@@ -115,17 +115,20 @@ struct Target {
     project: u64,
     path: std::path::PathBuf,
     side: Option<ChangeView>,
+    changes_revision: Option<u64>,
 }
 
 impl Target {
     fn key(&self) -> String {
         let mut hash = DefaultHasher::new();
-        (self.project, &self.path, self.side).hash(&mut hash);
+        (self.project, &self.path, self.side, self.changes_revision).hash(&mut hash);
         format!("project-code-{:016x}", hash.finish())
     }
 
     fn read<'a>(&self, chat: &'a Chat) -> Option<&'a InspectionPreview> {
-        if chat.selected_project != Some(self.project) {
+        if chat.selected_project != Some(self.project)
+            || self.changes_revision.is_some_and(|revision| revision != chat.changes_revision)
+        {
             return None;
         }
         if let Some(side) = self.side {
@@ -142,10 +145,11 @@ impl Target {
     fn write<'a>(
         &self,
         project: Option<u64>,
+        changes_revision: u64,
         files: &'a mut Option<crate::file_browser::FileBrowser>,
         git: &'a mut Option<crate::git_browser::GitBrowser>,
     ) -> Option<&'a mut InspectionPreview> {
-        if project != Some(self.project) {
+        if project != Some(self.project) || self.changes_revision.is_some_and(|revision| revision != changes_revision) {
             return None;
         }
         if let Some(side) = self.side {
@@ -170,7 +174,7 @@ pub(crate) fn view(
     path: &Path,
     side: Option<ChangeView>,
 ) -> El {
-    let target = Target { project, path: path.to_owned(), side };
+    let target = Target { project, path: path.to_owned(), side, changes_revision: side.map(|_| chat.changes_revision) };
     let key = target.key();
     let read = target.clone();
     if matches!(target.read(chat), Some(InspectionPreview::Diff(_))) {
@@ -181,7 +185,7 @@ pub(crate) fn view(
                 _ => &chat.inspection_fallback.diff,
             },
             move |chat: &mut Chat| {
-                match target.write(chat.selected_project, &mut chat.files, &mut chat.git) {
+                match target.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git) {
                     Some(InspectionPreview::Diff(doc)) => doc,
                     _ => &mut chat.inspection_fallback.diff,
                 }
@@ -197,7 +201,7 @@ pub(crate) fn view(
             _ => &chat.inspection_fallback.code,
         },
         move |chat: &mut Chat| {
-            match target.write(chat.selected_project, &mut chat.files, &mut chat.git) {
+            match target.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git) {
                 Some(InspectionPreview::Code(doc)) => doc,
                 _ => &mut chat.inspection_fallback.code,
             }
@@ -209,6 +213,29 @@ pub(crate) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_changes_viewer_cannot_read_or_update_the_same_path_in_another_checkout() {
+        use crate::git_browser::{ChangePreview, GitBrowser};
+        let path = Path::new("same.txt");
+        let previous = Target {
+            project: 4, path: path.to_owned(), side: Some(ChangeView::Untracked), changes_revision: Some(1),
+        };
+        let current = Target { changes_revision: Some(2), ..previous.clone() };
+        let mut git = GitBrowser::start(std::env::temp_dir(), Vec::new(), std::sync::Arc::new(|| {}));
+        git.preview = Some(ChangePreview {
+            path: path.to_owned(), side: ChangeView::Untracked,
+            contents: Ok(PreparedPreview::source(path, Preview::Text("Worker file".into())).mount(path)),
+        });
+        let mut chat = Chat {
+            selected_project: Some(4), changes_revision: 2, git: Some(git), ..Chat::default()
+        };
+        assert_ne!(previous.key(), current.key());
+        assert!(previous.read(&chat).is_none());
+        assert!(current.read(&chat).is_some());
+        assert!(previous.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git).is_none());
+        assert!(current.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git).is_some());
+    }
 
     #[test]
     fn prepares_source_lines_and_preserves_whitespace() {

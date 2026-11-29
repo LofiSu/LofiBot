@@ -20,9 +20,15 @@ it('lists desktop tasks across conversations without exposing shared or non-desk
       speculative: false,
     }
     const put = (id: string, extra: object) => store.putDoc('ticket', id, { ...base, id, ...extra })
-    put('queued', { channels: [destination('desktop-main')] })
+    put('queued', { channels: [destination('desktop-main')], originTriggerId: 'owned-origin' })
+    store.putDoc('trigger', 'owned-origin', { channel: {
+      ...destination('desktop-main'), address: { desktop: '1', workspaceRoot: home },
+    } })
+    store.putDoc('trigger', 'foreign-origin', { channel: {
+      ...destination('desktop-main'), address: { desktop: '1', workspaceRoot: home },
+    } })
     put('approval', {
-      channels: [destination('desktop-other')],
+      channels: [destination('desktop-other')], originTriggerId: 'foreign-origin',
       createdAt: '2026-01-02T00:00:00.000Z',
       collab: { approvals: [{ status: 'pending', action: 'Do not expose action in catalog' }] },
     })
@@ -39,7 +45,7 @@ it('lists desktop tasks across conversations without exposing shared or non-desk
         { id: 'approval', conversationId: 'other', title: base.title, createdAt: '2026-01-02T00:00:00.000Z',
           state: 'approval', pendingApprovals: 1, outcome: null },
         { id: 'queued', conversationId: 'main', title: base.title, createdAt: base.createdAt,
-          state: 'queued', pendingApprovals: 0, outcome: null },
+          state: 'queued', pendingApprovals: 0, outcome: null, workspaceProject: home },
         { id: 'done', conversationId: 'other', title: base.title, createdAt: base.createdAt,
           state: 'finished', pendingApprovals: 0, outcome: 'ready' },
       ],

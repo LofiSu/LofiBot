@@ -130,6 +130,8 @@ struct Chat {
     selected_project: Option<u64>,
     files: Option<file_browser::FileBrowser>,
     git: Option<git_browser::GitBrowser>,
+    task_changes: Option<String>,
+    changes_revision: u64,
     inspection_fallback: inspection_preview::ViewerFallback,
     file_error: Option<String>,
     startup_project: Option<u64>,
@@ -182,6 +184,8 @@ impl Default for Chat {
             selected_project: None,
             files: None,
             git: None,
+            task_changes: None,
+            changes_revision: 0,
             inspection_fallback: inspection_preview::ViewerFallback::default(),
             file_error: None,
             startup_project: None,
@@ -189,6 +193,16 @@ impl Default for Chat {
             terminal: terminal_panel::Panel::default(),
         }
     }
+}
+
+fn task_workspace(home: &std::path::Path, task: &str) -> Option<std::path::PathBuf> {
+    if task.is_empty() || task.len() > 128
+        || !task.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+    {
+        return None;
+    }
+    let root = home.canonicalize().ok()?.join("workspaces").join(format!("worker_{task}"));
+    (root.canonicalize().ok()? == root && root.is_dir()).then_some(root)
 }
 
 impl Chat {
@@ -917,6 +931,8 @@ impl Chat {
         // a directory or preview from the previous project appearing in the new one.
         self.files = None;
         self.git = None;
+        self.task_changes = None;
+        self.changes_revision = self.changes_revision.wrapping_add(1);
         self.file_error = None;
         match self.inspector_tab {
             workspace::InspectorTab::Files => self.open_project_files(),
@@ -933,6 +949,34 @@ impl Chat {
 
     fn selected_project_folder(&self) -> Option<(std::path::PathBuf, Waker)> {
         Some((self.selected_project_root()?.to_owned(), self.waker.clone()?))
+    }
+
+    fn select_project_changes(&mut self) {
+        if self.task_changes.take().is_some() {
+            self.git = None;
+            self.changes_revision = self.changes_revision.wrapping_add(1);
+        }
+        self.open_project_changes();
+    }
+
+    fn open_task_changes(&mut self, task: &str, conversation: &str, project_root: &std::path::Path) {
+        let home = bridge::agent_home().ok();
+        self.open_task_changes_from(home.as_deref(), task, conversation, project_root);
+    }
+
+    fn open_task_changes_from(&mut self, home: Option<&std::path::Path>, task: &str, conversation: &str, project_root: &std::path::Path) {
+        let Some(project) = self.projects.as_ref().and_then(|catalog| catalog.project_for(conversation))
+            .filter(|project| project.root == project_root)
+            .map(|project| project.id)
+        else { return };
+        self.select_project(Some(project));
+        self.set_inspector(true);
+        self.set_inspector_tab(workspace::InspectorTab::Changes);
+        self.task_changes = Some(task.into());
+        self.changes_revision = self.changes_revision.wrapping_add(1);
+        self.git = home.and_then(|home| task_workspace(home, task))
+            .zip(self.waker.clone())
+            .map(|(root, waker)| git_browser::GitBrowser::start(root, Vec::new(), waker));
     }
 
     fn open_project_changes(&mut self) {
@@ -1092,6 +1136,8 @@ impl Chat {
                     let selection = update.selection.or_else(|| restored.map(Some));
                     if roots_changed && self.git.is_some() {
                         self.git = None;
+                        self.task_changes = None;
+                        self.changes_revision = self.changes_revision.wrapping_add(1);
                         if selection.is_none_or(|selection| selection == self.selected_project) {
                             self.open_project_changes();
                         }
@@ -1243,6 +1289,63 @@ mod tests {
             Some((_, Ok(inspection_preview::InspectionPreview::Code(doc)))) if doc.text() == "第二个项目"));
         chat.select_project(None);
         assert!(chat.files.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn task_changes_use_only_the_bound_local_worker_checkout() {
+        use std::os::unix::fs::symlink;
+        use std::path::{Path, PathBuf};
+        use std::process::Command;
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = Temp(std::env::temp_dir().join(format!("lofibot-task-changes-{}-{nonce}", std::process::id())));
+        let home = temp.0.canonicalize().unwrap_or_else(|_| temp.0.clone());
+        let project = home.join("project");
+        let other = home.join("other");
+        let worker = home.join("workspaces/worker_ticket_1");
+        for root in [&project, &other, &worker] {
+            std::fs::create_dir_all(root).unwrap();
+            assert!(Command::new("/usr/bin/git").current_dir(root).args(["init", "-q"]).status().unwrap().success());
+        }
+        std::fs::write(project.join("owner.txt"), "Owner checkout").unwrap();
+        std::fs::write(worker.join("agent.txt"), "Worker change").unwrap();
+        symlink(&other, home.join("workspaces/worker_ticket_2")).unwrap();
+        assert!(task_workspace(&home, "ticket_2").is_none());
+        assert!(task_workspace(&home, "../project").is_none());
+
+        let mut catalog = projects::ProjectCatalog::open(home.join("projects.json")).unwrap();
+        let project = catalog.add_project(&project).unwrap();
+        let other = catalog.add_project(&other).unwrap();
+        catalog.assign_conversation("chat", project.id).unwrap();
+        let mut chat = Chat {
+            projects: Some(catalog),
+            waker: Some(std::sync::Arc::new(|| {})),
+            ..Chat::default()
+        };
+        chat.open_task_changes_from(Some(&home), "ticket_1", "chat", &other.root);
+        assert!(chat.git.is_none());
+        chat.open_task_changes_from(Some(&home), "ticket_1", "chat", &project.root);
+        assert_eq!(chat.task_changes.as_deref(), Some("ticket_1"));
+        let git = chat.git.as_mut().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while git.loading() {
+            git.poll();
+            assert!(Instant::now() < deadline, "Worker changes did not load");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(git.changes.len(), 1);
+        assert_eq!(git.changes[0].path, Path::new("agent.txt"));
+        chat.select_project_changes();
+        assert!(chat.task_changes.is_none());
+        assert_ne!(chat.changes_revision, 0);
     }
 
     #[cfg(target_os = "macos")]
