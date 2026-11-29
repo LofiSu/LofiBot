@@ -63,7 +63,7 @@ export interface RouterPorts {
   receive(trigger: Trigger): ReceiveResult
   decide(triggerId: string, outcome: AssessmentOutcome): Decision
   /** Reply to the Thread that produced the input; falls back to the Ticket's first Channel. */
-  reply(ticketId: string, text: string, purpose: string, threadKey?: string): void
+  reply(ticketId: string, text: string, purpose: string, threadKey?: string, previewId?: string): void
   /** End a live ticket and its running assignment. Router-owned. */
   stop(ticketId: string, reason: string): void
   subscribe(ticketId: string, threadKey: string, opts?: { contextOnly?: boolean }): void

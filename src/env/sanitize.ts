@@ -40,7 +40,7 @@ export function secretValues(env: NodeJS.ProcessEnv): string[] {
  * value was never in our environment, so `secretValues` cannot know it.
  * It is defense in depth, not a guarantee for arbitrary secret formats.
  */
-const CREDENTIAL_PATTERNS: readonly { pattern: RegExp; replacement: string }[] = [
+const CREDENTIAL_PATTERNS: readonly { pattern: RegExp; replacement: string; preservePrefixGroups?: number }[] = [
   // A truncated block must not leave key material behind, and the `|$`
   // alternative keeps a header with no end marker a single linear scan.
   { pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, replacement: '[redacted]' },
@@ -48,7 +48,7 @@ const CREDENTIAL_PATTERNS: readonly { pattern: RegExp; replacement: string }[] =
   // Horizontal whitespace only: an empty assignment must not consume the next line.
   { pattern: /\b(?:aws_secret_access_key|aws_access_key_id|aws_session_token)[ \t]*=[ \t]*\S*/gi, replacement: '[redacted]' },
   // `aws configure export-credentials` JSON fields.
-  { pattern: /\b(AccessKeyId|SecretAccessKey|SessionToken)\b("?\s*:\s*")[^"\s,}]+/g, replacement: '$1$2[redacted]' },
+  { pattern: /\b(AccessKeyId|SecretAccessKey|SessionToken)\b("?\s*:\s*")[^"\s,}]+/g, replacement: '$1$2[redacted]', preservePrefixGroups: 2 },
   { pattern: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, replacement: '[redacted]' },
   { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, replacement: '[redacted]' },
   { pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replacement: '[redacted]' },
@@ -102,6 +102,15 @@ export function redactKnownSecrets(
     while (start !== -1) {
       matches.push({ start, end: start + secret.length })
       start = text.indexOf(secret, start + 1)
+    }
+  }
+  // Find shapes on the same original text as literal values. Masking one
+  // first could break recognition of an overlapping credential.
+  for (const { pattern, preservePrefixGroups = 0 } of CREDENTIAL_PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      const prefixLength = match.slice(1, preservePrefixGroups + 1)
+        .reduce((length, part) => length + (part?.length ?? 0), 0)
+      matches.push({ start: match.index + prefixLength, end: match.index + match[0].length })
     }
   }
   matches.sort((left, right) => left.start - right.start || right.end - left.end)
