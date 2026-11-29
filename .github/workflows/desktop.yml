@@ -66,6 +66,22 @@ jobs:
           grep -F 'Hello from Rune!' /tmp/lofibot.json
           grep -F 'Message LofiBot' /tmp/lofibot-chat.json
           grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json
+      - name: Verify the inspector can close and reopen
+        run: |
+          for frame in 0.6 1.3; do
+            desktop/target/debug/lofibot-desktop --scene example --script desktop/scripts/inspector-smoke.json --at "$frame" --tree "/tmp/lofibot-inspector-$frame.json"
+          done
+          python3 - <<'PYTHON'
+          import json
+
+          def layout(frame):
+              with open(f'/tmp/lofibot-inspector-{frame}.json') as tree:
+                  return {item.get('key'): item['rect'] for item in json.load(tree)['elements']}
+
+          closed, opened = layout('0.6'), layout('1.3')
+          assert 'inspector-header' not in closed and 'inspector-header' in opened
+          assert closed['desktop-conversation'][2] > opened['desktop-conversation'][2]
+          PYTHON
       - name: Verify the workspace file tabs
         run: |
           fixture="$(mktemp -d)"
