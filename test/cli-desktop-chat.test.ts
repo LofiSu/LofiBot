@@ -362,6 +362,37 @@ describe('desktop chat bridge', () => {
     }
   }, 15_000)
 
+  it('applies the saved bot identity to its model turns only', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-identity-'))
+    const id = 'bot-00000000-0000-4000-8000-000000000001'
+    const directory = path.join(home, 'desktop', 'bots')
+    fs.mkdirSync(directory, { recursive: true })
+    const description = 'Review changes with the phrase PROFILE-REVIEW-811.'
+    fs.writeFileSync(path.join(directory, id + '.json'), JSON.stringify({ id, name: 'Review', description }))
+    const model = new MockModel()
+    const complete = vi.spyOn(model, 'complete')
+    const runtime = Runtime.create({ home, model, jobDelayMs: 1 })
+    try {
+      const botSession = 'desktop-' + id
+      runtime.startForegroundChat(threadKey({ source: 'cli', id: botSession }))
+      await chatTurn(runtime, botSession, 'Please investigate and write a note', () => {})
+      expect(complete.mock.calls.some(([request]) =>
+        request.messages.some(message => message.role === 'system' && message.content.includes(description)),
+      )).toBe(true)
+      complete.mockClear()
+      const otherSession = 'desktop-unrelated'
+      runtime.startForegroundChat(threadKey({ source: 'cli', id: otherSession }))
+      await chatTurn(runtime, otherSession, 'Please investigate a separate note', () => {})
+      expect(complete).toHaveBeenCalled()
+      expect(complete.mock.calls.every(([request]) =>
+        request.messages.every(message => !message.content.includes(description)),
+      )).toBe(true)
+    } finally {
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   it('keeps saved desktop bots visible before their first message', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-bots-'))
     const id = 'bot-00000000-0000-4000-8000-000000000001'

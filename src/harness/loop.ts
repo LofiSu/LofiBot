@@ -82,6 +82,8 @@ export interface HarnessOptions {
    */
   stopProactiveTicket?: (ticket: Ticket, reason: string) => void
   /** Owner-editable persona, standing instructions, and owner context. */
+  /** Resolve owner-configured prompt files for an isolated ticket, if any. */
+  ticketPrompts?: (ticketId: string) => PromptFiles | undefined
   prompts?: PromptFiles
   /** Configured local specialists, by id and description only. */
   localAgents?: readonly LocalAgentInfo[]
@@ -1071,7 +1073,7 @@ export class Harness {
         session: { id: sessionId, role, ticketId },
         prompt,
         evidenceText: evidenceText ?? null,
-        prompts: this.opts.prompts,
+        prompts: (ticketId ? this.opts.ticketPrompts?.(ticketId) : undefined) ?? this.opts.prompts,
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
         pause: () => this.pauseReason(ticketId, prompt, role === 'worker'),
