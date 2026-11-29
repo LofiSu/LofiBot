@@ -680,6 +680,10 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             let panel = col().w_full().gap(9.0)
                 .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" },
                     theme, chat.audio, Chat::toggle_audio));
+            #[cfg(target_os = "macos")]
+            let panel = panel.child(control("system-notifications",
+                if chat.notifications { "Notifications on" } else { "Notifications off" },
+                theme, chat.notifications, Chat::toggle_notifications));
             if chat.settings_error {
                 panel.child(text("Could not save desktop settings.").font(type_::LABEL).color(theme.text_secondary))
             } else {

@@ -114,6 +114,10 @@ struct Chat {
     checking_model: bool,
     busy: bool,
     audio: bool,
+    notifications: bool,
+    window_focused: bool,
+    #[cfg(test)]
+    test_notifications: Vec<String>,
     settings_writer: Option<settings::Writer>,
     pane_widths: HashMap<u64, settings::PaneWidths>,
     pane_drag: Option<(u64, settings::Pane, f32)>,
@@ -170,6 +174,10 @@ impl Default for Chat {
             checking_model: true,
             busy: false,
             audio: false,
+            notifications: false,
+            window_focused: true,
+            #[cfg(test)]
+            test_notifications: Vec::new(),
             settings_writer: None,
             pane_widths: HashMap::new(),
             pane_drag: None,
@@ -761,9 +769,13 @@ impl Chat {
                 if status != "Ready" && turn.progress.last() != Some(&status) {
                     turn.progress.push(status.clone());
                 }
+                let awaiting_approval = status.starts_with("Needs approval");
+                let new_approval = awaiting_approval && !self.status.starts_with("Needs approval");
                 self.status = status;
+                self.notify_while_unfocused("approval", "An Agent task needs approval.", new_approval);
             }
             Event::Reply(body) => {
+                let completed_reply = self.busy && !body.is_empty() && turn.reply == body;
                 self.cancellation.active_task = None;
                 turn.preview.clear();
                 turn.reply = body;
@@ -779,6 +791,7 @@ impl Chat {
                 if self.audio && !self.fixture && !awaiting_approval {
                     sound::play();
                 }
+                self.notify_while_unfocused("reply", "The Agent reply is ready.", completed_reply && !awaiting_approval);
                 self.refresh_approvals();
                 self.refresh_visible_tasks();
             }
@@ -1030,6 +1043,7 @@ impl Chat {
     fn restore_workspace_settings(&mut self, home: &std::path::Path, explicit_conversation: bool) {
         let stored = settings::load(home);
         self.audio = stored.audio;
+        self.notifications = stored.notifications;
         self.inspector = stored.inspector;
         self.inspector_tab = stored.tab;
         self.pane_widths = stored.panes;
@@ -1074,6 +1088,27 @@ impl Chat {
 
     fn toggle_inspector(&mut self) {
         self.set_inspector(!self.inspector);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn toggle_notifications(&mut self) {
+        self.notifications = !self.notifications;
+        self.save_setting(settings::Change::Notifications(self.notifications));
+    }
+
+    fn notify_while_unfocused(&mut self, event: &str, message: &str, transitioned: bool) {
+        if !transitioned || !self.notifications || self.window_focused || self.fixture {
+            return;
+        }
+        #[cfg(test)]
+        self.test_notifications.push(message.into());
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            let id = format!("lofibot-{}-{event}", self.conversation);
+            rune_notify::post(&rune_notify::Notification::new(id, "LofiBot").body(message));
+        }
+        #[cfg(any(not(target_os = "macos"), test))]
+        let _ = (event, message);
     }
 
     fn toggle_audio(&mut self) {
@@ -1256,6 +1291,7 @@ fn main() {
         poll: Some(Chat::poll),
         ..AppSpec::new("LofiBot", (1280.0, 724.0), Chat::default, workspace::view)
     })
+    .on_focus(|chat, focused, _| chat.window_focused = focused)
     .on_ime(terminal_ime)
     .settle_ready(std::time::Duration::from_secs(10), |chat| {
         chat.fixture || chat.history.is_some() || chat.connection_error.is_some()
@@ -1269,6 +1305,41 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_notifications_only_post_background_transitions_after_opt_in() {
+        let mut chat = Chat::default();
+        assert!(!chat.notifications);
+        chat.turns.push(Turn::default());
+        chat.window_focused = false;
+        chat.busy = true;
+        chat.apply(Event::Reply("private reply".into()));
+        assert!(chat.test_notifications.is_empty());
+
+        chat.notifications = true;
+        chat.window_focused = true;
+        chat.busy = true;
+        chat.apply(Event::Reply("another private reply".into()));
+        assert!(chat.test_notifications.is_empty());
+        chat.window_focused = false;
+        chat.busy = true;
+        chat.apply(Event::Status("Needs approval".into()));
+        chat.apply(Event::Status("Needs approval · repeated poll".into()));
+        chat.apply(Event::Reply("private approval reply".into()));
+        assert_eq!(chat.test_notifications, ["An Agent task needs approval."]);
+
+        chat.status = "Working…".into();
+        chat.busy = true;
+        chat.apply(Event::Reply("Message queued. The Agent will work on it when the inbox is available.".into()));
+        assert_eq!(chat.test_notifications, ["An Agent task needs approval."]);
+
+        chat.turns.push(Turn::default());
+        chat.busy = true;
+        chat.apply(Event::Delta("private completion".into()));
+        chat.apply(Event::Reply("private completion".into()));
+        chat.apply(Event::Reply("repeated reply".into()));
+        assert_eq!(chat.test_notifications, ["An Agent task needs approval.", "The Agent reply is ready."]);
+    }
 
     #[cfg(unix)]
     #[test]
