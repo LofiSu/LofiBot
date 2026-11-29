@@ -604,8 +604,15 @@ impl Chat {
         if self.selected_project == project {
             return;
         }
-        self.selected_project = project;
+        self.apply_project_selection(project);
         self.save_setting(settings::Change::Project(project));
+    }
+
+    fn apply_project_selection(&mut self, project: Option<u64>) {
+        if self.selected_project == project {
+            return;
+        }
+        self.selected_project = project;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let root = self.selected_project_root().map(std::path::Path::to_owned);
@@ -763,8 +770,10 @@ impl Chat {
                             self.open_project_changes();
                         }
                     }
-                    if selection.is_some() {
-                        self.select_project(selection);
+                    if update.selection.is_some() {
+                        self.select_project(update.selection);
+                    } else if restored.is_some() {
+                        self.apply_project_selection(restored);
                     }
                     if let Some(id) = update.conversation {
                         self.activate_conversation(id);
@@ -1026,6 +1035,25 @@ mod tests {
         explicit.restore_workspace_settings(&temp.0, true);
         assert_eq!(explicit.conversation, "requested-session");
         assert_eq!(explicit.startup_project, None);
+
+        let mut catalog = projects::ProjectCatalog::open(temp.0.join("projects.json")).unwrap();
+        let older = catalog.add_project(&temp.0).unwrap().id;
+        let newer = older.wrapping_add(1);
+        reopened.startup_project = Some(older);
+        let writer = settings::Writer::open(temp.0.clone(), std::sync::Arc::new(|| {})).unwrap();
+        assert!(writer.set(settings::Change::Project(Some(newer))));
+        assert!(writer.finish());
+
+        reopened.settings_writer = Some(settings::Writer::open(
+            temp.0.clone(), std::sync::Arc::new(|| {}),
+        ).unwrap());
+        let (send, receive) = std::sync::mpsc::channel();
+        reopened.project_events = Some(receive);
+        send.send(Ok(ProjectUpdate { catalog, selection: None, conversation: None })).unwrap();
+        reopened.poll(0.0, &mut Tx::default());
+        assert_eq!(reopened.selected_project, Some(older));
+        assert!(reopened.settings_writer.take().unwrap().finish());
+        assert_eq!(settings::load(&temp.0).project, Some(newer));
     }
 
     #[test]
