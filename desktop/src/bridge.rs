@@ -521,7 +521,7 @@ impl Bridge {
         match request {
             Request::History(request) => {
                 self.write_request(request)?;
-                let response: HistoryResponse = self.read_event()?;
+                let response: HistoryResponse = self.read_reply(emit)?;
                 let HistoryRequest::Page { request_id, .. } = request;
                 if response.request_id() != request_id {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected history response"));
@@ -850,6 +850,31 @@ mod tests {
         assert!(matches!(events.try_recv().unwrap(), Event::Tasks(TaskResponse::Snapshot {
             request_id, ..
         }) if request_id == "tasks-1"));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_does_not_consume_the_history_response() {
+        let mut bridge = cancellation_fixture(r#"
+            IFS= read -r first || exit 1
+            IFS= read -r second || exit 2
+            printf '%s\n' '{"type":"request.error","requestId":"cancel-2","code":"not_found","message":"Unavailable"}'
+            printf '%s\n' '{"type":"history.page","requestId":"history-1","hasMore":false,"entries":[],"before":null}'
+        "#, &[]);
+        let (send, requests) = channel();
+        bridge.shutdown.cancel_task(&send, "cancel-2".into(), "task".into()).unwrap();
+        let (emit, events) = channel();
+        let emit = |event| emit.send(event).unwrap();
+        bridge.send(&Request::History(HistoryRequest::Page { request_id: "history-1".into(), before: "cursor".into() }), &emit).unwrap();
+        let marker = requests.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        bridge.send(&marker, &emit).unwrap();
+        assert!(matches!(events.try_recv().unwrap(), Event::Cancel(TaskCancelResponse::Error {
+            request_id, message
+        }) if request_id == "cancel-2" && message == "Unavailable"));
+        assert!(matches!(events.try_recv().unwrap(), Event::HistoryPage(HistoryResponse::Page {
+            request_id, ..
+        }) if request_id == "history-1"));
         assert!(events.try_recv().is_err());
     }
 
