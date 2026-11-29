@@ -75,17 +75,22 @@ jobs:
           python3 - <<'PYTHON'
           import json
 
-          def accessibility(frame):
-              with open(f'/tmp/lofibot-composer-{frame}.json') as tree:
-                  return json.dumps(json.load(tree)['accessibility'])
+          def composer(node):
+              if node.get('key') == 'input' and node.get('name') == 'Message':
+                  return node
+              return next((found for child in node.get('children', []) if (found := composer(child))), None)
 
-          draft = accessibility('0.6')
-          expected = json.dumps('First line\nSecond line')
-          assert expected in draft, draft[draft.find('"multiline-text-input"'):][:480]
-          assert '2 tasks completed, 1 pending' not in draft
-          sent = accessibility('1.2')
-          assert '2 tasks completed, 1 pending' in sent
-          assert 'Message LofiBot' in sent
+          def snapshot(frame):
+              with open(f'/tmp/lofibot-composer-{frame}.json') as tree:
+                  return json.load(tree)['accessibility']
+
+          draft, sent = snapshot('0.6'), snapshot('1.2')
+          before, after = composer(draft), composer(sent)
+          print('Composer before and after submit:', before, after)
+          assert before and before.get('value') == 'First line\nSecond line'
+          assert '2 tasks completed, 1 pending' not in json.dumps(draft)
+          assert '2 tasks completed, 1 pending' in json.dumps(sent)
+          assert after and after.get('value', '') == ''
           PYTHON
       - name: Verify conversation tabs through the native bridge
         run: |
