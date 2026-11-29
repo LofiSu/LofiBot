@@ -1076,6 +1076,9 @@ fn main() {
         ..AppSpec::new("LofiBot", (1280.0, 724.0), Chat::default, workspace::view)
     })
     .on_ime(terminal_ime)
+    .settle_ready(std::time::Duration::from_secs(10), |chat| {
+        chat.fixture || chat.history.is_some() || chat.connection_error.is_some()
+    })
     .on_close(Chat::close)
     .on_quit(Chat::close)
     .run();
