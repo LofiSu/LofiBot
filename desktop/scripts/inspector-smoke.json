@@ -1,5 +1,7 @@
 [
-  { "t": 0.1, "type": "click", "key": "files-tab" },
-  { "t": 0.2, "type": "click", "key": "close-details" },
-  { "t": 1.2, "type": "click", "key": "toggle-inspector" }
+  {"t": 0.1, "type": "click", "key": "files-tab"},
+  {"t": 0.2, "type": "click", "key": "close-details"},
+  {"t": 1.2, "type": "click", "key": "toggle-inspector"},
+  {"t": 2.2, "type": "click", "key": "rail-activity"},
+  {"t": 3.0, "type": "click", "key": "rail-settings"}
 ]

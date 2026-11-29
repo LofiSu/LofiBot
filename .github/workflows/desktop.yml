@@ -173,7 +173,7 @@ jobs:
           PYTHON
       - name: Verify the inspector can close and reopen
         run: |
-          for frame in 0.9 2.0; do
+          for frame in 0.9 2.0 2.8 3.6; do
             desktop/target/debug/lofibot-desktop --scene example --size 1266x794 --scale 2 --theme light --script desktop/scripts/inspector-smoke.json --at "$frame" --tree "/tmp/lofibot-inspector-$frame.json" --snap "/tmp/lofibot-inspector-$frame.png"
           done
           python3 - <<'PYTHON'
@@ -192,6 +192,12 @@ jobs:
           assert abs(column_width - 762) < 1, column_width
           assert abs((column_x + column_width / 2) - (pane_x + pane_width / 2)) < 1
           assert closed['conversation-composer-box'][2] < pane_width
+          activity, settings = layout('2.8'), layout('3.6')
+          assert 'inspector-header' in activity and 'inspector-header' in settings
+          assert 'workspace-files' not in activity and 'workspace-files' not in settings
+          assert 'audio' not in activity and 'audio' in settings
+          with open('/tmp/lofibot-inspector-2.8.json') as tree:
+              assert 'No task events yet' in json.dumps(json.load(tree)['accessibility'])
           PYTHON
       - name: Verify workspace search keeps the selected worktree identity
         run: |
