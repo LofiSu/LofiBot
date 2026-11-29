@@ -4,6 +4,7 @@ import type { Store } from '../store/sqlite.ts'
 const HISTORY_LIMIT = 100
 const CONVERSATION_LIMIT = 100
 const TITLE_LIMIT = 80
+const PREVIEW_LIMIT = 120
 const DESKTOP_SESSION_PREFIX = 'desktop-'
 
 export interface DesktopConversation {
@@ -11,6 +12,7 @@ export interface DesktopConversation {
   title: string
   lastAt: string | null
   lastAtMs?: number
+  preview?: string
 }
 
 export function validDesktopConversationId(value: string): boolean {
@@ -39,17 +41,15 @@ function desktopPromptSession(trigger: Trigger): string | undefined {
     : undefined
 }
 
-function titleFromPrompt(text: string): string {
-  const title = text.replace(/\s+/gu, ' ').trim()
-  const characters = Array.from(title)
-  return characters.length > TITLE_LIMIT
-    ? characters.slice(0, TITLE_LIMIT - 1).join('') + '…'
-    : title || 'New conversation'
+function promptSummary(text: string, limit: number): string {
+  const compact = text.replace(/\s+/gu, ' ').trim()
+  const characters = Array.from(compact)
+  return characters.length > limit ? characters.slice(0, limit - 1).join('') + '…' : compact
 }
 
 /** List the newest desktop conversations without loading message bodies from spills. */
 export function listDesktopConversations(store: Store, currentId: string): DesktopConversation[] {
-  const prompts = new Map<string, { first: Trigger; lastAt: string }>()
+  const prompts = new Map<string, { first: Trigger; latest: Trigger }>()
   for (const trigger of store.listDocs<Trigger>('trigger')) {
     const session = desktopPromptSession(trigger)
     if (!session?.startsWith(DESKTOP_SESSION_PREFIX)) continue
@@ -58,15 +58,16 @@ export function listDesktopConversations(store: Store, currentId: string): Deskt
 
     const summary = prompts.get(id)
     if (!summary) {
-      prompts.set(id, { first: trigger, lastAt: trigger.at })
+      prompts.set(id, { first: trigger, latest: trigger })
       continue
     }
     if (trigger.at < summary.first.at) summary.first = trigger
-    if (trigger.at > summary.lastAt) summary.lastAt = trigger.at
+    if (trigger.at > summary.latest.at) summary.latest = trigger
   }
 
-  const conversations = [...prompts].map(([id, { first, lastAt }]) => ({
-    id, title: titleFromPrompt(first.text), lastAt, lastAtMs: Date.parse(lastAt),
+  const conversations = [...prompts].map(([id, { first, latest }]) => ({
+    id, title: promptSummary(first.text, TITLE_LIMIT) || 'New conversation',
+    lastAt: latest.at, lastAtMs: Date.parse(latest.at), preview: promptSummary(latest.text, PREVIEW_LIMIT),
   })).sort((left, right) => {
     if (left.lastAt !== right.lastAt) return left.lastAt < right.lastAt ? 1 : -1
     if (left.id === right.id) return 0

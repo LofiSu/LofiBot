@@ -1161,6 +1161,7 @@ impl Chat {
             title: name,
             last_at: None,
             last_at_ms: None,
+            preview: None,
             avatar,
             members,
         });
@@ -1182,6 +1183,7 @@ impl Chat {
             title: format!("New conversation {}", self.next_conversation),
             last_at: None,
             last_at_ms: None,
+            preview: None,
             avatar: None,
             members: Vec::new(),
         });

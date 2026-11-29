@@ -252,8 +252,11 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .fill(if active { tone("#e1e1e1") } else { tone(SIDEBAR_BG) })
             .focusable(!chat.busy).role("button").label(session.title.clone())
             .child(conversation_avatar(chat, &session.id, 32.0))
-            .child(text(session.title.clone()).font(type_::BODY).color(theme.text)
-                .grow(1.0).shrink().truncate())
+            .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+                .child(text(session.title.clone()).font(type_::BODY).color(theme.text).truncate())
+                .children(session.preview.as_ref()
+                    .filter(|preview| !preview.is_empty() && preview.as_str() != session.title)
+                    .map(|preview| text(preview.clone()).font(type_::LABEL).color(theme.text_secondary).truncate())))
             .children(session.last_at_ms.map(|last_at| {
                 text(conversation_age(last_at, crate::unix_time_millis()))
                     .key(format!("conversation-age-{}", session.id))
