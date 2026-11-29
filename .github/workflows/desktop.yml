@@ -164,6 +164,31 @@ jobs:
           assert 'workspace-files' in opened
           assert closed['desktop-conversation'][2] > opened['desktop-conversation'][2]
           PYTHON
+      - name: Verify workspace search keeps the selected worktree identity
+        run: |
+          fixture="$(mktemp -d)"
+          trap 'rm -rf "$fixture"' EXIT
+          git init -q -b alpha-workspace "$fixture/root"
+          git -C "$fixture/root" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm "Initialize fixture"
+          git -C "$fixture/root" worktree add -q -b bravo-workspace "$fixture/linked-sample"
+          printf 'Filtered worktree fixture\n' > "$fixture/linked-sample/bravo.txt"
+          export LOFIBOT_WORKSPACE="$fixture/root"
+          for frame in 0.5 0.9 1.2 1.8; do
+            desktop/target/debug/lofibot-desktop --scene example --script desktop/scripts/workspace-search-smoke.json --at "$frame" --tree "/tmp/lofibot-search-$frame.json"
+          done
+          python3 - <<'PYTHON'
+          import json
+
+          def accessibility(frame):
+              with open(f'/tmp/lofibot-search-{frame}.json') as tree:
+                  return json.dumps(json.load(tree)['accessibility'])
+
+          for frame in ('0.5', '0.9'):
+              result = accessibility(frame)
+              assert 'worktree-1' in result and 'worktree-0' not in result, frame
+          assert 'bravo.txt' in accessibility('1.2')
+          assert 'No matching worktrees' in accessibility('1.8')
+          PYTHON
       - name: Verify the workspace file tabs
         run: |
           fixture="$(mktemp -d)"
