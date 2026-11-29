@@ -42,4 +42,15 @@ grep -qF 'Conversations' "$scratch/window.json"
 grep -qF 'Please investigate and write a note' "$scratch/window.json"
 grep -qF 'ready: investigation recorded' "$scratch/window.json"
 test ! -e "$scratch/unrelated/.lofibot"
+empty_home="$scratch/empty-home"
+mkdir "$empty_home"
+env -i PATH=/usr/bin:/bin HOME="$empty_home" "$app/Contents/MacOS/launch" \
+    --settle --tree "$scratch/missing-model-window.json"
+grep -qF "No usable desktop model configuration." "$scratch/missing-model-window.json"
+grep -qF "No active model" "$scratch/missing-model-window.json"
+if grep -qF "Offline fixture" "$scratch/missing-model-window.json"; then
+    echo "The application enabled the offline fixture without an explicit request." >&2
+    exit 1
+fi
+
 echo 'Relocated native window, bundled Node bridge, and restored user state verified.'
