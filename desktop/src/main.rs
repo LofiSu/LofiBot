@@ -119,6 +119,8 @@ struct Chat {
     #[cfg(test)]
     test_notifications: Vec<String>,
     settings_writer: Option<settings::Writer>,
+    pane_widths: HashMap<u64, settings::PaneWidths>,
+    pane_drag: Option<(u64, settings::Pane, f32)>,
     settings_error: bool,
     fixture: bool,
     requests: Option<Sender<Request>>,
@@ -177,6 +179,8 @@ impl Default for Chat {
             #[cfg(test)]
             test_notifications: Vec::new(),
             settings_writer: None,
+            pane_widths: HashMap::new(),
+            pane_drag: None,
             settings_error: false,
             fixture: false,
             requests: None,
@@ -951,6 +955,7 @@ impl Chat {
             return;
         }
         self.selected_project = project;
+        self.pane_drag = None;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let root = self.selected_project_root().map(std::path::Path::to_owned);
@@ -1041,6 +1046,7 @@ impl Chat {
         self.notifications = stored.notifications;
         self.inspector = stored.inspector;
         self.inspector_tab = stored.tab;
+        self.pane_widths = stored.panes;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.terminal.restore_layouts(home, stored.terminals);
         if !explicit_conversation {
@@ -1050,6 +1056,21 @@ impl Chat {
             }
             self.startup_project = stored.project;
         }
+    }
+
+    fn pane_width(&self, pane: settings::Pane) -> f32 {
+        let project = self.selected_project.unwrap_or_default();
+        if let Some((id, side, width)) = self.pane_drag
+            && id == project && side == pane
+        {
+            return width;
+        }
+        self.pane_widths.get(&project).copied().unwrap_or_default().get(pane)
+    }
+
+    fn persist_pane_width(&mut self, project: u64, pane: settings::Pane, width: f32) {
+        self.pane_widths.entry(project).or_default().set(pane, width);
+        self.save_setting(settings::Change::PaneWidth(project, pane, width));
     }
 
     fn save_setting(&mut self, change: settings::Change) {

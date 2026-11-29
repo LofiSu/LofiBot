@@ -189,7 +189,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         );
     }
     col().key("desktop-sidebar")
-        .w(288.0)
+        .w(chat.pane_width(crate::settings::Pane::Sidebar))
         .h_full()
         .padding(14.0)
         .gap(14.0)
@@ -242,11 +242,11 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(main_avatar(chat, 22.0))
                 .child(text("LofiBot").font(type_::BODY).color(theme.text))
                 .on_press(Chat::toggle_inspector))
-            .children(terminal_toggle)
-            .children(chat.can_load_older_history().then(||
-                control("load-older-history", "Load older messages", theme, false, Chat::load_older_history)))
-            .children(chat.history_pager.pending.is_some().then(||
-                text("Loading older messages…").font(type_::LABEL).color(theme.text_secondary))))
+            .children(terminal_toggle))
+        .children(chat.can_load_older_history().then(|| row().w_full().center()
+            .child(control("load-older-history", "Load older messages", theme, false, Chat::load_older_history))))
+        .children(chat.history_pager.pending.is_some().then(|| row().w_full().center()
+            .child(text("Loading older messages…").font(type_::LABEL).color(theme.text_secondary))))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
             .child(text(status)
@@ -719,7 +719,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     } else {
         body.key(scroll_key).scroll(ScrollSpec::default())
     };
-    col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
+    col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
         .child(row().w_full().child(el().grow(1.0))
             .child(control("close-details", "Close", theme, false, |chat| chat.set_inspector(false))))
         .child(col().w_full().center_y().gap(10.0)
@@ -730,19 +730,107 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         .child(body)
 }
 
+fn resize_divider(chat: &Chat, pane: crate::settings::Pane) -> El {
+    use crate::settings::Pane;
+    let (key, title, direction) = match pane {
+        Pane::Sidebar => ("resize-sidebar", "Resize project sidebar", 1.0),
+        Pane::Inspector => ("resize-inspector", "Resize workspace details", -1.0),
+    };
+    let project = chat.selected_project.unwrap_or_default();
+    el().key(key).label(title).w(6.0).h_full().fill(tone("#222222")).hover(tone("#343434"))
+        .on_drag(move |chat: &mut Chat, drag, _| {
+            if chat.selected_project.unwrap_or_default() != project {
+                return;
+            }
+            match drag.phase {
+                rune::Phase::Down => {
+                    drag.data = chat.pane_width(pane);
+                    chat.pane_drag = Some((project, pane, drag.data));
+                }
+                rune::Phase::Move if chat.pane_drag.is_some_and(|(id, side, _)| id == project && side == pane) => {
+                    chat.pane_drag = Some((project, pane, pane.width(drag.data + direction * drag.dx)));
+                }
+                rune::Phase::Up => {
+                    if let Some((id, side, width)) = chat.pane_drag.take()
+                        && id == project && side == pane && !drag.cancelled()
+                    {
+                        chat.persist_pane_width(project, pane, width);
+                    }
+                }
+                _ => {}
+            }
+        })
+}
+
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     let theme = tok::theme(true);
-    let divider = || el().w(1.0).h_full().fill(tone("#222222"));
     let workspace = row().w_full().h_full()
         .pt(cx.titlebar_inset())
         .fill(tone("#131313"))
         .child(sidebar(chat, theme))
-        .child(divider())
+        .child(resize_divider(chat, crate::settings::Pane::Sidebar))
         .child(conversation(chat, theme));
     let workspace = if chat.inspector {
-        workspace.child(divider()).child(inspector(chat, theme))
+        workspace.child(resize_divider(chat, crate::settings::Pane::Inspector)).child(inspector(chat, theme))
     } else {
         workspace
     };
     workspace.children(session_view::overlays(chat, session_view::palette::pal(true), cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Pane;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn maximized_panes_keep_header_controls_inside_the_conversation() {
+        let mut chat = Chat::default();
+        chat.inspector = true;
+        chat.apply_project_selection(Some(4));
+        chat.persist_pane_width(4, Pane::Sidebar, 328.0);
+        chat.persist_pane_width(4, Pane::Inspector, 356.0);
+        chat.history_pager.supported = true;
+        chat.history_pager.before = Some("older".into());
+        let mut ui = rune::Runtime::new(chat, view, (920.0, 600.0), rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        let ([left, top, width, height], _) = ui.presented("desktop-conversation").unwrap();
+        assert!(width >= 224.0);
+        for key in ["conversation-profile", "toggle-project-terminal", "load-older-history"] {
+            let ([x, y, w, h], _) = ui.presented(key).unwrap();
+            assert!(x >= left && x + w <= left + width, "{key} does not fit horizontally");
+            assert!(y >= top && y + h <= top + height, "{key} does not fit vertically");
+        }
+    }
+
+    #[test]
+    fn resizing_panes_preserves_project_scope_during_a_switch() {
+        let mut chat = Chat::default();
+        chat.inspector = true;
+        chat.apply_project_selection(Some(4));
+        let mut ui = rune::Runtime::new(chat, view, (920.0, 600.0), rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        let (x, y) = ui.find("resize-sidebar").unwrap();
+        ui.pointer_down(x, y);
+        ui.pointer_move(x + 30.0, y);
+        ui.pointer_up(x + 30.0, y);
+        ui.frame(0.016);
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 318.0);
+
+        let (x, y) = ui.find("resize-inspector").unwrap();
+        ui.pointer_down(x, y);
+        ui.pointer_move(x - 15.0, y);
+        ui.frame(0.032);
+        assert_eq!(ui.state.pane_width(Pane::Inspector), 335.0);
+        ui.state.apply_project_selection(Some(7));
+        ui.frame(0.048);
+        ui.pointer_up(x - 15.0, y);
+        ui.frame(0.064);
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 288.0);
+        assert_eq!(ui.state.pane_width(Pane::Inspector), 320.0);
+        ui.state.apply_project_selection(Some(4));
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 318.0);
+        assert_eq!(ui.state.pane_width(Pane::Inspector), 320.0);
+    }
 }
