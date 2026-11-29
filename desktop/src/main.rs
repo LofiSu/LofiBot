@@ -6,6 +6,7 @@ mod git_browser;
 mod inspection_preview;
 mod project_files;
 mod project_git;
+mod drafts;
 mod projects;
 mod sound;
 mod timeline;
@@ -73,6 +74,13 @@ struct ProjectUpdate {
 
 struct Chat {
     draft: TextEdit,
+    drafts: Option<drafts::Drafts>,
+    draft_revision: u64,
+    draft_generation: Option<String>,
+    draft_error: Option<&'static str>,
+    draft_recovery: drafts::RecoveryInventory,
+    draft_save_failed: bool,
+    submitted_draft_revision: Option<u64>,
     timeline: timeline::Timeline,
     timeline_view: session_view::ViewState,
     turns: Vec<Turn>,
@@ -114,6 +122,13 @@ impl Default for Chat {
     fn default() -> Self {
         Self {
             draft: TextEdit::new(""),
+            drafts: None,
+            draft_revision: 0,
+            draft_generation: None,
+            draft_error: None,
+            draft_recovery: drafts::RecoveryInventory::default(),
+            draft_save_failed: false,
+            submitted_draft_revision: None,
             timeline: timeline::Timeline::default(),
             timeline_view: session_view::ViewState::default(),
             turns: Vec::new(),
@@ -183,6 +198,95 @@ impl Chat {
             .map(|project| project.id) == self.selected_project
     }
 
+    fn load_draft(&mut self) {
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        self.draft_generation = None;
+        self.draft_error = None;
+        self.draft_recovery.entries.clear();
+        if let Some(drafts) = &self.drafts
+            && !drafts.load(self.conversation.clone(), self.draft_revision)
+        {
+            self.draft_error = Some("Could not restore the draft.");
+        }
+    }
+
+    fn save_draft(&mut self) {
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        if let Some(drafts) = &self.drafts {
+            let draft = drafts::Draft::new(self.draft.text.clone());
+            self.draft_generation = Some(draft.generation.clone());
+            if !drafts.save(self.conversation.clone(), draft) {
+                self.draft_save_failed = true;
+            }
+        }
+    }
+
+    fn clear_accepted_draft(&mut self) {
+        self.draft = TextEdit::new("");
+        self.draft.focused = true;
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        if let Some(drafts) = &self.drafts
+            && let Some(generation) = self.draft_generation.take()
+        {
+            if drafts.clear(self.conversation.clone(), generation.clone()) {
+                self.draft_recovery.begin_clear(generation);
+            } else {
+                self.draft_save_failed = true;
+            }
+        }
+    }
+
+    fn poll_drafts(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(event) = self.drafts.as_ref().and_then(drafts::Drafts::next) {
+            match event {
+                drafts::Event::Loaded { conversation, revision, result, recovery } if conversation == self.conversation => {
+                    if let Some(snapshots) = recovery {
+                        self.draft_recovery.replace(snapshots);
+                        changed = true;
+                    }
+                    if revision != self.draft_revision {
+                        continue;
+                    }
+                    match result {
+                        Ok(draft) => {
+                            let generation = draft.as_ref().map(|draft| draft.generation.clone());
+                            if self.drafts.as_ref().is_some_and(|drafts| !drafts.observe(conversation, generation)) {
+                                self.draft_save_failed = true;
+                            }
+                            let focused = self.draft.focused;
+                            let text = draft.map_or_else(String::new, |draft| {
+                                self.draft_generation = Some(draft.generation);
+                                draft.text
+                            });
+                            self.draft = TextEdit::new(text);
+                            self.draft.focused = focused;
+                        }
+                        Err(_) => self.draft_error = Some("Could not restore the draft."),
+                    }
+                    changed = true;
+                }
+                drafts::Event::Recovery { conversation, snapshots, cleared } => {
+                    // Filter pending clears before acknowledging the current one.
+                    // Earlier snapshots from this worker can still be queued.
+                    if conversation == self.conversation && let Some(snapshots) = snapshots {
+                        self.draft_recovery.replace(snapshots);
+                        changed = true;
+                    }
+                    if let Some(generation) = cleared {
+                        self.draft_recovery.finish_clear(&generation);
+                    }
+                }
+                drafts::Event::Loaded { .. } => {}
+                drafts::Event::SaveFailed(failed) => {
+                    self.draft_save_failed = failed;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     fn send(&mut self) {
         let prompt = self.draft.text.trim().to_owned();
         if self.checking_model
@@ -194,8 +298,10 @@ impl Chat {
         {
             return;
         }
-        self.draft = TextEdit::new("");
-        self.draft.focused = true;
+        self.submitted_draft_revision = Some(self.draft_revision);
+        if let Some(drafts) = &self.drafts && !drafts.flush() {
+            self.draft_save_failed = true;
+        }
         self.turns.push(Turn {
             prompt: prompt.clone(),
             ..Turn::default()
@@ -481,6 +587,9 @@ impl Chat {
             }
             Event::Reply(body) => {
                 turn.reply = body;
+                if self.submitted_draft_revision.take() == Some(self.draft_revision) {
+                    self.clear_accepted_draft();
+                }
                 let awaiting_approval = self.status.starts_with("Needs approval");
                 if !awaiting_approval {
                     self.state = workspace::BotState::Done;
@@ -494,6 +603,7 @@ impl Chat {
                 self.refresh_visible_tasks();
             }
             Event::Error(body) => {
+                self.submitted_draft_revision = None;
                 self.state = workspace::BotState::Idle;
                 turn.failed = true;
                 turn.reply = body;
@@ -532,6 +642,7 @@ impl Chat {
         self.timeline_view = session_view::ViewState::default();
         self.timeline_view.setup(waker.clone(), false);
         self.draft = TextEdit::new("");
+        self.load_draft();
         self.connection_error = None;
         self.model = None;
         self.checking_model = true;
@@ -711,6 +822,11 @@ impl Chat {
     fn close(&mut self, _: &mut Tx) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.terminal.shutdown();
+        if let Some(drafts) = self.drafts.take()
+            && drafts.finish().is_err()
+        {
+            eprintln!("LofiBot draft flush did not complete before shutdown.");
+        }
         self.requests.take();
         self.shutdown.request();
     }
@@ -718,6 +834,7 @@ impl Chat {
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let files_changed = self.files.as_mut().is_some_and(file_browser::FileBrowser::poll);
         let git_changed = self.git.as_mut().is_some_and(git_browser::GitBrowser::poll);
+        let drafts_changed = self.poll_drafts();
         let mut changed = false;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let terminal_changed = self.terminal.poll();
@@ -776,7 +893,7 @@ impl Chat {
         }
         self.poll_approvals(now, tx);
         self.timeline.clock = now;
-        changed | terminal_changed | files_changed | git_changed | session_view::poll(self, now, tx)
+        changed | terminal_changed | files_changed | git_changed | drafts_changed | session_view::poll(self, now, tx)
     }
 }
 
@@ -795,6 +912,13 @@ fn main() {
             chat.timeline_view.setup(waker.clone(), chat.fixture);
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
+                match drafts::Drafts::open(waker.clone()) {
+                    Ok(drafts) => {
+                        chat.drafts = Some(drafts);
+                        chat.load_draft();
+                    }
+                    Err(_) => chat.draft_save_failed = true,
+                }
                 chat.waker = Some(waker);
                 chat.update_projects(ProjectOperation::Load);
             }
@@ -1000,6 +1124,33 @@ mod tests {
         assert!(!chat.can_load_older_history());
     }
 
+    #[test]
+    fn preserves_the_composer_on_rejection_and_does_not_clear_new_edits() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat::default();
+        chat.checking_model = false;
+        chat.requests = Some(requests);
+        chat.approvals.unavailable = true;
+        chat.draft = TextEdit::new("  Same draft  ");
+        chat.send();
+        assert!(matches!(incoming.try_recv(), Ok(Request::Chat(prompt)) if prompt == "Same draft"));
+        chat.apply(Event::Error("Rejected".into()));
+        assert_eq!(chat.draft.text, "  Same draft  ");
+
+        chat.send();
+        assert!(matches!(incoming.try_recv(), Ok(Request::Chat(_))));
+        chat.draft = TextEdit::new("Changed while waiting");
+        chat.save_draft();
+        chat.apply(Event::Reply("Accepted".into()));
+        assert_eq!(chat.draft.text, "Changed while waiting");
+
+        chat.send();
+        assert!(matches!(incoming.try_recv(), Ok(Request::Chat(_))));
+        chat.apply(Event::Reply("Accepted".into()));
+        assert!(chat.draft.text.is_empty());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn an_unconfirmed_approval_keeps_its_source_conversation_open() {
         let mut chat = Chat::default();
