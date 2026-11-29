@@ -429,15 +429,13 @@ fn titlebar(chat: &Chat, theme: Theme) -> El {
     let inspector_width = if chat.inspector { INSPECTOR_WIDTH + 1.0 } else { 81.0 };
     let inspector_controls = row().w(inspector_width).h_full().px(8.0).center_y().gap(3.0)
         .fill(tone("#f3f3f3"))
-        .child(chrome_button("toggle-inspector", "Details", theme,
-            chat.inspector && chat.inspector_tab == InspectorTab::Details, |chat| {
-                if chat.inspector && chat.inspector_tab == InspectorTab::Details {
-                    chat.inspector = false;
-                } else {
-                    chat.inspector = true;
-                    chat.inspector_tab = InspectorTab::Details;
-                }
-            }));
+        .child(chrome_button(
+            "toggle-inspector",
+            if chat.inspector { "Hide panel" } else { "Show panel" },
+            theme,
+            chat.inspector,
+            |chat| chat.inspector = !chat.inspector,
+        ));
     row().key("workspace-titlebar").w_full().h(TOP_CHROME_HEIGHT)
         .fill(tone("#f7f7f7"))
         .child(brand)
