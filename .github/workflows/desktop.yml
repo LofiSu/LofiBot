@@ -212,7 +212,7 @@ jobs:
           PYTHON
           desktop/target/debug/lofibot-desktop --size 1266x794 --script desktop/scripts/create-group-smoke.json --at 25 --realtime --tree "$stage/created.json"
           desktop/target/debug/lofibot-desktop --size 1266x794 --at 3 --realtime --tree "$stage/reopened.json"
-          env -u LOFIBOT_ALLOW_MOCK_FIXTURE desktop/target/debug/lofibot-desktop --size 1266x794 --at 3 --realtime --tree "$stage/no-model.json"
+          env -u LOFIBOT_ALLOW_MOCK_FIXTURE desktop/target/debug/lofibot-desktop --size 1266x794 --script desktop/scripts/offline-draft-smoke.json --at 3 --realtime --tree "$stage/no-model.json"
           python3 - "$stage" <<'PYTHON'
           import json
           from pathlib import Path
@@ -238,7 +238,11 @@ jobs:
                   assert any(label.startswith('Build · Worked for ') for label in labels), labels
               else:
                   assert 'Build' in labels, labels
-          no_model = json.dumps(json.loads((stage / 'no-model.json').read_text())['accessibility'])
+          offline = json.loads((stage / 'no-model.json').read_text())
+          no_model = json.dumps(offline['accessibility'])
+          assert 'Keep this unsent draft' in no_model
+          assert all('Keep this unsent draft' not in (element.get('text') or '')
+                     for element in offline['elements'] if '/timeline/' in element['path'])
           for label in ('Review Crew', 'Review', 'Build', 'ready: investigation recorded', 'No usable desktop model configuration'):
               assert label in no_model, label
           PYTHON
