@@ -1,4 +1,4 @@
-use opencode_kit::model::{Assistant, Message, ModelRef, Part, TextPhase, Transcript};
+use opencode_kit::model::{Assistant, Message, ModelRef, Notice, NoticeKind, Part, TextPhase, Transcript};
 use rune_knobs::Knobs;
 use session_view::TimelineHost;
 
@@ -47,6 +47,14 @@ impl Timeline {
                 id: format!("prompt-{index}"),
                 text: turn.prompt.clone(),
             });
+            if let Some(end) = turn.completed_at.filter(|_| turn.started_at > 0) {
+                let elapsed = end.saturating_sub(turn.started_at) as f64 / 1000.0;
+                let status = if turn.failed { "Failed after" } else { "Worked for" };
+                messages.push(Message::Notice(Notice {
+                    id: format!("reply-header-{index}"),
+                    kind: NoticeKind::Text(format!("LofiBot · {status} {elapsed:.1}s")),
+                }));
+            }
             messages.push(assistant(
                 format!("response-{index}"),
                 &turn.progress,
@@ -199,6 +207,8 @@ mod tests {
         };
         assert_eq!(failed.error.as_deref(), Some("offline"));
         assert_eq!(failed.completed, Some(1200));
+        assert!(matches!(&timeline.transcript.messages[1], Message::Notice(header)
+            if header.kind == NoticeKind::Text("LofiBot · Failed after 0.3s".into())));
         assert!(failed.parts.is_empty());
     }
 }
