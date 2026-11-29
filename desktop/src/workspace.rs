@@ -239,7 +239,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     let send = if can_send { send.on_press(Chat::send) } else { send };
     col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
         .child(transcript.grow(1.0).shrink().min_h(0.0))
-        .child(col().w_full().gap(6.0).padding(14.0)
+        .child(col().w_full().gap(6.0).padding(16.0)
             .child(col().w_full().min_h(94.0).padding(6.0).gap(4.0)
                 .radius(14.0).fill(tone("#ffffff")).border(1.0, tone("#dddddd"))
                 .child(row().w_full().child(input))
@@ -359,8 +359,8 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
 // Workspace chrome dimensions in logical pixels.
 const TOP_CHROME_HEIGHT: f32 = 36.0;
 const RAIL_WIDTH: f32 = 39.0;
-const SIDEBAR_WIDTH: f32 = 281.0;
-const INSPECTOR_WIDTH: f32 = 339.0;
+const SIDEBAR_WIDTH: f32 = 279.5;
+const INSPECTOR_WIDTH: f32 = 335.5;
 const STATUS_BAR_HEIGHT: f32 = 24.0;
 
 fn chrome_button(
@@ -384,9 +384,9 @@ fn chrome_button(
         .on_press(action)
 }
 
-fn titlebar(chat: &Chat, theme: Theme) -> El {
-    let brand_width = if chat.sidebar { RAIL_WIDTH + SIDEBAR_WIDTH + 2.0 } else { 138.0 };
-    let brand = row().w(brand_width).h_full().px(10.0)
+fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
+    let brand_width = if chat.sidebar { RAIL_WIDTH + SIDEBAR_WIDTH + 2.0 } else { 138.0 + leading_inset };
+    let brand = row().w(brand_width).h_full().pl(10.0 + leading_inset).pr(10.0)
         .center_y().gap(5.0).fill(tone("#f3f3f3"))
         .child(main_avatar(chat, 21.0))
         .child(text("LofiBot").font(type_::LABEL).color(theme.text))
@@ -486,8 +486,8 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
         workspace = workspace.child(divider()).child(inspector(chat, theme));
     }
 
-    col().w_full().h_full().pt(cx.titlebar_inset()).fill(tone("#f7f7f7"))
-        .child(titlebar(chat, theme))
+    col().w_full().h_full().fill(tone("#f7f7f7"))
+        .child(titlebar(chat, theme, cx.titlebar_inset()))
         .child(horizontal_rule())
         .child(workspace)
         .child(horizontal_rule())

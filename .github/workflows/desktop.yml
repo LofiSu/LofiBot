@@ -60,6 +60,7 @@ jobs:
               rects = {item.get('key'): item['rect'] for item in json.load(tree)['elements']}
           left, top, width, height = rects['file-tabstrip']
           assert (top, height) == (rects['workspace-titlebar'][1], rects['workspace-titlebar'][3])
+          assert top == 0, 'Native titlebar should begin at the top edge'
           assert abs(left - rects['desktop-conversation'][0]) < 1
           assert abs(left + width + 1 - rects['desktop-inspector'][0]) < 1
           PYTHON
