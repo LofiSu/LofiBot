@@ -74,11 +74,22 @@ export function listDesktopConversations(store: Store, currentId: string): Deskt
     return left.id < right.id ? -1 : 1
   })
 
-  const recent = conversations.slice(0, CONVERSATION_LIMIT)
-  if (recent.some(conversation => conversation.id === currentId)) return recent
-  const current = conversations.find(conversation => conversation.id === currentId)
-    ?? { id: currentId, title: 'New conversation', lastAt: null }
-  return [...recent.slice(0, CONVERSATION_LIMIT - 1), current]
+  const recent: DesktopConversation[] = conversations.slice(0, CONVERSATION_LIMIT)
+  if (!recent.some(conversation => conversation.id === currentId)) {
+    const current = conversations.find(conversation => conversation.id === currentId)
+      ?? { id: currentId, title: 'New conversation', lastAt: null }
+    recent.splice(CONVERSATION_LIMIT - 1)
+    recent.push(current)
+  }
+  const replies = new Map(store.listDesktopReplyPreviews(
+    recent.map(entry => DESKTOP_SESSION_PREFIX + entry.id),
+  ).map(reply => [reply.thread, reply]))
+  return recent.map(entry => {
+    const reply = replies.get(DESKTOP_SESSION_PREFIX + entry.id)
+    if (!reply || (entry.lastAt && reply.at < entry.lastAt)) return entry
+    const preview = promptSummary(reply.text, PREVIEW_LIMIT)
+    return preview ? { ...entry, preview } : entry
+  })
 }
 
 export interface DesktopHistoryEntry {

@@ -256,6 +256,26 @@ describe('desktop conversation catalog', () => {
     })
   })
 
+  it('uses only a delivered reply addressed to the desktop conversation', () => {
+    withStore(store => {
+      const prompt = cliTrigger({ id: 'prompt', text: 'Check the project', at })
+      prompt.channel = desktopChannel(local)
+      prompt.threads = [{ source: 'cli', id: local }]
+      store.putDoc('trigger', prompt.id, prompt)
+      const sent = (id: string, text: string, destination: string, purpose = 'result') => {
+        store.addReply({
+          id, ticketId: 'review', text, channel: 'cli', purpose, status: 'pending',
+          createdAt: '2026-01-01T00:01:00.000Z',
+        })
+        store.markDesktopReplySent(id, destination)
+      }
+      sent('visible', 'Review finished', local)
+      sent('foreign', 'Private to another conversation', other)
+      sent('ack', 'Working on it', local, 'acknowledgement')
+      expect(listDesktopConversations(store, 'local')[0]?.preview).toBe('Review finished')
+    })
+  })
+
   it('keeps the current selector within the hundred-entry cap and uses stable ties', () => {
     withStore(store => {
       for (let index = 104; index >= 0; index--) {

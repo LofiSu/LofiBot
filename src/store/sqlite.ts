@@ -1032,6 +1032,23 @@ export class Store {
     }))
   }
 
+  /** The newest sent reply per explicit desktop destination, with bounded text. */
+  listDesktopReplyPreviews(threads: readonly string[]): { thread: string; text: string; at: string }[] {
+    if (!threads.length) return []
+    return this.db.prepare(`
+      SELECT thread, text, at FROM (
+        SELECT json_extract(d.payload, '$.thread') AS thread,
+          substr(r.text, 1, 480) AS text, r.created_at AS at,
+          row_number() OVER (PARTITION BY json_extract(d.payload, '$.thread')
+            ORDER BY r.created_at DESC, r.rowid DESC) AS rank
+        FROM documents d JOIN replies r ON r.id = d.id
+        WHERE d.kind = 'desktop_reply_destination' AND r.channel = 'cli' AND r.status = 'sent'
+          AND r.purpose != 'acknowledgement' AND r.purpose NOT GLOB 'acknowledgement *'
+          AND json_extract(d.payload, '$.thread') IN (SELECT value FROM json_each(?))
+      ) WHERE rank = 1
+    `).all(JSON.stringify(threads)) as { thread: string; text: string; at: string }[]
+  }
+
   /** Receipt metadata for one Ticket, deliberately excluding reply bodies. */
   listReceiptReplies(ticketId: string): Pick<ReplyRow, 'id' | 'channel' | 'status' | 'createdAt'>[] {
     const rows = this.db.prepare(
