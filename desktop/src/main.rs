@@ -684,6 +684,7 @@ impl Chat {
                 self.refresh_visible_tasks();
             }
             Event::Stopped(body) => {
+                self.submitted_draft_revision = None;
                 self.cancellation.active_task = None;
                 self.cancellation.stopped = true;
                 turn.reply = body;
@@ -1220,6 +1221,7 @@ mod tests {
             chat.busy = true;
             chat.state = workspace::BotState::Working;
             chat.draft = TextEdit::new("Try again later");
+            chat.submitted_draft_revision = Some(chat.draft_revision);
             chat.cancellation.pending = Some("cancel-1".into());
             let receipt = Event::Cancel(bridge::TaskCancelResponse::Cancelled {
                 request_id: "cancel-1".into(),
@@ -1234,6 +1236,7 @@ mod tests {
             assert_eq!(chat.status, "Task stopped");
             assert_eq!(chat.turns[0].reply, "Partial result");
             assert_eq!(chat.draft.text, "Try again later");
+            assert_eq!(chat.submitted_draft_revision, None);
             assert!(!chat.busy);
         }
     }
