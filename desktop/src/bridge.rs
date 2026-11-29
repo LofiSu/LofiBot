@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub enum Event {
     Hello(ProtocolHello),
     Model(String),
-    Author(String),
+    Author(ReplyAuthor),
     History(Vec<HistoryEntry>),
     #[serde(skip)]
     HistoryPage(HistoryResponse),
@@ -35,6 +35,13 @@ pub enum Event {
     Tasks(TaskResponse),
     #[serde(skip)]
     Cancel(TaskCancelResponse),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ReplyAuthor {
+    Identified { id: String, name: String },
+    Name(String),
 }
 
 #[derive(Debug, Deserialize)]

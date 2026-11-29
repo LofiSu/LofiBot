@@ -888,8 +888,9 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 };
                 let mut activity = col().key(format!("activity-turn-{index}")).w_full().gap(5.0)
                     .child(row().w_full().center_y().gap(8.0)
-                        .child(main_avatar(chat, 22.0))
-                        .child(text("LofiBot").font(type_::BODY).color(theme.text))
+                        .child(conversation_avatar(chat, turn.author_id.as_deref().unwrap_or("local"), 22.0))
+                        .child(text(turn.author.as_deref().unwrap_or("LofiBot"))
+                            .font(type_::BODY).color(theme.text).shrink().truncate())
                         .child(text(status).font(type_::LABEL).color(theme.text_secondary)));
                 for update in &turn.progress {
                     activity = activity.child(text(update.clone()).font(type_::LABEL).color(theme.text_secondary).w_full());

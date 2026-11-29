@@ -387,8 +387,9 @@ export async function runDesktopChat(home: string): Promise<void> {
         const member = request && typeof request === 'object' && 'member' in request && typeof request.member === 'string'
           ? request.member : undefined
         const routed = group ? routeDesktopGroupMessage(group, bots, text, member) : undefined
-        const author = botNames.get(routed?.botId ?? conversation)
-        if (author && protocol !== undefined) emitFrame({ type: 'author', text: author })
+        const authorId = routed?.botId ?? conversation
+        const author = botNames.get(authorId)
+        if (author && protocol !== undefined) emitFrame({ type: 'author', text: { id: authorId, name: author } })
         await chatTurn(runtime, session, routed?.text ?? text, (type, text, previewId) => {
           if (type === 'reply' || type === 'stopped') emit('catalog', conversationCatalog(store, conversation, profiles))
           if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')

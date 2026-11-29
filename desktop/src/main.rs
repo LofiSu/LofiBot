@@ -33,6 +33,7 @@ struct Turn {
     prompt: String,
     reply: String,
     author: Option<String>,
+    author_id: Option<String>,
     preview: String,
     preview_retired: bool,
     active_preview: Option<String>,
@@ -862,9 +863,16 @@ impl Chat {
         };
         match event {
             Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::HistoryPage(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) | Event::Tasks(_) | Event::Task(_) | Event::Cancel(_) => unreachable!(),
-            Event::Author(author) => {
-                turn.author = Some(author);
-            }
+            Event::Author(author) => match author {
+                bridge::ReplyAuthor::Identified { id, name } => {
+                    turn.author_id = Some(id);
+                    turn.author = Some(name);
+                }
+                bridge::ReplyAuthor::Name(name) => {
+                    turn.author_id = None;
+                    turn.author = Some(name);
+                }
+            },
             Event::Preview(body) => {
                 if body.is_empty() {
                     turn.preview.clear();
