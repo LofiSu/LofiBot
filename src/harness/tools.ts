@@ -343,7 +343,7 @@ function mainAgentTools(
     },
     {
       name: 'stop_worker',
-      description: 'Stop a ticket and end its running assignment.',
+      description: 'Cancel a ticket and end its running assignment when explicitly requested or when continuing would be unsafe. Progress and file writes do not warrant cancellation.',
       parameters: schema({ ticketId: { type: 'string' } }),
       roles: ['router'],
       run: guard('router', 'stop_worker', async (args, ctx) => {
