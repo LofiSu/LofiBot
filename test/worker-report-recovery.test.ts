@@ -60,8 +60,10 @@ it.each([
     const [reply] = runtime.store.listReplies().filter(row => row.purpose === 'result')
     expect(reply).toMatchObject({ text: 'READY_SMOKE', channel: 'cli' })
     expect(runtime.store.listReplies().filter(row => row.purpose === 'result')).toHaveLength(1)
-    expect(runtime.store.listMessages(ticket!.assignments[0]!.workerSessionId!).filter(row =>
-      row.body.includes('only the pending report is allowed during report recovery'))).toHaveLength(2)
+    const journal = runtime.store.listMessages(ticket!.assignments[0]!.workerSessionId!)
+    expect(journal.filter(row =>
+      row.body.includes('only the pending report is allowed during report recovery'))).toHaveLength(1)
+    expect(journal.some(row => row.body.includes('paused before tool report_to_router'))).toBe(true)
     expect(runtime.store.inboxEventState('owner', { source: 'cli', sourceEventId: trigger.id })).toBe('finished')
   } finally {
     await runtime.finish()
