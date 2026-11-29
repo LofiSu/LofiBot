@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest'
 import { desktopPreviewScope, streamDesktopReply } from '../src/harness/desktop-reply-preview.ts'
 import { MockModel, type VisibleStreamRequest } from '../src/harness/model.ts'
-import { redactKnownSecrets } from '../src/env/sanitize.ts'
 
 it('publishes partial text before completion only for the scoped desktop ticket', async () => {
   const frames: string[] = []
@@ -9,15 +8,14 @@ it('publishes partial text before completion only for the scoped desktop ticket'
   const prefix = 'The work is ready to review and the result is ready. '
   const model = Object.assign(new MockModel(), {
     async streamVisible(request: VisibleStreamRequest) {
-      request.onText(prefix + 'fixture ')
+      request.onText(prefix + '[red')
       expect(frames[0]).toContain('The work is ready')
-      request.onText('secret')
+      request.onText('acted]')
     },
   })
   const input = {
-    model, session: 'desktop-local', ticketId: 'ticket-one', messages: [], expectedText: prefix + secret,
+    model, session: 'desktop-local', ticketId: 'ticket-one', messages: [], expectedText: prefix + '[redacted]',
     explicitSecrets: [secret], discoveredSecrets: [], eligible: () => true,
-    redact: (text: string) => redactKnownSecrets(text, [secret], []),
   }
   const scope = {
     session: input.session, signal: new AbortController().signal,
@@ -47,7 +45,7 @@ it('clears a visible preview and drops the result when delivery eligibility chan
   }, () => streamDesktopReply({
     session: 'desktop-local', ticketId: 'ticket-paused', messages: [], model,
     expectedText: 'The reply has enough ordinary words to show a partial preview before the task is paused.',
-    explicitSecrets: [], discoveredSecrets: [], redact: text => text, eligible: () => allowed,
+    explicitSecrets: [], discoveredSecrets: [], eligible: () => allowed,
   }))).resolves.toBeUndefined()
   expect(frames).toHaveLength(2)
   expect(frames[0]).toContain('The reply has enough')
@@ -78,7 +76,7 @@ it('aborts a silent provider after the ticket loses delivery permission', async 
   }, () => streamDesktopReply({
     session: 'desktop-local', ticketId: 'ticket-stopped', messages: [], model,
     expectedText: 'The reply contains enough text to show while the stream is active.',
-    explicitSecrets: [], discoveredSecrets: [], redact: text => text, eligible: () => allowed,
+    explicitSecrets: [], discoveredSecrets: [], eligible: () => allowed,
   }))).resolves.toBeUndefined()
   expect(aborted).toBe(true)
   expect(frames).toHaveLength(2)
@@ -101,7 +99,7 @@ it('clears an accepted prefix when a provider inserts another sentence into the 
     write: text => { frames.push(text) },
   }, () => streamDesktopReply({
     session: 'desktop-local', ticketId: 'ticket-one', messages: [], model, expectedText,
-    explicitSecrets: [], discoveredSecrets: [], redact: text => text, eligible: () => true,
+    explicitSecrets: [], discoveredSecrets: [], eligible: () => true,
   }))).resolves.toBeUndefined()
   expect(frames[0]).toContain('The Worker copied')
   expect(frames.at(-1)).toBe('')

@@ -2034,7 +2034,7 @@ export class Runtime {
         const expectedText = redact(draft)
         const text = await streamDesktopReply({
           session: scope.session, ticketId, previewId, model: finalModel, eligible, explicitSecrets,
-          discoveredSecrets: secrets, redact, expectedText,
+          discoveredSecrets: secrets, expectedText,
           messages: [
             { role: 'system', content: 'Return the provided user-facing draft verbatim. Do not add preamble, planning text, commentary, or revisions.' },
             { role: 'user', content: expectedText },

@@ -48,7 +48,6 @@ interface VisibleReplyInput {
   expectedText: string
   explicitSecrets: readonly string[]
   discoveredSecrets: readonly string[]
-  redact: (text: string) => string
   eligible: () => boolean
 }
 
@@ -95,7 +94,7 @@ export async function streamDesktopReply(input: VisibleReplyInput): Promise<stri
       },
     })
     if (permitted() && !signal.aborted && received === input.expectedText.length && input.expectedText.trim()) {
-      return input.redact(input.expectedText)
+      return input.expectedText
     }
   } catch {
     // The caller can still use its existing reply when streaming is unavailable.
