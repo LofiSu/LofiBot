@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub enum Event {
     Hello(ProtocolHello),
     Model(String),
+    Author(String),
     History(Vec<HistoryEntry>),
     #[serde(skip)]
     HistoryPage(HistoryResponse),
@@ -305,6 +306,7 @@ pub struct HistoryEntry {
     pub id: String,
     pub role: HistoryRole,
     pub text: String,
+    pub author: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]

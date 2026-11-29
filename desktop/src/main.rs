@@ -32,6 +32,7 @@ use rune::{App, AppSpec, TextEdit, Tx, Waker};
 struct Turn {
     prompt: String,
     reply: String,
+    author: Option<String>,
     preview: String,
     preview_retired: bool,
     active_preview: Option<String>,
@@ -848,6 +849,9 @@ impl Chat {
         };
         match event {
             Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::HistoryPage(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) | Event::Tasks(_) | Event::Task(_) | Event::Cancel(_) => unreachable!(),
+            Event::Author(author) => {
+                turn.author = Some(author);
+            }
             Event::Preview(body) => {
                 if body.is_empty() {
                     turn.preview.clear();
@@ -2037,7 +2041,7 @@ mod tests {
         let (requests, incoming) = std::sync::mpsc::channel();
         let mut chat = Chat { requests: Some(requests), ..Default::default() };
         chat.history_pager.supported = true;
-        let entry = |id: &str| HistoryEntry { id: id.into(), role: bridge::HistoryRole::User, text: id.into() };
+        let entry = |id: &str| HistoryEntry { id: id.into(), role: bridge::HistoryRole::User, text: id.into(), author: None };
         let latest = (0..INITIAL_HISTORY_LIMIT).map(|index| entry(&format!("new-{index}"))).collect();
         chat.apply(Event::History(latest));
         chat.load_older_history();

@@ -83,6 +83,7 @@ export function listDesktopConversations(store: Store, currentId: string): Deskt
 export interface DesktopHistoryEntry {
   id: string
   role: 'user' | 'assistant'
+  author?: string
   text: string
   at: string
 }
@@ -110,7 +111,9 @@ function resolveHistoryText(store: Store, row: HistoryRow): DesktopHistoryEntry 
   return entry
 }
 
-function readScopedHistory<T>(store: Store, session: string, select: (entries: HistoryRow[]) => T): T {
+function readScopedHistory<T>(
+  store: Store, session: string, select: (entries: HistoryRow[]) => T, botNames?: ReadonlyMap<string, string>,
+): T {
   const matchesChannel = (channel: ChannelRef | undefined): boolean =>
     channel?.source === 'cli' && channel.thread === session && channel.address?.desktop === '1'
 
@@ -124,17 +127,25 @@ function readScopedHistory<T>(store: Store, session: string, select: (entries: H
 
     // Legacy reply rows omit the destination. Require unambiguous ownership
     // for history and also honor any resolved destination saved with a reply.
-    const ticketIds = new Set<string>()
+    const tickets = new Map<string, string | undefined>()
     for (const ticket of store.listDocs<Ticket>('ticket')) {
       const cliChannels = ticket.channels?.filter(channel => channel.source === 'cli') ?? []
-      if (cliChannels.length && cliChannels.every(matchesChannel)) ticketIds.add(ticket.id)
+      if (cliChannels.length && cliChannels.every(matchesChannel)) {
+        const profile = desktopTicketConversation(ticket)
+        const member = cliChannels[0]?.address?.desktopBot
+        const id = profile?.startsWith('group-')
+          ? (cliChannels.every(channel => channel.address?.desktopBot === member) ? member : undefined)
+          : profile
+        tickets.set(ticket.id, id ? botNames?.get(id) : undefined)
+      }
     }
 
-    if (ticketIds.size) {
+    if (tickets.size) {
       for (const reply of store.listReplies({ desktopThread: session })) {
-        if (ticketIds.has(reply.ticketId) && reply.channel === 'cli' && reply.status === 'sent'
+        if (tickets.has(reply.ticketId) && reply.channel === 'cli' && reply.status === 'sent'
           && !/^acknowledgement(?: |$)/.test(reply.purpose)) {
-          entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt })
+          const author = tickets.get(reply.ticketId)
+          entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt, ...(author ? { author } : {}) })
         }
       }
     }
@@ -145,10 +156,8 @@ function readScopedHistory<T>(store: Store, session: string, select: (entries: H
 }
 
 /** Read the newest entries for the full desktop session ID used by the bridge. */
-export function readDesktopHistory(store: Store, session: string): DesktopHistoryEntry[] {
-  return readScopedHistory(store, session, rows =>
-    rows.slice(-HISTORY_LIMIT).map(row => resolveHistoryText(store, row)),
-  )
+export function readDesktopHistory(store: Store, session: string, botNames?: ReadonlyMap<string, string>): DesktopHistoryEntry[] {
+  return readScopedHistory(store, session, rows => rows.slice(-HISTORY_LIMIT).map(row => resolveHistoryText(store, row)), botNames)
 }
 
 /** The cursor is the first durable entry ID of a page already loaded by the client. */
@@ -156,6 +165,7 @@ export function readDesktopHistoryPage(
   store: Store,
   session: string,
   before: string,
+  botNames?: ReadonlyMap<string, string>,
 ): DesktopHistoryPage | undefined {
   return readScopedHistory(store, session, rows => {
     const end = rows.findIndex(row => row.id === before)
@@ -164,7 +174,7 @@ export function readDesktopHistoryPage(
     const entries = rows.slice(start, end).map(row => resolveHistoryText(store, row))
     const hasMore = start > 0
     return { entries, hasMore, before: hasMore ? entries[0].id : null }
-  })
+  }, botNames)
 }
 
 export function runDesktopHistoryPageRequest(
@@ -173,6 +183,7 @@ export function runDesktopHistoryPageRequest(
   negotiated: boolean,
   request: Record<string, unknown>,
   emit: (value: object) => void,
+  botNames?: ReadonlyMap<string, string>,
 ): void {
   const id = request.requestId
   const requestId = typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id) ? id : null
@@ -183,7 +194,7 @@ export function runDesktopHistoryPageRequest(
     return
   }
   try {
-    const page = readDesktopHistoryPage(store, session, before)
+    const page = readDesktopHistoryPage(store, session, before, botNames)
     if (!page) {
       reject('history_cursor_invalid', 'History cursor is unavailable in this conversation.')
       return

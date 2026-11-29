@@ -299,8 +299,9 @@ export async function runDesktopChat(home: string): Promise<void> {
         runDesktopCancelRequest(activeRuntime, session, control, emitFrame)
       }
     })
-    const history = readDesktopHistory(runtime.store, session)
     const bots = listDesktopBots(home)
+    const botNames = new Map(bots.map(bot => [bot.id, bot.name]))
+    const history = readDesktopHistory(runtime.store, session, botNames)
     const groups = listDesktopGroups(home, bots)
     const group = groups.find(entry => entry.id === conversation)
     const profiles = [...bots, ...groups]
@@ -343,7 +344,7 @@ export async function runDesktopChat(home: string): Promise<void> {
           continue
         }
         if (request && typeof request === 'object' && 'type' in request && request.type === 'history.page') {
-          runDesktopHistoryPageRequest(runtime.store, session, protocol !== undefined, request, emitFrame)
+          runDesktopHistoryPageRequest(runtime.store, session, protocol !== undefined, request, emitFrame, botNames)
           continue
         }
         if (request && typeof request === 'object' && 'type' in request
@@ -355,6 +356,8 @@ export async function runDesktopChat(home: string): Promise<void> {
         const text = requestText(request)
         if (conversation.startsWith('group-') && !group) throw new Error('This group is unavailable.')
         const routed = group ? routeDesktopGroupMessage(group, bots, text) : undefined
+        const author = botNames.get(routed?.botId ?? conversation)
+        if (author && protocol !== undefined) emitFrame({ type: 'author', text: author })
         await chatTurn(runtime, session, routed?.text ?? text, (type, text, previewId) => {
           if (type === 'reply' || type === 'stopped') emit('catalog', conversationCatalog(store))
           if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')

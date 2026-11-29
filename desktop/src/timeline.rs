@@ -56,16 +56,21 @@ impl Timeline {
         self.observe_continuations(turns.len(), busy, continuations);
         let messages = &mut self.transcript.messages;
         messages.clear();
-        messages.extend(history.iter().map(|entry| {
+        for entry in history {
             let id = format!("saved-{}", entry.id);
             match entry.role {
-                HistoryRole::User => Message::User {
-                    id,
-                    text: entry.text.clone(),
-                },
-                HistoryRole::Assistant => assistant(id, &[], &entry.text, None, None, 0, Some(0)),
+                HistoryRole::User => messages.push(Message::User { id, text: entry.text.clone() }),
+                HistoryRole::Assistant => {
+                    if let Some(author) = &entry.author {
+                        messages.push(Message::Notice(Notice {
+                            id: format!("{id}-author"),
+                            kind: NoticeKind::Text(author.clone()),
+                        }));
+                    }
+                    messages.push(assistant(id, &[], &entry.text, None, None, 0, Some(0), entry.author.as_deref()));
+                }
             }
-        }));
+        }
         let mut known_ids: HashSet<&str> = history.iter().map(|entry| entry.id.as_str()).collect();
         let mut replies: Vec<_> = continuations
             .iter()
@@ -83,7 +88,7 @@ impl Timeline {
         for (index, turn) in turns.iter().enumerate() {
             while replies.peek().is_some_and(|(slot, _)| *slot == index) {
                 let (_, reply) = replies.next().expect("checked continuation reply");
-                messages.push(assistant(format!("saved-{}", reply.id), &[], &reply.text, None, None, 0, Some(0)));
+                messages.push(assistant(format!("saved-{}", reply.id), &[], &reply.text, None, None, 0, Some(0), None));
             }
             messages.push(Message::User {
                 id: format!("prompt-{index}"),
@@ -100,7 +105,7 @@ impl Timeline {
                 };
                 messages.push(Message::Notice(Notice {
                     id: format!("reply-header-{index}"),
-                    kind: NoticeKind::Text(format!("LofiBot · {status} {elapsed}")),
+                    kind: NoticeKind::Text(format!("{} · {status} {elapsed}", turn.author.as_deref().unwrap_or("LofiBot"))),
                 }));
             }
             let response = match (turn.reply.is_empty(), turn.preview.is_empty()) {
@@ -120,10 +125,11 @@ impl Timeline {
                 } else {
                     turn.completed_at.or(Some(0))
                 },
+                turn.author.as_deref(),
             ));
         }
         messages.extend(replies.map(|(_, reply)| {
-            assistant(format!("saved-{}", reply.id), &[], &reply.text, None, None, 0, Some(0))
+            assistant(format!("saved-{}", reply.id), &[], &reply.text, None, None, 0, Some(0), None)
         }));
     }
 }
@@ -145,12 +151,13 @@ fn assistant(
     model: Option<&str>,
     created: i64,
     completed: Option<i64>,
+    author: Option<&str>,
 ) -> Message {
     let mut message = Assistant {
         id,
         created,
         completed,
-        agent: Some("LofiBot".into()),
+        agent: Some(author.unwrap_or("LofiBot").into()),
         model: model.map(|id| ModelRef { id: id.into(), ..ModelRef::default() }),
         error: error.map(str::to_owned),
         ..Assistant::default()
@@ -257,11 +264,13 @@ mod tests {
                 id: "prompt".into(),
                 role: HistoryRole::User,
                 text: "first\nrequest".into(),
+                author: None,
             },
             HistoryEntry {
                 id: "reply".into(),
                 role: HistoryRole::Assistant,
                 text: "saved result".into(),
+                author: None,
             },
         ];
         let turns = [Turn {
@@ -296,6 +305,7 @@ mod tests {
             id: "known".into(),
             role: HistoryRole::Assistant,
             text: "Saved reply".into(),
+            author: None,
         }];
         let reply = |id: &str| crate::bridge::ContinuationReply {
             id: id.into(),

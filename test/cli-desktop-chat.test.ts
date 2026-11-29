@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { describe, expect, it, vi } from 'vitest'
 import { cliTrigger } from '../src/channels/cli.ts'
 import { chatTurn } from '../src/cli/desktop-chat.ts'
+import { readDesktopHistory } from '../src/cli/desktop-history.ts'
 import { routeDesktopGroupMessage } from '../src/harness/desktop-bots.ts'
 import { MockModel, type VisibleStreamRequest } from '../src/harness/model.ts'
 import { Runtime } from '../src/runtime.ts'
@@ -429,6 +430,10 @@ describe('desktop chat bridge', () => {
         expect.arrayContaining([expect.objectContaining({ text: 'ready: investigation recorded' })]),
       )
       expect(runtime.store.listReplies({ desktopThread: 'desktop-' + bots[1]!.id })).toEqual([])
+      const names = new Map(bots.map(bot => [bot.id, bot.name]))
+      expect(readDesktopHistory(runtime.store, session, names)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ author: 'Build', text: 'ready: investigation recorded' })]),
+      )
     } finally {
       await runtime.finish()
       fs.rmSync(home, { recursive: true, force: true })
