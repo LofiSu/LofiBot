@@ -15,6 +15,8 @@ pub enum Event {
     Hello(ProtocolHello),
     Model(String),
     History(Vec<HistoryEntry>),
+    #[serde(skip)]
+    HistoryPage(HistoryResponse),
     Catalog(Vec<Conversation>),
     ConnectionError(String),
     Task(String),
@@ -231,6 +233,30 @@ pub enum TaskRequest {
     List { request_id: String },
 }
 
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum HistoryRequest {
+    #[serde(rename = "history.page")]
+    Page { request_id: String, before: String },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum HistoryResponse {
+    #[serde(rename = "history.page")]
+    Page { request_id: String, entries: Vec<HistoryEntry>, has_more: bool, before: Option<String> },
+    #[serde(rename = "request.error")]
+    Error { request_id: String, message: String },
+}
+
+impl HistoryResponse {
+    pub fn request_id(&self) -> &str {
+        match self {
+            Self::Page { request_id, .. } | Self::Error { request_id, .. } => request_id,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskCancelState {
@@ -260,6 +286,7 @@ pub enum Request {
     Tasks(TaskRequest),
     #[doc(hidden)]
     CollectCancel { sequence: u64, written: Receiver<io::Result<()>> },
+    History(HistoryRequest),
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -504,6 +531,16 @@ impl Bridge {
 
     fn send(&mut self, request: &Request, emit: &impl Fn(Event)) -> io::Result<()> {
         match request {
+            Request::History(request) => {
+                self.write_request(request)?;
+                let response: HistoryResponse = self.read_event()?;
+                let HistoryRequest::Page { request_id, .. } = request;
+                if response.request_id() != request_id {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected history response"));
+                }
+                emit(Event::HistoryPage(response));
+                return Ok(());
+            }
             Request::Approval(request) => {
                 self.write_request(request)?;
                 let response: ApprovalResponse = self.read_reply(emit)?;
@@ -1041,7 +1078,7 @@ mod tests {
         assert!(std::env::var_os("LOFIBOT_HOME").is_some());
         let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into(), None);
         let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
-        assert!(matches!(next(), Event::Hello(hello) if hello.supports("approvals")));
+        assert!(matches!(next(), Event::Hello(hello) if hello.supports("approvals") && hello.supports("history.page") && hello.supports("tasks.catalog")));
         assert!(matches!(next(), Event::History(entries) if entries.is_empty()));
         assert!(matches!(next(), Event::Catalog(entries) if entries.iter().any(|entry| entry.id == "smoke")));
         assert!(matches!(next(), Event::Model(label) if label == "Offline fixture"));
@@ -1070,6 +1107,29 @@ mod tests {
         }
         assert!(title_refreshed);
         assert!(task_announced);
+        drop(requests);
+        shutdown.request();
+
+        let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into(), None);
+        let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        assert!(matches!(next(), Event::Hello(_)));
+        let Event::History(history) = next() else { panic!("expected saved desktop history") };
+        let before = history.last().expect("saved reply").id.clone();
+        assert!(matches!(next(), Event::Catalog(_)));
+        assert!(matches!(next(), Event::Model(_)));
+        requests.send(Request::History(HistoryRequest::Page {
+            request_id: "smoke-history".into(),
+            before,
+        })).unwrap();
+        assert!(matches!(next(), Event::HistoryPage(HistoryResponse::Page {
+            request_id, entries, has_more: false, before: None,
+        }) if request_id == "smoke-history"
+            && entries.iter().any(|entry| entry.text == prompt)));
+        requests.send(Request::Tasks(TaskRequest::List {
+            request_id: "smoke-tasks".into(),
+        })).unwrap();
+        assert!(matches!(next(), Event::Tasks(TaskResponse::Snapshot { request_id, tasks, .. })
+            if request_id == "smoke-tasks" && tasks.iter().any(|task| task.conversation_id == "smoke")));
         drop(requests);
         shutdown.request();
     }

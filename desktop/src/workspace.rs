@@ -233,13 +233,20 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .radius(19.0).fill(tone("#202020"))
                 .child(main_avatar(chat, 22.0))
                 .child(text("LofiBot").font(type_::BODY).color(theme.text))
-                .on_press(|state: &mut Chat| state.inspector = !state.inspector)))
+                .on_press(|state: &mut Chat| state.inspector = !state.inspector))
+            .children(chat.can_load_older_history().then(||
+                control("load-older-history", "Load older messages", theme, false, Chat::load_older_history)))
+            .children(chat.history_pager.pending.is_some().then(||
+                text("Loading older messages…").font(type_::LABEL).color(theme.text_secondary))))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
             .child(text(status)
                 .key("status").font(type_::LABEL).color(theme.text_secondary))
             .children(chat.cancellation.notice.as_ref()
                 .map(|message| text(message.clone()).font(type_::LABEL).color(theme.text_secondary)))
+            .children(chat.history_pager.error.as_ref().map(|message| {
+                text(message.clone()).font(type_::LABEL).color(theme.text_secondary)
+            }))
             .child(row().w_full().h(46.0).center_y().gap(5.0).px(5.0)
                 .radius(19.0).fill(tone("#202020")).border(1.0, tone("#343434"))
                 .child(input)
