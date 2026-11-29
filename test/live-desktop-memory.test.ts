@@ -89,6 +89,7 @@ describe.skipIf(!enabled)('desktop memory live acceptance', () => {
     let store = new Store(home)
     try {
       remember(store, 'seed-local', desktopThread, [
+        'Kite Harbor calls its pre-production environment staging.',
         'Kite Harbor staging handoff approval code (CURRENT): ' + approved,
         'Kite Harbor production handoff approval code: ' + competing,
       ].join('\n'))
@@ -140,7 +141,7 @@ describe.skipIf(!enabled)('desktop memory live acceptance', () => {
 
       const guided = await recall(
         home, store, provider, 'guided-recall', desktopThread,
-        paraphrase + ' Use your session memory index as a factual reference.',
+        paraphrase + ' Use the saved Kite Harbor handoff notes if needed.',
       )
       expect.soft(guided.index, 'guided turn receives the updated record').toContain(updated)
       expect.soft(guided.answer, 'guided turn uses the updated record').toContain(updated)
