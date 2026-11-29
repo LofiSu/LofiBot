@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import path from 'node:path'
 import { observeGithubShipping } from './workflow-shipping-github.ts'
 
 const MAX_MANIFEST_BYTES = 128 * 1024
@@ -253,12 +254,18 @@ export async function readGithubShippingPlan(file: string) {
 }
 
 function readShippingManifest(file: string) {
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
+  const filename = path.resolve(file)
+  const uid = process.getuid?.()
+  if (uid === undefined) throw new Error('shipping manifest requires verifiable owner-controlled ancestry')
+  const owner = BigInt(uid)
+  const directories = manifestDirectories(filename)
+  const ancestry = trustedManifestAncestry(directories, owner)
+  assertRestrictiveMacAcls(directories)
+  const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
   try {
     const start = fs.fstatSync(fd, { bigint: true })
-    const uid = process.getuid?.()
     if (!start.isFile() || start.nlink !== 1n || (start.mode & 0o022n) !== 0n
-      || (uid !== undefined && start.uid !== BigInt(uid)) || start.size < 1n || start.size > BigInt(MAX_MANIFEST_BYTES)) {
+      || start.uid !== owner || start.size < 1n || start.size > BigInt(MAX_MANIFEST_BYTES)) {
       throw new Error('shipping manifest requires an owner-controlled regular file up to 128 KiB')
     }
     const bytes = Buffer.alloc(Number(start.size))
@@ -267,10 +274,15 @@ function readShippingManifest(file: string) {
       if (!count) throw new Error('shipping manifest changed while reading')
       offset += count
     }
-    assertRestrictiveMacAcl(file)
+    assertRestrictiveMacAcls([...directories, filename])
+    if (trustedManifestAncestry(directories, owner).some((stat, index) => stat !== ancestry[index])) {
+      throw new Error('shipping manifest directory changed while reading')
+    }
     if (fs.readSync(fd, Buffer.alloc(1), 0, 1, null) !== 0
       || identity(start) !== identity(fs.fstatSync(fd, { bigint: true }))
-      || identity(start) !== identity(fs.lstatSync(file, { bigint: true }))) throw new Error('shipping manifest changed while reading')
+      || identity(start) !== identity(fs.lstatSync(filename, { bigint: true }))) {
+      throw new Error('shipping manifest changed while reading')
+    }
     let value: unknown
     try {
       value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
@@ -283,20 +295,59 @@ function readShippingManifest(file: string) {
   }
 }
 
-function assertRestrictiveMacAcl(file: string) {
+function manifestDirectories(filename: string): string[] {
+  const directories = []
+  let pathBytes = Buffer.byteLength(filename) + 1
+  for (let directory = path.dirname(filename);; directory = path.dirname(directory)) {
+    directories.push(directory)
+    pathBytes += Buffer.byteLength(directory) + 1
+    if (directories.length > 64 || pathBytes > 32 * 1024) throw new Error('shipping manifest path exceeds its bounds')
+    if (path.dirname(directory) === directory) return directories.reverse()
+  }
+}
+
+function trustedManifestAncestry(directories: string[], owner: bigint): string[] {
+  const systemTempDirectories = process.platform === 'darwin' ? ['/private/tmp', '/private/var/tmp'] : ['/tmp', '/var/tmp']
+  const identities = directories.map(directory => {
+    const stat = fs.lstatSync(directory, { bigint: true })
+    const stickySystemTemp = stat.uid === 0n && systemTempDirectories.includes(directory) && (stat.mode & 0o1000n) !== 0n
+    if (!stat.isDirectory() || (stat.uid !== 0n && stat.uid !== owner)
+      || ((stat.mode & 0o022n) !== 0n && !stickySystemTemp)) {
+      throw new Error('shipping manifest requires trusted directory ancestry')
+    }
+    return [stat.dev, stat.ino, stat.mode, stat.uid].join(':')
+  })
+  const parent = directories[directories.length - 1]!
+  if (fs.realpathSync(parent) !== parent) throw new Error('shipping manifest requires trusted directory ancestry')
+  return identities
+}
+
+function assertRestrictiveMacAcls(files: string[]) {
   if (process.platform !== 'darwin') return
-  // Check the leaf physically. The caller rechecks its identity against the
-  // open file after this bounded metadata query.
+  // Physical listings expose extended grants that POSIX mode bits can omit.
   try {
-    const listing = execFileSync('/bin/ls', ['-l', '-d', '-e', '-b', '-P', '--', file], {
+    const listing = execFileSync('/bin/ls', ['-l', '-d', '-e', '-b', '-P', '--', ...files], {
       env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024,
+      timeout: 5_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024,
     })
-    const [entry, ...acl] = new TextDecoder('utf-8', { fatal: true }).decode(listing).trimEnd().split('\n')
-    if (/^-[rwxstST-]{9}[+@ ]\s/u.test(entry ?? '') && (entry?.[10] !== '+' || acl.length > 0)
-      && acl.every(line => /^\s+\d+: .*\bdeny\s/u.test(line) && !/\ballow\s/u.test(line))) return
-  } catch { /* An unavailable or malformed listing cannot establish ownership. */ }
-  throw new Error('shipping manifest requires restrictive filesystem ACLs')
+    if (restrictiveAclListing(new TextDecoder('utf-8', { fatal: true }).decode(listing), files.length)) return
+  } catch { /* An unavailable or malformed listing cannot establish trust. */ }
+  throw new Error('shipping manifest path requires restrictive filesystem ACLs')
+}
+
+function restrictiveAclListing(listing: string, expected: number): boolean {
+  let listed = 0
+  let missingAcl = false
+  for (const line of listing.trimEnd().split('\n')) {
+    if (/^[d-][rwxstST-]{9}[+@ ]\s/u.test(line)) {
+      if (missingAcl) return false
+      listed++
+      missingAcl = line[10] === '+'
+    } else if (listed && /^\s+\d+: .*\bdeny\s/u.test(line) && !/\ballow\s/u.test(line)) {
+      missingAcl = false
+    } else return false
+  }
+  return listed === expected && !missingAcl
 }
 
 function identity(stat: fs.BigIntStats): string {

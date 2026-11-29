@@ -108,6 +108,13 @@ describe('manifest-scoped shipping planner', () => {
 })
 
 const temporary: string[] = []
+
+function fixtureDirectory(name: string) {
+  const root = fs.realpathSync(process.env.SHIPPING_FIXTURE_ROOT ?? os.tmpdir())
+  const directory = fs.mkdtempSync(path.join(root, `lofibot-shipping-${name}-`))
+  temporary.push(directory)
+  return directory
+}
 afterEach(() => {
   for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
 })
@@ -125,8 +132,7 @@ function cli(file: string, home: string, options: string[] = [], env: NodeJS.Pro
 }
 
 it('reads a bounded owner manifest from the CLI without creating runtime state', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-shipping-plan-'))
-  temporary.push(dir)
+  const dir = fixtureDirectory('plan')
   const home = path.join(dir, 'absent-runtime')
   const file = path.join(dir, 'shipping.json')
   const original = JSON.stringify(manifest(pull(1, null)))
@@ -148,8 +154,7 @@ it('reads a bounded owner manifest from the CLI without creating runtime state',
 
 
 it.skipIf(process.platform !== 'darwin')('rejects a manifest with a macOS granting ACL despite its safe mode', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-shipping-acl-'))
-  temporary.push(dir)
+  const dir = fixtureDirectory('acl')
   const file = path.join(dir, 'shipping.json')
   const home = path.join(dir, 'absent-home')
   fs.writeFileSync(file, JSON.stringify(manifest(pull(1, null))), { mode: 0o600 })
@@ -166,9 +171,79 @@ it.skipIf(process.platform !== 'darwin')('rejects a manifest with a macOS granti
   expect(restrictive.status, restrictive.stderr).toBe(0)
 }, 30_000)
 
+it('rejects writable and aliased ancestors even with an owner-only manifest', async () => {
+  const dir = fixtureDirectory('ancestors')
+  const parent = path.join(dir, 'parent')
+  const nested = path.join(parent, 'nested')
+  fs.mkdirSync(nested, { recursive: true, mode: 0o700 })
+  const file = path.join(nested, 'shipping.json')
+  const home = path.join(dir, 'absent-home')
+  fs.writeFileSync(file, JSON.stringify(manifest(pull(1, null))), { mode: 0o600 })
+  const initial = await cli(file, home)
+  expect(initial.status, initial.stderr).toBe(0)
+  fs.chmodSync(parent, 0o777)
+  const mutable = await cli(file, home)
+  expect(mutable.status).toBe(1)
+  expect(mutable.stderr).toContain('trusted directory ancestry')
+  fs.chmodSync(parent, 0o700)
+  const alias = path.join(dir, 'aliased-parent')
+  fs.symlinkSync(parent, alias)
+  const aliased = await cli(path.join(alias, 'nested', 'shipping.json'), home)
+  expect(aliased.status).toBe(1)
+  expect(aliased.stderr).toContain('trusted directory ancestry')
+  expect(fs.existsSync(home)).toBe(false)
+}, 30_000)
+
+it.skipIf(process.platform !== 'darwin')('rejects a macOS granting ACL on an intermediate directory', async () => {
+  const dir = fixtureDirectory('ancestor-acl')
+  const parent = path.join(dir, 'parent')
+  const nested = path.join(parent, 'nested')
+  fs.mkdirSync(nested, { recursive: true, mode: 0o700 })
+  const file = path.join(nested, 'shipping.json')
+  const home = path.join(dir, 'absent-home')
+  fs.writeFileSync(file, JSON.stringify(manifest(pull(1, null))), { mode: 0o600 })
+  execFileSync('/bin/chmod', ['+a', 'everyone allow add_file,delete_child', parent])
+  expect(fs.statSync(parent).mode & 0o022).toBe(0)
+  const result = await cli(file, home)
+  expect(result.status).toBe(1)
+  expect(result.stderr).toContain('restrictive filesystem ACLs')
+  expect(result.stdout).toBe('')
+  expect(fs.existsSync(home)).toBe(false)
+}, 30_000)
+
+it('withholds the plan when an ancestor is replaced during the read', async () => {
+  const dir = fixtureDirectory('ancestor-drift')
+  const parent = path.join(dir, 'parent')
+  const saved = path.join(dir, 'original-parent')
+  fs.mkdirSync(parent, { mode: 0o700 })
+  const file = path.join(parent, 'shipping.json')
+  const contents = JSON.stringify(manifest(pull(1, null)))
+  fs.writeFileSync(file, contents, { mode: 0o600 })
+  const shim = path.join(dir, 'ancestor-drift.mjs')
+  fs.writeFileSync(shim, `
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const lstat = fs.lstatSync
+    let samples = 0
+    fs.lstatSync = (file, ...options) => {
+      if (file === ${JSON.stringify(parent)} && ++samples === 2) {
+        fs.renameSync(file, ${JSON.stringify(saved)})
+        fs.mkdirSync(file, { mode: 0o700 })
+        fs.renameSync(${JSON.stringify(path.join(saved, 'shipping.json'))}, ${JSON.stringify(file)})
+      }
+      return lstat(file, ...options)
+    }
+    syncBuiltinESMExports()
+  `)
+  const result = await cli(file, path.join(dir, 'absent-home'), [], {}, shim)
+  expect(result.status, result.stderr).toBe(1)
+  expect(result.stderr).toContain('directory changed while reading')
+  expect(result.stdout).toBe('')
+  expect(fs.readFileSync(file, 'utf8')).toBe(contents)
+}, 30_000)
+
 function githubFixture(failure?: string) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-shipping-github-'))
-  temporary.push(dir)
+  const dir = fixtureDirectory('github')
   const file = path.join(dir, 'shipping.json')
   const log = path.join(dir, 'observed.ndjson')
   const shim = path.join(dir, 'fixture.mjs')
