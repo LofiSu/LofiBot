@@ -224,6 +224,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
                 .grow(1.0).shrink().truncate())
             .children(session.last_at_ms.map(|last_at| {
                 text(conversation_age(last_at, crate::unix_time_millis()))
+                    .key(format!("conversation-age-{}", session.id))
                     .font(type_::LABEL).color(theme.text_secondary)
             }))
             .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
@@ -1171,6 +1172,20 @@ mod tests {
             assert!(x >= left && x + w <= left + width, "{key} does not fit horizontally");
             assert!(y >= top && y + h <= top + height, "{key} does not fit vertically");
         }
+    }
+
+    #[test]
+    fn shows_activity_time_only_for_conversations_with_a_timestamp() {
+        let mut chat = Chat::default();
+        chat.conversations = serde_json::from_value(serde_json::json!([
+            {"id": "recent", "title": "Recent", "lastAtMs": crate::unix_time_millis()},
+            {"id": "older", "title": "Older", "lastAt": "2026-11-29T01:00:00Z"}
+        ])).unwrap();
+        let mut ui = rune::Runtime::new(chat, view, (1266.0, 794.0), rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        assert!(ui.find("conversation-age-recent").is_some());
+        assert!(ui.find("conversation-older").is_some());
+        assert!(ui.find("conversation-age-older").is_none());
     }
 
     #[test]
