@@ -389,8 +389,7 @@ fn titlebar(chat: &Chat, theme: Theme) -> El {
         .find(|conversation| conversation.id == chat.conversation)
         .map(|conversation| conversation.title.as_str())
         .unwrap_or("LofiBot");
-    let mut tabs = row().key("file-tabstrip").h_full().grow(1.0).shrink().min_w(0.0)
-        .center_y().gap(3.0).px(6.0).fill(tone("#fdfdfd"))
+    let mut tabs = row().center_y().gap(3.0)
         .child(row().key("conversation-tab").role("button").label(title)
             .focusable(true).center_y().gap(5.0).h(30.0).px(7.0).radius(5.0)
             .fill(if chat.active_preview.is_none() { tone("#e4e4e4") } else { Color::TRANSPARENT })
@@ -411,8 +410,12 @@ fn titlebar(chat: &Chat, theme: Theme) -> El {
                 .child(text("×").font(type_::LABEL).color(theme.text_secondary))
                 .on_press(move |chat: &mut Chat| chat.close_file(index))));
     }
+    let mut tabstrip = row().key("file-tabstrip").h_full().grow(1.0).shrink().min_w(0.0)
+        .center_y().gap(3.0).px(6.0).fill(tone("#fdfdfd"))
+        .child(col().key("scrollable-tabs").h_full().shrink().min_w(0.0)
+            .scroll_x().child(tabs.h_full()));
     if !chat.fixture && !chat.busy {
-        tabs = tabs.child(el().key("new-conversation").role("button").label("New conversation")
+        tabstrip = tabstrip.child(el().key("new-conversation").role("button").label("New conversation")
             .focusable(true).w(30.0).h(30.0).center().radius(5.0)
             .hover(tone("#e0e0e0"))
             .child(text("+").font(type_::BODY).color(theme.text_secondary))
@@ -433,7 +436,7 @@ fn titlebar(chat: &Chat, theme: Theme) -> El {
     row().key("workspace-titlebar").w_full().h(TOP_CHROME_HEIGHT)
         .fill(tone("#f7f7f7"))
         .child(brand)
-        .child(tabs)
+        .child(tabstrip)
         .child(inspector_controls)
 }
 
