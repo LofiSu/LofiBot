@@ -79,14 +79,19 @@ jobs:
           python3 - <<'PYTHON'
           import json
 
-          def keys(frame):
+          def state(frame):
               with open(f'/tmp/lofibot-conversations-{frame}.json') as tree:
-                  return {item.get('key') or '' for item in json.load(tree)['elements']}
+                  snapshot = json.load(tree)
+              keys = {item.get('key') or '' for item in snapshot['elements']}
+              return keys, json.dumps(snapshot['accessibility'])
 
-          created, restored, closed = map(keys, ('1.8', '2.8', '3.8'))
+          (created, new_draft), (restored, original_draft), (closed, final_draft) = map(state, ('1.8', '2.8', '3.8'))
           assert 'open-chat-local' in created and 'close-chat-local' in created
           assert 'open-chat-local' not in restored and any(key.startswith('open-chat-chat-') for key in restored)
           assert 'close-chat-local' not in closed and 'conversation-tab' in closed
+          assert 'Draft for the new conversation' in new_draft and 'Draft for the original conversation' not in new_draft
+          assert 'Draft for the original conversation' in original_draft and 'Draft for the new conversation' not in original_draft
+          assert 'Draft for the new conversation' in final_draft and 'Draft for the original conversation' not in final_draft
           PYTHON
       - name: Verify the inspector can close and reopen
         run: |
