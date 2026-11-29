@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { observeGithubShipping } from './workflow-shipping-github.ts'
 
@@ -266,6 +267,7 @@ function readShippingManifest(file: string) {
       if (!count) throw new Error('shipping manifest changed while reading')
       offset += count
     }
+    assertRestrictiveMacAcl(file)
     if (fs.readSync(fd, Buffer.alloc(1), 0, 1, null) !== 0
       || identity(start) !== identity(fs.fstatSync(fd, { bigint: true }))
       || identity(start) !== identity(fs.lstatSync(file, { bigint: true }))) throw new Error('shipping manifest changed while reading')
@@ -279,6 +281,22 @@ function readShippingManifest(file: string) {
   } finally {
     fs.closeSync(fd)
   }
+}
+
+function assertRestrictiveMacAcl(file: string) {
+  if (process.platform !== 'darwin') return
+  // Check the leaf physically. The caller rechecks its identity against the
+  // open file after this bounded metadata query.
+  try {
+    const listing = execFileSync('/bin/ls', ['-l', '-d', '-e', '-b', '-P', '--', file], {
+      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5_000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024,
+    })
+    const [entry, ...acl] = new TextDecoder('utf-8', { fatal: true }).decode(listing).trimEnd().split('\n')
+    if (/^-[rwxstST-]{9}[+@ ]\s/u.test(entry ?? '') && (entry?.[10] !== '+' || acl.length > 0)
+      && acl.every(line => /^\s+\d+: .*\bdeny\s/u.test(line) && !/\ballow\s/u.test(line))) return
+  } catch { /* An unavailable or malformed listing cannot establish ownership. */ }
+  throw new Error('shipping manifest requires restrictive filesystem ACLs')
 }
 
 function identity(stat: fs.BigIntStats): string {

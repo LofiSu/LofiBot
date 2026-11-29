@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -146,6 +146,25 @@ it('reads a bounded owner manifest from the CLI without creating runtime state',
   expect((await cli(file, home)).status).toBe(1)
 }, 30_000)
 
+
+it.skipIf(process.platform !== 'darwin')('rejects a manifest with a macOS granting ACL despite its safe mode', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-shipping-acl-'))
+  temporary.push(dir)
+  const file = path.join(dir, 'shipping.json')
+  const home = path.join(dir, 'absent-home')
+  fs.writeFileSync(file, JSON.stringify(manifest(pull(1, null))), { mode: 0o600 })
+  execFileSync('/bin/chmod', ['+a', 'everyone allow write,append', file])
+  expect(fs.statSync(file).mode & 0o022).toBe(0)
+  const result = await cli(file, home)
+  expect(result.status).toBe(1)
+  expect(result.stderr).toContain('restrictive filesystem ACLs')
+  expect(result.stdout).toBe('')
+  expect(fs.existsSync(home)).toBe(false)
+  execFileSync('/bin/chmod', ['-a', 'everyone allow write,append', file])
+  execFileSync('/bin/chmod', ['+a', 'everyone deny write,append', file])
+  const restrictive = await cli(file, home)
+  expect(restrictive.status, restrictive.stderr).toBe(0)
+}, 30_000)
 
 function githubFixture(failure?: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-shipping-github-'))

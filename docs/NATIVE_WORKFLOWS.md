@@ -45,7 +45,8 @@ implementation attempt could duplicate its effect.
 lofibot workflow shipping-plan shipping.json
 ```
 
-Provide a reviewed, owner-controlled UTF-8 JSON file up to 128 KiB. List up to
+Provide a reviewed, owner-controlled UTF-8 JSON file up to 128 KiB. On macOS,
+the file must have no granting ACL entries. List up to
 64 pull requests from bottom to top. Set `dependsOn` to the immediately
 preceding PR number, or `null` on the bottom entry. Capture full commit IDs
 for main and for each head and base. The plan uses same-repository branches.
