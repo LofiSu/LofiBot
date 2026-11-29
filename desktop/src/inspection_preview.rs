@@ -222,6 +222,7 @@ fn compact_find_bar(palette: &Pal, key: &str, input: &TextEdit, count: usize, in
     let edit = key.to_owned();
     let changed = key.to_owned();
     let keyboard = key.to_owned();
+    let toolbar = key.to_owned();
     let style = TextStyle::new(12.0, 450.0);
     let field = text_input(input, style).key("inspection-find-input")
         .single_line().spellcheck(false).label("Find in preview")
@@ -265,6 +266,13 @@ fn compact_find_bar(palette: &Pal, key: &str, input: &TextEdit, count: usize, in
     };
     let matches = if count == 0 { "0/0".to_owned() } else { format!("{}/{count}", index + 1) };
     col().key("inspection-find-bar").w_full().min_w(0.0).gap(2.0)
+        .on_key(move |chat: &mut Chat, event, tx| {
+            if event.key != Key::Escape {
+                return false;
+            }
+            find_close(chat, &toolbar, tx);
+            true
+        })
         .child(field)
         .child(row().w_full().center_y().gap(4.0)
             .child(text(matches).key("inspection-find-count").font(style).color(palette.faint).grow(1.0))
@@ -432,6 +440,10 @@ mod tests {
         ui.key(KeyEvent { key: Key::Text("上海".into()), mods: Mods::default() });
         ui.frame(0.064);
         assert_eq!(read(&ui.state), (1, 0));
+        let (x, y) = ui.find("inspection-find-prev").unwrap();
+        ui.pointer_down(x, y);
+        ui.pointer_up(x, y);
+        ui.frame(0.072);
         ui.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
         ui.frame(0.080);
         assert!(matches!(target.read(&ui.state), Some(InspectionPreview::Code(doc)) if !doc.find_open()));
