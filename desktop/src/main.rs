@@ -491,6 +491,8 @@ impl Chat {
         self.state = workspace::BotState::Working;
         self.status = "Sending…".into();
         if self.fixture {
+            self.apply(Event::Status("Checking the task list".into()));
+            self.apply(Event::Status("Preparing the task summary".into()));
             self.apply(Event::Reply(
                 "Offline example · 2 tasks completed, 1 pending.".into(),
             ));

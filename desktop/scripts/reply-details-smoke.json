@@ -1,0 +1,5 @@
+[
+  { "t": 0.1, "type": "click", "key": "send" },
+  { "t": 0.8, "type": "click", "key": "trigger" },
+  { "t": 1.6, "type": "click", "key": "trigger" }
+]
