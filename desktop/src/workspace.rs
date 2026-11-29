@@ -229,7 +229,14 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .auto_grow(2, 6)
         .plain()
         .on_edit(|state: &mut Chat| &mut state.draft)
-        .on_submit(|state: &mut Chat, _| state.send())
+        .on_key(|state: &mut Chat, event, _| {
+            if matches!(event.key, rune::Key::Enter) && (event.mods.cmd || event.mods.ctrl) {
+                state.send();
+                true
+            } else {
+                false
+            }
+        })
         .build(&rune_kit::Kit::neutral(false))
         .key("composer")
         .grow(1.0).shrink().min_w(0.0);
