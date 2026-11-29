@@ -71,6 +71,12 @@ describe('router prompt', () => {
     expect(systemPrompt('worker')).toContain('For a speculative ticket, report what you tried and what is blocked without requesting owner clarification.')
   })
 
+  it('does not treat a progress report as a reason to stop a Worker', () => {
+    const prompt = systemPrompt('router')
+    expect(prompt).toContain('A progress report or a successful tool call does not complete the assignment.')
+    expect(prompt).toContain('Wait for a verified report or a genuine blocker.')
+  })
+
   it('does not mark a group chat as a direct conversation', () => {
     const group = ticket({
       threadKeys: ['imessage:group:g1'],
