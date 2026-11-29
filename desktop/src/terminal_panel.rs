@@ -98,6 +98,7 @@ impl Panel {
             self.claim_layout();
         }
         let layout = project.and_then(|id| self.layouts.get(&id)).copied().unwrap_or_default();
+        self.open = layout.open;
         self.height = layout.height.filter(|height| (130.0..=520.0).contains(height));
         let running = self.tabs.iter().filter(|tab| tab.project == project && *tab.terminal.status() == TerminalStatus::Running).count();
         self.reopen = layout.shells.min(MAX_TABS).saturating_sub(running);
@@ -700,6 +701,18 @@ mod tests {
         assert_eq!(waiting.reopen, 2);
         assert!(waiting.tabs.is_empty());
         drop(waiting);
+
+        let writer = crate::settings::Writer::open(home.clone(), std::sync::Arc::new(|| {})).unwrap();
+        assert!(writer.set(crate::settings::Change::Terminal(4, TerminalChange::Open(false))));
+        assert!(writer.finish());
+        let mut restarted = Panel::default();
+        restarted.restore_layouts(&home, [(4, crate::settings::TerminalLayout {
+            open: true, height: None, shells: 2,
+        })].into_iter().collect());
+        restarted.select_project(Some(4), Some(&root));
+        assert!(!restarted.open, "Project selection must apply the visibility read under the claim");
+        assert_eq!(restarted.reopen, 2);
+        drop(restarted);
         std::fs::remove_dir_all(home).unwrap();
     }
 
