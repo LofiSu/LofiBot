@@ -2,9 +2,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use opencode_code_view::{
-    CodeDocState, CodeViewer, DiffDocState, DiffViewer, Prepared, PreparedDiffDoc, Prior,
+    CodeDocState, CodeViewer, DefaultKeys, DiffDocState, DiffViewer, FindBar, Prepared, PreparedDiffDoc, Prior, find_bar, over,
 };
-use rune::El;
+use rune::{El, TextEdit, Tx, col};
 use rune_kit::diff::parse;
 use session_view::palette::Pal;
 
@@ -167,6 +167,84 @@ impl Target {
     }
 }
 
+fn find_target(chat: &Chat, key: &str) -> Option<Target> {
+    let project = chat.selected_project?;
+    let file = chat.files.as_ref().and_then(|files| files.preview.as_ref()).map(|(path, _)| Target {
+        project, path: path.clone(), side: None, changes_revision: None,
+    });
+    let change = chat.git.as_ref().and_then(|git| git.preview.as_ref()).map(|preview| Target {
+        project, path: preview.path.clone(), side: Some(preview.side), changes_revision: Some(chat.changes_revision),
+    });
+    [file, change].into_iter().flatten().find(|target| target.key() == key)
+}
+
+fn active_preview<'a>(chat: &'a mut Chat, key: &str) -> Option<&'a mut InspectionPreview> {
+    find_target(chat, key)?.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git)
+}
+
+fn find_edit<'a>(chat: &'a mut Chat, key: &str) -> &'a mut TextEdit {
+    let preview = find_target(chat, key).and_then(|target| target.write(
+        chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git,
+    ));
+    match preview {
+        Some(InspectionPreview::Code(doc)) => &mut doc.find_input,
+        Some(InspectionPreview::Diff(doc)) => &mut doc.find.input,
+        _ => &mut chat.inspection_fallback.code.find_input,
+    }
+}
+
+fn find_changed(chat: &mut Chat, key: &str, _: &mut Tx) {
+    match active_preview(chat, key) {
+        Some(InspectionPreview::Code(doc)) => { doc.sync_find_query(); }
+        Some(InspectionPreview::Diff(doc)) => { doc.sync_find_query(); }
+        _ => {}
+    }
+}
+
+fn find_step(chat: &mut Chat, key: &str, forward: bool, tx: &mut Tx) {
+    match active_preview(chat, key) {
+        Some(InspectionPreview::Code(doc)) => doc.step_match(&format!("{key}-scroll"), forward, tx),
+        Some(InspectionPreview::Diff(doc)) => doc.step_find(forward, tx),
+        _ => {}
+    }
+}
+
+fn find_close(chat: &mut Chat, key: &str, tx: &mut Tx) {
+    match active_preview(chat, key) {
+        Some(InspectionPreview::Code(doc)) => doc.set_find_open(false),
+        Some(InspectionPreview::Diff(doc)) => doc.set_find_open(false),
+        _ => return,
+    }
+    tx.focus(format!("{key}-keyboard"), true);
+}
+
+fn keyboard_scope(chat: &Chat, palette: &Pal, target: Target, content: El) -> El {
+    let key = target.key();
+    let find = match target.read(chat) {
+        Some(InspectionPreview::Code(doc)) if doc.find_open() =>
+            Some((&doc.find_input, doc.match_count(), doc.active_match_index())),
+        Some(InspectionPreview::Diff(doc)) if doc.find_open() =>
+            Some((&doc.find.input, doc.find_count(), doc.find_index())),
+        _ => None,
+    };
+    let bar = find.map(|(input, count, index)| find_bar(palette, input, count, index, false, FindBar {
+        key: "inspection-find-bar", top: 4.0, target: key.clone(),
+        edit: find_edit, changed: find_changed, step: find_step, close: find_close,
+    }));
+    col().key(format!("{key}-keyboard")).w_full().grow(1.0).min_h(0.0)
+        .label("Code preview").focusable(true)
+        .on_key(move |chat: &mut Chat, event, tx| {
+            match target.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git) {
+                Some(InspectionPreview::Code(doc)) if doc.content().is_text() => {
+                    doc.handle_key(&format!("{key}-scroll"), event, tx, &DefaultKeys)
+                }
+                Some(InspectionPreview::Diff(doc)) => doc.handle_key(event, tx, &DefaultKeys),
+                _ => false,
+            }
+        })
+        .child(over(content, bar))
+}
+
 pub(crate) fn view(
     chat: &Chat,
     palette: &Pal,
@@ -177,8 +255,9 @@ pub(crate) fn view(
     let target = Target { project, path: path.to_owned(), side, changes_revision: side.map(|_| chat.changes_revision) };
     let key = target.key();
     let read = target.clone();
+    let keyboard = target.clone();
     if matches!(target.read(chat), Some(InspectionPreview::Diff(_))) {
-        return DiffViewer::new(
+        let content = DiffViewer::new(
             key,
             move |chat: &Chat| match read.read(chat) {
                 Some(InspectionPreview::Diff(doc)) => doc,
@@ -193,8 +272,9 @@ pub(crate) fn view(
         )
         .sticky_headers(false)
         .build(chat, palette);
+        return keyboard_scope(chat, palette, keyboard, content);
     }
-    CodeViewer::new(
+    let content = CodeViewer::new(
         key,
         move |chat: &Chat| match read.read(chat) {
             Some(InspectionPreview::Code(doc)) => doc,
@@ -207,7 +287,8 @@ pub(crate) fn view(
             }
         },
     )
-    .build(chat, palette)
+    .build(chat, palette);
+    keyboard_scope(chat, palette, keyboard, content)
 }
 
 #[cfg(test)]
@@ -235,6 +316,39 @@ mod tests {
         assert!(current.read(&chat).is_some());
         assert!(previous.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git).is_none());
         assert!(current.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git).is_some());
+    }
+
+    #[test]
+    fn search_callbacks_are_scoped_to_the_displayed_change_revision() {
+        use crate::git_browser::{ChangePreview, GitBrowser};
+
+        let path = Path::new("main.rs");
+        let baseline = Target {
+            project: 4, path: path.to_owned(), side: Some(ChangeView::Untracked),
+            changes_revision: Some(1),
+        };
+        let current = Target { changes_revision: Some(2), ..baseline.clone() };
+        let mut git = GitBrowser::start(std::env::temp_dir(), Vec::new(), std::sync::Arc::new(|| {}));
+        let mut preview = PreparedPreview::source(path, Preview::Text("北京\n上海\n北京".into())).mount(path);
+        if let InspectionPreview::Code(doc) = &mut preview {
+            doc.set_find_open(true);
+        }
+        git.preview = Some(ChangePreview {
+            path: path.to_owned(), side: ChangeView::Untracked, contents: Ok(preview),
+        });
+        let mut chat = Chat {
+            selected_project: Some(4), changes_revision: 2, git: Some(git), ..Chat::default()
+        };
+
+        find_edit(&mut chat, &baseline.key()).text = "上海".into();
+        assert!(active_preview(&mut chat, &baseline.key()).is_none());
+        find_edit(&mut chat, &current.key()).text = "北京".into();
+        let Some(InspectionPreview::Code(doc)) = active_preview(&mut chat, &current.key()) else {
+            panic!("expected current code preview");
+        };
+        assert!(doc.sync_find_query());
+        assert_eq!(doc.match_count(), 2);
+        assert_eq!(doc.find_query().as_deref(), Some("北京"));
     }
 
     #[test]
