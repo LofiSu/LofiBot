@@ -61,6 +61,12 @@ describe('router prompt', () => {
     expect(routerPromptFor(ticket())).not.toContain(guidance)
   })
 
+  it('tells the Router to deliver only reports authorized by the harness', () => {
+    const prompt = systemPrompt('router')
+    expect(prompt).toContain('For a REPORT marked deliver=true by the harness, call reply_user once')
+    expect(prompt).toContain('For a REPORT marked deliver=false, keep it internal.')
+  })
+
   it('does not mark a group chat as a direct conversation', () => {
     const group = ticket({
       threadKeys: ['imessage:group:g1'],
