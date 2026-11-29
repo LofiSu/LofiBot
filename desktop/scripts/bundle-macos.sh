@@ -43,6 +43,7 @@ mkdir -p "$backend/bin"
 cp -c "$node_bin" "$backend/bin/node"
 cp "$node_dir/../LICENSE" "$backend/NODE-LICENSE"
 cp "$desktop_dir/../LICENSE" "$backend/LOFIBOT-LICENSE"
+cp "$desktop_dir/THIRD_PARTY_NOTICES.md" "$bundle/Resources/THIRD_PARTY_NOTICES.md"
 cp "$desktop_dir/../package.json" "$desktop_dir/../pnpm-lock.yaml" "$backend/"
 cp -R "$desktop_dir/../dist" "$backend/"
 pnpm --dir "$backend" install --prod --frozen-lockfile --ignore-scripts \
