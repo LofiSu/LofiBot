@@ -207,9 +207,13 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
     roster = roster.child(row().w_full().center_y().justify_between()
         .child(text("Conversations").font(type_::LABEL).color(theme.text_secondary))
         .children((!chat.fixture && !chat.busy && chat.project_events.is_none()).then(|| {
-            chrome_button("new-bot", "New bot", "+", theme, false, |chat| {
-                chat.bot_draft = Some(crate::BotDraft::default());
-            })
+            row().gap(4.0)
+                .child(chrome_button("new-group", "New group", "♧", theme, false, |chat| {
+                    chat.group_draft = Some(crate::GroupDraft::default());
+                }))
+                .child(chrome_button("new-bot", "New bot", "+", theme, false, |chat| {
+                    chat.bot_draft = Some(crate::BotDraft::default());
+                }))
         })));
     for session in &chat.conversations {
         let project = chat.projects.as_ref().and_then(|catalog| catalog.project_for(&session.id));
@@ -1140,6 +1144,57 @@ fn bot_dialog(chat: &Chat, theme: Theme) -> Option<El> {
         .fill(tone("#00000088")).child(dialog).raise())
 }
 
+fn group_dialog(chat: &Chat, theme: Theme) -> Option<El> {
+    let draft = chat.group_draft.as_ref()?;
+    let close = |chat: &mut Chat| chat.group_draft = None;
+    let name = text_input(&draft.name, type_::BODY)
+        .key("group-name").label("Group name").single_line().autofocus()
+        .placeholder("Name your group", theme.text_secondary)
+        .w_full().h(38.0).px(10.0).radius(8.0).border(1.0, tone("#ddd"))
+        .on_edit(|chat: &mut Chat| &mut chat.group_draft.as_mut().expect("open group dialog").name);
+    let members = chat.conversations.iter().filter(|entry| entry.id.starts_with("bot-")).map(|entry| {
+        let id = entry.id.clone();
+        let checked = draft.members.contains(&id);
+        row().key(format!("group-member-{id}")).role("checkbox").checked(checked)
+            .label(entry.title.clone()).focusable(true).w_full().h(40.0).center_y().gap(8.0).px(8.0)
+            .hover(tone("#eeeeee"))
+            .child(main_avatar(chat, 26.0))
+            .child(text(entry.title.clone()).font(type_::BODY).color(theme.text).grow(1.0).shrink().truncate())
+            .child(text(if checked { "☑" } else { "☐" }).font(type_::BODY).color(theme.text))
+            .on_press(move |chat: &mut Chat| {
+                if let Some(draft) = &mut chat.group_draft {
+                    if !draft.members.remove(&id) {
+                        draft.members.insert(id.clone());
+                    }
+                }
+            })
+    });
+    let can_create = !draft.name.text.trim().is_empty()
+        && draft.name.text.trim().encode_utf16().count() <= 80 && draft.members.len() >= 2;
+    let create = el().key("create-group").role("button").label("Create").focusable(can_create)
+        .h(34.0).px(14.0).center().radius(7.0)
+        .fill(tone(if can_create { "#171717" } else { "#888888" }))
+        .child(text("Create").font(type_::LABEL).color(tone("#ffffff")));
+    let create = if can_create { create.on_press(Chat::create_group) } else { create };
+    let dialog = col().key("new-group-dialog").role("dialog").label("New group").modal(true, close)
+        .w(448.0).padding(17.0).gap(12.0).radius(10.0)
+        .fill(tone("#fafafa")).border(1.0, tone("#dedede"))
+        .child(row().w_full().center_y().justify_between()
+            .child(text("New group").font(type_::BODY).color(theme.text))
+            .child(chrome_button("close-new-group", "Close", "×", theme, false, close)))
+        .child(name)
+        .child(text("Members").font(type_::LABEL).color(theme.text))
+        .child(col().w_full().max_h(160.0).padding(3.0).radius(8.0).border(1.0, tone("#ddd"))
+            .scroll(ScrollSpec::default()).children(members))
+        .children(draft.error.as_ref().map(|error| text(error.clone()).font(type_::LABEL).color(theme.text_secondary)))
+        .child(row().w_full().center_y().gap(8.0)
+            .child(text("Pick 2 or more bots").font(type_::LABEL).color(theme.text_secondary).grow(1.0))
+            .child(control("cancel-new-group", "Cancel", theme, false, close))
+            .child(create));
+    Some(el().key("new-group-scrim").absolute(0.0, 0.0).w_full().h_full().center()
+        .fill(tone("#00000088")).child(dialog).raise())
+}
+
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     let theme = tok::theme(false);
     let divider = || el().w(1.0).h_full().fill(tone("#dfdfdf"));
@@ -1192,6 +1247,7 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
         .child(status_bar(chat, theme))
         .children(session_view::overlays(chat, session_view::palette::pal(false), cx))
         .children(bot_dialog(chat, theme))
+        .children(group_dialog(chat, theme))
 }
 
 #[cfg(test)]

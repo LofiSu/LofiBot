@@ -4,7 +4,7 @@ import { Console } from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
-import { listDesktopBots } from '../harness/desktop-bots.ts'
+import { listDesktopBots, listDesktopGroups } from '../harness/desktop-bots.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
 import { runDesktopCancelRequest, runDesktopTasksRequest } from './desktop-tasks.ts'
 import { desktopTicketConversation, listDesktopConversations, readDesktopHistory, runDesktopHistoryPageRequest, validDesktopConversationId } from './desktop-history.ts'
@@ -297,13 +297,14 @@ export async function runDesktopChat(home: string): Promise<void> {
     })
     const history = readDesktopHistory(runtime.store, session)
     const bots = listDesktopBots(home)
-    const botNames = new Map(bots.map(bot => [bot.id, bot.name]))
+    const profiles = [...bots, ...listDesktopGroups(home, bots)]
+    const profileNames = new Map(profiles.map(profile => [profile.id, profile.name]))
     const conversationCatalog = (store: Runtime['store']) => {
       const entries = listDesktopConversations(store, conversation)
-      const summaries = entries.map(entry => ({ ...entry, title: botNames.get(entry.id) ?? entry.title }))
+      const summaries = entries.map(entry => ({ ...entry, title: profileNames.get(entry.id) ?? entry.title }))
       const present = new Set(entries.map(entry => entry.id))
-      for (const bot of bots) {
-        if (!present.has(bot.id)) summaries.push({ id: bot.id, title: bot.name, lastAt: null })
+      for (const profile of profiles) {
+        if (!present.has(profile.id)) summaries.push({ id: profile.id, title: profile.name, lastAt: null })
       }
       return summaries
     }

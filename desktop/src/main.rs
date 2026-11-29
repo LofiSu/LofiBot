@@ -120,10 +120,18 @@ struct BotDraft {
     error: Option<String>,
 }
 
+#[derive(Default)]
+struct GroupDraft {
+    name: TextEdit,
+    members: std::collections::BTreeSet<String>,
+    error: Option<String>,
+}
+
 struct Chat {
     draft: TextEdit,
     search: TextEdit,
     bot_draft: Option<BotDraft>,
+    group_draft: Option<GroupDraft>,
     drafts: Option<drafts::Drafts>,
     draft_revision: u64,
     draft_generation: Option<String>,
@@ -200,6 +208,7 @@ impl Default for Chat {
             draft: TextEdit::new(""),
             search: TextEdit::new(""),
             bot_draft: None,
+            group_draft: None,
             drafts: None,
             draft_revision: 0,
             draft_generation: None,
@@ -1071,18 +1080,8 @@ impl Chat {
             return;
         }
         let id = format!("bot-{}", uuid::Uuid::new_v4());
-        let result = (|| -> std::io::Result<()> {
-            let folder = bridge::agent_home()?.join("desktop").join("bots");
-            std::fs::create_dir_all(&folder)?;
-            let pending = folder.join(format!(".{id}.tmp"));
-            let profile = serde_json::json!({ "id": id, "name": name, "description": description });
-            std::fs::write(&pending, serde_json::to_vec(&profile)?)?;
-            if let Err(error) = std::fs::rename(&pending, folder.join(format!("{id}.json"))) {
-                let _ = std::fs::remove_file(pending);
-                return Err(error);
-            }
-            Ok(())
-        })();
+        let profile = serde_json::json!({ "id": id, "name": name, "description": description });
+        let result = Self::save_desktop_profile("bots", &id, &profile);
         if result.is_err() {
             if let Some(draft) = &mut self.bot_draft {
                 draft.error = Some("Could not save the bot profile.".into());
@@ -1090,6 +1089,45 @@ impl Chat {
             return;
         }
         self.bot_draft = None;
+        self.open_saved_conversation(id, name);
+    }
+
+    fn create_group(&mut self) {
+        let Some(draft) = &self.group_draft else { return };
+        let name = draft.name.text.trim().to_owned();
+        if name.is_empty() || name.encode_utf16().count() > 80 || draft.members.len() < 2 {
+            return;
+        }
+        if !draft.members.iter().all(|id| self.conversations.iter().any(|entry| entry.id == *id)) {
+            return;
+        }
+        let id = format!("group-{}", uuid::Uuid::new_v4());
+        let profile = serde_json::json!({ "id": id, "name": name, "members": draft.members });
+        if Self::save_desktop_profile("groups", &id, &profile).is_err() {
+            if let Some(draft) = &mut self.group_draft {
+                draft.error = Some("Could not save the group.".into());
+            }
+            return;
+        }
+        self.group_draft = None;
+        self.open_saved_conversation(id, name);
+    }
+
+    fn save_desktop_profile(
+        collection: &str, id: &str, profile: &serde_json::Value,
+    ) -> std::io::Result<()> {
+        let folder = bridge::agent_home()?.join("desktop").join(collection);
+        std::fs::create_dir_all(&folder)?;
+        let pending = folder.join(format!(".{id}.tmp"));
+        std::fs::write(&pending, serde_json::to_vec(profile)?)?;
+        if let Err(error) = std::fs::rename(&pending, folder.join(format!("{id}.json"))) {
+            let _ = std::fs::remove_file(pending);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn open_saved_conversation(&mut self, id: String, name: String) {
         self.conversations.push(bridge::Conversation {
             id: id.clone(),
             title: name,

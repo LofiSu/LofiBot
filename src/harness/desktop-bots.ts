@@ -53,3 +53,39 @@ export function listDesktopBots(home: string): DesktopBot[] {
   }
   return bots
 }
+
+const GROUP_ID = /^group-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+
+export interface DesktopGroup {
+  id: string
+  name: string
+  members: string[]
+}
+
+export function listDesktopGroups(home: string, bots: readonly DesktopBot[]): DesktopGroup[] {
+  const directory = join(home, 'desktop', 'groups')
+  const available = new Set(bots.map(bot => bot.id))
+  let entries
+  try {
+    entries = readdirSync(directory, { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  const groups: DesktopGroup[] = []
+  for (const entry of entries) {
+    const id = entry.name.slice(0, -5)
+    if (!entry.isFile() || !entry.name.endsWith('.json') || !GROUP_ID.test(id)) continue
+    try {
+      const record = JSON.parse(readFileSync(join(directory, entry.name), 'utf8')) as Partial<DesktopGroup> | null
+      if (record?.id !== id || typeof record.name !== 'string' || !Array.isArray(record.members)) continue
+      const name = record.name.trim()
+      const members = [...new Set(record.members)]
+      if (!name || name.length > 80 || members.length < 2 || !members.every(member => available.has(member))) continue
+      groups.push({ id, name, members })
+    } catch (error) {
+      if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  return groups
+}
