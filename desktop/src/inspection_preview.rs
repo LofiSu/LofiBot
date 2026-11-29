@@ -383,6 +383,44 @@ mod tests {
     }
 
     #[test]
+    fn search_shortcut_types_steps_and_closes_in_the_rune_runtime() {
+        use crate::git_browser::{ChangePreview, GitBrowser};
+        use rune::{KeyEvent, Mods};
+
+        let path = Path::new("main.rs");
+        let mut git = GitBrowser::start(std::env::temp_dir(), Vec::new(), std::sync::Arc::new(|| {}));
+        git.preview = Some(ChangePreview {
+            path: path.to_owned(), side: ChangeView::Untracked,
+            contents: Ok(PreparedPreview::source(path, Preview::Text("北京\n上海\n北京".into())).mount(path)),
+        });
+        let chat = Chat { selected_project: Some(4), git: Some(git), ..Chat::default() };
+        let mut ui = rune::Runtime::new(chat, |chat: &Chat, _| view(
+            chat, &session_view::palette::pal(true), 4, Path::new("main.rs"), Some(ChangeView::Untracked),
+        ), (224.0, 260.0), rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        ui.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
+        ui.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Mods::default() } });
+        ui.frame(0.016);
+        assert!(ui.presented("inspection-find-input").is_some());
+        ui.key(KeyEvent { key: Key::Text("北京".into()), mods: Mods::default() });
+        ui.frame(0.032);
+        let target = Target { project: 4, path: path.to_owned(), side: Some(ChangeView::Untracked), changes_revision: Some(ui.state.changes_revision) };
+        let read = |chat: &Chat| match target.read(chat) {
+            Some(InspectionPreview::Code(doc)) => (doc.match_count(), doc.active_match_index()),
+            _ => panic!("missing preview"),
+        };
+        assert_eq!(read(&ui.state), (2, 0));
+        ui.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        ui.frame(0.048);
+        assert_eq!(read(&ui.state), (2, 1));
+        ui.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        ui.frame(0.064);
+        assert!(matches!(target.read(&ui.state), Some(InspectionPreview::Code(doc)) if !doc.find_open()));
+        ui.frame(0.5);
+        assert!(ui.presented("inspection-find-input").is_none());
+    }
+
+    #[test]
     fn search_callbacks_are_scoped_to_the_displayed_change_revision() {
         use crate::git_browser::{ChangePreview, GitBrowser};
 
