@@ -960,15 +960,20 @@ impl Chat {
     }
 
     fn open_task_changes(&mut self, task: &str, conversation: &str, project_root: &std::path::Path) {
+        if !self.task_panel_ready() {
+            return;
+        }
         let home = bridge::agent_home().ok();
-        self.open_task_changes_from(home.as_deref(), task, conversation, project_root);
+        if self.open_task_changes_from(home.as_deref(), task, conversation, project_root) {
+            self.open_conversation(conversation.to_owned());
+        }
     }
 
-    fn open_task_changes_from(&mut self, home: Option<&std::path::Path>, task: &str, conversation: &str, project_root: &std::path::Path) {
+    fn open_task_changes_from(&mut self, home: Option<&std::path::Path>, task: &str, conversation: &str, project_root: &std::path::Path) -> bool {
         let Some(project) = self.projects.as_ref().and_then(|catalog| catalog.project_for(conversation))
             .filter(|project| project.root == project_root)
             .map(|project| project.id)
-        else { return };
+        else { return false };
         self.select_project(Some(project));
         self.set_inspector(true);
         self.set_inspector_tab(workspace::InspectorTab::Changes);
@@ -977,6 +982,7 @@ impl Chat {
         self.git = home.and_then(|home| task_workspace(home, task))
             .zip(self.waker.clone())
             .map(|(root, waker)| git_browser::GitBrowser::start(root, Vec::new(), waker));
+        true
     }
 
     fn open_project_changes(&mut self) {
@@ -1330,9 +1336,9 @@ mod tests {
             waker: Some(std::sync::Arc::new(|| {})),
             ..Chat::default()
         };
-        chat.open_task_changes_from(Some(&home), "ticket_1", "chat", &other.root);
+        assert!(!chat.open_task_changes_from(Some(&home), "ticket_1", "chat", &other.root));
         assert!(chat.git.is_none());
-        chat.open_task_changes_from(Some(&home), "ticket_1", "chat", &project.root);
+        assert!(chat.open_task_changes_from(Some(&home), "ticket_1", "chat", &project.root));
         assert_eq!(chat.task_changes.as_deref(), Some("ticket_1"));
         let git = chat.git.as_mut().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
