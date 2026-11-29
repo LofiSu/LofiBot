@@ -2,9 +2,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use opencode_code_view::{
-    CodeDocState, CodeViewer, DefaultKeys, DiffDocState, DiffViewer, FindBar, Prepared, PreparedDiffDoc, Prior, find_bar, over,
+    CodeDocState, CodeViewer, DefaultKeys, DiffDocState, DiffViewer, Prepared, PreparedDiffDoc, Prior,
 };
-use rune::{El, TextEdit, Tx, col};
+use rune::{El, Key, TextEdit, TextStyle, Tx, col, row, text, text_input};
 use rune_kit::diff::parse;
 use session_view::palette::Pal;
 
@@ -218,6 +218,52 @@ fn find_close(chat: &mut Chat, key: &str, tx: &mut Tx) {
     tx.focus(format!("{key}-keyboard"), true);
 }
 
+fn compact_find_bar(palette: &Pal, key: &str, input: &TextEdit, count: usize, index: usize) -> El {
+    let edit = key.to_owned();
+    let changed = key.to_owned();
+    let keyboard = key.to_owned();
+    let style = TextStyle::new(12.0, 450.0);
+    let field = text_input(input, style).key("inspection-find-input")
+        .single_line().spellcheck(false).label("Find in preview")
+        .placeholder("Find", palette.faint).color(palette.text)
+        .grow(1.0).shrink().min_w(0.0).h(28.0).px(5.0)
+        .on_edit(move |chat: &mut Chat| find_edit(chat, &edit))
+        .on_input_change(move |chat: &mut Chat, tx| find_changed(chat, &changed, tx))
+        .on_input_key(move |chat: &mut Chat, event, tx| {
+            if !matches!(event.key, Key::Escape | Key::Enter) || find_edit(chat, &keyboard).is_composing() {
+                return false;
+            }
+            if event.key == Key::Escape {
+                find_close(chat, &keyboard, tx);
+            } else {
+                find_step(chat, &keyboard, !event.mods.shift, tx);
+            }
+            true
+        });
+    let button = |id, label, glyph, direction: Option<bool>| {
+        let key = key.to_owned();
+        let enabled = direction.is_none() || count > 0;
+        row().key(id).role("button").label(label).focusable(enabled).disabled(!enabled)
+            .size(24.0, 28.0).center().radius(4.0).hover(palette.hover)
+            .child(text(glyph).font(style).color(if enabled { palette.text } else { palette.faint }))
+            .on_press_tx(move |chat: &mut Chat, tx| {
+                if let Some(forward) = direction {
+                    find_step(chat, &key, forward, tx);
+                } else {
+                    find_close(chat, &key, tx);
+                }
+            })
+    };
+    let matches = if count == 0 { "0/0".to_owned() } else { format!("{}/{count}", index + 1) };
+    col().key("inspection-find-bar").w_full().min_w(0.0).gap(2.0)
+        .child(field)
+        .child(row().w_full().center_y().gap(4.0)
+            .child(text(matches).key("inspection-find-count").font(style).color(palette.faint).grow(1.0))
+            .child(button("inspection-find-prev", "Previous match", "↑", Some(false)))
+            .child(button("inspection-find-next", "Next match", "↓", Some(true)))
+            .child(button("inspection-find-close", "Close find", "×", None)))
+}
+
 fn keyboard_scope(chat: &Chat, palette: &Pal, target: Target, content: El) -> El {
     let key = target.key();
     let find = match target.read(chat) {
@@ -227,10 +273,7 @@ fn keyboard_scope(chat: &Chat, palette: &Pal, target: Target, content: El) -> El
             Some((&doc.find.input, doc.find_count(), doc.find_index())),
         _ => None,
     };
-    let bar = find.map(|(input, count, index)| find_bar(palette, input, count, index, false, FindBar {
-        key: "inspection-find-bar", top: 4.0, target: key.clone(),
-        edit: find_edit, changed: find_changed, step: find_step, close: find_close,
-    }));
+    let bar = find.map(|(input, count, index)| compact_find_bar(palette, &key, input, count, index));
     col().key(format!("{key}-keyboard")).w_full().grow(1.0).min_h(0.0)
         .label("Code preview").focusable(true)
         .on_key(move |chat: &mut Chat, event, tx| {
@@ -242,7 +285,8 @@ fn keyboard_scope(chat: &Chat, palette: &Pal, target: Target, content: El) -> El
                 _ => false,
             }
         })
-        .child(over(content, bar))
+        .children(bar)
+        .child(content)
 }
 
 pub(crate) fn view(
@@ -316,6 +360,26 @@ mod tests {
         assert!(current.read(&chat).is_some());
         assert!(previous.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git).is_none());
         assert!(current.write(chat.selected_project, chat.changes_revision, &mut chat.files, &mut chat.git).is_some());
+    }
+
+    #[test]
+    fn find_controls_fit_the_minimum_inspector_width() {
+        let mut ui = rune::Runtime::new(
+            Chat::default(),
+            |_: &Chat, _| col().w_full().padding(14.0).child(compact_find_bar(
+                &session_view::palette::pal(true), "fixture", &TextEdit::new("北京"), 2, 0,
+            )),
+            (224.0, 200.0),
+            rune::Env::new(true, 1.0),
+        );
+        ui.frame(0.0);
+        let ([left, top, width, height], _) = ui.presented("inspection-find-bar").unwrap();
+        for key in ["inspection-find-input", "inspection-find-count", "inspection-find-prev",
+            "inspection-find-next", "inspection-find-close"] {
+            let ([x, y, w, h], _) = ui.presented(key).unwrap();
+            assert!(w > 0.0 && x >= left && x + w <= left + width, "{key} overflows horizontally");
+            assert!(h > 0.0 && y >= top && y + h <= top + height, "{key} overflows vertically");
+        }
     }
 
     #[test]
