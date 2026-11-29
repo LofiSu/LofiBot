@@ -896,7 +896,9 @@ fn resize_divider(chat: &Chat, pane: crate::settings::Pane) -> El {
         Pane::Inspector => ("resize-inspector", "Resize workspace details", -1.0),
     };
     let project = chat.selected_project.unwrap_or_default();
-    el().key(key).label(title).w(6.0).h_full().fill(tone("#dfdfdf")).hover(tone("#dddddd"))
+    el().key(key).label(title).w(6.0).h_full().center()
+        .hover(tone("#e9e9e9"))
+        .child(el().w(1.0).h_full().fill(tone("#dfdfdf")))
         .on_drag(move |chat: &mut Chat, drag, _| {
             if chat.selected_project.unwrap_or_default() != project {
                 return;
