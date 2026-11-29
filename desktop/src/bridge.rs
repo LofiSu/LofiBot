@@ -207,6 +207,7 @@ pub struct TaskSummary {
     pub state: TaskState,
     pub pending_approvals: usize,
     pub outcome: Option<String>,
+    pub workspace_project: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]

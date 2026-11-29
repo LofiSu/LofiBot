@@ -1,5 +1,6 @@
+import { isAbsolute } from 'node:path'
 import type { Runtime } from '../runtime.ts'
-import type { Ticket } from '../shared/types.ts'
+import type { Ticket, Trigger } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { desktopTicketConversation } from './desktop-history.ts'
 
@@ -30,8 +31,17 @@ export function runDesktopTasksRequest(store: Store, request: Record<string, unk
           : pendingApprovals ? 'approval'
           : ticket.collab?.paused ? 'paused'
           : assignment?.state === 'running' ? 'running' : 'queued'
+        const origin = ticket.originTriggerId
+          ? store.getDoc<Trigger>('trigger', ticket.originTriggerId)?.channel
+          : undefined
+        const root = origin?.address?.workspaceRoot
+        const workspaceProject = origin?.source === 'cli' && origin.thread === 'desktop-' + conversationId
+          && origin.address?.desktop === '1' && typeof root === 'string' && isAbsolute(root)
+          ? root
+          : undefined
         return [{ id: ticket.id, conversationId, title: ticket.title, createdAt: ticket.createdAt,
-          state, pendingApprovals, outcome: ticket.ended?.outcome ?? null }]
+          state, pendingApprovals, outcome: ticket.ended?.outcome ?? null,
+          ...(workspaceProject ? { workspaceProject } : {}) }]
       })
       tasks.sort((a, b) => Number(a.state === 'finished') - Number(b.state === 'finished')
         || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))

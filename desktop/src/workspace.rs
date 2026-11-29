@@ -484,8 +484,17 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     let Some(project_id) = chat.selected_project else {
         return panel.child(caption("Select a project to view changes.".into()));
     };
+    let revision = chat.changes_revision;
+    if let Some(task) = &chat.task_changes {
+        panel = panel.child(caption(format!("Task {task} · Worker changes")));
+    }
     let Some(git) = &chat.git else {
-        return panel.child(caption("Project changes are unavailable.".into()));
+        let message = if chat.task_changes.is_some() {
+            "This task’s local Worker checkout is unavailable."
+        } else {
+            "Project changes are unavailable."
+        };
+        return panel.child(caption(message.into()));
     };
     if git.loading() {
         return panel.child(caption("Reading Git changes…".into()));
@@ -498,7 +507,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     }
     if let Some(preview) = &git.preview {
         panel = panel.child(control("close-git-preview", "Back to changes", theme, false, move |chat| {
-            if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+            if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                 git.preview = None;
             }
         }));
@@ -513,7 +522,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                 if available {
                     let path = path.clone();
                     sides = sides.child(control(side.title(), side.title(), theme, preview.side == side, move |chat| {
-                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                        if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                             git.show(path.clone(), side);
                         }
                     }));
@@ -550,14 +559,14 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                 if start > 0 {
                     let previous = contents.ceil_char_boundary(start.saturating_sub(DISPLAY_LIMIT));
                     page = page.child(control("previous-git-patch-page", "Previous patch section", theme, false, move |chat| {
-                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                        if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                             git.raw_offset = previous;
                         }
                     }));
                 }
                 if end < contents.len() {
                     page = page.child(control("next-git-patch-page", "Next patch section", theme, false, move |chat| {
-                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                        if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                             git.raw_offset = end;
                         }
                     }));
@@ -570,7 +579,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
         });
     }
     panel = panel.child(control("refresh-project-changes", "Refresh", theme, false, move |chat| {
-        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+        if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
             git.refresh();
         }
     }));
@@ -602,14 +611,14 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
             .role("button").label(label.clone()).focusable(true).w_full().padding(6.0).radius(6.0)
             .hover(tone("#343434")).child(text(label).font(type_::LABEL).color(theme.text).w_full().wrap())
             .on_press(move |chat: &mut Chat| {
-                if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                     git.show(path.clone(), side);
                 }
             }));
     }
     if git.shown < git.changes.len() {
         panel = panel.child(control("more-git-changes", "Load more", theme, false, move |chat| {
-            if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+            if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                 git.more();
             }
         }));
@@ -632,7 +641,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             chat.set_inspector_tab(tab);
             match tab {
                 InspectorTab::Files => chat.open_project_files(),
-                InspectorTab::Changes => chat.open_project_changes(),
+                InspectorTab::Changes => chat.select_project_changes(),
                 InspectorTab::Tasks => chat.refresh_tasks(),
                 _ => {}
             }
@@ -665,7 +674,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         InspectorTab::Files => project_files_panel(chat, theme),
         InspectorTab::Changes => project_changes_panel(chat, theme),
         InspectorTab::Tasks => crate::task_catalog::view(
-            &chat.tasks, theme, chat.task_panel_ready(), Chat::refresh_tasks, Chat::open_task_conversation,
+            &chat.tasks, theme, chat.task_panel_ready(), Chat::refresh_tasks, Chat::open_task_conversation, Chat::open_task_changes,
         ),
         InspectorTab::Settings => {
             let panel = col().w_full().gap(9.0)
