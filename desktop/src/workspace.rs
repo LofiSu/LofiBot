@@ -797,7 +797,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 let status = match turn.completed_at {
                     Some(end) if turn.started_at > 0 => {
                         let elapsed = end.saturating_sub(turn.started_at);
-                        let outcome = if turn.failed { "Failed" } else { "Completed" };
+                        let outcome = if turn.error.is_some() { "Failed" } else { "Completed" };
                         format!("{outcome} · {:.1}s", elapsed as f64 / 1000.0)
                     }
                     _ => String::from("Working"),
