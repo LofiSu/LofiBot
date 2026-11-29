@@ -164,7 +164,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         let active = id == chat.conversation;
         roster = roster.child(row().key(format!("conversation-{id}"))
             .w_full().min_h(48.0).center_y().gap(9.0).padding(6.0).radius(10.0)
-            .fill(if active { tone("#e1e1e1") } else { tone("#f3f3f3") })
+            .fill(if active { tone("#e1e1e1") } else { tone(SIDEBAR_BG) })
             .focusable(!chat.busy).role("button").label(session.title.clone())
             .child(main_avatar(chat, 32.0))
             .child(text(session.title.clone()).font(type_::BODY).color(theme.text).shrink().min_w(0.0))
@@ -180,7 +180,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
                 .gap(10.0)
                 .padding(9.0)
                 .radius(9.0)
-                .fill(if state == chat.state { tone("#e1e1e1") } else { tone("#f3f3f3") })
+                .fill(if state == chat.state { tone("#e1e1e1") } else { tone(SIDEBAR_BG) })
                 .child(state_avatar(chat, state, 32.0))
                 .child(col().gap(2.0)
                     .child(text(state.name()).font(type_::BODY).color(theme.text))
@@ -192,7 +192,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         .h_full()
         .padding(14.0)
         .gap(14.0)
-        .fill(tone("#f3f3f3"))
+        .fill(tone(SIDEBAR_BG))
         .child(text_input(&chat.search, type_::BODY)
             .key("session-search")
             .label("Search conversations")
@@ -315,7 +315,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     let mut body = match chat.inspector_tab {
         InspectorTab::Details => col().w_full().gap(9.0)
             .child(text("Current status").font(type_::LABEL).color(theme.text_secondary))
-            .child(row().center_y().gap(10.0).padding(10.0).fill(tone("#f3f3f3")).radius(9.0)
+            .child(row().center_y().gap(10.0).padding(10.0).fill(tone(SIDEBAR_BG)).radius(9.0)
                 .child(state_avatar(chat, chat.state, 31.0))
                 .child(text(chat.state.label()).font(type_::BODY).color(theme.text)))
             .child(text(chat.model.as_deref().unwrap_or("No active model"))
@@ -342,7 +342,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(text("Workspace").font(type_::LABEL).color(theme.text_secondary))
             .child(text(worktree.path.display().to_string()).font(type_::BODY).selectable(true).color(theme.text).w_full());
     }
-    col().key("desktop-inspector").w(INSPECTOR_WIDTH).h_full().padding(14.0).gap(12.0).fill(tone("#f3f3f3"))
+    col().key("desktop-inspector").w(INSPECTOR_WIDTH).h_full().padding(14.0).gap(12.0).fill(tone(INSPECTOR_BG))
         .child(row().key("inspector-header").w_full().min_h(40.0).center_y().gap(9.0)
             .child(main_avatar(chat, 36.0))
             .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
@@ -362,6 +362,9 @@ const RAIL_WIDTH: f32 = 39.0;
 const SIDEBAR_WIDTH: f32 = 279.5;
 const INSPECTOR_WIDTH: f32 = 335.5;
 const STATUS_BAR_HEIGHT: f32 = 15.0;
+const SIDEBAR_BG: &str = "#f5f5f5";
+const INSPECTOR_BG: &str = "#fafafa";
+const WORKSPACE_BG: &str = "#ffffff";
 
 fn chrome_button(
     key: &'static str,
@@ -404,7 +407,7 @@ fn panel_toggle(
 fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
     let brand_width = if chat.sidebar { RAIL_WIDTH + SIDEBAR_WIDTH + 2.0 } else { 138.0 + leading_inset };
     let brand = row().w(brand_width).h_full().pl(10.0 + leading_inset).pr(10.0)
-        .center_y().gap(5.0).fill(tone("#f3f3f3"))
+        .center_y().gap(5.0).fill(tone(SIDEBAR_BG))
         .child(main_avatar(chat, 21.0))
         .child(text("LofiBot").font(type_::LABEL).color(theme.text))
         .child(panel_toggle(
@@ -436,7 +439,7 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
                 .on_press(move |chat: &mut Chat| chat.close_file(index))));
     }
     let mut tabstrip = row().key("file-tabstrip").h_full().grow(1.0).shrink().min_w(0.0)
-        .center_y().gap(3.0).px(6.0).fill(tone("#fdfdfd"))
+        .center_y().gap(3.0).px(6.0).fill(tone(WORKSPACE_BG))
         .child(col().key("scrollable-tabs").h_full().grow(1.0).shrink().min_w(0.0)
             .scroll_x().child(tabs.h_full()));
     if !chat.fixture && !chat.busy {
@@ -448,7 +451,7 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
     }
     let inspector_width = if chat.inspector { INSPECTOR_WIDTH + 1.0 } else { 81.0 };
     let inspector_controls = row().w(inspector_width).h_full().px(8.0).center_y().gap(3.0)
-        .fill(tone("#f3f3f3"))
+        .fill(tone(INSPECTOR_BG))
         .child(el().grow(1.0))
         .child(panel_toggle(
             "toggle-inspector",
@@ -457,7 +460,7 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
             |chat| chat.inspector = !chat.inspector,
         ));
     row().key("workspace-titlebar").w_full().h(TOP_CHROME_HEIGHT)
-        .fill(tone("#f7f7f7"))
+        .fill(tone(WORKSPACE_BG))
         .child(brand)
         .child(tabstrip)
         .child(inspector_controls)
@@ -466,7 +469,7 @@ fn titlebar(chat: &Chat, theme: Theme, leading_inset: f32) -> El {
 fn status_bar(chat: &Chat, theme: Theme) -> El {
     let model = chat.model.as_deref().unwrap_or("No active model");
     row().key("workspace-statusbar").w_full().h(STATUS_BAR_HEIGHT)
-        .center_y().justify_between().px(10.0).fill(tone("#f7f7f7"))
+        .center_y().justify_between().px(10.0).fill(tone(WORKSPACE_BG))
         .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary))
         .child(text(model).font(type_::LABEL).color(theme.text_secondary))
 }
@@ -476,10 +479,10 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     let divider = || el().w(1.0).h_full().fill(tone("#dfdfdf"));
     let horizontal_rule = || el().w_full().h(1.0).fill(tone("#dfdfdf"));
     let mut workspace = row().w_full().grow(1.0).shrink().min_h(0.0)
-        .fill(tone("#fdfdfd"));
+        .fill(tone(WORKSPACE_BG));
     if chat.sidebar {
         let rail = col().key("workspace-navigation").w(RAIL_WIDTH).h_full()
-            .center_y().gap(8.0).py(8.0).fill(tone("#f3f3f3"))
+            .center_y().gap(8.0).py(8.0).fill(tone(SIDEBAR_BG))
             .child(chrome_button("rail-conversations", "▤", theme, true, |chat| {
                 chat.sidebar = !chat.sidebar;
             }))
@@ -506,7 +509,7 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
         workspace = workspace.child(divider()).child(inspector(chat, theme));
     }
 
-    col().w_full().h_full().fill(tone("#f7f7f7"))
+    col().w_full().h_full().fill(tone(WORKSPACE_BG))
         .child(titlebar(chat, theme, cx.titlebar_inset()))
         .child(horizontal_rule())
         .child(workspace)
