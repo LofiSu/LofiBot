@@ -67,6 +67,14 @@ jobs:
           grep -F 'Hello from Rune!' /tmp/lofibot.json
           grep -F 'Message LofiBot' /tmp/lofibot-chat.json
           grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json
+          python3 - <<'PYTHON'
+          import json
+          with open('/tmp/lofibot-chat.json') as tree:
+              visible = [e for e in json.load(tree)['elements'] if e.get('opacity', 0) > 0]
+          header = next(e for e in visible if 'LofiBot · Worked for' in (e.get('text') or ''))
+          reply = next(e for e in visible if '2 tasks completed, 1 pending' in (e.get('text') or ''))
+          assert header['rect'][1] < reply['rect'][1], (header['rect'], reply['rect'])
+          PYTHON
       - name: Verify multiline input and keyboard submission
         run: |
           for frame in 0.6 1.2; do

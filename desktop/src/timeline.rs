@@ -131,6 +131,17 @@ impl TimelineHost for Chat {
         session == self.timeline.transcript.session && self.busy
     }
 
+    fn timeline_detail(&self) -> session_view::detail::Detail {
+        use session_view::detail::{Activity, Category, Detail, Placement};
+
+        let mut detail = Detail::default();
+        detail.set(Category::Notices, Activity {
+            placement: Placement::Separate,
+            expanded: false,
+        });
+        detail
+    }
+
     fn code_block_lang(&self, _: &str) -> bool {
         // Render fenced code without taking ownership of custom plugin UI markup.
         false
