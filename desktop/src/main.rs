@@ -26,6 +26,17 @@ struct Turn {
     progress: Vec<String>,
 }
 
+const INITIAL_HISTORY_LIMIT: usize = 100;
+
+#[derive(Default)]
+struct HistoryPager {
+    supported: bool,
+    before: Option<String>,
+    pending: Option<String>,
+    next: u64,
+    error: Option<String>,
+}
+
 #[derive(Default)]
 struct Approvals {
     unavailable: bool,
@@ -58,6 +69,7 @@ struct Chat {
     timeline_view: session_view::ViewState,
     turns: Vec<Turn>,
     history: Option<Vec<HistoryEntry>>,
+    history_pager: HistoryPager,
     status: String,
     model: Option<String>,
     connection_error: Option<String>,
@@ -98,6 +110,7 @@ impl Default for Chat {
             timeline_view: session_view::ViewState::default(),
             turns: Vec::new(),
             history: None,
+            history_pager: HistoryPager::default(),
             status: "Checking model…".into(),
             model: None,
             connection_error: None,
@@ -327,9 +340,52 @@ impl Chat {
         }
     }
 
+    fn can_load_older_history(&self) -> bool {
+        self.history_pager.supported && self.history_pager.before.is_some()
+            && self.history_pager.pending.is_none() && !self.busy
+            && self.approvals.pending.is_none()
+            && self.project_events.is_none()
+    }
+
+    fn load_older_history(&mut self) {
+        if !self.can_load_older_history() {
+            return;
+        }
+        let (Some(sender), Some(before)) = (self.requests.as_ref(), self.history_pager.before.clone()) else {
+            return;
+        };
+        self.history_pager.next = self.history_pager.next.wrapping_add(1);
+        let request_id = format!("history-{}", self.history_pager.next);
+        if sender.send(Request::History(bridge::HistoryRequest::Page { before, request_id: request_id.clone() })).is_ok() {
+            self.history_pager.pending = Some(request_id);
+            self.history_pager.error = None;
+        } else {
+            self.history_pager.error = Some("Could not load earlier messages.".into());
+        }
+    }
+
+    fn apply_history_page(&mut self, page: bridge::HistoryResponse) {
+        if self.history_pager.pending.as_deref() != Some(page.request_id()) {
+            return;
+        }
+        self.history_pager.pending = None;
+        match page {
+            bridge::HistoryResponse::Page { mut entries, has_more, before, .. } => {
+                let Some(history) = self.history.as_mut() else { return };
+                let mut known: std::collections::HashSet<String> = history.iter().map(|entry| entry.id.clone()).collect();
+                entries.retain(|entry| known.insert(entry.id.clone()));
+                entries.append(history);
+                *history = entries;
+                self.history_pager.before = before.filter(|_| has_more);
+            }
+            bridge::HistoryResponse::Error { message, .. } => self.history_pager.error = Some(message),
+        }
+    }
+
     fn apply(&mut self, event: Event) {
         let event = match event {
             Event::Hello(hello) => {
+                self.history_pager.supported = hello.supports("history.page");
                 self.approvals.unavailable = !hello.supports("approvals");
                 if self.approvals.unavailable {
                     self.approvals.notice = Some("This Agent bridge does not support desktop approvals.".into());
@@ -337,7 +393,14 @@ impl Chat {
                 return;
             }
             Event::History(entries) => {
+                if self.history.is_none() && entries.len() >= INITIAL_HISTORY_LIMIT {
+                    self.history_pager.before = entries.first().map(|entry| entry.id.clone());
+                }
                 self.history.get_or_insert(entries);
+                return;
+            }
+            Event::HistoryPage(page) => {
+                self.apply_history_page(page);
                 return;
             }
             Event::Catalog(conversations) => {
@@ -359,6 +422,8 @@ impl Chat {
                 return;
             }
             Event::ConnectionError(message) => {
+                self.history_pager.pending = None;
+                self.history_pager.supported = false;
                 self.checking_model = false;
                 self.model = None;
                 self.connection_error = Some(message.clone());
@@ -380,7 +445,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) => unreachable!(),
+            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::HistoryPage(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Approval(_) => unreachable!(),
             Event::Delta(body) => turn.reply.push_str(&body),
             Event::Status(status) => {
                 if status.starts_with("Needs approval") {
@@ -442,6 +507,7 @@ impl Chat {
         self.save_setting(settings::Change::Conversation(id.clone()));
         self.turns.clear();
         self.history = None;
+        self.history_pager = HistoryPager::default();
         self.approvals = Approvals::default();
         self.timeline.transcript.session.clone_from(&id);
         self.timeline_view = session_view::ViewState::default();
@@ -926,6 +992,34 @@ mod tests {
         explicit.restore_workspace_settings(&temp.0, true);
         assert_eq!(explicit.conversation, "requested-session");
         assert_eq!(explicit.startup_project, None);
+    }
+
+    #[test]
+    fn history_pages_prepend_unique_entries_and_ignore_other_receipts() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat { requests: Some(requests), ..Default::default() };
+        chat.history_pager.supported = true;
+        let entry = |id: &str| HistoryEntry { id: id.into(), role: bridge::HistoryRole::User, text: id.into() };
+        let latest = (0..INITIAL_HISTORY_LIMIT).map(|index| entry(&format!("new-{index}"))).collect();
+        chat.apply(Event::History(latest));
+        chat.load_older_history();
+        assert!(matches!(incoming.try_recv().unwrap(), Request::History(bridge::HistoryRequest::Page {
+            before, request_id,
+        }) if before == "new-0" && request_id == "history-1"));
+        chat.apply(Event::HistoryPage(bridge::HistoryResponse::Page {
+            request_id: "older-request".into(), entries: vec![entry("foreign")],
+            has_more: true, before: Some("foreign".into()),
+        }));
+        assert_eq!(chat.history.as_ref().unwrap().len(), INITIAL_HISTORY_LIMIT);
+        chat.apply(Event::HistoryPage(bridge::HistoryResponse::Page {
+            request_id: "history-1".into(), entries: vec![entry("old"), entry("new-0")],
+            has_more: false, before: None,
+        }));
+        let history = chat.history.as_ref().unwrap();
+        assert_eq!(history.len(), INITIAL_HISTORY_LIMIT + 1);
+        assert_eq!(history[0].id, "old");
+        assert_eq!(history[1].id, "new-0");
+        assert!(!chat.can_load_older_history());
     }
 
     #[test]
