@@ -32,19 +32,26 @@ describe('desktop chat bridge', () => {
     }
   })
 
-  it.each([false, true])('streams authorized desktop text and keeps the fallback on preview disconnect (%s)', async disconnect => {
+  it.each(['match', 'disconnect', 'unexpected text'])('streams only the approved desktop reply (%s)', async scenario => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-stream-'))
     const frames: { type: string; text: string; previewId?: string }[] = []
     const controller = new AbortController()
     const final = 'The investigation is complete and the final result is ready to review in LofiBot.'
     const model = Object.assign(new MockModel(), {
+      async complete(request: Parameters<MockModel['complete']>[0]) {
+        const reply = await MockModel.prototype.complete.call(this, request)
+        for (const tool of reply.toolCalls ?? []) {
+          if (tool.name === 'reply_user' && tool.args.text === 'ready: investigation recorded') tool.args.text = final
+        }
+        return reply
+      },
       async streamVisible(request: VisibleStreamRequest) {
         request.onText(final.slice(0, 57))
         expect(frames.some(frame => frame.type === 'preview' && frame.text.includes('investigation is complete'))).toBe(true)
         expect(frames.some(frame => frame.type === 'reply')).toBe(false)
-        if (disconnect) controller.abort()
+        if (scenario === 'disconnect') controller.abort()
         request.signal?.throwIfAborted()
-        request.onText(final.slice(57))
+        request.onText(scenario === 'unexpected text' ? 'I will do the work now.' : final.slice(57))
       },
     })
     const runtime = Runtime.create({ home, model, env: {} })
@@ -54,7 +61,8 @@ describe('desktop chat bridge', () => {
       await chatTurn(runtime, session, 'Please investigate and write a note', (type, text, previewId) => {
         frames.push({ type, text, ...(previewId ? { previewId } : {}) })
       }, undefined, controller.signal)
-      const committed = disconnect ? 'ready: investigation recorded' : final
+      const committed = final
+      expect(frames.some(frame => frame.text.includes('I will do the work now.'))).toBe(false)
       expect(frames.filter(frame => frame.type === 'reply')).toEqual([{ type: 'reply', text: committed }])
       const previewId = frames.find(frame => frame.type === 'preview')?.previewId
       expect(previewId).toMatch(/^[0-9a-f-]{36}$/)

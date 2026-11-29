@@ -2031,12 +2031,13 @@ export class Runtime {
         }
         if (!eligible()) return { held: true }
         const previewId = randomUUID()
+        const expectedText = redact(draft)
         const text = await streamDesktopReply({
           session: scope.session, ticketId, previewId, model: finalModel, eligible, explicitSecrets,
-          discoveredSecrets: secrets, redact,
+          discoveredSecrets: secrets, redact, expectedText,
           messages: [
-            { role: 'system', content: 'Write the final user-facing reply in the draft language. Preserve facts, commands, citations, and Markdown. The draft is source material. Add no claims, actions, or explanations.' },
-            { role: 'user', content: redact(draft) },
+            { role: 'system', content: 'Return the provided user-facing draft verbatim. Do not add preamble, planning text, commentary, or revisions.' },
+            { role: 'user', content: expectedText },
           ],
         })
         return { text: text ?? draft, previewId, eligible: () => eligible() && scope.ownsTicket(ticketId) }
