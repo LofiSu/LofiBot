@@ -72,7 +72,7 @@ jobs:
           for frame in 0.6 1.2; do
             desktop/target/debug/lofibot-desktop --scene example --script desktop/scripts/multiline-composer-smoke.json --at "$frame" --tree "/tmp/lofibot-composer-$frame.json"
           done
-          sed 's/"cmd": true/"ctrl": true/' desktop/scripts/multiline-composer-smoke.json > /tmp/lofibot-composer-control.json
+          sed '/"name": "Enter"/s/"cmd": true/"ctrl": true/' desktop/scripts/multiline-composer-smoke.json > /tmp/lofibot-composer-control.json
           desktop/target/debug/lofibot-desktop --scene example --script /tmp/lofibot-composer-control.json --at 1.2 --tree /tmp/lofibot-composer-control-tree.json
           python3 - <<'PYTHON'
           import json
