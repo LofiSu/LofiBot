@@ -45,6 +45,7 @@ export interface ToolSession {
   captureVerification?: (record: VerificationRecord) => void
   deferredApprovalId?: string
   reportRecovery?: boolean
+  reportTurn?: { assignmentId?: string; settled: boolean }
 }
 
 /** Role-discriminated tool context. Workers receive WorkerPorts, never the Engine. */
@@ -57,6 +58,7 @@ export type ToolContext = {
     callId?: string
     deferredApprovalId?: string
     reportRecovery?: boolean
+    reportTurn?: ToolSession['reportTurn']
     ports: RolePortFor<R>
   }
 }[Role]
@@ -752,10 +754,24 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         if (!WORKER_REPORT_KINDS.includes(kind)) {
           throw new UserError('report kind must be progress, ready, failed, dropped, blocked, or waiting')
         }
-        if (store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)?.state === 'ended') {
-          throw new UserError('this assignment has already reported its outcome')
-        }
-        const result = ports.report(ticketId, { kind, text, deliver })
+        const turn = ctx.reportTurn
+        const { result, settled } = store.atomic(() => {
+          const assignment = store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)
+          if (turn && turn.assignmentId !== assignment?.id) {
+            throw new UserError('this Worker turn belongs to a superseded assignment')
+          }
+          if (turn?.settled || (!turn && assignment?.state === 'ended')) {
+            throw new UserError('this Worker turn has already reported its outcome')
+          }
+          const result = ports.report(ticketId, { kind, text, deliver })
+          const reported = turn && kind !== 'progress'
+            ? store.getDoc<Ticket>('ticket', ticketId)?.assignments.find(item => item.id === turn.assignmentId)
+            : undefined
+          return { result, settled: reported?.state === 'ended' }
+        })
+        // A later follow-up may report again on an open ticket after waiting,
+        // blocked or failed. A settled turn cannot report twice.
+        if (turn && settled) turn.settled = true
         settleSpeculation(env, ctx.sessionId, result.verdict)
         if (result.verdict === 'discard') log(`[speculate] rollback workdir session=${ctx.sessionId}`)
         // The gate, not the model, decides whether the router may speak.

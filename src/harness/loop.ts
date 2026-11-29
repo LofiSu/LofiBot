@@ -1148,6 +1148,9 @@ export class Harness {
         metrics: this.opts.metrics,
         redact: this.opts.redact,
         session: { id: sessionId, role, ticketId },
+        assignmentId: role === 'worker' && ticketId
+          ? this.opts.store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)?.id
+          : undefined,
         prompt,
         evidenceText: evidenceText ?? null,
         journalPrompt,
@@ -1189,6 +1192,7 @@ export async function runTurn(input: {
   skills?: readonly SkillInfo[]
   maxSteps?: number
   reportPending?: () => boolean
+  assignmentId?: string
   /** Return a reason to stop this turn before the next model call or tool call. */
   pause?: () => string | undefined
   onModelFailure?: () => void
@@ -1212,6 +1216,7 @@ async function runTurnBody(input: {
   skills?: readonly SkillInfo[]
   maxSteps?: number
   reportPending?: () => boolean
+  assignmentId?: string
   pause?: () => string | undefined
   onModelFailure?: () => void
 }): Promise<void> {
@@ -1252,6 +1257,7 @@ async function runTurnBody(input: {
   const tools = await input.tools.specsFor(input.session.role, input.session.id)
   const maxSteps = input.maxSteps ?? 10
   const reportingTool = tools.find(tool => tool.name === 'report_to_router')
+  const reportTurn = input.session.role === 'worker' ? { assignmentId: input.assignmentId, settled: false } : undefined
   const mayRecoverReport = () => input.session.role === 'worker' && reportingTool !== undefined
     && input.reportPending?.() === true
   let recoveringReport = false
@@ -1261,7 +1267,7 @@ async function runTurnBody(input: {
       await input.tools.invoke({
         id: 'host_unreported_turn', name: 'report_to_router',
         args: { kind: 'failed', text: reason, deliver: true },
-      }, { sessionId: input.session.id, role: 'worker', ticketId: input.session.ticketId, reportRecovery: true })
+      }, { sessionId: input.session.id, role: 'worker', ticketId: input.session.ticketId, reportRecovery: true, reportTurn })
     } catch (error) {
       input.log(`[harness] worker report recovery failed session=${input.session.id}: ${redact(error instanceof Error ? error.message : String(error))}`)
     }
@@ -1367,6 +1373,7 @@ async function runTurnBody(input: {
           ticketId: input.session.ticketId,
           captureVerification: record => { verification = record },
           reportRecovery: recoveringReport,
+          reportTurn,
         }, input.model instanceof HttpAnthropic && imageReads.size < 4 ? read => { readImage = read } : undefined)
         content = redact(JSON.stringify(result))
       } catch (error) {

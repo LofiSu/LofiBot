@@ -4,8 +4,9 @@ import { ingestResidentTrigger } from '../src/cli/channel-resident-gate.ts'
 import { cliTrigger } from '../src/channels/cli.ts'
 import { imTrigger } from '../src/channels/im.ts'
 import { Runtime } from '../src/runtime.ts'
+import type { Ticket } from '../src/shared/types.ts'
 import { tempHome } from './fixtures.ts'
-import { lastPrompt, ScriptedModel } from './scripted-model.ts'
+import { field, lastPrompt, ScriptedModel } from './scripted-model.ts'
 
 it('acknowledges durable input before running the normal ingress and restores on startup', async () => {
   const home = tempHome()
@@ -94,7 +95,12 @@ it('acknowledges resident channel input while ingress is still busy', async () =
   }
 })
 
-it('resumes the original worker after its scheduled follow-up becomes due', async () => {
+it.each([
+  { initialState: 'running', kind: 'ready' },
+  { initialState: 'waiting', kind: 'ready' },
+  { initialState: 'waiting', kind: 'blocked' },
+  { initialState: 'waiting', kind: 'ready', retry: true },
+])('wakes a $initialState worker for $kind (retry: $retry)', async ({ initialState, kind, retry }) => {
   vi.useFakeTimers({ toFake: ['Date'] })
   const home = tempHome()
   const now = Date.parse('2026-11-05T08:00:00Z')
@@ -104,7 +110,18 @@ it('resumes the original worker after its scheduled follow-up becomes due', asyn
   let checks = 0
   const model = new ScriptedModel(request => {
     const prompt = lastPrompt(request)
-    if (prompt.includes('Verify the release status now')) checks += 1
+    if (request.role === 'worker' && prompt.startsWith('FOLLOWUP') && prompt.includes('Verify the release status now')
+      && !request.messages.some(message => message.toolCallId === 'release-ready')) {
+      checks += 1
+      if (retry) runtime.engine.retryTicket(field(prompt, 'ticketId'), 'owner retry during follow-up')
+      return { toolCalls: [{
+        id: 'release-ready', name: 'report_to_router',
+        args: { kind, text: 'Checked release status', deliver: true },
+      }, ...(kind === 'blocked' ? [{
+        id: 'duplicate-release', name: 'report_to_router',
+        args: { kind: 'ready', text: 'This duplicate must not close the ticket', deliver: true },
+      }] : [])] }
+    }
     if (!scheduled && prompt.includes('Arrange a future status check')) {
       scheduled = true
       return { toolCalls: [{
@@ -124,16 +141,27 @@ it('resumes the original worker after its scheduled follow-up becomes due', asyn
       id: ticketId, title: 'Release status', brief: trigger.text,
       mandate: { strength: 'explicit', policyVersion: 'policy-v1', scope: 'check status', actor: trigger.actor, basis: 'addressed' },
       threadKeys: ['cli:local'], channels: [trigger.channel!], inputs: [],
-      assignments: [{ id: 'asg_1', state: 'running', speculative: false, startedAt: at }],
+      assignments: [{ id: runtime.store.nextId('asg'), state: 'running', speculative: false, startedAt: at }],
       speculative: false, originTriggerId: trigger.id, createdAt: at,
     })
     await runtime.harness.deliver(ticketId, trigger)
     expect(scheduled).toBe(true)
+    if (initialState === 'waiting') {
+      runtime.engine.report(ticketId, { kind: 'waiting', text: 'Waiting for the scheduled check', deliver: false })
+    }
     await runtime.drainInbox()
     expect(checks).toBe(0)
     vi.setSystemTime(due)
     await runtime.drainInbox()
     expect(checks).toBe(1)
+    const ticket = runtime.store.getDoc<Ticket>('ticket', ticketId)
+    expect(ticket?.assignments.at(-1)?.report?.kind).toBe(retry ? undefined : kind)
+    expect(ticket?.ended?.outcome).toBe(kind === 'ready' && !retry ? 'ready' : undefined)
+    if (retry) expect(ticket?.assignments.map(assignment => assignment.state)).toEqual(['ended', 'pending'])
+    if (kind === 'blocked') {
+      expect(runtime.store.listMessages('worker_' + ticketId).some(row =>
+        row.body.includes('this Worker turn has already reported its outcome'))).toBe(true)
+    }
     await runtime.drainInbox()
     expect(checks).toBe(1)
   } finally {
