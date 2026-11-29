@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
 import { runDesktopCancelRequest, runDesktopTasksRequest } from './desktop-tasks.ts'
-import { desktopTicketConversation, listDesktopConversations, readDesktopHistory, validDesktopConversationId } from './desktop-history.ts'
+import { desktopTicketConversation, listDesktopConversations, readDesktopHistory, runDesktopHistoryPageRequest, validDesktopConversationId } from './desktop-history.ts'
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
@@ -269,7 +269,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         type: 'hello',
         text: {
           version: Number(DESKTOP_PROTOCOL_VERSION),
-          capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'task.cancel'],
+          capabilities: ['chat', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel'],
         },
       })
     }
@@ -289,6 +289,10 @@ export async function runDesktopChat(home: string): Promise<void> {
         if (request && typeof request === 'object' && 'type' in request && request.type === 'task.cancel') continue
         if (request && typeof request === 'object' && 'type' in request && request.type === 'tasks.list') {
           runDesktopTasksRequest(runtime.store, request, emitFrame)
+          continue
+        }
+        if (request && typeof request === 'object' && 'type' in request && request.type === 'history.page') {
+          runDesktopHistoryPageRequest(runtime.store, session, protocol !== undefined, request, emitFrame)
           continue
         }
         if (request && typeof request === 'object' && 'type' in request
