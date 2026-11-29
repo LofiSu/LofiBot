@@ -67,6 +67,25 @@ jobs:
           grep -F 'Hello from Rune!' /tmp/lofibot.json
           grep -F 'Message LofiBot' /tmp/lofibot-chat.json
           grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json
+      - name: Verify multiline input and keyboard submission
+        run: |
+          for frame in 0.6 1.2; do
+            desktop/target/debug/lofibot-desktop --scene example --script desktop/scripts/multiline-composer-smoke.json --at "$frame" --tree "/tmp/lofibot-composer-$frame.json"
+          done
+          python3 - <<'PYTHON'
+          import json
+
+          def accessibility(frame):
+              with open(f'/tmp/lofibot-composer-{frame}.json') as tree:
+                  return json.dumps(json.load(tree)['accessibility'])
+
+          draft = accessibility('0.6')
+          assert r'\nSecond line' in draft
+          assert '2 tasks completed, 1 pending' not in draft
+          sent = accessibility('1.2')
+          assert '2 tasks completed, 1 pending' in sent
+          assert 'Message LofiBot' in sent
+          PYTHON
       - name: Verify conversation tabs through the native bridge
         run: |
           export LOFIBOT_HOME="$(mktemp -d)"
