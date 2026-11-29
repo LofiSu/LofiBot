@@ -220,7 +220,17 @@ impl Chat {
                 self.history.get_or_insert(entries);
                 return;
             }
-            Event::Catalog(conversations) => {
+            Event::Catalog(mut conversations) => {
+                for previous in &self.conversations {
+                    if !self.conversation_tabs.contains(&previous.id) {
+                        continue;
+                    }
+                    match conversations.iter_mut().find(|entry| entry.id == previous.id) {
+                        Some(entry) if entry.last_at.is_none() => entry.clone_from(previous),
+                        Some(_) => {}
+                        None => conversations.push(previous.clone()),
+                    }
+                }
                 self.conversations = conversations;
                 return;
             }
@@ -370,17 +380,27 @@ impl Chat {
             }
         }
         self.conversation_tabs.remove(index);
+        self.conversations.retain(|entry| entry.id != id || entry.last_at.is_some());
         self.previous_conversations.retain(|entry| entry != id);
         self.next_conversations.retain(|entry| entry != id);
     }
 
     fn new_conversation(&mut self) {
+        if self.busy || self.waker.is_none() {
+            return;
+        }
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
         self.next_conversation = self.next_conversation.wrapping_add(1);
-        self.open_conversation(format!("chat-{millis}-{}", self.next_conversation));
+        let id = format!("chat-{millis}-{}", self.next_conversation);
+        self.conversations.push(bridge::Conversation {
+            id: id.clone(),
+            title: format!("New conversation {}", self.next_conversation),
+            last_at: None,
+        });
+        self.open_conversation(id);
     }
 
     fn close(&mut self, _: &mut Tx) {

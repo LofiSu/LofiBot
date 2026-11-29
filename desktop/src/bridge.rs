@@ -25,6 +25,8 @@ pub enum Event {
 pub struct Conversation {
     pub id: String,
     pub title: String,
+    #[serde(rename = "lastAt")]
+    pub last_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

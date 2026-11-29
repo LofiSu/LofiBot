@@ -96,6 +96,7 @@ jobs:
               assert ('close-chat-local' in tabs) == (frame != '5.8'), frame
               assert any(key.startswith('conversation-tab-chat-') for key in tabs), frame
               assert expected in accessibility and other not in accessibility, frame
+              assert "New conversation 1" in accessibility, frame
           PYTHON
       - name: Verify the inspector can close and reopen
         run: |
