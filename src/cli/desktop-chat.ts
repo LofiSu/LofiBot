@@ -17,6 +17,7 @@ function profileConversation(profile: DesktopBot | DesktopGroup) {
   return {
     id: profile.id, title: profile.name, lastAt: null,
     ...('avatar' in profile ? { avatar: profile.avatar } : {}),
+    ...('members' in profile ? { members: profile.members } : {}),
   }
 }
 

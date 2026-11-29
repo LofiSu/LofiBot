@@ -1095,7 +1095,7 @@ impl Chat {
             return;
         }
         self.bot_draft = None;
-        self.open_saved_conversation(id, name, Some(avatar));
+        self.open_saved_conversation(id, name, Some(avatar), Vec::new());
     }
 
     fn create_group(&mut self) {
@@ -1115,8 +1115,9 @@ impl Chat {
             }
             return;
         }
+        let members = draft.members.iter().cloned().collect();
         self.group_draft = None;
-        self.open_saved_conversation(id, name, None);
+        self.open_saved_conversation(id, name, None, members);
     }
 
     fn save_desktop_profile(
@@ -1133,13 +1134,14 @@ impl Chat {
         Ok(())
     }
 
-    fn open_saved_conversation(&mut self, id: String, name: String, avatar: Option<usize>) {
+    fn open_saved_conversation(&mut self, id: String, name: String, avatar: Option<usize>, members: Vec<String>) {
         self.conversations.push(bridge::Conversation {
             id: id.clone(),
             title: name,
             last_at: None,
             last_at_ms: None,
             avatar,
+            members,
         });
         if let Some(project) = self.selected_project {
             self.update_projects(ProjectOperation::NewConversation { id, project });
@@ -1160,6 +1162,7 @@ impl Chat {
             last_at: None,
             last_at_ms: None,
             avatar: None,
+            members: Vec::new(),
         });
         if let Some(project) = self.selected_project {
             self.update_projects(ProjectOperation::NewConversation { id, project });

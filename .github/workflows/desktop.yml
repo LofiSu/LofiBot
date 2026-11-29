@@ -208,7 +208,7 @@ jobs:
           directory.mkdir(parents=True)
           for index, name in enumerate(('Review', 'Build'), start=1):
               bot = f'bot-00000000-0000-4000-8000-{index:012}'
-              (directory / (bot + '.json')).write_text(json.dumps({'id': bot, 'name': name, 'description': name}))
+              (directory / (bot + '.json')).write_text(json.dumps({'id': bot, 'name': name, 'description': name, 'avatar': index - 1}))
           PYTHON
           desktop/target/debug/lofibot-desktop --size 1266x794 --script desktop/scripts/create-group-smoke.json --at 25 --realtime --tree "$stage/created.json"
           desktop/target/debug/lofibot-desktop --size 1266x794 --at 3 --realtime --tree "$stage/reopened.json"
@@ -227,7 +227,10 @@ jobs:
               snapshot = json.loads((stage / (name + '.json')).read_text())
               assert any(element.get('key') == 'conversation-tab-' + record['id']
                          for element in snapshot['elements']), name
-              assert 'ready: investigation recorded' in json.dumps(snapshot['accessibility']), name
+              accessibility = json.dumps(snapshot['accessibility'])
+              assert 'ready: investigation recorded' in accessibility, name
+              assert 'Message the group, @ to mention a bot' in accessibility, name
+              assert any(element.get('key') == 'group-avatars' for element in snapshot['elements']), name
 
               labels = [element.get('text') or '' for element in snapshot['elements']
                         if '/notice/' in element['path']]

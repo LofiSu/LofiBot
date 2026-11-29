@@ -191,10 +191,26 @@ fn projects_section(chat: &Chat, theme: Theme, query: &str) -> El {
     project
 }
 
-fn conversation_avatar(chat: &Chat, id: &str, size: f32) -> El {
-    chat.conversations.iter().find(|entry| entry.id == id)
-        .and_then(|entry| entry.avatar).and_then(|index| BotState::ALL.get(index))
+fn bot_avatar(chat: &Chat, entry: &crate::bridge::Conversation, size: f32) -> El {
+    entry.avatar.and_then(|index| BotState::ALL.get(index))
         .map_or_else(|| main_avatar(chat, size), |state| state_avatar(chat, *state, size))
+}
+
+fn conversation_avatar(chat: &Chat, id: &str, size: f32) -> El {
+    let Some(entry) = chat.conversations.iter().find(|entry| entry.id == id) else {
+        return main_avatar(chat, size);
+    };
+    if let [first, second, ..] = entry.members.as_slice()
+        && let Some(first) = chat.conversations.iter().find(|entry| entry.id == *first)
+        && let Some(second) = chat.conversations.iter().find(|entry| entry.id == *second)
+    {
+        let avatar_size = size * 0.68;
+        let offset = size - avatar_size;
+        return el().key("group-avatars").size(size, size)
+            .child(bot_avatar(chat, second, avatar_size).absolute(offset, 0.0))
+            .child(bot_avatar(chat, first, avatar_size).absolute(0.0, offset));
+    }
+    bot_avatar(chat, entry, size)
 }
 
 fn conversation_age(last_at: i64, now: i64) -> String {
@@ -308,11 +324,20 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     } else {
         "Select a conversation in this project or start a new one.".into()
     };
-    let conversation_title = conversation_title(chat, &chat.conversation);
+    let title = conversation_title(chat, &chat.conversation);
+    let group = chat.conversation.starts_with("group-");
+    let placeholder = if group { "Message the group, @ to mention a bot".into() } else { format!("Message {title}") };
+    let responder = if group {
+        chat.conversations.iter().find(|entry| entry.id == chat.conversation)
+            .and_then(|entry| entry.members.first())
+            .map(|id| conversation_title(chat, id)).unwrap_or(title)
+    } else {
+        title
+    };
     let input = rune_kit::TextArea::new(&chat.draft)
         .label("Message")
         .description("Press Command or Control and Enter to send")
-        .placeholder("Message LofiBot")
+        .placeholder(placeholder)
         .width(None)
         .auto_grow(2, 6)
         .plain()
@@ -366,7 +391,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .radius(14.0).fill(tone("#ffffff")).border(1.0, tone("#dddddd"))
                 .child(row().w_full().child(input))
                 .child(row().key("composer-toolbar").w_full().center_y().gap(5.0).px(4.0)
-                    .child(text("Replies: LofiBot").font(type_::LABEL).color(theme.text_secondary).shrink().truncate())
+                    .child(text(format!("Replies: {responder}")).font(type_::LABEL).color(theme.text_secondary).shrink().truncate())
                     .child(el().grow(1.0))
                     .child(text(chat.model.as_deref().unwrap_or("No active model"))
                         .font(type_::LABEL).color(theme.text_secondary).shrink().truncate())
@@ -376,7 +401,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                     .child(send)))
             .child(row().w_full().center_y().gap(10.0).px(8.0)
                 .child(text("Local").font(type_::LABEL).color(theme.text_secondary))
-                .child(text(conversation_title).font(type_::LABEL).color(theme.text_secondary))
+                .child(text(title).font(type_::LABEL).color(theme.text_secondary))
                 .child(el().grow(1.0))
                 .child(text(status)
                     .key("status").font(type_::LABEL).color(theme.text_secondary))));

@@ -300,6 +300,8 @@ pub struct Conversation {
     #[serde(rename = "lastAtMs")]
     pub last_at_ms: Option<i64>,
     pub avatar: Option<usize>,
+    #[serde(default)]
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
