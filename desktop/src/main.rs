@@ -911,7 +911,7 @@ impl Chat {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let root = self.selected_project_root().map(std::path::Path::to_owned);
-            self.terminal.project_changed(root.as_deref());
+            self.terminal.select_project(project, root.as_deref());
         }
         // The worker's reply receiver is owned by this selection. Abandoning it prevents
         // a directory or preview from the previous project appearing in the new one.
@@ -966,6 +966,8 @@ impl Chat {
         self.audio = stored.audio;
         self.inspector = stored.inspector;
         self.inspector_tab = stored.tab;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.terminal.restore_layouts(home, stored.terminals);
         if !explicit_conversation {
             if let Some(conversation) = stored.conversation {
                 self.conversation = conversation;
@@ -1068,7 +1070,7 @@ impl Chat {
             changed = self.settings_error != was_error;
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let terminal_changed = self.terminal.poll();
+        let terminal_changed = terminal_panel::Panel::poll_chat(self);
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let terminal_changed = false;
         if let Some(projects) = self.project_events.as_ref().and_then(|events| {
