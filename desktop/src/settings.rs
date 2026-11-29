@@ -59,7 +59,7 @@ pub(crate) struct PaneWidths {
 
 impl Default for PaneWidths {
     fn default() -> Self {
-        Self { sidebar: 288.0, inspector: 320.0 }
+        Self { sidebar: 275.0, inspector: 330.0 }
     }
 }
 
@@ -394,7 +394,7 @@ mod tests {
         let loaded = load(&root);
         assert_eq!(loaded.panes[&4].get(Pane::Sidebar), 328.0);
         assert_eq!(loaded.panes[&4].get(Pane::Inspector), 255.0);
-        assert_eq!(loaded.panes[&7].get(Pane::Sidebar), 288.0);
+        assert_eq!(loaded.panes[&7].get(Pane::Sidebar), 275.0);
         assert_eq!(loaded.panes[&7].get(Pane::Inspector), 224.0);
         fs::remove_dir_all(root).unwrap();
     }
