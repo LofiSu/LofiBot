@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Store } from '../store/sqlite.ts'
-import { listDesktopConversations, readDesktopHistory } from '../cli/desktop-history.ts'
+import { listAllDesktopConversations, readAllDesktopHistory } from '../cli/desktop-history.ts'
 import type { BotTurn } from './registry.ts'
 import { clientTurnRequestId } from './identity.ts'
 
@@ -13,7 +13,7 @@ export function ensureConversationProfiles(store: Store): void {
     const current = store.listDocs<{ id: string; name: string; conversationId?: string }>('client_bot_profile_v1')
     const names = new Set(current.map(bot => bot.name.toLowerCase()))
     let order = current.length
-    for (const conversation of listDesktopConversations(store, 'local')) {
+    for (const conversation of listAllDesktopConversations(store, 'local')) {
       if (current.some(bot => (bot.conversationId ?? `bot-${hash(bot.id).slice(0, 60)}`) === conversation.id)) continue
       const id = 'native-' + hash(conversation.id).slice(0, 48)
       if (store.getDoc('client_bot_profile_v1', id)) throw new Error('Native conversation profile identity conflict.')
@@ -37,7 +37,7 @@ export function projectConversationTurns(store: Store, botId: string, conversati
   const projected: BotTurn[] = []
   let current: BotTurn | undefined
   let skip = false
-  for (const entry of readDesktopHistory(store, 'desktop-' + conversationId)) {
+  for (const entry of readAllDesktopHistory(store, 'desktop-' + conversationId)) {
     if (entry.role === 'user') {
       skip = Boolean(entry.requestId && ownedRequests.has(entry.requestId))
       current = undefined
