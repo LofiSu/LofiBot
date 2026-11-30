@@ -4,7 +4,7 @@ Initial review: 0 Important defects, 2 Nit maintenance groups, 1 Pre-existing ar
 
 ## Scope
 
-Baseline/head: `36663f6f59d44b5777ff360b1733b6a5a79ab5ab` (current fetched main). User separately authorized adopting layered-code-review and fixing redundant code. Follow CLAUDE.md, M0–M11 boundaries and the pinned upstream skill. Two fresh read-only auditors searched dead code and duplication; the main reviewer challenged their candidates against callers and tests. Initial source diff independently approved by code and security reviewers; expanded dispatch removal awaits rereview.
+Baseline/head: `36663f6f59d44b5777ff360b1733b6a5a79ab5ab` (current fetched main). User separately authorized adopting layered-code-review and fixing redundant code. Follow CLAUDE.md, M0–M11 boundaries and the pinned upstream skill. Two fresh read-only auditors searched dead code and duplication; the main reviewer challenged their candidates against callers and tests. Initial source diff independently approved by code and security reviewers; expanded dispatch removal independently approved at `d823e81982e1c2408cd0e2793526558d9a2dfe7d`.
 
 ## Verification
 
@@ -41,4 +41,17 @@ Apply the separately authorized removals and equivalent consolidations; run affe
 
 ## Checkpoint after owner direction
 
-Initial focused regressions: 6 files / 98 tests passed. Rechecking the two macOS temp-path-sensitive files with `TMPDIR=/private/tmp` passed 14/14 unchanged tests. Typecheck, lint and build passed. The subsequent full run was deliberately interrupted after the owner expanded deletion scope; it is not a pass. Final gate will run after all deletions.
+Initial focused regressions: 6 files / 98 tests passed. Rechecking the two macOS temp-path-sensitive files with `TMPDIR=/private/tmp` passed 14/14 unchanged tests. Typecheck, lint and build passed. The subsequent full run was deliberately interrupted after the owner expanded deletion scope; it is not a pass. Final gate after all deletions passed; see below.
+
+## Final verification and review
+
+Code reviewed: `d823e81982e1c2408cd0e2793526558d9a2dfe7d`, against initial base `36663f6`. Rebased onto `a91f6435c5811d970d3cecdc316b5bfb8f434d31` as `8e5a262f431e5430b0803fe6ef576f1edd8c9e7a`; `git diff d823e81 HEAD -- src test scripts pnpm-lock.yaml tsconfig.json vitest.config.ts` is empty. Upstream changed README/site text and package description only.
+
+- `TMPDIR=/private/tmp pnpm test -- --maxWorkers=1 --no-file-parallelism`: exit 0; 218 files passed, 6 skipped; 2,224 tests passed, 68 skipped (486.11 s). The 37 removed dispatch-only cases explain the count reduction; no surviving tests were changed.
+- `pnpm typecheck`, `pnpm lint`, `pnpm build`: exit 0.
+- `pnpm tsx scripts/package-smoke.ts`: 34/34 passed. Removed dispatch output is absent from dist.
+- `git diff --check`: passed. No runtime dependency change.
+- Independent code reviewer and independent security reviewer: APPROVE exact `d823e81`, 0 Important / 0 Nit retained; each rechecked the owner-authorized feature deletion and surviving consumers. Their discovery/challenge occurred within each reviewer context; they were independent of the author.
+- Source change: 28 added / 1,735 deleted, net 1,707 TypeScript lines removed. Initial commit including the imported skill and documentation: net 1,953 lines removed.
+
+The initial two maintenance groups are resolved; the disconnected feature is removed under explicit owner direction. No full-repository “absolute minimality”, live-provider acceptance, desktop Rust audit or external API compatibility proof is claimed. PR/hosted CI/integration status is tracked separately from these local results.

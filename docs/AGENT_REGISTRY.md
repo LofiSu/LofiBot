@@ -148,4 +148,4 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 
 ## 2026-12-01 simplification audit
 
-Read-only agents `audit_dead_code` and `audit_duplication` completed discovery; `review_simplification` and `security_simplification` approved the initial source diff. Expanded removal of owner-rejected dispatch awaits rereview. All writes, state and integration remain with the main orchestrator.
+Read-only agents `audit_dead_code` and `audit_duplication` completed discovery; `review_simplification` and `security_simplification` approved the initial source diff. Both reviewers approved expanded dispatch removal at `d823e81`; no findings retained. All writes, state and integration remain with the main orchestrator.

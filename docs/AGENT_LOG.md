@@ -781,4 +781,4 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 
 ## 2026-12-01 layered simplification
 
-Two fresh read-only auditors traced unused symbols and duplication on `36663f6`. Main reviewer challenged the results and applied the scoped cleanup in an isolated worktree; code/security review approved the first diff. Owner then explicitly chose deletion of the unconnected six-module dispatch subsystem. Its 414-line test file (37 cases) is retired with the feature; no surviving behavior assertion is weakened. Final tests/rereview pending.
+Two fresh read-only auditors traced unused symbols and duplication on `36663f6`. Main reviewer challenged the results and applied the scoped cleanup in an isolated worktree; code/security review approved the first diff. Owner then explicitly chose deletion of the unconnected six-module dispatch subsystem. Its 414-line test file (37 cases) is retired with the feature; no surviving behavior assertion is weakened. Final gate: 218 files / 2,224 tests passed, 68 skipped; type/lint/build passed; package smoke 34/34. Independent code/security approved the expanded diff at `d823e81`.

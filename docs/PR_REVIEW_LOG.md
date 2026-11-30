@@ -832,4 +832,4 @@ Regression tests failed before the corresponding implementation fixes. Revised l
 
 ## 2026-12-01 layered simplification (pre-PR)
 
-Base `36663f6`; branch `codex/layered-review-cleanup`. Independent code and security review approved initial equivalent consolidation/unused-entry removal; security source-diff SHA-256 `36669626607a345652361537012ce75d33e5c3a8b52c379fdc60384721b7ac20`. Owner-authorized dispatch removal requires new review. No posted approval, PR, merge or hosted CI result yet.
+Base `36663f6`; branch `codex/layered-review-cleanup`. Independent code and security review approved initial equivalent consolidation/unused-entry removal; security source-diff SHA-256 `36669626607a345652361537012ce75d33e5c3a8b52c379fdc60384721b7ac20`. Independent code and security rereview APPROVE exact expanded commit `d823e81`, 0 Important / 0 Nit. Final full suite 2,224 passed / 68 skipped, type/lint/build passed, package 34/34. Rebased code `8e5a262` differs only by upstream docs/package description; source/test/script diff empty. PR/hosted CI/integration pending.
