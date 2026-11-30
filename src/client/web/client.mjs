@@ -1,3 +1,4 @@
+import { createHistoryController, captureHistoryAnchor, restoreHistoryAnchor } from './history.mjs';
 import { createSharedSettings } from './settings.mjs';
 import { createComposerDrafts, submitComposerOnEnter } from './drafts.mjs';
 import { createWorkspace } from './workspace.mjs';
@@ -489,8 +490,11 @@ export function createClientUI(React, { transport, host = {} }) {
   }
 
   function Conversation({ bot, onCompleted, onSending, openVoiceSettings, autofocus }) {
-    const [turns, setTurns] = React.useState([]);
-    const [ready, setReady] = React.useState(false);
+    const historyRef = React.useRef(null);
+    if (!historyRef.current) historyRef.current = createHistoryController({ botId: bot.id, transport });
+    const conversationHistory = historyRef.current;
+    const historyState = React.useSyncExternalStore(conversationHistory.subscribe, conversationHistory.getSnapshot);
+    const { turns, ready } = historyState;
     const [draft, setDraft, clearSentDraft, draftController] = useComposerDraft('bot:' + bot.id);
     const [sending, setSending] = React.useState(false);
     const [notice, setNotice] = React.useState('');
@@ -521,23 +525,30 @@ export function createClientUI(React, { transport, host = {} }) {
     const endpoint = '/api/bots/' + bot.id + '/turns';
 
     React.useEffect(() => {
-      let active = true;
-      async function load() {
-        try {
-          const response = await request(endpoint);
-          if (!response.ok) throw new Error();
-          const data = await response.json();
-          if (active) {
-            setTurns(data.turns);
-            setReady(true);
-          }
-        } catch {
-          if (active) setNotice('无法读取会话。');
-        }
+      void conversationHistory.loadLatest().catch(() => {});
+      return () => conversationHistory.dispose();
+    }, [conversationHistory]);
+    const liveTurn = turns.some(turn => turn.status === 'running' && !turn.localPending);
+    React.useEffect(() => {
+      if (sending || liveTurn) conversationHistory.startPolling();
+      else conversationHistory.stopPolling();
+      return () => conversationHistory.stopPolling();
+    }, [conversationHistory, sending, liveTurn]);
+    const olderScroll = React.useRef(null);
+    React.useLayoutEffect(() => {
+      const previous = olderScroll.current;
+      const viewport = transcript.current;
+      if (previous && viewport) {
+        restoreHistoryAnchor(viewport, previous);
+        olderScroll.current = null;
       }
-      void load();
-      return () => { active = false; };
-    }, [endpoint]);
+    }, [historyState.olderPageVersion]);
+    async function loadOlder() {
+      const viewport = transcript.current;
+      olderScroll.current = captureHistoryAnchor(viewport);
+      followLatest.current = false;
+      try { await conversationHistory.loadOlder(); } catch { olderScroll.current = null; }
+    }
 
     React.useEffect(() => {
       const viewport = transcript.current;
@@ -558,17 +569,19 @@ export function createClientUI(React, { transport, host = {} }) {
         const savedPrompt = sentDraft.text.trim();
         if (!savedPrompt) return;
         if (pendingTurn.current?.prompt !== savedPrompt) pendingTurn.current = { id: crypto.randomUUID(), prompt: savedPrompt };
+        conversationHistory.addPending(pendingTurn.current);
+        conversationHistory.startPolling();
         const response = await request(endpoint, {
           method: 'POST',
           body: JSON.stringify(pendingTurn.current),
         });
         if (!response.ok) throw new Error();
         const turn = await response.json();
+        conversationHistory.acceptTurn(turn);
         if (turn.status === 'running') {
           setNotice('上一条消息仍在执行。稍后再次发送可查看结果。');
           return;
         }
-        setTurns(current => [...current.filter(item => item.id !== turn.id), turn]);
         if (turn.status === 'completed') {
           onCompleted?.(bot.id, (turn.reply || turn.prompt).slice(0, 180));
           if (!completionEvents.has(turn.id)) { completionEvents.add(turn.id); void settings.controller.completed({ title: bot.name, body: turn.reply || turn.prompt }).catch(settings.controller.reportError); }
@@ -599,6 +612,9 @@ export function createClientUI(React, { transport, host = {} }) {
         followLatest.current = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 48;
         setAwayFromLatest(!followLatest.current);
       } },
+        h('div', { className: 'bots-history-controls' },
+          historyState.hasMore && h('button', { type: 'button', disabled: historyState.loadingOlder, onClick: () => void loadOlder() }, historyState.loadingOlder ? '正在读取更早消息…' : '读取更早消息'),
+          h('button', { type: 'button', onClick: () => void conversationHistory.loadLatest().catch(() => {}) }, '刷新会话')),
         ready && turns.length === 0 && !sending && h('p', { className: 'bots-chat-empty' }, '发条消息开始对话'),
         ...turns.flatMap((turn, index) => {
           const stamp = Date.parse(turn.createdAt);
@@ -608,16 +624,21 @@ export function createClientUI(React, { transport, host = {} }) {
           return [
             showStamp && h('time', { key: 'stamp-' + turn.id, className: 'bots-time-stamp', dateTime: turn.createdAt },
               formatTurnTime(day)),
-            h('article', { className: 'bots-turn', key: turn.id },
-              h(PromptBubble, { text: turn.prompt }), messageTime(day),
-              h(ReplyBubbles, { text: turn.reply || labels[turn.status] || '', finishedAt: turn.reply ? turn.finishedAt : null, onQuote: turn.reply && !sending ? quoteReply : null })),
+            h('article', { className: 'bots-turn', key: turn.id, 'data-turn-id': turn.id },
+              h(PromptBubble, { text: turn.prompt }),
+              turn.promptTruncated && h('button', { type: 'button', disabled: historyState.loadingChunks[turn.id + ':prompt'], onClick: () => void conversationHistory.loadRemainder(turn.id, 'prompt').catch(() => {}) }, historyState.loadingChunks[turn.id + ':prompt'] ? '正在读取完整消息…' : '读取完整消息'),
+              messageTime(day),
+              turn.status === 'running' && h('div', { className: 'bots-mascot-progress', role: 'status' }, h(BotAvatar, { bot, working: !turn.localPending, size: 26 }), h('span', { className: 'bots-working-label' }, turn.localPending ? '等待服务器确认' : '正在生成 · 暂存回复尚未完成')),
+              h(ReplyBubbles, { text: turn.reply || (turn.status === 'running' ? turn.preview : '') || labels[turn.status] || '', finishedAt: turn.reply ? turn.finishedAt : null, onQuote: turn.reply && !sending ? quoteReply : null }),
+              turn.replyTruncated && h('button', { type: 'button', disabled: historyState.loadingChunks[turn.id + ':reply'], onClick: () => void conversationHistory.loadRemainder(turn.id).catch(() => {}) }, historyState.loadingChunks[turn.id + ':reply'] ? '正在读取完整回复…' : '读取完整回复')),
           ];
         }),
-        sending && h('article', { className: 'bots-turn bots-turn-pending' },
+        sending && !turns.some(turn => turn.id === pendingTurn.current?.id) && h('article', { className: 'bots-turn bots-turn-pending' },
           h(PromptBubble, { text: pendingTurn.current?.prompt }),
           h('div', { className: 'bots-mascot-progress', role: 'status' },
             h(BotAvatar, { bot, working: true, size: 26 }), h('span', { className: 'bots-working-label' }, '正在回复')))),
       notice && h('p', { role: 'alert' }, notice),
+      historyState.error && h('p', { role: 'alert' }, historyState.error),
       h(DraftRecovery, { controller: draftController }),
       h('form', { className: 'bots-composer', onSubmit: send, 'data-dragging-file': draggingFile || undefined,
         onDragOver: event => {
