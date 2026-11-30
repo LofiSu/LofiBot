@@ -214,6 +214,14 @@ export interface InboxEventInput {
 const MAX_INBOX_ATTEMPTS = 5
 
 export type InboxEventKey = Pick<InboxEventInput, 'source' | 'sourceEventId'>
+export interface InboxCancellation {
+  version: 1
+  inboxId: string
+  source: string
+  sourceEventId: string
+  reason: 'usercancel'
+  requestedAt: number
+}
 
 export function approvalInboxEventKey(ticketId: string, approvalId: string): InboxEventKey {
   return { source: 'approval-decision', sourceEventId: JSON.stringify([ticketId, approvalId]) }
@@ -389,6 +397,9 @@ export class Store {
           this.db.prepare('UPDATE inbox_events SET spool_spill_id = ? WHERE id = ?')
             .run(this.putSpill(event.payload), insert.lastInsertRowid)
         }
+        const cancellation = this.inboxCancellation(event.inboxId, event)
+        if (cancellation) this.db.prepare('UPDATE inbox_events SET failed_at = ? WHERE id = ?')
+          .run(cancellation.requestedAt, insert.lastInsertRowid)
         return 'accepted'
       }
       const existing = this.db.prepare(`
@@ -399,6 +410,37 @@ export class Store {
       const matches = typeof existing.digest === 'string' ? existing.digest === digest : existing.payload === event.payload
       return matches ? 'duplicate' : 'conflict'
     })
+  }
+
+  /** Cancellation is an immutable identity tombstone, including before append.
+   * Keep the receipt/digest for deduplication and audit; failed_at prevents any
+   * future claim/retry. Claimed work needs the Runtime's exact admission check.
+   */
+  cancelInboxEvent(inboxId: string, key: InboxEventKey, now = Date.now()): 'cancelled' | 'requested' | 'already_finished' {
+    if (![inboxId, key.source, key.sourceEventId].every(value => typeof value === 'string' && value.length > 0 && value.length <= 1024) || !Number.isSafeInteger(now)) throw new RangeError('Invalid inbox cancellation identity.')
+    return this.atomic(() => {
+      const prior = this.inboxCancellation(inboxId, key)
+      const event = this.db.prepare(`
+        SELECT e.id, e.run_id AS runId, e.failed_at AS failedAt, r.finished_at AS finishedAt
+        FROM inbox_events e LEFT JOIN inbox_runs r ON r.id = e.run_id
+        WHERE e.inbox_id = ? AND e.source = ? AND e.source_event_id = ?
+      `).get(inboxId, key.source, key.sourceEventId) as { id: number; runId: number | null; failedAt: number | null; finishedAt: number | null } | undefined
+      if (!prior && event && (event.finishedAt !== null || event.failedAt !== null)) return 'already_finished'
+      if (!prior) this.putDoc('inbox_cancellation_v1', JSON.stringify([inboxId, key.source, key.sourceEventId]), {
+        version: 1, inboxId, source: key.source, sourceEventId: key.sourceEventId, reason: 'usercancel', requestedAt: now,
+      } satisfies InboxCancellation)
+      if (event) this.db.prepare('UPDATE inbox_events SET failed_at = ? WHERE id = ? AND failed_at IS NULL').run(prior?.requestedAt ?? now, event.id)
+      return event?.runId != null ? 'requested' : 'cancelled'
+    }, 'immediate')
+  }
+
+  inboxCancellation(inboxId: string, key: InboxEventKey): InboxCancellation | undefined {
+    return this.getDoc<InboxCancellation>('inbox_cancellation_v1', JSON.stringify([inboxId, key.source, key.sourceEventId]))
+  }
+
+  inboxEventCancelled(eventId: number): boolean {
+    const event = this.db.prepare('SELECT inbox_id AS inboxId, source, source_event_id AS sourceEventId FROM inbox_events WHERE id = ?').get(eventId) as { inboxId: string; source: string; sourceEventId: string } | undefined
+    return event !== undefined && this.inboxCancellation(event.inboxId, event) !== undefined
   }
 
   setInboxClaimsPaused(paused: boolean): void {
@@ -1338,9 +1380,13 @@ export class Store {
     const rows = this.db.prepare(`
       SELECT DISTINCT j.id FROM inbox_run_events current
       JOIN inbox_run_events prior ON prior.event_id = current.event_id AND prior.run_id <> current.run_id
+      JOIN inbox_events eligible ON eligible.id = current.event_id
       JOIN inbox_run_jobs linked ON linked.run_id = prior.run_id
       JOIN jobs j ON j.id = linked.job_id
-      WHERE current.run_id = ? AND (j.status = 'running' OR EXISTS (
+      WHERE current.run_id = ? AND NOT EXISTS (
+        SELECT 1 FROM documents cancelled WHERE cancelled.kind = 'inbox_cancellation_v1'
+          AND cancelled.id = json_array(eligible.inbox_id, eligible.source, eligible.source_event_id)
+      ) AND (j.status = 'running' OR EXISTS (
         SELECT 1 FROM documents WHERE kind = 'job_completion' AND id = j.id
       ))
       ORDER BY j.id

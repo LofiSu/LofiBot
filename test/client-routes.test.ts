@@ -72,7 +72,7 @@ test('dispatches stable member identities, persists cancellation, and never over
   const active = routes(request('/teams/' + team.id + '/dispatch', { id: 'dispatch-1', prompt: 'Work' }))
   await eventually(() => releases.length === 2)
   expect((await body(await routes(request('/teams/' + team.id + '/dispatch')))).dispatches[0]).toMatchObject({ active: true, results: [{ botId: b.id, body: { id: memberTurnId(team.id, 'dispatch-1', b.id), status: 'running' } }, { botId: a.id, body: { status: 'running' } }] })
-  expect(await body(await routes(request('/teams/' + team.id + '/dispatch/dispatch-1/cancel', {})))).toMatchObject({ cancelledPending: true, interruptRequested: true })
+  expect(await body(await routes(request('/teams/' + team.id + '/dispatch/dispatch-1/cancel', {})))).toMatchObject({ cancelledPending: true, interruptRequested: true, cancelledBeforeAdmission: false, uncertainEffects: true })
   expect(signals.every(signal => signal.aborted)).toBe(true)
   releases.forEach(release => release('Late result'))
   const result = await body(await active)
@@ -196,4 +196,37 @@ test('bounds host probes independently of execution and frees capacity after err
   expect(await body(await active)).toEqual({ error: 'Workbench request failed.' })
   expect((await routes(request('/devices/' + device.id + '/probe', {})))?.status).toBe(500)
   expect(started).toBe(2)
+})
+
+
+test('reports durable queued cancellation acknowledgement without promising no effects for opaque executors', async () => {
+  const { registry } = setup()
+  const bot = registry.create(profile('Cancellation acknowledgement'))
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const routes = createClientRoutes({ registry, inventory, runTurn: async (_bot, _prompt, _history, signal, context) => {
+    signal.addEventListener('abort', () => context?.onCancelOutcome?.({ cancelledBeforeAdmission: true, uncertainEffects: false, alreadyFinished: false }), { once: true })
+    await gate; return 'Discarded after cancellation'
+  } })
+  const pending = routes(request('/' + bot.id + '/turns', { id: 'queued-ack', prompt: 'Queued' }))
+  await eventually(() => registry.findTurn(bot.id, 'queued-ack')?.status === 'running')
+  const result = await body(await routes(request('/' + bot.id + '/turns/queued-ack/cancel', {})))
+  expect(result).toMatchObject({ interruptRequested: true, cancelledBeforeAdmission: true, uncertainEffects: false, turn: { status: 'interrupted' } })
+  release(); await pending
+})
+
+test('preserves a committed Runtime result when cancellation acknowledgement says already finished', async () => {
+  const { registry } = setup()
+  const bot = registry.create(profile('Already finished'))
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const routes = createClientRoutes({ registry, inventory, runTurn: async (_bot, _prompt, _history, signal, context) => {
+    signal.addEventListener('abort', () => context?.onCancelOutcome?.({ cancelledBeforeAdmission: false, uncertainEffects: false, alreadyFinished: true }), { once: true })
+    await gate; return 'Committed result'
+  } })
+  const pending = routes(request('/' + bot.id + '/turns', { id: 'finished-ack', prompt: 'Done' }))
+  await eventually(() => registry.findTurn(bot.id, 'finished-ack')?.status === 'running')
+  expect(await body(await routes(request('/' + bot.id + '/turns/finished-ack/cancel', {})))).toMatchObject({ alreadyFinished: true, uncertainEffects: false, turn: { status: 'running' } })
+  release()
+  expect(await body(await pending)).toMatchObject({ status: 'completed', reply: 'Committed result' })
 })

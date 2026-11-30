@@ -3254,6 +3254,44 @@ export class Runtime {
     return result
   }
 
+  /** Cancel one desktop identity, never a whole conversation. The Store writer
+   * lock orders this against ingress, evaluation and claim transactions. A durable
+   * intent blocks future admission; already-created exact tasks receive stop.
+   */
+  cancelInboxTrigger(key: InboxEventKey): { cancelledBeforeAdmission: boolean; uncertainEffects: boolean; alreadyFinished: boolean; taskIds: string[] } {
+    if (key.source !== 'cli' || !/^trg_desktop_[a-f0-9]{64}$/.test(key.sourceEventId)) throw new UserError('Expected an exact desktop inbox identity.')
+    return this.store.atomic(() => {
+      const state = this.store.cancelInboxEvent(OWNER_INBOX_ID, key)
+      const mapped = this.store.getDoc<{ id: string }>('inbox_trigger_identity', JSON.stringify([key.source, key.sourceEventId]))
+      const trigger = mapped && this.store.getDoc<Trigger>('trigger', mapped.id)
+      if (!trigger) return { cancelledBeforeAdmission: state !== 'already_finished', uncertainEffects: false, alreadyFinished: state === 'already_finished', taskIds: [] }
+      const channel = trigger.channel
+      if (channel?.source !== 'cli' || channel.address?.desktop !== '1' || !channel.thread.startsWith('desktop-')) return { cancelledBeforeAdmission: false, uncertainEffects: true, alreadyFinished: false, taskIds: [] }
+      const matching = this.store.listDocs<Ticket>('ticket').filter(ticket => ticket.originTriggerId === trigger.id || ticket.inputs.some(input => input.kind === 'trigger' && input.triggerId === trigger.id))
+      // Inbox acknowledgement can finish while its Task waits for approval. A
+      // terminal receipt is final only when no exact owned Task remains live.
+      if (state === 'already_finished' && matching.every(ticket => ticket.ended)) return { cancelledBeforeAdmission: false, uncertainEffects: false, alreadyFinished: true, taskIds: [] }
+      for (const ref of trigger.threads) {
+        const thread = this.store.getDoc<Thread>('thread', threadKey(ref))
+        if (!thread?.pending.includes(trigger.id)) continue
+        thread.pending = thread.pending.filter(id => id !== trigger.id)
+        if (!thread.pending.length) thread.deferred = false
+        this.store.putDoc('thread', thread.key, thread)
+      }
+      const disposition = this.store.getDoc<Disposition>('disposition', trigger.id)
+      if (disposition) this.store.putDoc('disposition', trigger.id, { ...disposition, filtered: disposition.filtered ?? 'cancelled:usercancel' })
+      const taskIds: string[] = []
+      for (const ticket of matching) {
+        if (ticket.ended || !ticket.channels.length || !ticket.channels.every(target => target.source === 'cli' && target.thread === channel.thread && target.address?.desktop === '1')) continue
+        this.engine.stop(ticket.id, 'Stopped by the desktop owner.', 'human', true)
+        taskIds.push(ticket.id)
+      }
+      // Any created Task may already have performed actions, including a Task
+      // whose channels are shared and therefore cannot safely be stopped here.
+      return { cancelledBeforeAdmission: matching.length === 0, uncertainEffects: matching.length > 0, alreadyFinished: false, taskIds }
+    }, 'immediate')
+  }
+
   private inboxTriggerId(namespace: string, trigger: Trigger): string {
     const sourceKey = JSON.stringify([namespace, trigger.id])
     const mapped = this.store.getDoc<{ id: string }>('inbox_trigger_identity', sourceKey)
@@ -3436,6 +3474,7 @@ export class Runtime {
       const deferred: number[] = []
       for (const event of run.events) {
         try {
+          if (this.store.inboxEventCancelled(event.id)) continue
           if (event.source === 'approval-decision') {
             const approval = JSON.parse(event.payload) as {
               version: number; ticketId: string; approvalId: string; actionId: string; decision: ApprovalDecision
@@ -3485,6 +3524,7 @@ export class Runtime {
             ? this.ingest(trigger, event.id)
             : await this.ingestAsync(trigger, event.id)
           if (result === 'incomplete') throw new Error('incomplete ingress')
+          if (this.store.inboxEventCancelled(event.id)) continue
           const thread = threadKey(trigger.threads[0]!)
           const claimed = threads.get(thread) ?? new Set<string>()
           claimed.add(trigger.id)
@@ -3657,6 +3697,14 @@ export class Runtime {
    * logging, fan-out delivery, and Eval scheduling.
    */
   private commitIngress(safe: Trigger, verdict: FilterVerdict, inboxEventId?: number): ReceiveResult {
+    if (inboxEventId === undefined) return this.commitAdmittedIngress(safe, verdict)
+    return this.store.atomic(() => {
+      if (this.store.inboxEventCancelled(inboxEventId)) return 'filtered'
+      return this.commitAdmittedIngress(safe, verdict, inboxEventId)
+    }, 'immediate')
+  }
+
+  private commitAdmittedIngress(safe: Trigger, verdict: FilterVerdict, inboxEventId?: number): ReceiveResult {
     if (verdict.action === 'pass') this.metrics.increment('ingress.admit')
     else this.metrics.increment('ingress.drop')
     this.log.info(

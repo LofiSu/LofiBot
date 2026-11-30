@@ -1,6 +1,7 @@
 import { ClientBotRegistry, memberTurnId, type BotProfile, type BotProfileInput, type BotTurn, type RegistryDevice } from './registry.ts'
 
-export type ClientTurnExecutor = (bot: BotProfile, prompt: string, history: Array<{ prompt: string; reply?: string | null; status: string }>, signal: AbortSignal, context?: { turnId: string }) => Promise<string>
+export interface ClientCancelOutcome { cancelledBeforeAdmission: boolean; uncertainEffects: boolean; alreadyFinished: boolean }
+export type ClientTurnExecutor = (bot: BotProfile, prompt: string, history: Array<{ prompt: string; reply?: string | null; status: string }>, signal: AbortSignal, context?: { turnId: string; onCancelOutcome?: (outcome: ClientCancelOutcome) => void }) => Promise<string>
 export interface ClientRouteOptions {
   registry: ClientBotRegistry
   runTurn?: ClientTurnExecutor
@@ -85,6 +86,7 @@ export function createClientRoutes({ registry, runTurn, adapters = {}, inventory
   if (!Number.isSafeInteger(maxConcurrentTurns) || maxConcurrentTurns < 1 || maxConcurrentTurns > 256) throw new RangeError('Invalid execution admission limit.')
   const active = new Map<string, AbortController>()
   let activeProbes = 0
+  const cancelOutcomes = new Map<string, ClientCancelOutcome>()
   const key = (botId: string, turnId: string) => botId + '/' + turnId
   const readInventory = () => typeof inventory === 'function' ? inventory() : inventory
   const botById = (id: string): BotProfile => {
@@ -115,25 +117,28 @@ export function createClientRoutes({ registry, runTurn, adapters = {}, inventory
     const controller = new AbortController()
     active.set(key(bot.id, id), controller)
     try {
-      const reply = await execute(bot, turn.prompt, registry.recentCompletedTurns(bot.id), controller.signal, { turnId: id })
+      const reply = await execute(bot, turn.prompt, registry.recentCompletedTurns(bot.id), controller.signal, { turnId: id, onCancelOutcome: outcome => { if (active.has(key(bot.id, id))) cancelOutcomes.set(key(bot.id, id), outcome) } })
       if (typeof reply !== 'string' || !reply.trim() || Buffer.byteLength(reply) > 1_048_576) throw new Error('Invalid executor result.')
-      registry.finishTurn(bot.id, id, { status: controller.signal.aborted ? 'interrupted' : 'completed', ...(controller.signal.aborted ? {} : { reply }) })
+      const interrupted = controller.signal.aborted && !cancelOutcomes.get(key(bot.id, id))?.alreadyFinished
+      registry.finishTurn(bot.id, id, { status: interrupted ? 'interrupted' : 'completed', ...(interrupted ? {} : { reply }) })
     } catch {
       registry.finishTurn(bot.id, id, { status: controller.signal.aborted ? 'interrupted' : 'failed' })
-    } finally { active.delete(key(bot.id, id)) }
+    } finally { active.delete(key(bot.id, id)); cancelOutcomes.delete(key(bot.id, id)) }
     return { body: registry.findTurn(bot.id, id)!, status: 201 }
   }
   const cancelTurn = (botId: string, id: string) => {
     const turn = registry.findTurn(botId, id)
-    if (!turn) return { interruptRequested: false, turn: undefined }
+    if (!turn) return { interruptRequested: false, turn: undefined, cancelledBeforeAdmission: true, uncertainEffects: false, alreadyFinished: false }
     const controller = active.get(key(botId, id))
+    let outcome: ClientCancelOutcome = { cancelledBeforeAdmission: false, uncertainEffects: false, alreadyFinished: turn.status !== 'running' }
     if (turn.status === 'running') {
       controller?.abort()
-      // Settle durable state even if the executor ignores its AbortSignal. Keep
-      // its admission slot until the executor exits, so cancellation cannot leak jobs.
-      registry.finishTurn(botId, id, { status: 'interrupted' })
+      // Executors synchronously publish a durable ingress cancellation ack, or
+      // explicitly report uncertainty for already-started external effects.
+      outcome = cancelOutcomes.get(key(botId, id)) ?? { cancelledBeforeAdmission: false, uncertainEffects: true, alreadyFinished: false }
+      if (!outcome.alreadyFinished) registry.finishTurn(botId, id, { status: 'interrupted' })
     }
-    return { interruptRequested: turn.status === 'running' && Boolean(controller), turn: registry.findTurn(botId, id) }
+    return { interruptRequested: turn.status === 'running' && Boolean(controller), turn: registry.findTurn(botId, id), ...outcome }
   }
   const dispatchSnapshot = (team: ReturnType<ClientBotRegistry['listTeams']>[number]) => registry.listDispatches(team.id).map(entry => ({
     ...entry,
@@ -217,9 +222,8 @@ export function createClientRoutes({ registry, runTurn, adapters = {}, inventory
           if (parts.length === 5) {
             post(); schema(input, [])
             if (!registry.cancelDispatch(team.id, parts[3])) throw new RouteError(404, 'Dispatch not found.')
-            let interruptRequested = false
-            for (const botId of team.botIds) interruptRequested = cancelTurn(botId, memberTurnId(team.id, parts[3], botId)).interruptRequested || interruptRequested
-            return json({ cancelledPending: true, interruptRequested })
+            const outcomes = team.botIds.map(botId => cancelTurn(botId, memberTurnId(team.id, parts[3], botId)))
+            return json({ cancelledPending: true, interruptRequested: outcomes.some(outcome => outcome.interruptRequested), cancelledBeforeAdmission: outcomes.every(outcome => outcome.cancelledBeforeAdmission), uncertainEffects: outcomes.some(outcome => outcome.uncertainEffects), alreadyFinished: outcomes.every(outcome => outcome.alreadyFinished) })
           }
           if (request.method === 'GET') return json({ dispatches: dispatchSnapshot(team) })
           const { id, prompt } = turnInput(input)

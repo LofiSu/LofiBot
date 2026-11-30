@@ -4,7 +4,7 @@ import type { ModelMessage } from '../harness/model.ts'
 import type { Runtime } from '../runtime.ts'
 import { createClientService } from './service.ts'
 import type { ClientFrame } from './protocol.ts'
-import type { ClientTurnExecutor } from './routes.ts'
+import type { ClientCancelOutcome, ClientTurnExecutor } from './routes.ts'
 import type { BotProfile, ClientBotRegistry, RegistryDevice } from './registry.ts'
 
 import { clientTurnRequestId } from './identity.ts'
@@ -88,7 +88,11 @@ export function createClientExecutors({ runtime, registry, home }: { runtime: Ru
     if (saved.toolScope === 'conversation') {
       const cancelled = () => new DOMException('Conversation response cancelled. No tools were invoked.', 'AbortError')
       if (signal.aborted) throw cancelled()
-      const result = await runtime.model.complete({ role: 'worker', messages: conversationMessages(saved, prompt, registry), tools: [], signal })
+      const reportCancellation = () => context?.onCancelOutcome?.({ cancelledBeforeAdmission: false, uncertainEffects: false, alreadyFinished: false })
+      signal.addEventListener('abort', reportCancellation, { once: true })
+      let result
+      try { result = await runtime.model.complete({ role: 'worker', messages: conversationMessages(saved, prompt, registry), tools: [], signal }) }
+      finally { signal.removeEventListener('abort', reportCancellation) }
       if (signal.aborted) throw cancelled()
       if (result.toolCalls?.length) throw new Error('Conversation-only model returned a tool call. No tool was invoked.')
       if (typeof result.text !== 'string' || !result.text.trim() || Buffer.byteLength(result.text) > 65_536) throw new Error('Conversation-only model returned empty or oversized text.')
@@ -103,6 +107,8 @@ export function createClientExecutors({ runtime, registry, home }: { runtime: Ru
     let reply: string | undefined
     let received = false
     let stopped = false
+    let cancelOutcome: ClientCancelOutcome | undefined
+    const inboxKey = { source: 'cli', sourceEventId: 'trg_desktop_' + createHash('sha256').update(JSON.stringify(['desktop-' + conversationId, requestId])).digest('hex') }
     const cancelKnown = (): void => {
       for (const taskId of tasks) {
         if (cancelled.has(taskId)) continue
@@ -111,7 +117,17 @@ export function createClientExecutors({ runtime, registry, home }: { runtime: Ru
         cancellations.add(pending)
       }
     }
-    const abort = (): void => { queueMicrotask(cancelKnown) }
+    const abort = (): void => {
+      try {
+        const outcome = runtime.cancelInboxTrigger(inboxKey)
+        cancelOutcome = outcome
+        for (const taskId of outcome.taskIds) cancelled.add(taskId)
+      } catch { cancelOutcome = { cancelledBeforeAdmission: false, uncertainEffects: true, alreadyFinished: false } }
+      context?.onCancelOutcome?.(cancelOutcome)
+      // Frame-scoped cancellation is still a fallback for tasks observed at the
+      // same boundary; durable intent handles queued and pre-creation claims.
+      if (!cancelOutcome.alreadyFinished) queueMicrotask(cancelKnown)
+    }
     signal.addEventListener('abort', abort, { once: true })
     try {
       await service.dispatch(conversationId, { version: 1, type: 'chat.send', requestId, text: contextualPrompt(saved, prompt) }, frame => {
@@ -127,7 +143,7 @@ export function createClientExecutors({ runtime, registry, home }: { runtime: Ru
         if (frame.type === 'error' || frame.type === 'request.error') throw new Error('The shared Runtime could not complete this turn.')
       })
       await Promise.all(cancellations)
-      if (signal.aborted || stopped) throw abortError()
+      if ((signal.aborted && !cancelOutcome?.alreadyFinished) || stopped) throw abortError()
       // chatTurn includes "Needs approval · <task>" in its terminal reply. Keep
       // that committed status visible; the shared task/approval inspector owns it.
       if (reply?.trim()) return reply
@@ -143,7 +159,11 @@ export function createClientExecutors({ runtime, registry, home }: { runtime: Ru
       if (signal.aborted) throw abortError()
       // Stable per-Bot worker IDs keep the existing Runtime workspace semantics.
       const workerId = 'client-bot-' + createHash('sha256').update(saved.id).digest('hex').slice(0, 40)
-      const result = await local!.run(agent.id, contextualPrompt(saved, prompt, history), workerId, signal)
+      const reportCancellation = () => context?.onCancelOutcome?.({ cancelledBeforeAdmission: false, uncertainEffects: true, alreadyFinished: false })
+      signal.addEventListener('abort', reportCancellation, { once: true })
+      let result
+      try { result = await local!.run(agent.id, contextualPrompt(saved, prompt, history), workerId, signal) }
+      finally { signal.removeEventListener('abort', reportCancellation) }
       if (signal.aborted || result.aborted) throw abortError()
       if (result.code !== 0 || result.timedOut || result.truncated || !result.stdout.trim()) throw new Error('Configured Agent execution failed or its output was incomplete. External effects may have occurred; inspect the Agent before retrying.')
       return result.stdout.trim()
