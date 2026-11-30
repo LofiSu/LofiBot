@@ -1,5 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Store } from '../store/index.ts';
+import { validDesktopConversationId } from '../cli/desktop-history.ts';
+import { projectConversationTurns } from './conversations.ts';
 export interface RegistryDevice {
     id: string;
     status: string;
@@ -31,6 +33,7 @@ interface Execution {
     toolScope: string;
 }
 interface Profile extends RecordBase {
+    conversationId?: string;
     name: string;
     purpose: string;
     createdAt: string;
@@ -89,6 +92,7 @@ interface Offer extends RecordBase {
     approvalGranted: boolean;
 }
 export interface BotProfile {
+    conversationId: string;
     id: string;
     name: string;
     purpose: string;
@@ -154,8 +158,8 @@ export class ClientBotRegistry {
     }
     private validateAvatar(avatar: string, body: string | null) { if (!colours.has(avatar) || (body !== null && !bodies.has(body)))
         throw new RangeError('Unknown avatar.'); }
-    private project(bot: Profile): BotProfile { return { id: bot.id, name: bot.name, purpose: bot.purpose, createdAt: bot.createdAt, avatar: bot.avatar, avatarBody: bot.avatarBody, avatarSeed: bot.avatarSeed, device: bot.execution.deviceId ?? bot.execution.device, engine: bot.execution.engine, toolScope: bot.execution.toolScope, executionEnabled: bot.execution.enabled, validation: bot.execution.validation }; }
-    getConversationId(botId: string): string { this.requireProfile(botId); return `bot-${hash(botId).slice(0, 60)}`; }
+    private project(bot: Profile): BotProfile { return { id: bot.id, conversationId: this.getConversationId(bot.id), name: bot.name, purpose: bot.purpose, createdAt: bot.createdAt, avatar: bot.avatar, avatarBody: bot.avatarBody, avatarSeed: bot.avatarSeed, device: bot.execution.deviceId ?? bot.execution.device, engine: bot.execution.engine, toolScope: bot.execution.toolScope, executionEnabled: bot.execution.enabled, validation: bot.execution.validation }; }
+    getConversationId(botId: string): string { const profile = this.requireProfile(botId); if (profile.conversationId !== undefined) { if (!validDesktopConversationId(profile.conversationId)) throw new RangeError('Invalid native conversation identity.'); return profile.conversationId; } return `bot-${hash(botId).slice(0, 60)}`; }
     list(): BotProfile[] { return this.all<Profile>('profile').map(bot => this.project(bot)).sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id)); }
     getProfile(id: string): BotProfile | undefined { const bot = this.get<Profile>('profile', id); return bot && this.project(bot); }
     listWithPreviews(): BotProfile[] { return this.list().map(bot => { const turn = this.history(bot.id).filter(row => row.status === 'completed').at(-1); return turn ? { ...bot, preview: (turn.reply || turn.prompt).slice(0, 180) } : bot; }); }
@@ -276,7 +280,7 @@ export class ClientBotRegistry {
         });
     }
     isDispatchCancelled(teamId: string, id: string): boolean { const dispatch = this.dispatch(teamId, id); return !!dispatch && this.all<Cancellation>('cancellation').some(row => row.teamId === teamId && row.dispatchId === dispatch.id); }
-    history(botId: string): BotTurn[] { return this.all<BotTurn>('turn').filter(turn => turn.botId === botId).sort((a, b) => a.order - b.order); }
+    history(botId: string): BotTurn[] { const recorded = this.all<BotTurn>('turn').filter(turn => turn.botId === botId).sort((a, b) => a.order - b.order); return projectConversationTurns(this.store, botId, this.getConversationId(botId), recorded); }
     recentCompletedTurns(botId: string) { return this.history(botId).filter(row => row.status === 'completed').slice(-10).map(({ prompt, reply, status }) => ({ prompt, reply, status })); }
     findTurn(botId: string, id: string): BotTurn | undefined { const turn = this.get<BotTurn>('turn', id); return turn?.botId === botId ? turn : undefined; }
     beginTurn(botId: string, id: string, input: string): {

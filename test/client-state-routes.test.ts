@@ -32,6 +32,9 @@ test('both hosts share logical composer keys, exact revisions and conflict recov
     expect((await request('drafts/other')).data.recovery).toEqual([])
     expect((await request('preferences', { version: 1, theme: 'dark', sidebarCollapsed: true })).data.theme).toBe('dark')
     expect((await request('preferences', { version: 1, apiKey: 'never' })).response.status).toBe(400)
+    expect((await request('preferences', { version: 1, audio: true })).response.status).toBe(200)
+    expect((await request('preferences', { version: 1, theme: 'light' })).response.status).toBe(200)
+    expect((await request('preferences')).data).toMatchObject({ theme: 'light', audio: true, sidebarCollapsed: true })
     expect((await request('drafts/' + encodeURIComponent('../invalid'))).response.status).toBe(400)
   } finally { store.close(); rmSync(home, { recursive: true, force: true }) }
 })

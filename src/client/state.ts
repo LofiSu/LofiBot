@@ -147,6 +147,18 @@ export class ClientState {
     return this.store.getDoc<ClientPreferences>(PREFERENCES, 'shared') ?? { version: 1, theme: 'system', sidebarCollapsed: false }
   }
 
+  /** Atomic field patches preserve concurrent independent edits from two hosts. */
+  patchPreferences(input: unknown): ClientPreferences {
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+      || ![Object.prototype, null].includes(Object.getPrototypeOf(input))
+      || (input as Record<string, unknown>).version !== 1) throw new Error('Invalid UI preference patch')
+    return this.store.atomic(() => {
+      const preferences = validateClientPreferences({ ...this.readPreferences(), ...input })
+      this.store.putDoc(PREFERENCES, 'shared', preferences)
+      return preferences
+    }, 'immediate')
+  }
+
   savePreferences(input: unknown): ClientPreferences {
     const validated = validateClientPreferences(input)
     return this.store.atomic(() => {

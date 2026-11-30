@@ -16,7 +16,8 @@
     "LICENSE",
     "docs/MODULES.md",
     "docs/ANTHROPIC_AGENT_MEMORY.md",
-    "docs/REAL_CHANNELS.md"
+    "docs/REAL_CHANNELS.md",
+    "integrations/deepseek-harness"
   ],
   "engines": {
     "node": ">=22"

@@ -28,7 +28,7 @@ export function createClientStateRoutes(state: ClientState): (request: Request) 
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid request.')
         body = value as Record<string, unknown>
       }
-      if (route === 'preferences') return json(request.method === 'GET' ? state.readPreferences() : state.savePreferences(body))
+      if (route === 'preferences') return json(request.method === 'GET' ? state.readPreferences() : state.patchPreferences(body))
       const match = /^drafts\/([^/]+)(?:\/(clear|recovery\/([^/]+)\/discard))?$/.exec(route)
       if (!match) return json({ error: 'Unknown draft operation.' }, 404)
       const key = clientDraftKey(decodeURIComponent(match[1]!))
