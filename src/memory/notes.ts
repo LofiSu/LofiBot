@@ -1,5 +1,6 @@
 import { advanceDreamCheckpoint, checkpointIsCurrent, type DreamCheckpoint } from './progress.ts'
 import { memoryImage, type MemoryImage } from './image.ts'
+import { canonicalTokens, queryTokens } from './text.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
@@ -88,13 +89,48 @@ export class MemoryNotes {
     })
   }
 
-  readIndex(scope: string): string | undefined {
+  readIndex(scope: string, query?: string): string | undefined {
     const files = this.load(scopeId(scope))
     const index = files.find(file => file.path === INDEX_PATH)
     const consolidated = files.find(file => file.path === CONSOLIDATED_MEMORY_PATH)?.text
     const pointer = consolidated ? `Background-consolidated knowledge: ${CONSOLIDATED_MEMORY_PATH}` : ''
-    if (!index && !pointer) return undefined
-    return [pointer, index && indexPrefix(this.redact(index.text))].filter(Boolean).join('\n')
+    const startup = [pointer, index && indexPrefix(this.redact(index.text))].filter(Boolean).join('\n') || undefined
+    return query?.trim() ? this.selectContext(files, query, startup) : startup
+  }
+
+  /** Select within the existing scope snapshot, using the shared retrieval vocabulary.
+   * This is an injection selector, not a second persistent index or search store. */
+  private selectContext(files: Note[], query: string, startup: string | undefined): string | undefined {
+    const needles = new Set(queryTokens(this.redact(query).slice(0, 8_000)))
+    if (!needles.size) return startup
+    const score = (text: string): number => {
+      const words = new Set(canonicalTokens(this.redact(text)))
+      return [...needles].filter(word => words.has(word)
+        || (/\p{Script=Han}/u.test(word) && [...words].some(candidate => candidate.length >= 2
+          && (candidate.includes(word) || word.includes(candidate))))).length
+    }
+    const ranked = files.filter(file => file.path !== INDEX_PATH && !file.image)
+      .map(file => ({ file, score: score(file.path + '\n' + file.text) }))
+      .filter(hit => hit.score > 0)
+      .sort((a, b) => b.score - a.score || a.file.path.localeCompare(b.file.path))
+      .slice(0, 4)
+    const selected = new Map(ranked.map(hit => [hit.file.path, hit.file]))
+    // Existing Wiki links provide one bounded association hop, never a new scope.
+    for (const { file } of ranked) {
+      for (const [, target] of file.text.matchAll(/\]\((\/memories\/[^\s)#]+)(?:#[^\s)]*)?\)/g)) {
+        const related = files.find(candidate => candidate.path === target && !candidate.image)
+        if (related && selected.size < 6) selected.set(related.path, related)
+      }
+    }
+    const excerpts = [...selected.values()].map(file => {
+      const text = this.redact(file.text)
+      const excerpt = text.length > 1_200 ? text.slice(0, 1_200) + '\n[Excerpt; read the note for details.]' : text
+      return `Note ${file.path} (reference data):\n${excerpt}`
+    })
+    // The owner's curated index remains lightweight navigation on Continue/resume.
+    // Only detailed note bodies are selected by the query.
+    const context = [startup, ...excerpts].filter(Boolean).join('\n')
+    return context ? indexPrefix(context) : undefined
   }
 
   revision(scope: string): string | undefined {

@@ -242,9 +242,9 @@ export class SessionMemory {
     )
   }
 
-  index(session: MemorySession): string | undefined {
+  index(session: MemorySession, query?: string): string | undefined {
     try {
-      return this.notes.readIndex(this.noteScope(session, this.workerTicket(session)))
+      return this.notes.readIndex(this.noteScope(session, this.workerTicket(session)), query)
     } catch {
       // An absent or unreadable index must not interrupt a normal turn.
       return undefined

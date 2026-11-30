@@ -23,7 +23,7 @@ import type { LocalAgentRegistry } from '../env/local-agents.ts'
 import type { FeaturePrPublisher } from '../env/git-publish.ts'
 import type { SkillRegistry } from '../env/skills.ts'
 import { memorySpec, supportsSessionMemory, transcriptSpec, type SessionMemory } from '../memory/tools.ts'
-import { readObjectFor } from '../memory/acl.ts'
+import { grantTicketSpill, readObjectFor } from '../memory/acl.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { UserError } from '../shared/errors.ts'
 import type { EnvPort, EnvRunOptions, RolePortFor, RolePorts } from '../shared/ports.ts'
@@ -145,8 +145,31 @@ export class ToolRegistry {
     ]
   }
 
-  memoryIndex(session: ToolSession): string | undefined {
-    return this.memoryFor(session.role, session.sessionId)?.index(session)
+  memoryIndex(session: ToolSession, query?: string): string | undefined {
+    try {
+      return this.memoryFor(session.role, session.sessionId)?.index(session, query)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Preserve full results in the existing spill store; only Workers can recall them.
+   * The caller persists raw journal content separately from this context preview. */
+  spillContext(content: string, session: ToolSession, limitChars = 16_000): { content: string; spillId?: string } {
+    if (!Number.isSafeInteger(limitChars) || limitChars < 1) throw new UserError('Invalid context spill limit')
+    const safe = this.redact(content)
+    if (safe.length <= limitChars || session.role !== 'worker') return { content: safe }
+    return this.deps.store.atomic(() => {
+      const spillId = this.deps.store.putSpill(safe)
+      this.deps.store.grantSpill(spillId, `session:${session.sessionId}`)
+      if (session.ticketId && session.sessionId === workerSessionId(session.ticketId)) {
+        grantTicketSpill(this.deps.store, spillId, session.ticketId)
+      }
+      return { spillId, content: JSON.stringify({
+        type: 'context-spill', spillId, preview: safe.slice(0, 500), totalChars: safe.length,
+        read: { tool: 'read_object', id: spillId, offset: 0 },
+      }) }
+    })
   }
 
   async specsFor(role: Role, sessionId?: string): Promise<ToolSpec[]> {
