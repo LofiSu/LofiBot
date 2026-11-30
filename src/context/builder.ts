@@ -9,8 +9,28 @@ export class ContextBudgetError extends Error {
   }
 }
 
+/** Reject unresolved or orphan receipts instead of re-executing side effects. */
+export function assertToolProtocol(messages: readonly ModelMessage[]): void {
+  const pending = new Map<string, string>()
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      const name = message.toolCallId && pending.get(message.toolCallId)
+      if (!name || (message.name !== undefined && message.name !== name)) throw new Error('Invalid tool call protocol: orphan result')
+      pending.delete(message.toolCallId!)
+    } else {
+      if (pending.size) throw new Error('Invalid tool call protocol: unresolved batch')
+      for (const call of message.toolCalls ?? []) {
+        if (!call.id || pending.has(call.id)) throw new Error('Invalid tool call protocol: duplicate call')
+        pending.set(call.id, call.name)
+      }
+    }
+  }
+  if (pending.size) throw new Error('Invalid tool call protocol: unresolved batch')
+}
+
 /** Budget one invocation without altering mandatory instructions or tool protocol. */
 export function buildContext(input: ContextBuildInput): ContextBuildResult {
+  assertToolProtocol(input.messages)
   const budget = resolveContextBudget(input.budget)
   const estimator = createTokenEstimator(input.estimator)
   const capacity = budget.contextWindowTokens - budget.reservedOutputTokens - budget.safetyMarginTokens

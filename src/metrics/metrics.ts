@@ -7,6 +7,14 @@ import { DEFAULT_CURVE_SAMPLE_LIMIT, normalizeCurveSamples, recordLatencySample 
  * Model latency is milliseconds across Router, Worker, and Watchdog completions.
  */
 export const METRIC_NAMES = [
+  'context.tokens.total',
+  'context.tokens.system',
+  'context.tokens.tools',
+  'context.tokens.history',
+  'context.tokens.memory',
+  'context.compaction.success',
+  'context.compaction.failure',
+  'context.compaction.duration_ms',
   'ingress.admit',
   'ingress.drop',
   'eval.accept',
@@ -55,6 +63,14 @@ export interface MetricsSnapshot {
 
 function blankCounters(): Record<MetricName, number> {
   return {
+    'context.tokens.total': 0,
+    'context.tokens.system': 0,
+    'context.tokens.tools': 0,
+    'context.tokens.history': 0,
+    'context.tokens.memory': 0,
+    'context.compaction.success': 0,
+    'context.compaction.failure': 0,
+    'context.compaction.duration_ms': 0,
     'ingress.admit': 0,
     'ingress.drop': 0,
     'eval.accept': 0,

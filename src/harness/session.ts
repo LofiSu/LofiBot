@@ -13,6 +13,8 @@ export interface JournalEntry {
   timestamp?: string
   sessionId?: string
   t?: string
+  contextContent?: string
+  toolSpillId?: string
   compaction?: unknown
   role?: string
   kind?: string

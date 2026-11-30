@@ -1,3 +1,5 @@
+import { resolveContextBudget } from './context/budget.ts'
+import type { ContextBudgetConfig } from './context/types.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -131,6 +133,7 @@ export type { NativeBugFixOptions, NativeBugFixSelection } from './core/workflow
 
 export interface RuntimeOptions {
   home: string
+  contextBudget?: Partial<ContextBudgetConfig>
   model?: Model
   /** Per-role overrides (T07/T10). Live mode also reads LOFIBOT_ROUTER_MODEL etc. */
   models?: Partial<Record<'router' | 'worker' | 'watchdog', Model>>
@@ -745,6 +748,11 @@ export class Runtime {
     if (mcpConfig.error) log.info(`[mcp] LOFIBOT_MCP_SERVERS ignored: ${mcpConfig.error}`)
     const model = opts.model ?? createModelFromEnv(baseEnv)
     const models = { ...roleModelsFromEnv(baseEnv, model), ...(opts.models ?? {}) }
+    const rawContextBudget = baseEnv.LOFIBOT_CONTEXT_BUDGET
+    const configuredContextBudget = opts.contextBudget ?? (rawContextBudget ? JSON.parse(rawContextBudget) as Partial<ContextBudgetConfig> : undefined)
+    for (const client of new Set([model, ...Object.values(models)])) {
+      client.contextBudget = resolveContextBudget(configuredContextBudget ?? client.contextBudget)
+    }
     // Validate and build the owner-gated adapter before opening SQLite so a
     // malformed endpoint or unusable executable cannot leak a Store handle.
     const browserErrands = browserConfig

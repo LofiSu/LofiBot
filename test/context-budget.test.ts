@@ -80,3 +80,12 @@ describe('context budget foundation', () => {
     expect(base).toHaveLength(2)
   })
 })
+
+it('rejects incomplete or orphan tool batches before invocation', () => {
+  expect(() => buildContext({ tools: [], messages: [
+    { role: 'user', content: 'task' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'pending', name: 'bash', args: {} }] },
+    { role: 'user', content: 'resume' },
+  ] })).toThrow(/tool.*protocol/i)
+  expect(() => buildContext({ tools: [], messages: [{ role: 'tool', content: 'orphan', toolCallId: 'missing' }] })).toThrow(/tool.*protocol/i)
+})

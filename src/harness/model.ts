@@ -36,6 +36,8 @@ export interface ToolCall {
 }
 
 export interface ModelMessage {
+  /** Internal journal identity; provider serializers never transmit it. */
+  contextEntryId?: string
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string
   name?: string
