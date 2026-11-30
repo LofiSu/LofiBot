@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -35,4 +36,23 @@ export function resolveClientHome(options: ClientHomeOptions = {}): string {
   const state = env.XDG_STATE_HOME
   const base = state && paths.isAbsolute(state) ? absolute(state, 'XDG_STATE_HOME') : paths.join(home, '.local', 'state')
   return paths.join(base, 'lofibot')
+}
+
+/** Transition guard: never silently abandon durable receipts/config in a checkout.
+ * Explicit profiles are already an owner choice; migration never runs implicitly.
+ */
+export function resolveClientProfileHome(options: ClientHomeOptions = {}): string {
+  const resolved = resolveClientHome(options)
+  const env = options.env ?? process.env
+  if (env.LOFIBOT_HOME === undefined) {
+    const paths = (options.platform ?? process.platform) === 'win32' ? path.win32 : path.posix
+    const cwd = options.cwd ?? process.cwd()
+    for (const directory of ['.lofibot', '.ds-agent']) {
+      const legacy = paths.resolve(cwd, directory)
+      if (legacy !== resolved && existsSync(legacy)) {
+        throw new Error(`Legacy profile found at ${legacy}; explicitly select it with LOFIBOT_HOME or migrate it before using the shared default profile.`)
+      }
+    }
+  }
+  return resolved
 }

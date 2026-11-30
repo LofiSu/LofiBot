@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { resolveClientHome } from '../env/client-config.ts'
+import { resolveClientProfileHome } from '../env/client-config.ts'
 import { githubTrigger } from '../channels/github.ts'
 import { imTrigger } from '../channels/im.ts'
 import { requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
@@ -25,7 +25,7 @@ export const LIVE_DEMO_PROOFS = [
 export const DEMO_PROOFS = LIVE_DEMO_PROOFS
 
 export function defaultHome(): string {
-  return resolveClientHome()
+  return resolveClientProfileHome()
 }
 
 /**

@@ -41,3 +41,22 @@ describe('client profile home', () => {
     expect(() => defaultHome()).toThrow(/LOFIBOT_HOME/)
   })
 })
+
+describe('legacy profile transition', () => {
+  it('refuses to abandon a checkout profile unless its home is explicitly selected', async () => {
+    const fs = await import('node:fs')
+    const os = await import('node:os')
+    const path = await import('node:path')
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-legacy-profile-'))
+    try {
+      fs.mkdirSync(path.join(root, '.lofibot'))
+      fs.writeFileSync(path.join(root, '.lofibot', 'gateway.config.json'), '{}')
+      vi.spyOn(process, 'cwd').mockReturnValue(root)
+      vi.stubEnv('LOFIBOT_HOME', undefined)
+      expect(() => defaultHome()).toThrow(/legacy.*LOFIBOT_HOME/i)
+      vi.stubEnv('LOFIBOT_HOME', path.join(root, '.lofibot'))
+      expect(defaultHome()).toBe(path.join(root, '.lofibot'))
+      expect(fs.readdirSync(root)).toEqual(['.lofibot'])
+    } finally { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }) }
+  })
+})
