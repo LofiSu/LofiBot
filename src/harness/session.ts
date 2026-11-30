@@ -1,11 +1,19 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import { sanitizeApprovalText } from '../core/collab.ts'
 import type { ToolCall } from './model.ts'
 import type { Store } from '../store/sqlite.ts'
 import type { DeferredClarificationCall, Ticket } from '../shared/types.ts'
 
 export interface JournalEntry {
+  /** Stable session-local cursor. Numeric SQLite evidence IDs remain unchanged. */
+  id?: string
+  parentId?: string | null
+  timestamp?: string
+  sessionId?: string
+  t?: string
+  compaction?: unknown
   role?: string
   kind?: string
   content?: string
@@ -77,6 +85,7 @@ export interface DeferredToolResolution {
 /** Append-only JSONL plus a SQLite copy so a restart can still read the session. */
 export class SessionJournal {
   private announced = false
+  private readonly tails = new Map<string, string | null>()
 
   constructor(
     private readonly dir: string,
@@ -86,20 +95,33 @@ export class SessionJournal {
     fs.mkdirSync(dir, { recursive: true })
   }
 
-  append(sessionId: string, event: Record<string, unknown>): void {
+  append(sessionId: string, event: Record<string, unknown>): JournalEntry {
     if (!this.announced) {
       this.announced = true
       this.log(`[harness] session journal jsonl dir=${this.dir}`)
     }
-    const line = JSON.stringify({ t: new Date().toISOString(), sessionId, ...event })
+    if (!this.tails.has(sessionId)) this.history(sessionId)
+    const timestamp = new Date().toISOString()
+    // Identity belongs to the journal, never to caller-supplied event data.
+    const entry: JournalEntry = {
+      ...event,
+      id: randomUUID(),
+      parentId: this.tails.get(sessionId) ?? null,
+      timestamp,
+      t: timestamp,
+      sessionId,
+    }
+    const line = JSON.stringify(entry)
     fs.appendFileSync(path.join(this.dir, `${sessionId}.jsonl`), `${line}\n`)
+    this.tails.set(sessionId, entry.id!)
     // Turns outlive finish()/close(). node:sqlite throws ERR_INVALID_STATE if we write after that.
-    if (!this.store.isOpen) return
+    if (!this.store.isOpen) return entry
     this.store.appendMessage(sessionId, String(event.role ?? event.kind ?? 'event'), line)
     const existing = this.store.listSessions().find(session => session.id === sessionId)
     if (existing) {
       this.store.upsertSession({ ...existing, heartbeat: new Date().toISOString() })
     }
+    return entry
   }
 
   /** Prior turns for this session. The next model call is built from these entries. */
@@ -109,10 +131,27 @@ export class SessionJournal {
     const resolved = this.store.isOpen
       ? this.store.getDoc<Record<string, DeferredToolResolution>>('deferred_tool_session', sessionId)
       : undefined
-    for (const line of lines) {
+    const ids = new Set<string>()
+    for (let ordinal = 0; ordinal < lines.length; ordinal++) {
+      const line = lines[ordinal]!
       try {
         const parsed = JSON.parse(line) as JournalEntry
-        if (!parsed || typeof parsed !== 'object') continue
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+          || (parsed.sessionId !== undefined && parsed.sessionId !== sessionId)
+          || (parsed.id !== undefined && (typeof parsed.id !== 'string' || !parsed.id))
+          || (parsed.parentId !== undefined && parsed.parentId !== null && typeof parsed.parentId !== 'string')) {
+          throw new Error('invalid entry')
+        }
+        // Original physical ordinal and bytes make duplicate legacy rows distinct,
+        // yet produce the same cursor from the SQLite copy and JSONL fallback.
+        const id = parsed.id ?? `legacy:${createHash('sha256')
+          .update(JSON.stringify([sessionId, ordinal, line])).digest('hex')}`
+        if (ids.has(id)) throw new Error('duplicate entry')
+        ids.add(id)
+        parsed.id = id
+        parsed.sessionId = sessionId
+        parsed.parentId ??= entries.at(-1)?.id ?? null
+        parsed.timestamp ??= parsed.t
         const result = parsed.toolCallId && resolved && Object.hasOwn(resolved, parsed.toolCallId)
           ? resolved[parsed.toolCallId]
           : undefined
@@ -132,9 +171,11 @@ export class SessionJournal {
         }
         entries.push(parsed)
       } catch {
-        // A torn line is not a turn.
+        // Never log the raw line: it may contain private evidence.
+        this.log(`[harness] invalid journal entry ordinal=${ordinal}`)
       }
     }
+    this.tails.set(sessionId, entries.at(-1)?.id ?? null)
     if (resolved) this.restoreMissingClarifications(sessionId, entries, resolved)
     return entries
   }
@@ -189,6 +230,8 @@ export class SessionJournal {
           || receipt.requestCallId !== call.id || receipt.approvalId !== approval.id
           || receipt.outcome !== resolution.outcome || receipt.answer !== resolution.answer) continue
         results.set(call.id, {
+          id: `recovered:${createHash('sha256').update(JSON.stringify([sessionId, assistant.id, call.id])).digest('hex')}`,
+          parentId: assistant.id ?? null, sessionId, timestamp: assistant.timestamp,
           role: 'tool', kind: 'tool', name: call.name, toolCallId: call.id,
           content: JSON.stringify({
             approvalId: approval.id,
