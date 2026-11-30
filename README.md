@@ -8,7 +8,7 @@ LofiBot is a local-first personal AI agent with persistent memory, scheduled tas
 
 ## What it does
 
-- **Conversation and execution:** the Router handles incoming messages while Workers execute tasks in separate async ReAct sessions and report results through a persisted Outbox.
+- **Conversation and execution:** the Router handles incoming messages while Workers execute tasks in separate async ReAct sessions and report results to the Router. The Router sends surfaced replies through a persisted Outbox.
 - **Persistent memory:** scoped transcripts, editable notes, linked topic pages, and bounded startup context support recall across sessions. Automatic consolidation checks evidence and publishes versioned memory updates.
 - **Proactive tasks:** a resident daemon accepts scheduled routines and channel events; the Watchdog detects stalled assignments.
 - **Native desktop:** the Rust/Rune client provides saved conversations, streamed replies, task and approval views, project terminals, and per-conversation drafts.

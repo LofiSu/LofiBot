@@ -14,7 +14,7 @@
 | Provider | Local Magpie OpenAI-compatible gateway, `http://127.0.0.1:3425/v1` |
 | Model | `workbuddy/deepseek-v4.1-flash` |
 | Command | `pnpm bench:bakeoff` from a clean worktree at `origin/main` |
-| Scenario | One IM trigger: `@lofibot please fix the login timeout on checkout` |
+| Scenario | One IM trigger asking to fix the login timeout on checkout (historical baseline input) |
 | Harness settings | `jobDelayMs=20`, `watchdogIntervalMs=60_000`, deadline 60 s |
 | Credentials | Local gateway token only; no value is recorded in this document |
 
