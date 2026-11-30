@@ -240,6 +240,7 @@ export class Store {
   private closed = false
   private schemaVersionValue = 0
   private readonly activeInboxRun = new AsyncLocalStorage<number>()
+  private readonly desktopReplyListeners = new Map<string, Set<() => void>>()
   private readonly activeApprovalContinuation = new AsyncLocalStorage<{ ticketId: string; approvalId: string } | undefined>()
   private readonly ownedRecoveryRuns = new Set<number>()
 
@@ -958,7 +959,7 @@ export class Store {
     })
   }
 
-  listApprovalContinuationReplies(ticketId: string, approvalId: string): Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[] {
+  listApprovalContinuationReplies(ticketId: string, approvalId: string, desktopThread?: string): Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[] {
     return this.db.prepare(`
       SELECT r.id, r.text, r.created_at AS createdAt
       FROM replies r
@@ -966,8 +967,13 @@ export class Store {
       WHERE r.ticket_id = ? AND r.channel = 'cli' AND r.status = 'sent'
         AND r.purpose <> 'acknowledgement' AND r.purpose NOT LIKE 'acknowledgement %'
         AND json_extract(d.payload, '$.approvalId') = ?
+        AND (? IS NULL OR NOT EXISTS (
+          SELECT 1 FROM documents destination
+          WHERE destination.kind = 'desktop_reply_destination' AND destination.id = r.id
+            AND json_extract(destination.payload, '$.thread') IS NOT ?
+        ))
       ORDER BY r.rowid
-    `).all(ticketId, approvalId) as Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[]
+    `).all(ticketId, approvalId, desktopThread ?? null, desktopThread ?? null) as Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[]
   }
 
   markReplySent(id: string): void {
@@ -975,18 +981,48 @@ export class Store {
     this.db.prepare(`UPDATE replies SET status = 'sent' WHERE id = ?`).run(id)
   }
 
-  listReplies(options?: { excludeApprovalContinuations?: boolean }): ReplyRow[] {
+  /** Records the resolved destination with the send and wakes local desktop readers after commit. */
+  markDesktopReplySent(id: string, thread: string, previewId?: string): void {
+    this.atomic(() => {
+      this.markReplySent(id)
+      this.putDoc('desktop_reply_destination', id, { thread, previewId })
+      this.afterCommit(() => {
+        queueMicrotask(() => {
+          for (const listener of this.desktopReplyListeners.get(thread) ?? []) listener()
+        })
+      })
+    })
+  }
+
+  subscribeDesktopReplies(thread: string, listener: () => void): () => void {
+    const listeners = this.desktopReplyListeners.get(thread) ?? new Set<() => void>()
+    listeners.add(listener)
+    this.desktopReplyListeners.set(thread, listeners)
+    return () => {
+      listeners.delete(listener)
+      if (!listeners.size) this.desktopReplyListeners.delete(thread)
+    }
+  }
+
+  listReplies(options?: { excludeApprovalContinuations?: boolean; desktopThread?: string }): ReplyRow[] {
+    const thread = options?.desktopThread ?? null
     const rows = this.db.prepare(`
-      SELECT r.id, r.ticket_id, r.channel, r.purpose, r.text, r.status, r.created_at FROM replies r
+      SELECT r.id, r.ticket_id, r.channel, r.purpose, r.text, r.status, r.created_at,
+        json_extract(destination.payload, '$.previewId') AS preview_id
+      FROM replies r
+      LEFT JOIN documents destination ON destination.kind = 'desktop_reply_destination' AND destination.id = r.id
+      WHERE (? IS NULL OR (r.channel = 'cli' AND
+        (destination.id IS NULL OR json_extract(destination.payload, '$.thread') IS ?)))
       ${options?.excludeApprovalContinuations ? `
-      WHERE r.purpose = 'acknowledgement' OR r.purpose GLOB 'acknowledgement *'
+      AND (r.purpose = 'acknowledgement' OR r.purpose GLOB 'acknowledgement *'
         OR NOT EXISTS (
           SELECT 1 FROM documents d WHERE d.kind = 'approval_continuation_reply' AND d.id = r.id
-        )` : ''}
+        ))` : ''}
       ORDER BY r.rowid
-    `).all() as Record<string, string>[]
+    `).all(thread, thread) as Record<string, string>[]
     return rows.map(row => ({
       id: row.id,
+      ...(row.preview_id ? { previewId: row.preview_id } : {}),
       ticketId: row.ticket_id,
       channel: row.channel,
       purpose: row.purpose,
