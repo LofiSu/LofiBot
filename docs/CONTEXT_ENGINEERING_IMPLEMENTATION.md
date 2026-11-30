@@ -44,33 +44,33 @@ Audited baseline: origin/main 6993588 (2026-12-01). Previous conversation inspec
 ## Implementation order and tests
 
 ### Task 1: stable journal cursors (M1/M5)
-- [ ] Extend src/harness/session.ts, test/context-journal-cursors.test.ts.
-- [ ] Test legacy raw rows, append IDs, reopen, corruption/duplicates and deferred receipts.
-- [ ] Do not alter SQLite schema or rewrite historical rows.
+- [x] Extend src/harness/session.ts, test/context-journal-cursors.test.ts.
+- [x] Test legacy raw rows, append IDs, reopen, corruption/duplicates and deferred receipts.
+- [x] Do not alter SQLite schema or rewrite historical rows.
 
 ### Task 2: context foundation (M1)
-- [ ] Add src/context/types.ts, budget.ts, builder.ts and test/context-engineering.test.ts.
-- [ ] Expose buildContext(input), estimateMessages(messages,tools), validated ContextBudgetConfig, ContextBudgetError.
-- [ ] Test tokenizer failure fallback, UTF-8 text, schemas, arguments, results, image reserve, mandatory core rejection, optional memory budget and tool integrity.
-- [ ] Add provider output reserve support without changing default legacy direct-client behavior.
+- [x] Add src/context/types.ts, budget.ts, builder.ts and test/context-engineering.test.ts.
+- [x] Expose buildContext(input), estimateMessages(messages,tools), validated ContextBudgetConfig, ContextBudgetError.
+- [x] Test tokenizer failure fallback, UTF-8 text, schemas, arguments, results, image reserve, mandatory core rejection, optional memory budget and tool integrity.
+- [x] Add provider output reserve support without changing default legacy direct-client behavior.
 
 ### Task 3: persistent compaction and reconstruction (M1)
-- [ ] Add src/context/compaction.ts and test/context-compaction.test.ts.
-- [ ] Validate the complete structured summary; tool-free bounded summarizer with timeout and limited retry.
-- [ ] Persist only successful summaries with stable firstKeptEntryId and parent summary reference.
-- [ ] Test repeated incremental cuts, missing/corrupt checkpoints, restart and pending tool calls.
+- [x] Add src/context/compaction.ts and test/context-compaction.test.ts.
+- [x] Validate the complete structured summary; tool-free bounded summarizer with timeout and limited retry.
+- [x] Persist only successful summaries with stable firstKeptEntryId and parent summary reference.
+- [x] Test repeated incremental cuts, missing/corrupt checkpoints, restart and pending tool calls.
 
 ### Task 4: invocation integration (M1/M3/M6)
-- [ ] Route ReAct, assessment, Dream/AutoDream and authorized reply preview through builder/budget.
-- [ ] Inject existing scoped memory as optional references; preserve latest request and complete tool batches.
-- [ ] Expose per-runtime context configuration and manual compaction without modifying Ticket lifecycle.
-- [ ] Test real Harness with deterministic model, no cross-session journal access, failure downgrade and scoped retrieval.
+- [x] Route ReAct, assessment, Dream/AutoDream and authorized reply preview through builder/budget.
+- [x] Inject existing scoped memory as optional references; preserve latest request and complete tool batches.
+- [x] Expose per-runtime context configuration and manual compaction without modifying Ticket lifecycle.
+- [x] Test real Harness with deterministic model, no cross-session journal access, failure downgrade and scoped retrieval.
 
 ### Task 5: metrics, regression and long-horizon evaluation
-- [ ] Persist aggregate token/compaction metrics via existing Metrics.
-- [ ] Add deterministic 500-step benchmark including multiple compactions, large results and restart; report observed timings and limits, never infer semantic summary quality from fixtures.
-- [ ] Run pnpm typecheck, pnpm lint, pnpm build, pnpm test and formatting check.
-- [ ] Independent code/security/QA reviews; resolve findings before PR integration.
+- [x] Persist aggregate token/compaction metrics via existing Metrics.
+- [x] Add deterministic 500-step benchmark including multiple compactions, large results and restart; report observed timings and limits, never infer semantic summary quality from fixtures.
+- [x] Run pnpm typecheck, pnpm lint, pnpm build, pnpm test and formatting check.
+- [x] Independent code/security/QA reviews; resolve findings before PR integration.
 
 ## Subsequent phase acceptance
 
@@ -82,4 +82,126 @@ No SQL migration is planned: cursor and compaction fields live in existing messa
 
 ## Validation status
 
-Audit and implementation in progress. No production rollout, live-model summary-quality result, PR completion or integrated feature is claimed by this plan.
+Implementation is complete on the feature branch; final whole-suite verification and PR integration are recorded below. No production rollout or live-model summary-quality result is claimed.
+
+
+## Implementation report (2026-12-01)
+
+### 1. Implemented architecture
+
+M1 Context Builder gates every completion, classifier and visible stream, including custom Model implementations at existing call sites. ReAct rebuilds before each step, using the latest valid journal checkpoint plus recent original history. M6 remains the authority for Notes/Wiki/claims, Dreaming, evidence qualification and hybrid recall. No new orchestration loop or provider compaction API was introduced.
+
+### 2. Changed files
+
+```text
+docs/CONTEXT_ENGINEERING_IMPLEMENTATION.md
+docs/MODULES.md
+src/cli/main.ts
+src/context/budget.ts
+src/context/builder.ts
+src/context/compaction.ts
+src/context/index.ts
+src/context/invocation.ts
+src/context/session.ts
+src/context/types.ts
+src/core/assessment.ts
+src/harness/desktop-reply-preview.ts
+src/harness/loop.ts
+src/harness/model.ts
+src/harness/prompt-sections.ts
+src/harness/session.ts
+src/harness/tools.ts
+src/memory/auto-dream.ts
+src/memory/dream.ts
+src/memory/long-term.ts
+src/memory/notes.ts
+src/memory/tools.ts
+src/memory/transcript.ts
+src/metrics/metrics.ts
+src/runtime.ts
+test/context-budget.test.ts
+test/context-hybrid-retrieval.test.ts
+test/context-invocation.test.ts
+test/context-journal-cursors.test.ts
+test/context-journal-retrieval.test.ts
+test/context-memory-selection.test.ts
+test/context/compaction.test.ts
+test/context/journal-atomic.test.ts
+test/context/long-horizon.test.ts
+test/context/session.test.ts
+test/routines.test.ts
+test/visible-model-stream.test.ts
+```
+
+### 3. New interfaces
+
+- `buildContext`, `assertToolProtocol`, `ContextBudgetError`, `ContextBuildResult` and validated `ContextBudgetConfig`.
+- `createTokenEstimator`, `resolveContextBudget`, `prepareCompletion`, `completeWithContext`.
+- `buildSessionContext`, `planCompaction`, `compactSession`, `rebuildContext`, `CompactionSummary`, `CompactionRecord`.
+- `Model.contextBudget`, `Model.tokenEstimator`, `CompletionRequest.maxOutputTokens`.
+- `SessionJournal.append` returns its stable entry; `appendCompaction` performs transactional compare-and-append.
+- Optional scoped hybrid candidate restriction and current-session `read_context_entry` citation tool.
+
+### 4. Database changes and compatibility
+
+No SQL schema version or migration. New IDs, parent IDs, timestamps, spill previews and role-less compaction records use existing journal JSON bodies. Old numeric SQLite evidence IDs and original rows are untouched. Old clients ignore compaction records without a model role. Legacy rows receive deterministic IDs without rewriting stored evidence.
+
+### 5. Context lifecycle and configuration
+
+System/role instructions, current task/request and original tool batches are mandatory. The bound Ticket goal, authorization scope, human guidance and state are reloaded independently on each step and cannot be removed by a generated summary. A valid execution summary precedes recent history as explicitly untrusted reference data. Curated navigation plus task-selected Notes/Wiki/hybrid references are optional and dropped whole when needed. Tools, argument JSON, result JSON, framing and revalidated images all enter the budget. Output and safety reserves remain unavailable to input.
+
+Runtime accepts `RuntimeOptions.contextBudget`. Standalone provider clients and Runtime read `LOFIBOT_CONTEXT_BUDGET`, for example:
+
+```sh
+LOFIBOT_CONTEXT_BUDGET='{"contextWindowTokens":32000,"reservedOutputTokens":4000,"safetyMarginTokens":2000,"targetInputTokens":22000,"keepRecentTokens":4000,"maxSummaryTokens":2000}' pnpm lofibot serve
+```
+
+The 200K configuration is a configurable example default, not automatic discovery of an unknown model's actual capacity. Operators must configure the actual model/window/output limits. Native provider tokenizers can be supplied through the port; the included fallback is a conservative UTF-8 byte bound, not a learned tokenizer.
+
+Manual operation uses `lofibot compact --session <id> --focus <text>` or `/compact --session <id>`. It uses only Store, Journal and the summarizer, rejects running sessions, and never initializes MCP/execution adapters. In-process callers use the serialized `Harness.compact` API. A raw `/compact` turn also requests compaction at the next safe boundary.
+
+### 6. Memory integration and evidence retrieval
+
+Keep the existing curated index as bounded navigation; select detailed excerpts with shared normalization and one existing Wiki association hop. Existing legacy LTM hybrid ranking is reused only for eligible Worker sources, filtering before embedding backfill and spill grants. Cross-ticket sources require exact nonempty original thread provenance contained in the reader scope. Missing/legacy provenance stays Ticket-local; Router legacy recall remains disabled. Retrieval errors preserve basic execution and curated navigation.
+
+Summaries retain stable original entry references. `read_context_entry` resolves only the caller's own original UUID/legacy entries in redacted pages of at most 2,000 characters; it rejects compaction records, foreign sessions and extra session arguments. Existing memory_transcript, scoped Notes/Wiki and read_object remain available under their original permission rules. Compaction never writes Notes, claims or long-term memory.
+
+### 7. Compaction algorithm
+
+Count backwards from the newest history to keepRecentTokens, prefer complete user turns, and split huge turns only between complete assistant/tool batches. Retain the current user anchor across repeated split-turn compactions. Incremental summaries consume the previous summary plus newly covered entries and evidence, not all old verification records. Large summarizer inputs shrink to a bounded oldest complete prefix. Validate structured fields, cited source existence and original-evidence eligibility; synthetic TASK/REPORT envelopes cannot establish verified facts. No tools are available to the summarizer. Two bounded attempts use abort signals; failure does not append a checkpoint.
+
+### 8. Recovery mechanism
+
+A checkpoint stores firstKeptEntryId, covered IDs, original-prefix digest and optional retained user anchor/previous checkpoint ID. Recovery checks the cursor and digest and falls back to an older valid checkpoint. An unresolved newer tool batch does not erase a valid older summary; invocation waits/fails safely until recovery supplies receipts. Rebuild never executes tools or fabricates success. Images bind to stable result entry identity, not reusable provider call IDs.
+
+SQLite compare-and-append uses the existing writer transaction and verifies the journal snapshot before commit. JSONL compaction publication runs only after SQLite commit, so rollback cannot leave a usable phantom checkpoint. If JSONL mirroring itself fails, SQLite retains the committed checkpoint and a diagnostic reports mirror lag. SQLite and JSONL are not a distributed atomic commit; this existing dual-storage limitation remains explicit.
+
+### 9. Verification evidence
+
+- Cursor regression: 71 tests passed during prerequisite development.
+- Invocation/memory/provider regression: 106 tests passed before integration.
+- Final context/metrics scoped gate: 63 tests across 11 files passed.
+- Previously failing desktop/runtime/routine acceptance: 133 tests across 13 files passed.
+- Merged Phoenix/context gate: 75 tests across 13 files passed; standalone configuration/Phoenix gate: 34 tests across 4 files passed.
+- Independent code review reproduced and verified fixes for split anchors, unfinished tool protocol, reused image call IDs, incremental evidence growth, rollback parity and MCP-free manual execution.
+- Independent security review approved the implementation at 579ef4a after source-provenance and synthetic-evidence fixes; the Phoenix integration delta was independently approved at df5f0ca. The final canonical-task pin1494e40 was independently approved by both reviewers; its3session tests passed. All implementation review findings are resolved.
+- Final full local gate on code head1494e40: `TMPDIR=/private/tmp pnpm test -- --maxWorkers=1 --pool=threads` exited0:229files passed,6skipped;2320tests passed,68skipped;525.14seconds. `pnpm typecheck`, `pnpm lint` (639tracked files), `pnpm build` and `pnpm format:check` passed. Required PR/CI status is appended below when observed.
+
+### 10. Performance and observability
+
+The deterministic 500-step fixture includes a 100K raw tool result/spill, one verification record per step, failed work, newer constraints, multiple compactions, store reopen and a separate read-only recovery process. Observed run: 4,563 ms, 37 compactions, maximum estimated input 6,985 tokens, 500 unique simulated executions. Timings vary by host load. This is a state-continuity benchmark, not proof of semantic summarization quality or exactly-once external side effects.
+
+Metrics persist cumulative estimated system/tools/task/history/summary/memory/retrieval/input/output-reserve counts, compaction attempts/success/failure/duration and estimated before/summary sizes, memory retrieval timing/empty counts, and overflow rejections. Ratios and empty rates can be derived from aggregate counters. These are estimates, not provider billing usage or quality scores.
+
+### 11. Known limitations
+
+- Live model configuration preflight returned configured=false, so real-model summary quality, learned semantic embedding quality and model-specific cost have not been benchmarked here; default hashed embeddings retain their existing limits.
+- An interrupted external side effect without a durable receipt remains an existing Runtime reconciliation problem. Context rebuilding does not establish exactly-once external execution.
+- Optional branch summarization is not implemented and is not required for this core release.
+- Unsupported/huge mandatory inputs are rejected instead of dropping current constraints or violating the model window. Summarizer failure continues only while the original context fits the hard limit.
+- Router tool results remain inline because Router lacks read_object authority; oversized mandatory Router content is rejected safely.
+- Journal reads still load the session history before selection. Month-scale indexing/streaming performance is a separate optimization target.
+
+### 12. Recommended next iteration
+
+Run a separately authorized real-model summary-quality evaluation with an exact-identifier/constraints/evidence rubric; tune per-model budgets/tokenizers from actual capacities. Measure month-scale journal selection and retrieval quality, then add optional branch summaries without changing the evidence or Memory/Compaction boundaries.

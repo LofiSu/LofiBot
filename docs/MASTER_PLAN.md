@@ -601,3 +601,9 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ### Phoenix final local gate
 
 `TMPDIR=<dedicated canonical temporary root> pnpm run test --no-file-parallelism` completed: 219 files passed, 6 skipped; 2255 tests passed, 68 skipped; no failures (576.23 seconds). The previous parallel short-timeout failures and interrupted ENOSPC run are retained as environment evidence, not counted as passes. Final lazy-loading code and conditional assignment lookup passed independent code review; security review passed 12 focused tests. Persistent Phoenix 22.1.0 retained genuine Harness success/error traces: successful `list_tasks` produced 4 OK spans, while a scope-denied tool appeared as ERROR; both kept correct parentage and redacted fixture credentials. Local service is loopback-only, telemetry/external resources/embedded assistant disabled, dedicated state owner-only. PR and remote CI are next; no merge or production upgrade is claimed.
+
+## Context Engineering System (2026-12-01)
+
+Owner-authorized context lifecycle work is implemented on codex/context-engineering, based on main 36663f6 plus current context commits. See CONTEXT_ENGINEERING_IMPLEMENTATION.md for audit, decisions, interfaces, test contracts and limitations. Context Builder/Budget/Compaction remain M1 services; Memory/Dreaming stay M6. Final frozen offline gate and PR integration remain outstanding at this checkpoint. Branch summaries and real-model quality evaluation are explicitly separate.
+
+Context release gate1494e40: full offline suite2320passed/68skipped (229passedfiles/6skipped); typecheck, lint639tracked, build and format passed. Independent code+security APPROVE1494e40. Next action: publish PR and observe required CI; high-risk merge remains owner-gated.
