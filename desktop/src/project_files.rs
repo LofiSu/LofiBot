@@ -102,7 +102,6 @@ mod unix {
             })
         }
 
-        #[cfg(target_os = "macos")]
         pub(crate) fn read_git_link(&self, parts: &[&OsStr]) -> io::Result<Vec<u8>> {
             const LINK_LIMIT: u64 = 16 * 1024;
             let (file, size) = self.open_regular_file(parts)?;

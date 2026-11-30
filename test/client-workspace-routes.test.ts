@@ -21,6 +21,7 @@ fs.writeFileSync(process.argv[3]+'/.spawned','yes');
 const polls=${JSON.stringify(polls)}; let poll=0;
 for await(const line of readline.createInterface({input:process.stdin})) {
  const q=JSON.parse(line); let result={};
+ if(q.op==='validate_project')result={validated:true,git_inspection:true};
  if(q.op==='git_status')result={changes:[],filters_disabled:false};
  if(q.op==='git_diff')result={bytes:[100,105,102,102]};
  if(q.op==='files')result={entries:[{name:'hello.ts',kind:'file'}],has_more:false};

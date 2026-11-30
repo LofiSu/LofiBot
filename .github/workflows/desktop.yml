@@ -2,7 +2,7 @@ name: Native desktop
 on:
   pull_request:
     branches: [main]
-    paths: [desktop/**, src/**, package.json, pnpm-lock.yaml, .github/workflows/desktop.yml]
+    paths: [desktop/**, src/**, test/client-native.test.ts, test/client-workspace-routes.test.ts, package.json, pnpm-lock.yaml, .github/workflows/desktop.yml]
 permissions:
   contents: read
 concurrency:
@@ -37,6 +37,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
           test -s dist/client/web/desktop.mjs
+          test -s dist/client/web/workspace.mjs
       - name: Test native host and protected capabilities
         run: cargo +stable test --locked --manifest-path desktop/Cargo.toml -- --test-threads=1
       - name: Smoke native worker
@@ -46,3 +47,17 @@ jobs:
           grep -F '"ok":true' /tmp/lofibot-worker.json
       - name: Verify bundle scripts
         run: sh -n desktop/scripts/bundle-macos.sh desktop/scripts/smoke-macos-bundle.sh
+      - name: Test Node broker against the real protected worker
+        env:
+          LOFIBOT_TEST_NATIVE_WORKER: ${{ github.workspace }}/desktop/target/debug/lofibot-desktop
+        run: pnpm test test/client-native.test.ts test/client-workspace-routes.test.ts
+      - name: Build portable macOS app and smoke shared UI discovery
+        if: runner.os == 'macOS'
+        run: |
+          sh desktop/scripts/bundle-macos.sh
+          sh desktop/scripts/smoke-macos-bundle.sh
+      - name: Verify packaged native operations and PTY cleanup
+        if: runner.os == 'macOS'
+        env:
+          LOFIBOT_TEST_NATIVE_WORKER: ${{ github.workspace }}/desktop/target/LofiBot.app/Contents/MacOS/lofibot-desktop
+        run: pnpm test test/client-native.test.ts

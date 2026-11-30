@@ -22,7 +22,7 @@ printf '%s\n' '{"op":"files","path":""}' | env -i PATH=/usr/bin:/bin HOME="$scra
 grep -qF '"ok":true' "$scratch/native.json"
 # Discovery must start/attach the same profile backend from outside the checkout.
 cd /
-env -i PATH=/usr/bin:/bin HOME="$scratch/home" "$app/Contents/Resources/backend/launch-cli" client --connect > "$scratch/connection.json"
+env -i PATH=/usr/bin:/bin HOME="$scratch/home" LOFIBOT_ALLOW_MOCK_FIXTURE=1 "$app/Contents/Resources/backend/launch-cli" client --connect > "$scratch/connection.json"
 "$app/Contents/Resources/backend/bin/node" --input-type=module - "$scratch/connection.json" <<'JS'
 import fs from 'node:fs';
 const connection = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));

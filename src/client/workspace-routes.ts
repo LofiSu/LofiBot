@@ -120,7 +120,8 @@ export function createWorkspaceRoutes({ state, native }: { state: ClientState; n
           await native.terminalResize(sessionId, number(input.rows), number(input.cols))
         } else if (operation === 'poll') {
           await body(request, [])
-          const event = await native.terminalPoll(sessionId)
+          let event: Record<string, unknown>
+          try { event = await native.terminalPoll(sessionId) } catch (error) { decoders.delete(sessionId); throw error }
           const decoder = decoders.get(sessionId) ?? new TextDecoder()
           if (event.type === 'output') {
             decoders.set(sessionId, decoder)

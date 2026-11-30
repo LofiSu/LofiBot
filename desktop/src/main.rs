@@ -16,10 +16,17 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--native-worker") {
-        if args.len() != 2 {
-            return Err("Expected --native-worker CANONICAL_PROJECT_ROOT".into());
+        if args.len() < 2 || (args.len() - 2) % 2 != 0 || args.len() > 258 {
+            return Err("Expected --native-worker ROOT [--approved-root PRIMARY]".into());
         }
-        return native_worker::run(std::path::Path::new(&args[1])).map_err(Into::into);
+        let mut approved = Vec::new();
+        for pair in args[2..].chunks_exact(2) {
+            if pair[0] != "--approved-root" {
+                return Err("Unknown worker startup argument".into());
+            }
+            approved.push(std::path::PathBuf::from(&pair[1]));
+        }
+        return native_worker::run(std::path::Path::new(&args[1]), &approved).map_err(Into::into);
     }
     if !args.is_empty() {
         return Err("Unknown desktop argument".into());

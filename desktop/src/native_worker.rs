@@ -2,7 +2,7 @@
 use crate::{
     local_pty::{LocalPty, PtyEvent},
     project_files::{EntryKind, Preview, ProjectDirectory, ProjectFiles},
-    project_git::{DiffSide, ProjectGit},
+    project_git::{DiffSide, ProjectGit, validate_project},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,6 +16,7 @@ const MAX_FRAME: u64 = 128 * 1024;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    ValidateProject {},
     Files { path: PathBuf },
     Preview { path: PathBuf },
     FilesNext {},
@@ -29,17 +30,19 @@ enum Request {
 }
 struct Worker {
     root: PathBuf,
+    approved: Vec<PathBuf>,
     files: ProjectFiles,
     terminal: Option<LocalPty>,
     directory: Option<ProjectDirectory>,
 }
 impl Worker {
-    fn open(root: &Path) -> io::Result<Self> {
+    fn open(root: &Path, approved: &[PathBuf]) -> io::Result<Self> {
         if !root.is_absolute() || root.canonicalize()? != root {
             return Err(io::Error::other("Expected canonical project root"));
         }
         Ok(Self {
             root: root.to_owned(),
+            approved: approved.to_vec(),
             files: ProjectFiles::open(root)?,
             terminal: None,
             directory: None,
@@ -68,6 +71,10 @@ impl Worker {
     }
     fn dispatch(&mut self, request: Request) -> io::Result<Value> {
         Ok(match request {
+            Request::ValidateProject {} => {
+                validate_project(&self.root, &self.approved)?;
+                json!({"validated":true,"git_inspection":cfg!(target_os = "macos")})
+            }
             Request::Files { path } => {
                 self.directory = Some(self.files.directory(&path)?);
                 self.next_page()?
@@ -79,7 +86,7 @@ impl Worker {
                 Preview::TooLarge => json!({"kind":"too_large"}),
             },
             Request::GitStatus {} => {
-                let git = ProjectGit::open_cancellable(&self.root, &[], Arc::default())?;
+                let git = ProjectGit::open_cancellable(&self.root, &self.approved, Arc::default())?;
                 let (changes, filters_disabled) = git.status()?;
                 if changes.iter().any(|change| change.path.to_str().is_none()) {
                     return Err(io::Error::other(
@@ -89,7 +96,7 @@ impl Worker {
                 json!({"filters_disabled":filters_disabled,"changes":changes.into_iter().map(|change| json!({"path":change.path,"staged":change.staged,"unstaged":change.unstaged,"untracked":change.untracked,"conflicted":change.conflicted})).collect::<Vec<_>>()})
             }
             Request::GitDiff { path, staged } => {
-                let git = ProjectGit::open_cancellable(&self.root, &[], Arc::default())?;
+                let git = ProjectGit::open_cancellable(&self.root, &self.approved, Arc::default())?;
                 json!({"bytes":git.diff(&path, if staged { DiffSide::Staged } else { DiffSide::Unstaged })?})
             }
             Request::TerminalOpen { rows, cols } => {
@@ -139,8 +146,8 @@ fn size(rows: u16, cols: u16) -> portable_pty::PtySize {
         pixel_height: 0,
     }
 }
-pub(crate) fn run(root: &Path) -> io::Result<()> {
-    let mut worker = Worker::open(root)?;
+pub(crate) fn run(root: &Path, approved: &[PathBuf]) -> io::Result<()> {
+    let mut worker = Worker::open(root, approved)?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut output = io::stdout().lock();
@@ -154,10 +161,17 @@ pub(crate) fn run(root: &Path) -> io::Result<()> {
             return Err(io::Error::other("Native request exceeds limit"));
         }
         let response = match serde_json::from_slice::<Request>(&line) {
-            Ok(request) => match worker.dispatch(request) {
-                Ok(result) => json!({"version":1,"ok":true,"result":result}),
-                Err(_) => json!({"version":1,"ok":false,"error":"Native operation rejected"}),
-            },
+            Ok(request) => {
+                let inspection =
+                    matches!(&request, Request::GitStatus {} | Request::GitDiff { .. });
+                match worker.dispatch(request) {
+                    Ok(result) => json!({"version":1,"ok":true,"result":result}),
+                    Err(error) if inspection && error.kind() == io::ErrorKind::Unsupported => {
+                        json!({"version":1,"ok":false,"code":"git_inspection_unsupported","error":"Native capability unsupported"})
+                    }
+                    Err(_) => json!({"version":1,"ok":false,"error":"Native operation rejected"}),
+                }
+            }
             Err(_) => json!({"version":1,"ok":false,"error":"Invalid native request"}),
         };
         serde_json::to_writer(&mut output, &response)?;
@@ -178,12 +192,12 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Request>(request).is_err());
         }
-        assert!(Worker::open(Path::new(".")).is_err());
+        assert!(Worker::open(Path::new("."), &[]).is_err());
     }
     #[test]
     fn confines_previews_to_fixed_root() {
         let root = std::env::temp_dir().canonicalize().unwrap();
-        let mut worker = Worker::open(&root).unwrap();
+        let mut worker = Worker::open(&root, &[]).unwrap();
         for path in [
             PathBuf::from("../etc/passwd"),
             PathBuf::from("/etc/passwd"),

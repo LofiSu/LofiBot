@@ -13,7 +13,7 @@ export class NativeClientError extends Error {
   constructor(message: string, readonly status = 400) { super(message) }
 }
 interface Project { id: string; root: string; enabled?: boolean; validation?: string }
-interface NativeResponse { version: 1; ok: boolean; result?: unknown; error?: string }
+interface NativeResponse { version: 1; ok: boolean; result?: unknown; error?: string; code?: string }
 interface Pending { line: string; resolve(value: unknown): void; reject(error: Error): void }
 
 /** A fixed executable and fixed project root, private bounded JSONL and FIFO correlation. */
@@ -26,12 +26,12 @@ class Worker {
   private stopped = false
   private closing?: Promise<void>
   private readonly exited: Promise<void>
-  constructor(executable: string, root: string, private readonly timeout: number, private readonly limit: number, finished: () => void) {
+  constructor(executable: string, root: string, private readonly timeout: number, private readonly limit: number, finished: () => void, approved: string[]) {
     const env: NodeJS.ProcessEnv = {}
     for (const name of ['HOME', 'USER', 'LOGNAME', 'SHELL', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE']) {
       if (process.env[name] !== undefined) env[name] = process.env[name]
     }
-    this.child = spawn(executable, ['--native-worker', root], { cwd: '/', env, stdio: 'pipe', detached: process.platform !== 'win32' })
+    this.child = spawn(executable, ['--native-worker', root, ...approved.flatMap(primary => ['--approved-root', primary])], { cwd: '/', env, stdio: 'pipe', detached: process.platform !== 'win32' })
     this.exited = new Promise(resolve => {
       this.child.once('close', () => { this.fail(); finished(); resolve() })
     })
@@ -79,7 +79,7 @@ class Worker {
     const pending = this.active
     this.active = undefined
     if (response.ok) pending.resolve(response.result)
-    else pending.reject(new NativeClientError('Native operation rejected.', 422))
+    else pending.reject(response.code === 'git_inspection_unsupported' ? new NativeClientError('Git inspection is unavailable on this platform.', 501) : new NativeClientError('Native operation rejected.', 422))
     // Defer dispatch so any unsolicited data already queued by the child is
     // rejected before another request acquires the correlation slot.
     queueMicrotask(() => this.send())
@@ -148,7 +148,12 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
   function spawnWorker(root: string): Worker {
     if (closed || !executable) throw new NativeClientError('Native capabilities are unavailable.', 503)
     if (workers.size >= MAX_WORKERS) throw new NativeClientError('Too many native sessions.', 429)
-    const worker = new Worker(executable, root, requestTimeoutMs, maxResponseBytes, () => workers.delete(worker))
+    const approved = store.listDocs<Project>(PROJECT).filter(project => project.enabled === true && project.validation === 'validated' && typeof project.root === 'string' && project.root.length <= 4096 && !project.root.includes('\0') && path.isAbsolute(project.root) && project.root !== root).map(project => project.root).slice(0, 128)
+    const worker = new Worker(executable, root, requestTimeoutMs, maxResponseBytes, () => {
+      workers.delete(worker)
+      for (const [sessionId, entry] of terminals) if (entry.worker === worker) terminals.delete(sessionId)
+      for (const [cursor, entry] of listings) if (entry.worker === worker) { clearTimeout(entry.timer); listings.delete(cursor) }
+    }, approved)
     workers.add(worker)
     return worker
   }
@@ -172,6 +177,15 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
       if ((await project(entry.projectId)).root !== entry.root) throw new NativeClientError('Terminal project changed.', 409)
     } catch (error) { terminals.delete(sessionId); await entry.worker.close(); throw error }
     return entry
+  }
+  async function retireTerminal(sessionId: string, entry: Terminal): Promise<void> {
+    terminals.delete(sessionId)
+    await entry.worker.close()
+  }
+  async function terminalRequest(sessionId: string, request: object): Promise<unknown> {
+    const entry = await terminal(sessionId)
+    try { return await entry.worker.request(request) }
+    catch (error) { await retireTerminal(sessionId, entry); throw error }
   }
   async function page(entry: Omit<Listing, 'timer'>): Promise<{ files: NativeFile[]; nextCursor?: string }> {
     try {
@@ -200,8 +214,8 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
       const canonical = await realpath(root).catch(() => { throw new NativeClientError('Project root does not exist.') })
       // Git's protected worker validates that this is the checkout top-level;
       // a nested path, unsafe metadata or linked external checkout fails closed.
-      const status = record(await once(canonical, { op: 'git_status' }))
-      if (!Array.isArray(status.changes)) throw new NativeClientError('Invalid Git validation response.', 502)
+      const status = record(await once(canonical, { op: 'validate_project' }))
+      if (status.validated !== true) throw new NativeClientError('Invalid Git validation response.', 502)
       return canonical
     },
     async files(projectId: string, directory = '', cursor?: string): Promise<{ files: NativeFile[]; nextCursor?: string }> {
@@ -254,21 +268,30 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
     },
     async terminalInput(sessionId: string, input: unknown): Promise<void> {
       const data = bytes(input, 64 * 1024)
-      const entry = await terminal(sessionId)
+      if (data.length === 0) await terminal(sessionId)
       // JSON byte arrays expand; retain the worker's 128 KiB frame bound.
-      for (let offset = 0; offset < data.length; offset += 16 * 1024) await entry.worker.request({ op: 'terminal_input', bytes: data.slice(offset, offset + 16 * 1024) })
+      for (let offset = 0; offset < data.length; offset += 16 * 1024) await terminalRequest(sessionId, { op: 'terminal_input', bytes: data.slice(offset, offset + 16 * 1024) })
     },
     async terminalResize(sessionId: string, rows: number, cols: number): Promise<void> {
       dimensions(rows, cols)
-      await (await terminal(sessionId)).worker.request({ op: 'terminal_resize', rows, cols })
+      await terminalRequest(sessionId, { op: 'terminal_resize', rows, cols })
     },
     async terminalPoll(sessionId: string): Promise<Record<string, unknown>> {
-      const result = record(await (await terminal(sessionId)).worker.request({ op: 'terminal_poll' }))
-      if (result.type === 'output') return { type: 'output', bytes: bytes(result.bytes, 16 * 1024) }
-      if (result.type === 'exit' && Number.isSafeInteger(result.code)) return { type: 'exit', code: result.code }
-      if (result.type === 'idle') return { type: 'idle' }
-      if (result.type === 'error') return { type: 'error', error: 'Terminal failed.' }
-      throw new NativeClientError('Invalid terminal response.', 502)
+      const entry = await terminal(sessionId)
+      try {
+        const result = record(await terminalRequest(sessionId, { op: 'terminal_poll' }))
+        if (result.type === 'output') return { type: 'output', bytes: bytes(result.bytes, 16 * 1024) }
+        if (result.type === 'idle') return { type: 'idle' }
+        if (result.type === 'exit' && Number.isSafeInteger(result.code)) {
+          await retireTerminal(sessionId, entry)
+          return { type: 'exit', code: result.code }
+        }
+        if (result.type === 'error') {
+          await retireTerminal(sessionId, entry)
+          return { type: 'error', error: 'Terminal failed.' }
+        }
+        throw new NativeClientError('Invalid terminal response.', 502)
+      } catch (error) { await retireTerminal(sessionId, entry); throw error }
     },
     async terminalClose(sessionId: string): Promise<void> {
       id(sessionId)

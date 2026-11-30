@@ -21,6 +21,7 @@ let output=[],page=0;
 for await (const line of readline.createInterface({input:process.stdin})) {
  if(Buffer.byteLength(line)>131072) process.exit(2);
  const q=JSON.parse(line); let result={};
+ if(q.op==='validate_project') result={validated:true,git_inspection:true};
  if(q.op==='git_status') result={changes:[{path:'file.txt',staged:null,unstaged:77,untracked:false}],filters_disabled:true};
  else if(q.op==='files'||q.op==='files_next') result={entries:[{name:'file'+(page++)+'.txt',kind:'file'}],has_more:page<2};
  else if(q.op==='preview') result={kind:'text',text:JSON.stringify({root,args:process.argv.slice(2),secret:process.env.LOFIBOT_TEST_SECRET??null,pid:process.pid})};
@@ -101,6 +102,7 @@ test('terminal tabs are independent, retain raw bytes and close only explicitly 
   const received: number[] = []
   for (let page = 0; page < 4; page++) received.push(...(await native.terminalPoll(first.sessionId)).bytes as number[])
   expect(received).toEqual(bulk)
+  await expect(native.terminalInput('unknown', [])).rejects.toThrow('Unknown terminal')
   await expect(native.terminalInput(first.sessionId, [256])).rejects.toThrow('bytes')
   await expect(native.terminalInput(first.sessionId, 'echo injected')).rejects.toThrow('bytes')
   await expect(native.terminalResize(first.sessionId, 0, 80)).rejects.toThrow('dimensions')
@@ -175,5 +177,86 @@ test.skipIf(!process.env.LOFIBOT_TEST_NATIVE_WORKER)('real Rust worker confines 
     const nested = path.join(root, 'nested'); mkdirSync(nested)
     await expect(native.validateRoot(nested)).rejects.toThrow('rejected')
     await expect(native.preview(project.id, '.git/config')).rejects.toThrow('project-relative')
+  } finally { await native.close() }
+})
+
+test('natural exits, terminal errors and disconnects release quota without explicit frontend close', async () => {
+  const source = `import fs from 'node:fs'; import readline from 'node:readline'; for await(const line of readline.createInterface({input:process.stdin})) {const q=JSON.parse(line);let result={};if(q.op==='terminal_poll'){const mode=fs.readFileSync(process.argv[3]+'/.mode','utf8');if(mode==='disconnect')process.exit(0);result=mode==='exit'?{type:'exit',code:0}:{type:'error'};}process.stdout.write(JSON.stringify({version:1,ok:true,result})+'\\n');}`
+  const { native, project, root } = fixture(source)
+  for (let cycle = 0; cycle < 54; cycle++) {
+    const mode = ['exit', 'error', 'disconnect'][cycle % 3]
+    writeFileSync(path.join(root, '.mode'), mode)
+    const { sessionId } = await native.terminalOpen(project.id)
+    if (mode === 'disconnect') await expect(native.terminalPoll(sessionId)).rejects.toThrow('disconnected')
+    else expect((await native.terminalPoll(sessionId)).type).toBe(mode)
+    await expect(native.terminalPoll(sessionId)).rejects.toThrow('Unknown terminal')
+  }
+})
+
+test.skipIf(!process.env.LOFIBOT_TEST_NATIVE_WORKER)('real worker exits naturally and backend close reaps PTY descendants under output backpressure', async () => {
+  const { native: unused, store, state, home, root } = fixture()
+  await unused.close()
+  const previousHome = process.env.HOME, previousShell = process.env.SHELL
+  process.env.HOME = home; process.env.SHELL = '/bin/sh'
+  const native = createNativeClient({ executable: process.env.LOFIBOT_TEST_NATIVE_WORKER, store })
+  const project = state.registerValidatedProjectRoot(root)
+  const waitFile = async (name: string): Promise<number> => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (existsSync(path.join(root, name))) return Number(readFileSync(path.join(root, name), 'utf8').trim())
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    throw Error('PTY fixture did not start')
+  }
+  try {
+    const first = await native.terminalOpen(project.id)
+    await native.terminalInput(first.sessionId, [...Buffer.from('exit 0\n')])
+    let exited = false
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if ((await native.terminalPoll(first.sessionId)).type === 'exit') { exited = true; break }
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    expect(exited).toBe(true)
+    await expect(native.terminalPoll(first.sessionId)).rejects.toThrow('Unknown terminal')
+    const second = await native.terminalOpen(project.id)
+    await native.terminalInput(second.sessionId, [...Buffer.from('echo $$ > shell.pid; sleep 60 & echo $! > child.pid; wait\n')])
+    const shellPid = await waitFile('shell.pid'), childPid = await waitFile('child.pid')
+    expect(alive(shellPid)).toBe(true); expect(alive(childPid)).toBe(true)
+    const workerPid = Number(execFileSync('/bin/ps', ['-o', 'ppid=', '-p', String(shellPid)], { encoding: 'utf8' }).trim())
+    const shellGroup = Number(execFileSync('/bin/ps', ['-o', 'pgid=', '-p', String(shellPid)], { encoding: 'utf8' }).trim())
+    expect(shellGroup).toBe(shellPid)
+    expect(shellGroup).not.toBe(workerPid)
+    const pressure = await native.terminalOpen(project.id)
+    await native.terminalInput(pressure.sessionId, [...Buffer.from('echo $$ > pressure.pid; exec /usr/bin/yes\n')])
+    const pressurePid = await waitFile('pressure.pid')
+    await new Promise(resolve => setTimeout(resolve, 200))
+    // No terminal polls: PTY output queue is saturated when stdin closes.
+    await native.close()
+    for (let attempt = 0; attempt < 100 && (alive(shellPid) || alive(childPid) || alive(pressurePid)); attempt++) await new Promise(resolve => setTimeout(resolve, 20))
+    expect(alive(workerPid)).toBe(false); expect(alive(shellPid)).toBe(false); expect(alive(childPid)).toBe(false); expect(alive(pressurePid)).toBe(false)
+  } finally {
+    await native.close()
+    if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome
+    if (previousShell === undefined) delete process.env.SHELL; else process.env.SHELL = previousShell
+  }
+})
+
+test.skipIf(!process.env.LOFIBOT_TEST_NATIVE_WORKER)('real worker linked projects require a validated primary root provided only at startup', async () => {
+  const { native: unused, store, state, root, home } = fixture()
+  await unused.close()
+  execFileSync('/usr/bin/git', ['-c', 'init.defaultBranch=main', 'init', root], { stdio: 'ignore' })
+  execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'fixture'], { stdio: 'ignore' })
+  const linked = path.join(home, 'linked')
+  execFileSync('/usr/bin/git', ['-C', root, 'worktree', 'add', '-b', 'linked-fixture', linked], { stdio: 'ignore' })
+  const primary = state.listProjects()[0]
+  store.putDoc('client_project_v1', primary.id, { ...primary, enabled: false, validation: 'pending' })
+  const native = createNativeClient({ executable: process.env.LOFIBOT_TEST_NATIVE_WORKER, store })
+  try {
+    await expect(native.validateRoot(linked)).rejects.toThrow('rejected')
+    state.registerValidatedProjectRoot(await native.validateRoot(root))
+    const project = state.registerValidatedProjectRoot(await native.validateRoot(linked))
+    writeFileSync(path.join(linked, 'linked.txt'), 'shared primary trust')
+    expect(await native.preview(project.id, 'linked.txt')).toEqual({ text: 'shared primary trust' })
+    if (process.platform === 'darwin') expect((await native.gitStatus(project.id)).text).toContain('linked.txt')
+    else await expect(native.gitStatus(project.id)).rejects.toMatchObject({ status: 501 })
   } finally { await native.close() }
 })
