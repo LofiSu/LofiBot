@@ -29,6 +29,7 @@ import { withSessionRole } from './core/session-role.ts'
 import { bindRolePorts } from './core/role-ports.ts'
 import type { Host } from './core/host.ts'
 import { WorkflowDispatch, type NativeBugFixOptions } from './core/workflow-dispatch.ts'
+import { BennyReports } from './core/workflow-benny-report.ts'
 import { githubRepoFromEnv } from './channels/github-source.ts'
 import { parseBashAllowNetwork } from './env/bash-allow-network.ts'
 import { parseBashTimeoutMs } from './env/bash-timeout.ts'
@@ -129,6 +130,11 @@ interface InboxHandoff {
 
 export type { NativeBugFixOptions, NativeBugFixSelection } from './core/workflow-dispatch.ts'
 
+interface BennyTriageHandler {
+  admission: string
+  classify(store: Store, reportId: string, signal: AbortSignal): Promise<'classified' | 'ignored' | 'retry'>
+}
+
 export interface RuntimeOptions {
   home: string
   model?: Model
@@ -146,6 +152,7 @@ export interface RuntimeOptions {
   now?: () => string
   /** Host-configured native bug-fix selection and execution. Defaults to disabled. */
   nativeBugFix?: NativeBugFixOptions
+  bennyTriage?: BennyTriageHandler
   /** Environment for the LocalEnv allowlist, secret redaction, model ids, and instance settings. */
   env?: NodeJS.ProcessEnv
   /**
@@ -361,6 +368,9 @@ export const DEFAULT_MESH_QUEUE = 100
  */
 const REMOTE_ENDING_REPORT_KINDS = new Set(['ready', 'failed', 'dropped', 'blocked', 'waiting'])
 
+/** How long a Benny event waits for its original settings before it needs owner action. */
+const BENNY_ADMISSION_GRACE_MS = 24 * 60 * 60_000
+
 /**
  * Parse `LOFIBOT_MEMORY_MAX_ENTRIES` / `LOFIBOT_MEMORY_MAX_AGE_DAYS` as
  * non-negative integers. Empty, non-numeric, negative, or non-integer values
@@ -555,6 +565,8 @@ export class Runtime {
   private memoryOnExit = false
   private readonly tools: ToolRegistry
   private readonly workflowDispatch?: WorkflowDispatch
+  private readonly bennyTriage?: BennyTriageHandler
+  private readonly stopBennyTriage = new AbortController()
   private readonly remoteResultWait?: RemoteMeshResultWait
   /** Shared slot-release/cancel path, bound in the factory closure. */
   private readonly releaseSlot: (ticketId: string) => void
@@ -625,6 +637,7 @@ export class Runtime {
     admission: AdmissionRules
     tools: ToolRegistry
     workflowDispatch?: WorkflowDispatch
+    bennyTriage?: BennyTriageHandler
     remoteResultWait?: RemoteMeshResultWait
     releaseSlot: (ticketId: string) => void
     remoteCancelSends: Map<string, Set<Promise<void>>>
@@ -665,6 +678,7 @@ export class Runtime {
     this.admission = parts.admission
     this.tools = parts.tools
     this.workflowDispatch = parts.workflowDispatch
+    this.bennyTriage = parts.bennyTriage
     this.remoteResultWait = parts.remoteResultWait
     this.releaseSlot = parts.releaseSlot
     this.remoteCancelSends = parts.remoteCancelSends
@@ -2410,6 +2424,7 @@ export class Runtime {
       admission,
       tools,
       workflowDispatch,
+      bennyTriage: opts.bennyTriage,
       remoteResultWait: late.remoteResultWait,
       releaseSlot: ticketId => releaseSlot(ticketId),
       remoteCancelSends,
@@ -3254,6 +3269,20 @@ export class Runtime {
     return result
   }
 
+  /** Queue a scoped report identifier in the same transaction as signed intake. */
+  acceptBennyReport(reportId: string): void {
+    if (!this.bennyTriage || !/^[a-f0-9]{64}$/.test(reportId)) return
+    const key = { source: 'benny-triage', sourceEventId: reportId }
+    if (this.store.inboxEventState(OWNER_INBOX_ID, key)) return
+    const result = this.store.appendInboxEvent({
+      inboxId: OWNER_INBOX_ID, ...key, route: 'benny-triage',
+      payload: JSON.stringify({ version: 1, reportId, admission: this.bennyTriage.admission, queuedAt: Date.now() }),
+      readyAt: Date.now(),
+    })
+    if (result === 'conflict') throw new UserError('conflicting Benny triage event')
+    this.store.afterCommit(() => this.wakeInbox())
+  }
+
   private inboxTriggerId(namespace: string, trigger: Trigger): string {
     const sourceKey = JSON.stringify([namespace, trigger.id])
     const mapped = this.store.getDoc<{ id: string }>('inbox_trigger_identity', sourceKey)
@@ -3436,6 +3465,33 @@ export class Runtime {
       const deferred: number[] = []
       for (const event of run.events) {
         try {
+          if (event.source === 'benny-triage') {
+            const payload = JSON.parse(event.payload) as { version: number; reportId: string; admission?: string; queuedAt?: number }
+            if (payload.version !== 1 || payload.reportId !== event.sourceEventId || !/^[a-f0-9]{64}$/.test(payload.reportId)) {
+              throw new Error('invalid Benny triage event')
+            }
+            if (!this.bennyTriage || this.stopBennyTriage.signal.aborted) {
+              deferred.push(event.id)
+            } else if (payload.admission !== this.bennyTriage.admission) {
+              // Settings changed after admission. Hold the report for the
+              // original settings, but end the hold once the owner has
+              // classified it explicitly or the grace period has passed.
+              if (new BennyReports(this.store, () => true).findForClassification(payload.reportId)?.classification) {
+                // Finished with the run.
+              } else if (Date.now() - (payload.queuedAt ?? 0) > BENNY_ADMISSION_GRACE_MS) {
+                this.store.failInboxEvent(run.id, event.id, Date.now())
+                this.log.info(`[inbox] event=${event.id}: Benny triage settings changed; run \`lofibot benny triage ${payload.reportId}\``)
+              } else {
+                deferred.push(event.id)
+              }
+            } else {
+              const signal = AbortSignal.any([this.stopBennyTriage.signal, AbortSignal.timeout(30_000)])
+              const result = await this.bennyTriage.classify(this.store, payload.reportId, signal)
+              if (this.stopBennyTriage.signal.aborted) deferred.push(event.id)
+              else if (result === 'retry') retries.push(event.id)
+            }
+            continue
+          }
           if (event.source === 'approval-decision') {
             const approval = JSON.parse(event.payload) as {
               version: number; ticketId: string; approvalId: string; actionId: string; decision: ApprovalDecision
@@ -3491,8 +3547,15 @@ export class Runtime {
           threads.set(thread, claimed)
           await this.deliverInboxHandoff(trigger.id, event.id)
         } catch (error) {
+          if (event.source === 'benny-triage' && this.stopBennyTriage.signal.aborted) {
+            deferred.push(event.id)
+            continue
+          }
           retries.push(event.id)
-          this.log.info(`[inbox] event=${event.id} attempt=${event.attempts}: ${error instanceof Error ? error.message : String(error)}`)
+          const reason = event.source === 'benny-triage'
+            ? 'Benny triage failed'
+            : error instanceof Error ? error.message : String(error)
+          this.log.info(`[inbox] event=${event.id} attempt=${event.attempts}: ${reason}`)
         }
       }
       // The claimed batch owns the evaluation boundary, even when normal
@@ -4032,6 +4095,7 @@ export class Runtime {
     try {
       // Stop pulse admissions and fence connector polling before any final drain.
       this.daemon.stop()
+      this.stopBennyTriage.abort()
       await this.workflowDispatch?.stop()
       if (!this.memoryOnExit) this.autoDream?.stop()
       const wasResidentInbox = this.inboxEnabled

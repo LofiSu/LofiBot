@@ -1,10 +1,12 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
 import { resolveBennySlackConfig, startBennySlackListener } from '../channels/benny-slack.ts'
-import { BennyReports } from '../core/workflow-benny-report.ts'
+import { BennyReports, type BennyScope } from '../core/workflow-benny-report.ts'
+import { classifyBennyReport, redactBennyText } from '../core/workflow-benny-triage.ts'
+import { resolveLiveApi } from '../harness/providers.ts'
 import { createGithubWebhookOutboxAdapter, resolveGithubWebhookConfig, startGithubWebhook } from '../channels/github-webhook.ts'
 import { Outbox } from '../channels/outbox-adapter.ts'
 import { cliTrigger } from '../channels/cli.ts'
@@ -21,7 +23,7 @@ import {
 import type { Host } from '../core/host.ts'
 import { executionView, formatExecution } from '../core/panel.ts'
 import { ticketStage } from '../core/stage.ts'
-import { createModelFromEnv, requireLiveModelFromEnv, type Model } from '../harness/model.ts'
+import { createLiveModel, createModelFromEnv, requireLiveModelFromEnv, type Model } from '../harness/model.ts'
 import { buildSystemPrompt, describePromptSections, loadPrompts } from '../harness/prompts.ts'
 import { parseMcpServers } from '../harness/mcp-config.ts'
 import { redactSecrets, secretValues } from '../env/sanitize.ts'
@@ -208,6 +210,7 @@ function help(): void {
   pnpm lofibot status
   pnpm lofibot health
   pnpm lofibot always-on <pause|resume>
+  pnpm lofibot benny triage <reportId> # classify an authorized Slack report
   pnpm lofibot serve [--imessage] [--feishu] [--handle <id>] [--chat <id>]
                             [--allow-any] [--allow-groups] [--interval <ms>]
                             [--since <epoch-ms>] [--once]
@@ -425,6 +428,34 @@ async function runWithEmbeddedGateway(home: string, run: () => Promise<void>): P
   }
 }
 
+const BENNY_MODEL_HTTP_OPTIONS = { rejectRedirects: true, maxResponseBytes: 64 * 1024 }
+
+function requireBennyModelApi(env: NodeJS.ProcessEnv) {
+  // Resolve a direct provider separately from Runtime's optional forwarding gateway.
+  const api = resolveLiveApi(env)
+  const allowed = env.LOFIBOT_BENNY_MODEL_BASE?.trim().replace(/\/+$/, '')
+  if (!api || !allowed || api.base.replace(/\/+$/, '') !== allowed) {
+    throw new Error('Benny classification requires an explicitly authorized model base')
+  }
+  const endpoint = URL.parse(allowed)
+  if (!endpoint || !['http:', 'https:'].includes(endpoint.protocol)
+    || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new Error('invalid Benny model endpoint')
+  }
+  return { ...api, base: allowed }
+}
+
+function authorizeBenny(config: ReturnType<typeof resolveBennySlackConfig>, scope: Readonly<BennyScope>): boolean {
+  const binding = config?.channels.get(scope.origin.channel)
+  return !!config && scope.origin.workspace === config.workspace
+    && binding?.owner === scope.owner && binding.project === scope.project
+}
+
+function bennyRedactor(env: NodeJS.ProcessEnv) {
+  const secrets = secretValues(env)
+  return (text: string) => redactBennyText(redactSecrets(text, secrets))
+}
+
 /**
  * Daemon timer over persisted SQLite state: one Runtime for the process lifetime.
  *
@@ -464,10 +495,29 @@ async function serve(home: string): Promise<void> {
   const githubConfig = resolveGithubWebhookConfig()
   const bennyConfig = resolveBennySlackConfig()
   if (restricted && bennyConfig) throw new Error('restricted tool permissions do not support Benny Slack intake')
+  const autoBenny = process.env.LOFIBOT_BENNY_AUTO_TRIAGE === '1'
+  if (autoBenny && !bennyConfig) throw new Error('automatic Benny triage requires Slack intake configuration')
+  const bennyApi = autoBenny ? requireBennyModelApi(process.env) : undefined
+  const bennyModel = bennyApi && createLiveModel(bennyApi, process.env, BENNY_MODEL_HTTP_OPTIONS)
+  const redactBenny = bennyRedactor(process.env)
 
   const runtime = Runtime.create({
     home,
     nativeBugFix: createLocalBugFixProfile(home),
+    bennyTriage: bennyApi && bennyModel && bennyConfig && {
+      admission: createHash('sha256').update(JSON.stringify([
+        bennyConfig.appId, bennyConfig.workspace, [...bennyConfig.channels.entries()].sort(),
+        bennyApi.protocol, bennyApi.base, bennyApi.model,
+        createHash('sha256').update(bennyApi.apiKey).digest('hex'),
+      ])).digest('hex'),
+      async classify(store, id, signal) {
+        const reports = new BennyReports(store, scope => authorizeBenny(bennyConfig, scope))
+        const scope = reports.findForClassification(id)
+        if (!scope) return 'ignored'
+        const result = await classifyBennyReport(reports, scope, bennyModel, signal, redactBenny)
+        return result?.classification ? 'classified' : 'retry'
+      },
+    },
     jobDelayMs: 20,
     watchdogIntervalMs: 60_000,
   })
@@ -534,11 +584,10 @@ async function serve(home: string): Promise<void> {
     // owner-gated idle wake, and connector polling. One-shot commands
     // (approve, retry, chat, resume, emit) must not fire them.
     if (bennyConfig) {
-      benny = await startBennySlackListener(bennyConfig, new BennyReports(runtime.store, scope => {
-        const binding = bennyConfig.channels.get(scope.origin.channel)
-        return !stopping && scope.origin.workspace === bennyConfig.workspace
-          && binding?.owner === scope.owner && binding.project === scope.project
-      }), id => runtime.log.info(`[benny] report=${id}`))
+      benny = await startBennySlackListener(bennyConfig, new BennyReports(
+        runtime.store, scope => !stopping && authorizeBenny(bennyConfig, scope),
+        id => runtime.acceptBennyReport(id),
+      ), id => runtime.log.info(`[benny] report=${id}`))
       if (stopping) {
         await benny.close()
         return
@@ -733,6 +782,39 @@ async function main(): Promise<void> {
     })
     for (const line of report.lines) console.log(line)
     process.exitCode = report.code
+    return
+  }
+  if (cmd === 'benny' && sub === 'triage') {
+    const id = process.argv[4]
+    if (!id || !/^[a-f0-9]{64}$/.test(id) || process.argv.length !== 5) {
+      throw new Error('usage: lofibot benny triage <reportId>')
+    }
+    const config = resolveBennySlackConfig()
+    if (!config) throw new Error('Benny Slack configuration is required')
+    const authorize = (scope: Readonly<BennyScope>) => authorizeBenny(config, scope)
+    const inspect = openInspectStore(home)
+    let report: ReturnType<BennyReports['findForClassification']>
+    try {
+      report = new BennyReports(inspect, authorize).findForClassification(id)
+    } finally {
+      inspect.close()
+    }
+    if (!report) throw new Error('Benny report is missing or outside the configured scope')
+    let classification = report.classification
+    if (!classification) {
+      const api = requireBennyModelApi(process.env)
+      const model = createLiveModel(api, process.env, BENNY_MODEL_HTTP_OPTIONS)
+      const store = new Store(home)
+      try {
+        const result = await classifyBennyReport(new BennyReports(store, authorize), report, model,
+          AbortSignal.timeout(30_000), bennyRedactor(process.env)).catch(() => undefined)
+        classification = result?.classification
+      } finally {
+        store.close()
+      }
+    }
+    if (!classification) throw new Error('Benny classification is unavailable')
+    console.log(JSON.stringify({ reportId: id, classification }, null, 2))
     return
   }
   if (cmd === 'serve') {
