@@ -3,7 +3,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 
 use rune::Waker;
@@ -25,6 +25,7 @@ pub enum Event {
     PreviewFrame(ReplyPreviewFrame),
     ReplyCommit(ReplyPreviewFrame),
     Reply(String),
+    Receipt(ChatReceipt),
     Stopped(String),
     Status(String),
     Error(String),
@@ -282,7 +283,7 @@ enum TaskCancelRequest {
 }
 
 pub enum Request {
-    Chat(String),
+    Chat { text: String, request_id: uuid::Uuid },
     Approval(ApprovalRequest),
     Tasks(TaskRequest),
     #[doc(hidden)]
@@ -300,6 +301,10 @@ pub struct Conversation {
 pub struct HistoryEntry {
     pub id: String,
     pub role: HistoryRole,
+    #[serde(rename = "requestId")]
+    pub request_id: Option<String>,
+    #[serde(rename = "previewId")]
+    pub preview_id: Option<String>,
     pub text: String,
 }
 
@@ -310,9 +315,24 @@ pub enum HistoryRole {
     Assistant,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ChatReceipt {
+    pub state: ChatReceiptState,
+    pub history: Vec<HistoryEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatReceiptState {
+    Queued,
+    Running,
+    Finished,
+    Failed,
+}
+
 impl Event {
     fn terminal(&self) -> bool {
-        matches!(self, Self::Reply(_) | Self::Stopped(_) | Self::Error(_))
+        matches!(self, Self::Reply(_) | Self::Receipt(_) | Self::Stopped(_) | Self::Error(_))
     }
 }
 
@@ -571,7 +591,7 @@ impl Bridge {
                 return Ok(());
             }
             Request::CollectCancel { sequence, written } => return self.collect_cancel(*sequence, written, emit),
-            Request::Chat(text) => self.write_request(&serde_json::json!({ "text": text }))?,
+            Request::Chat { text, request_id } => self.write_request(&serde_json::json!({ "text": text, "requestId": request_id.to_string() }))?,
         }
         loop {
             let event: Event = self.read_reply(emit)?;
@@ -764,23 +784,25 @@ pub fn connect_conversation(
                 waker();
             }
         };
-        let mut bridge = Bridge::open(worker_shutdown.clone(), OsStr::new(&conversation), project.as_deref(), &emit);
-        for request in pending {
-            if bridge.is_none() {
-                if matches!(&request, Request::CollectCancel { .. }) {
-                    continue;
-                }
-                bridge = Bridge::open(worker_shutdown.clone(), OsStr::new(&conversation), project.as_deref(), &emit);
-            }
-            let Some(active) = bridge.as_mut() else {
-                continue;
+        let Some(mut bridge) = Bridge::open(worker_shutdown, OsStr::new(&conversation), project.as_deref(), &emit) else {
+            return;
+        };
+        loop {
+            let pending_request = pending.recv_timeout(std::time::Duration::from_millis(250));
+            let result = match pending_request {
+                Ok(request) => bridge.send(&request, &emit),
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => match bridge.child.try_wait() {
+                    Ok(None) => continue,
+                    Ok(Some(_)) => Err(io::Error::new(io::ErrorKind::BrokenPipe, "The Agent bridge exited")),
+                    Err(error) => Err(error),
+                },
             };
-            let result = active.send(&request, &emit);
             if let Err(error) = result {
-                bridge = None;
                 emit(Event::ConnectionError(format!(
                     "Agent connection failed: {error}. Build the CLI with pnpm build and check your Agent configuration."
                 )));
+                break;
             }
         }
     });
@@ -839,7 +861,7 @@ mod tests {
                 }
             });
             let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
-            send.send(Request::Chat("A task".into())).unwrap();
+            send.send(Request::Chat { text: "A task".into(), request_id: uuid::Uuid::new_v4() }).unwrap();
             assert!(matches!(next(), Event::Status(status) if status == "Started"));
             shutdown.cancel_task(&send, "cancel-1".into(), "task".into()).unwrap();
             let first = next();
@@ -1114,7 +1136,7 @@ mod tests {
             if request_id == "smoke-list" && approvals.is_empty()));
 
         let prompt = "Please investigate and write a note";
-        requests.send(Request::Chat(prompt.into())).unwrap();
+        requests.send(Request::Chat { text: prompt.into(), request_id: uuid::Uuid::new_v4() }).unwrap();
         let mut title_refreshed = false;
         let mut task_announced = false;
         loop {

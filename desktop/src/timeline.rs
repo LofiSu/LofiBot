@@ -85,10 +85,12 @@ impl Timeline {
                 let (_, reply) = replies.next().expect("checked continuation reply");
                 messages.push(assistant(format!("saved-{}", reply.id), &[], &reply.text, None, false));
             }
-            messages.push(Message::User {
-                id: format!("prompt-{index}"),
-                text: turn.prompt.clone(),
-            });
+            if !turn.restored_prompt {
+                messages.push(Message::User {
+                    id: format!("prompt-{index}"),
+                    text: turn.prompt.clone(),
+                });
+            }
             let response = match (turn.reply.is_empty(), turn.preview.is_empty()) {
                 (_, true) => std::borrow::Cow::Borrowed(turn.reply.as_str()),
                 (true, false) => std::borrow::Cow::Borrowed(turn.preview.as_str()),
@@ -201,11 +203,15 @@ mod tests {
             HistoryEntry {
                 id: "prompt".into(),
                 role: HistoryRole::User,
+                request_id: None,
+                preview_id: None,
                 text: "first\nrequest".into(),
             },
             HistoryEntry {
                 id: "reply".into(),
                 role: HistoryRole::Assistant,
+                request_id: None,
+                preview_id: None,
                 text: "saved result".into(),
             },
         ];
@@ -235,6 +241,8 @@ mod tests {
         let history = [HistoryEntry {
             id: "known".into(),
             role: HistoryRole::Assistant,
+            request_id: None,
+            preview_id: None,
             text: "Saved reply".into(),
         }];
         let reply = |id: &str| crate::bridge::ContinuationReply {
