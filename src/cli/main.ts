@@ -355,7 +355,7 @@ one target chat, copy its oc_... chat id, then set FEISHU_APP_ID, FEISHU_APP_SEC
 and FEISHU_CHAT_ID (or pass --chat). Inbound CLI delivery is one-chat polling only;
 webhook servers and long-connection/WebSocket delivery are not implemented.
 
-State lives in LOFIBOT_HOME or ./.lofibot (SQLite).
+State lives in LOFIBOT_HOME or the platform user-state LofiBot profile (SQLite).
 Section 7 counters are written to <stateDir>/metrics.json and printed by metrics.
 Cloud model: LOFIBOT_API_BASE + LOFIBOT_API_KEY + LOFIBOT_API_MODEL,
 or one provider key: DEEPSEEK_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY,
@@ -604,7 +604,7 @@ async function main(): Promise<void> {
   const home = defaultHome()
   if (cmd === 'demo') {
     // Legacy local fixture flow. `pnpm demo` is the real-channel acceptance runner.
-    await runDemo(home)
+    await runDemo()
     console.log('demo:local ok (fixture baseline; use pnpm demo for real channels)')
     return
   }
