@@ -155,24 +155,27 @@ export class AutoDream {
         const plan = await this.consolidate(work, signal)
         signal.throwIfAborted()
         if (!this.stopped && this.store.isOpen) this.commit(work, plan)
+        else traceOutcome(this.store.tracing, 'aborted', true)
       } catch {
         if (!this.stopped && this.store.isOpen) {
-          this.store.atomic(() => {
-            if (!this.owns(work)) return
+          const retried = this.store.atomic(() => {
+            if (!this.owns(work)) return false
             const original = this.progress(work.session.sessionId)
             this.store.putDoc(STATE_KIND, work.session.sessionId, {
               ...original, retryAt: now + RETRY_MS,
             })
+            return true
           })
-          traceOutcome(this.store.tracing, 'retry', true)
-          this.log('[memory] background consolidation failed; will retry')
-        }
+          traceOutcome(this.store.tracing, retried ? 'retry' : 'lease-lost', true)
+          if (retried) this.log('[memory] background consolidation failed; will retry')
+        } else traceOutcome(this.store.tracing, 'aborted', true)
       } finally {
         if (this.store.isOpen) this.release(work)
         this.work = undefined
         this.controller = undefined
       }
     } catch {
+      traceOutcome(this.store.tracing, 'scheduling-failed', true)
       this.log('[memory] background scheduling failed')
     } finally {
       this.running = false
@@ -408,7 +411,10 @@ export class AutoDream {
       if (!this.owns(work) || session?.status !== 'idle' || session.heartbeat !== work.heartbeat
         || (this.store.getDoc<number>(SCOPE_KIND, work.scope) ?? 0) !== work.scopeThrough
         || this.memory.consolidationScope(work.session) !== work.scope
-        || this.memory.revision(work.scope) !== work.revision) return
+        || this.memory.revision(work.scope) !== work.revision) {
+        this.store.afterCommit(() => traceOutcome(this.store.tracing, 'stale'))
+        return
+      }
       const id = work.session.sessionId
       const checkpoint = {
         sessionThrough: this.progress(id).through, scopeThrough: work.scopeThrough,

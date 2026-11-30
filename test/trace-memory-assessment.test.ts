@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { AutoDream } from '../src/memory/auto-dream.ts'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace'
 import { createAgentTracing } from '../src/harness/tracing.ts'
 import { Store } from '../src/store/sqlite.ts'
@@ -50,4 +51,21 @@ it('marks a handled invalid intake assessment unavailable, while recording the a
     expect(request.parentSpanContext?.spanId).toBe(assessment.spanContext().spanId)
     expect(request.attributes['llm.model_name']).toBe('provider-model')
   } finally { await tracing.shutdown() }
+})
+
+it('marks swallowed background scheduling errors as failed maintenance', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-trace-dream-'))
+  const exporter = new InMemorySpanExporter()
+  const tracing = createAgentTracing({ LOFIBOT_TRACE_ENABLED: '1' }, String, exporter)!
+  const store = new Store(home, { tracing })
+  const memory = new SessionMemory(store, String)
+  const fault = vi.spyOn(store, 'listIdleMemorySessions').mockImplementation(() => { throw new Error('private scheduling fault') })
+  try {
+    await new AutoDream(store, memory, () => undefined, String, () => {}).tick(Date.now())
+    await tracing.flush()
+    const span = exporter.getFinishedSpans().find(span => span.name === 'memory.maintenance')!
+    expect(span.status.code).toBe(2)
+    expect(span.attributes['lofibot.outcome']).toBe('scheduling-failed')
+    expect(JSON.stringify(span.attributes)).not.toContain('private scheduling fault')
+  } finally { fault.mockRestore(); store.close(); await tracing.shutdown(); fs.rmSync(home, { recursive: true, force: true }) }
 })

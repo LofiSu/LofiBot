@@ -104,16 +104,13 @@ export class Outbox {
 
   flush(): Promise<OutboxResult> {
     const operation = async () => {
-      let due: Map<string, number> | undefined
-      try {
-        if (this.tracing && this.store.isOpen) due = new Map(this.store.listDueOutbox(new Date().toISOString()).map(row => [row.id, row.attempts ?? 0]))
-      } catch { /* Observation must not affect delivery. */ }
-      const result = await this.flushOnce()
-      try { if (due && this.store.isOpen) {
-        const rows = this.store.listOutbox().filter(row => due.has(row.id))
+      const claimed = this.tracing ? new Map<string, number>() : undefined
+      const result = await this.flushOnce(claimed)
+      try { if (claimed && this.store.isOpen) {
+        const rows = this.store.listOutbox().filter(row => claimed.has(row.id))
         const unknown = rows.some(row => row.status === 'unknown_outcome')
-        const retry = rows.some(row => row.status === 'pending' && (row.attempts ?? 0) > (due.get(row.id) ?? 0))
-        traceOutcome(this.tracing, unknown ? 'unknown_outcome' : result.failed ? 'failed' : retry ? 'retry' : result.pending ? 'pending' : result.sent ? 'delivered' : 'empty', unknown || result.failed > 0 || retry)
+        const retry = rows.some(row => row.status === 'pending' && (row.attempts ?? 0) > (claimed.get(row.id) ?? 0))
+        traceOutcome(this.tracing, unknown ? 'unknown_outcome' : result.failed ? 'failed' : retry ? 'retry' : result.sent ? 'delivered' : claimed.size ? 'pending' : 'empty', unknown || result.failed > 0 || retry)
       } } catch { /* Delivery is already committed; ignore observation errors. */ }
       return result
     }
@@ -141,7 +138,7 @@ export class Outbox {
     }
   }
 
-  private async flushOnce(): Promise<OutboxResult> {
+  private async flushOnce(observedClaims?: Map<string, number>): Promise<OutboxResult> {
     if (!this.store.isOpen) return { sent: 0, failed: 0, pending: 0 }
     let sent = 0
     let failed = 0
@@ -156,6 +153,7 @@ export class Outbox {
       const claimed = this.store.atomic(() =>
         (row.channel === 'cli' || !storedRestrictedToolPermissions(this.store)) && this.store.claimOutbox(row.id))
       if (!claimed) continue
+      observedClaims?.set(row.id, row.attempts ?? 0)
       if (!adapter) {
         // Local CLI output has no remote hop; keep it non-blocking but explicit.
         if (row.channel === 'cli') {

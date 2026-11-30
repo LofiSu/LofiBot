@@ -67,3 +67,25 @@ it('does not roll back committed business state when lifecycle observation throw
     expect(store.claimInboxRun('owner', 100, 1)?.events).toHaveLength(1)
   } finally { store.close(); await tracing.shutdown(); fs.rmSync(home, { recursive: true, force: true }) }
 })
+
+it('does not attribute an unclaimed channel outcome to this dispatcher flush', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-trace-owned-'))
+  const exporter = new InMemorySpanExporter()
+  const tracing = createAgentTracing({ LOFIBOT_TRACE_ENABLED: '1' }, String, exporter)!
+  const store = new Store(home, { tracing })
+  const row: OutboxRow = { id: 'mine', replyId: 'r1', ticketId: 't1', channel: 'im', thread: 'test', target: {}, text: 'result', status: 'pending', createdAt: new Date().toISOString() }
+  const outbox = new Outbox(store, [{ channel: 'im', send: async () => {
+    store.claimOutbox('other')
+    store.markOwnedOutboxUnknownOutcome('other')
+    return { externalId: 'local-receipt' }
+  } }], { channels: ['im'] })
+  try {
+    store.enqueueOutbox(row)
+    store.enqueueOutbox({ ...row, id: 'other', channel: 'email', replyId: 'r2' })
+    expect(await outbox.flush()).toMatchObject({ sent: 1, failed: 0 })
+    await tracing.flush()
+    const span = exporter.getFinishedSpans().find(span => span.name === 'outbox.flush')!
+    expect(span.status.code).toBe(1)
+    expect(span.attributes['lofibot.outcome']).toBe('delivered')
+  } finally { store.close(); await tracing.shutdown(); fs.rmSync(home, { recursive: true, force: true }) }
+})
