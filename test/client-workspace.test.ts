@@ -121,3 +121,23 @@ it('keeps both projects shells alive through project and workspace tab switches'
  await controller.closeTerminal(b);expect(calls.filter(path=>path.endsWith('/close'))).toEqual(['/api/workspace/terminal/session2/close']);
  await controller.dispose();expect(calls.filter(path=>path.endsWith('/close'))).toHaveLength(2);
 });
+
+it('registers owner-selected roots, binds explicit conversations, and offers a new conversation only on a genuine mismatch',async()=>{
+ const {createWorkspaceController}=await load();const calls:any[]=[];let conflict=false;
+ const controller=createWorkspaceController({async request(path:string,init?:RequestInit){const body=init?.body?JSON.parse(String(init.body)):undefined;calls.push({path,body});
+ if(path.endsWith('/projects'))return Response.json({projects:[{id:'old',name:'Old',status:'ready'}]});
+ if(path.endsWith('/register'))return body.root==='/bad'?Response.json({error:'Not a Git checkout'},{status:400}):Response.json({project:{id:'new',name:'New',status:'ready'}});
+ if(path.endsWith('/conversations'))return Response.json({bot:{id:'b'},conversationId:'new-conversation',project:{id:'new',name:'New',status:'ready'}});
+ if(path.endsWith('/open')&&conflict&&body.conversationId==='existing')return Response.json({code:'conversation_project_conflict',error:'Different project'},{status:409});return Response.json({files:[]});}});
+ await controller.loadProjects();await controller.openProject('old','existing');expect(calls.find(call=>call.path.endsWith('/old/open')).body).toEqual({conversationId:'existing'});
+ await expect(controller.registerProject('/bad')).rejects.toThrow(/Git/);expect(controller.getSnapshot().projectId).toBe('old');
+ await controller.registerProject('/new');expect(controller.getSnapshot().candidateId).toBe('new');expect(controller.getSnapshot().projectId).toBe('old');
+ conflict=true;await expect(controller.openProject('new','existing')).rejects.toThrow();expect(controller.getSnapshot().projectConflict.projectId).toBe('new');
+ expect(calls.some(call=>call.path.endsWith('/conversations'))).toBe(false);const created=await controller.newProjectConversation();expect(created.conversationId).toBe('new-conversation');expect(controller.getSnapshot().projectId).toBe('new');expect(controller.getSnapshot().botInventoryRevision).toBe(1);await controller.dispose();
+});
+
+it('does not offer a new conversation for unrelated project validation conflicts',async()=>{
+ const {createWorkspaceController}=await load();let mutations=0;
+ const controller=createWorkspaceController({async request(path:string){if(path.endsWith('/projects'))return Response.json({projects:[{id:'p',name:'Pending elsewhere',status:'ready'}]});mutations++;return Response.json({error:'Project requires validation'},{status:409});}});
+ await controller.loadProjects();await expect(controller.openProject('p','chat')).rejects.toThrow();expect(controller.getSnapshot().projectConflict).toBeNull();await expect(controller.newProjectConversation()).rejects.toThrow();expect(mutations).toBe(1);expect(controller.getSnapshot().terminalTabs).toEqual([]);await controller.dispose();
+});

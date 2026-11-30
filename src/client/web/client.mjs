@@ -1822,7 +1822,7 @@ export function createClientUI(React, { transport, host = {} }) {
     }, '返回 Bots');
   }
 
-  function Bots() {
+  function Bots({ inventoryRevision = 0 } = {}) {
     const preferenceState = settings.usePreferences();
     const preferences = preferenceState.preferences;
     const railScroller = React.useRef(null);
@@ -2062,6 +2062,9 @@ export function createClientUI(React, { transport, host = {} }) {
     const [saving, setSaving] = React.useState(false);
     const [error, setError] = React.useState('');
     const activeBot = profiles.find(bot => bot.id === selected) ?? profiles[0];
+    React.useEffect(() => {
+      if (preferenceState.loaded && !preferences.lastConversationId && !activeTeam && activeBot?.conversationId) settings.controller.set({ lastConversationId: activeBot.conversationId });
+    }, [preferenceState.loaded, preferences.lastConversationId, activeTeam, activeBot?.conversationId]);
     const [unreadBots, setUnreadBots] = React.useState(() => new Set());
     const viewedBot = React.useRef(null);
     const viewedBotId = section === 'bots' && !activeTeam ? activeBot?.id : null;
@@ -2141,7 +2144,7 @@ export function createClientUI(React, { transport, host = {} }) {
       }
       void load();
       return () => { active = false; };
-    }, [inventoryAttempt]);
+    }, [inventoryAttempt, inventoryRevision]);
 
     React.useEffect(() => {
       if (searching) searchInput.current?.focus();

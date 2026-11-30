@@ -36,7 +36,7 @@ const tabs = new Set(['bots', 'files', 'git', 'terminal', 'tasks', 'activity', '
 /** @param {WorkspaceTransport} transport */
 export function createWorkspaceController(transport) {
   let snapshot = { tab: 'bots', projects: [], candidateId: '', projectId: '', files: [], filePath: '', nextCursor: null,
-    preview: null, git: null, diff: null, error: '', terminalStatus: 'idle', terminalTabs: [], activeTerminalId: '' };
+    preview: null, git: null, diff: null, error: '', terminalStatus: 'idle', terminalTabs: [], activeTerminalId: '', registrationOpen: false, registrationRoot: '', projectActionPending: false, projectConflict: null, botInventoryRevision: 0 };
   const listeners = new Set();
   const abort = new AbortController();
   let disposed = false;
@@ -48,8 +48,10 @@ export function createWorkspaceController(transport) {
     }) });
     if (!response.ok) {
       let detail;
-      try { detail = (await response.json()).error; } catch { /* status remains available */ }
-      throw new Error(typeof detail === 'string' ? detail : `Workspace request failed (${response.status}).`);
+      try { detail = await response.json(); } catch { /* status remains available */ }
+      const error = new Error(typeof detail?.error === 'string' ? detail.error : `Workspace request failed (${response.status}).`);
+      error.status = response.status; error.code = detail?.code;
+      throw error;
     }
     return response.status === 204 ? {} : response.json();
   }
@@ -73,7 +75,21 @@ export function createWorkspaceController(transport) {
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     setTab(tab) { if (tabs.has(tab)) { update({ tab }); if (tab === 'terminal') terminals.focus(); } },
-    chooseProject(candidateId) { update({ candidateId }); },
+    chooseProject(candidateId) { update({ candidateId, projectConflict: null }); },
+    showRegistration(open = true) { update({ registrationOpen: open, registrationRoot: '', error: '' }); },
+    setRegistrationRoot(registrationRoot) { update({ registrationRoot }); },
+    dismissProjectConflict() { update({ projectConflict: null }); },
+    async registerProject(root) {
+      if (typeof root !== 'string' || root.length > 4096 || root.includes('\0') || !(/^[\/]/.test(root) || /^[A-Za-z]:[\\/]/.test(root))) throw new Error('Enter an absolute Git folder path.');
+      if (snapshot.projectActionPending) throw new Error('A project action is pending.');
+      update({ projectActionPending: true });
+      try {
+        const result = await request('/api/workspace/projects/register', { root });
+        if (!result.project?.id || result.project.status !== 'ready') throw new Error('Project validation did not return a ready checkout.');
+        update({ projects: [...snapshot.projects.filter(project => project.id !== result.project.id), result.project], candidateId: result.project.id, registrationOpen: false, registrationRoot: '', error: '' });
+        return result.project;
+      } finally { update({ projectActionPending: false }); }
+    },
     reportError: fail,
     async loadProjects() {
       const result = await request('/api/workspace/projects');
@@ -86,13 +102,31 @@ export function createWorkspaceController(transport) {
       if (!result.project || result.project.id !== id) throw new Error('Invalid project validation response.');
       update({ projects: snapshot.projects.map(project => project.id === id ? result.project : project), error: '' });
     },
-    async openProject(id) {
+    async openProject(id, conversationId) {
       if (snapshot.projects.find(project => project.id === id)?.status !== 'ready') throw new Error('Project requires explicit validation.');
       const turn = ++generation;
-      await request(projectPath(id) + '/open', {});
+      update({ projectConflict: null });
+      try { await request(projectPath(id) + '/open', conversationId ? { conversationId } : {}); }
+      catch (error) {
+        if (generation === turn && error.status === 409 && error.code === 'conversation_project_conflict' && conversationId) update({ projectConflict: { projectId: id, conversationId, message: error.message } });
+        throw error;
+      }
       if (disposed || generation !== turn) return;
       update({ projectId: id, candidateId: id, files: [], filePath: '', nextCursor: null, preview: null, git: null, diff: null, error: '' });
-      await api.listFiles('');
+      try { await api.listFiles(''); } catch (error) { fail(error); }
+    },
+    async newProjectConversation() {
+      const conflict = snapshot.projectConflict;
+      if (!conflict) throw new Error('Choose a project conflict before creating a new conversation.');
+      if (snapshot.projectActionPending) throw new Error('A project action is pending.');
+      update({ projectActionPending: true });
+      try {
+        const result = await request(projectPath(conflict.projectId) + '/conversations', {});
+        if (!result.bot?.id || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(result.conversationId ?? '') || result.project?.id !== conflict.projectId) throw new Error('Invalid project conversation response.');
+        await api.openProject(conflict.projectId, result.conversationId);
+        update({ botInventoryRevision: snapshot.botInventoryRevision + 1, projectConflict: null });
+        return result;
+      } finally { update({ projectActionPending: false }); }
     },
     async listFiles(path = '', cursor = null) {
       const turn = generation;
@@ -160,7 +194,9 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench, set
       if (preferences.lastProjectId && !controller.getSnapshot().candidateId) controller.chooseProject(preferences.lastProjectId);
     }, [preferenceState.loaded, preferences.inspectorTab, preferences.lastProjectId, preferences.terminalOpen]);
     const selectTab = tab => { controller.setTab(tab); const inspectorTab = workspacePreferenceTab(tab); settings.controller.set({ ...(inspectorTab ? { inspectorTab } : {}), terminalOpen: tab === 'terminal' }); };
-    const openProject = async id => { await controller.openProject(id); settings.controller.set({ lastProjectId: id }); };
+    const openProject = async id => { await controller.openProject(id, settings.controller.getSnapshot().preferences.lastConversationId); settings.controller.set({ lastProjectId: id }); };
+    const newConversation = async () => { const created = await controller.newProjectConversation(); settings.controller.set({ lastProjectId: created.project.id, lastConversationId: created.conversationId }); };
+    const chooseFolder = async () => { const selected = await host.chooseProject?.(); if (selected) controller.setRegistrationRoot(typeof selected === 'string' ? selected : selected.root); };
     const candidate = state.projects.find(project => project.id === state.candidateId);
     const selected = state.projects.find(project => project.id === state.projectId);
     const parentPath = state.filePath.split('/').slice(0, -1).join('/');
@@ -185,10 +221,23 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench, set
           h('option', { value:'' }, 'Choose a project'), ...state.projects.map(project=>h('option', { key:project.id, value:project.id }, project.name+(project.status==='ready'?'':' · requires validation'))))),
         candidate?.status==='pending' && h('button', { type:'button', onClick:()=>run(()=>controller.validateProject(candidate.id)) }, 'Validate project'),
         h('button', { type:'button', disabled:candidate?.status!=='ready', onClick:()=>run(()=>openProject(candidate.id)) }, 'Open project'),
+        h('button', { type:'button', onClick:()=>controller.showRegistration() }, 'Add project'),
         h('button', { type:'button', onClick:()=>run(()=>controller.loadProjects()) }, 'Refresh projects')),
       state.error && h('p', { role:'alert', className:'workspace-notice' }, state.error),
+      state.projectConflict && h('aside', { className:'workspace-notice', 'aria-label':'Conversation project conflict' },
+        h('p', null, state.projectConflict.message),
+        h('button', { type:'button', disabled:state.projectActionPending, onClick:()=>run(newConversation) }, 'New conversation for this project'),
+        h('button', { type:'button', disabled:state.projectActionPending, onClick:()=>controller.dismissProjectConflict() }, 'Keep current conversation')),
+      state.registrationOpen && h('dialog', { 'aria-label':'Add project', ref:element=>{if(element&&!element.open)element.showModal();}, onCancel:event=>{event.preventDefault();if(!state.projectActionPending)controller.showRegistration(false);} },
+        h('form', { onSubmit:event=>{event.preventDefault();run(()=>controller.registerProject(state.registrationRoot));} },
+          h('h2', null, 'Add Git project'), h('p', null, 'Choose the existing Git folder you want this profile to use.'),
+          h('label', null, 'Absolute Git folder ', h('input', { name:'root', required:true, maxLength:4096, autoFocus:true, value:state.registrationRoot, disabled:state.projectActionPending, onChange:event=>controller.setRegistrationRoot(event.target.value), placeholder:'/Users/you/project' })),
+          host.chooseProject && h('button', { type:'button', disabled:state.projectActionPending, onClick:()=>run(chooseFolder) }, 'Choose folder'),
+          state.error && h('p', { role:'alert' }, state.error),
+          h('button', { type:'submit', disabled:state.projectActionPending }, state.projectActionPending?'Validating…':'Validate and add project'),
+          h('button', { type:'button', disabled:state.projectActionPending, onClick:()=>controller.showRegistration(false) }, 'Cancel'))),
       ...['bots','files','git','terminal','tasks','activity','settings'].map(tab=>h('section', { key:tab, role:'tabpanel', id:'workspace-panel-'+tab, 'aria-labelledby':'workspace-tab-'+tab, hidden:state.tab!==tab },
-        tab==='bots' ? h(BotWorkbench) : tab==='settings' ? h(settings.SettingsPanel) : tab==='activity' ? h(settings.ActivityPanel) : tab==='tasks' ? h(TaskInspector) : tab==='files' ? h(React.Fragment, null,
+        tab==='bots' ? h(BotWorkbench, { inventoryRevision: state.botInventoryRevision }) : tab==='settings' ? h(settings.SettingsPanel) : tab==='activity' ? h(settings.ActivityPanel) : tab==='tasks' ? h(TaskInspector) : tab==='files' ? h(React.Fragment, null,
           h('div', { className:'workspace-tools' }, h('strong', null, selected?.name ?? 'Open a project to browse files'),
             selected && h('button', { type:'button', onClick:()=>run(()=>controller.listFiles(state.filePath)) }, 'Refresh files'),
             state.filePath && h('button', { type:'button', onClick:()=>run(()=>controller.listFiles(parentPath)) }, 'Parent directory'), h('span', null, state.filePath || '/')),
