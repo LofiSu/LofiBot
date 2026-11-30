@@ -34,3 +34,53 @@ it('assembles multi-chunk Unicode text exactly and retains it across later first
  const history=createHistoryController({botId:'unicode',transport:{async request(path:string){const url=new URL(path,'http://local');if(url.pathname.endsWith('/reply')){requests++;const offset=Number(url.searchParams.get('offset'));const end=Math.min(text.length,offset+4096);return Response.json({text:text.slice(offset,end),nextOffset:end===text.length?null:end,replyVersion:version,totalCharacters:text.length});}return Response.json({turns:[{id:'t',prompt:'x',reply:text.slice(0,8),replyOffset:8,replyTruncated:true,replyVersion:version,status:'completed'}]});}}});
  await history.loadLatest();await history.loadRemainder('t');await history.loadLatest();expect(requests).toBeGreaterThan(10);expect(history.getSnapshot().turns[0].reply).toBe(text);expect(history.getSnapshot().turns[0].replyTruncated).toBe(false);history.dispose();
 });
+
+// Exercise the UI against the actual Store and bounded backend handler, rather
+// than an independent frontend response mock that can hide cursor contracts.
+async function integratedHistoryFixture(name: string) {
+ const [{mkdtempSync,rmSync},{tmpdir},{join},{Store},{ClientBotRegistry},{createClientHistoryRoutes},{createHistoryController}] = await Promise.all([
+  import('node:fs'),import('node:os'),import('node:path'),import('../src/store/index.ts'),import('../src/client/registry.ts'),import('../src/client/history.ts'),load(),
+ ]);
+ const home=mkdtempSync(join(tmpdir(),'history-ui-integrated-'));const store=new Store(home);
+ const registry=new ClientBotRegistry(store,[{id:'local',status:'ready',engines:['ds-agent']}]);const bot=registry.create({name,purpose:'Review history',device:'local',engine:'ds-agent'});
+ const handler=createClientHistoryRoutes({store,registry});
+ const history=createHistoryController({botId:bot.id,transport:{async request(path:string,init?:RequestInit){return handler(new Request('http://localhost'+path,init))!;}}});
+ const append=(start:number,end:number)=>{for(let order=start;order<end;order++)store.putDoc('client_bot_turn_v1',bot.id+'-'+order,{id:bot.id+'-'+order,version:1,order,botId:bot.id,prompt:'P'+order,reply:'R'+order,status:'completed',createdAt:new Date(order*1000).toISOString()});};
+ return{history,append,turnAt(order:number){return registry.history(bot.id).find(turn=>turn.order===order)!;},close(){history.dispose();store.close();rmSync(home,{recursive:true,force:true});}};
+}
+it('backfills a cross-host burst after the old history was fully paged without losing messages',async()=>{
+ const fixture=await integratedHistoryFixture('Burst');
+ try{
+  fixture.append(0,30);await fixture.history.loadLatest();while(fixture.history.getSnapshot().hasMore)await fixture.history.loadOlder();
+  fixture.append(30,55);await fixture.history.loadLatest();await fixture.history.loadOlder();
+  expect(fixture.history.getSnapshot().turns.map((turn:any)=>turn.order)).toEqual([...Array(55).keys()]);
+  expect(fixture.history.getSnapshot().hasMore).toBe(false);
+ }finally{fixture.close();}
+});
+it('keeps overlapping older pages in canonical chronological order after another host adds a page',async()=>{
+ const fixture=await integratedHistoryFixture('Overlap');
+ try{
+  fixture.append(0,20);await fixture.history.loadLatest();fixture.append(20,45);await fixture.history.loadLatest();await fixture.history.loadOlder();
+  expect(fixture.history.getSnapshot().turns.map((turn:any)=>turn.order)).toEqual([...Array(45).keys()]);
+ }finally{fixture.close();}
+});
+
+it('backfills multiple cross-host pages even when a new POST receipt is already visible',async()=>{
+ const fixture=await integratedHistoryFixture('Receipt seam');
+ try{
+  fixture.append(0,30);await fixture.history.loadLatest();while(fixture.history.getSnapshot().hasMore)await fixture.history.loadOlder();
+  fixture.append(30,100);fixture.history.acceptTurn(fixture.turnAt(99));await fixture.history.loadLatest();
+  expect(fixture.history.getSnapshot().turns.map((turn:any)=>turn.order)).toEqual([...Array(100).keys()]);
+ }finally{fixture.close();}
+});
+it('retains the oldest unread cursor while backfilling several newer pages',async()=>{
+ const fixture=await integratedHistoryFixture('Old boundary');
+ try{
+  fixture.append(0,70);await fixture.history.loadLatest();const before=fixture.history.getSnapshot().before;
+  fixture.append(70,145);await fixture.history.loadLatest();
+  expect(fixture.history.getSnapshot().before).toBe(before);expect(fixture.history.getSnapshot().hasMore).toBe(true);
+  expect(fixture.history.getSnapshot().turns.map((turn:any)=>turn.order)).toEqual([...Array(95).keys()].map(order=>order+50));
+  while(fixture.history.getSnapshot().hasMore)await fixture.history.loadOlder();
+  expect(fixture.history.getSnapshot().turns.map((turn:any)=>turn.order)).toEqual([...Array(145).keys()]);
+ }finally{fixture.close();}
+});
