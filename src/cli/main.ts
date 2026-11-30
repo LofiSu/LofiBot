@@ -47,6 +47,7 @@ import { healthProbe } from '../watchdog/health.ts'
 import { startEmbeddedGateway } from '../gateway/embedded.ts'
 import { defaultHome, runDemo } from './demo.ts'
 import { runGatewayCommand } from './gateway.ts'
+import { runClientCommand } from './client.ts'
 import { runImessageCommand } from './imessage.ts'
 import { preflightToolPermissions } from '../harness/tool-permissions.ts'
 import { resolveServeChannelConfigs, runChannelsCheck, startServeChannels } from './channels.ts'
@@ -197,6 +198,7 @@ function help(): void {
   pnpm demo:local           in-memory fixture baseline (not channel acceptance)
   pnpm demo:feishu          real Feishu message API smoke (needs app creds)
   pnpm lofibot init
+  pnpm lofibot client --connect # attach to the shared client backend
   pnpm lofibot tasks
   pnpm lofibot panel            # Panel · Execution (tickets, mandate, executor, outbox)
   pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
@@ -606,6 +608,10 @@ async function main(): Promise<void> {
     // Legacy local fixture flow. `pnpm demo` is the real-channel acceptance runner.
     await runDemo()
     console.log('demo:local ok (fixture baseline; use pnpm demo for real channels)')
+    return
+  }
+  if (cmd === 'client') {
+    await runClientCommand(home, process.argv.slice(3))
     return
   }
   if (cmd === 'init') {
