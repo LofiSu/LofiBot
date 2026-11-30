@@ -263,3 +263,65 @@ test('uses the injected shared service and writes canonical request references b
   expect(runtime.store.listDocs('trigger')).toEqual([])
   await executors.close()
 })
+
+test('stores bounded scoped provisional previews, retracts groups, and clears terminal output', async () => {
+  const { runtime, registry, home } = setup()
+  let emit!: import('../src/client/protocol.ts').ClientEmit
+  let scope!: { conversationId: string; requestId: string }
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const executors = createClientExecutors({ runtime, registry, home, service: { async dispatch(conversationId, request, callback) {
+    emit = callback; scope = { conversationId, requestId: (request as { requestId: string }).requestId }; await gate
+  } } })
+  const bot = registry.create(profile('Preview'))
+  registry.beginTurn(bot.id, 'preview-turn', 'Prompt')
+  const pending = executors.runTurn(bot, 'Prompt', [], new AbortController().signal, { turnId: 'preview-turn' })
+  const frame = (text: string, previewId = 'one') => emit({ version: 1, ...scope, type: 'preview', text, previewId })
+  try {
+    frame('Sec'); frame('ret'); emit({ version: 1, ...scope, requestId: 'foreign', type: 'preview', text: 'Foreign', previewId: 'one' })
+    await eventually(() => registry.findTurn(bot.id, 'preview-turn')?.preview === 'Secret')
+    expect(registry.findTurn(bot.id, 'preview-turn')?.reply).toBeNull()
+    frame('', 'one'); await eventually(() => registry.findTurn(bot.id, 'preview-turn')?.preview === undefined)
+    frame('\uD83D', 'unicode'); frame('\uDE00', 'unicode')
+    await eventually(() => registry.findTurn(bot.id, 'preview-turn')?.preview === '😀')
+    frame('界'.repeat(10000), 'two'); frame('', 'one')
+    await eventually(() => registry.findTurn(bot.id, 'preview-turn')?.previewTruncated === true)
+    expect(Buffer.byteLength(registry.findTurn(bot.id, 'preview-turn')!.preview!)).toBeLessThanOrEqual(16384)
+    emit({ version: 1, ...scope, type: 'reply', text: 'Committed' }); release()
+    expect(await pending).toBe('Committed')
+    expect(registry.findTurn(bot.id, 'preview-turn')?.preview).toBeUndefined()
+    frame('Late'); expect(registry.findTurn(bot.id, 'preview-turn')?.preview).toBeUndefined()
+  } finally { release(); await pending; await executors.close() }
+})
+
+test('registry clears provisional text on restart and rejects late preview writes', () => {
+  const { registry } = setup(); const bot = registry.create(profile('Restart preview'))
+  registry.beginTurn(bot.id, 'restart-preview', 'Prompt')
+  expect(registry.setTurnPreview(bot.id, 'restart-preview', 'Draft')).toBe(true)
+  expect(registry.interruptRunningTurns()).toBe(1)
+  expect(registry.findTurn(bot.id, 'restart-preview')?.preview).toBeUndefined()
+  expect(registry.setTurnPreview(bot.id, 'restart-preview', 'Late')).toBe(false)
+})
+
+
+test('abort removes provisional text and ignores late frames', async () => {
+  const { runtime, registry, home } = setup()
+  let callback!: import('../src/client/protocol.ts').ClientEmit
+  let frame!: import('../src/client/protocol.ts').ClientFrame
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const executors = createClientExecutors({ runtime, registry, home, service: { async dispatch(conversationId, request, emit) {
+    if ((request as { type: string }).type !== 'chat.send') return
+    callback = emit; frame = { version: 1, conversationId, requestId: (request as { requestId: string }).requestId, type: 'preview', previewId: 'group', text: 'Draft' }
+    emit(frame); await gate
+  } } })
+  const bot = registry.create(profile('Abort preview')); registry.beginTurn(bot.id, 'abort-preview', 'Prompt')
+  const abort = new AbortController()
+  const pending = executors.runTurn(bot, 'Prompt', [], abort.signal, { turnId: 'abort-preview' }).catch(error => error)
+  try {
+    await eventually(() => registry.findTurn(bot.id, 'abort-preview')?.preview === 'Draft')
+    abort.abort(); callback(frame)
+    expect(registry.findTurn(bot.id, 'abort-preview')?.preview).toBeUndefined()
+    release(); expect(await pending).toMatchObject({ name: 'AbortError' })
+  } finally { release(); await pending; await executors.close() }
+})

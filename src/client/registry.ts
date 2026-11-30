@@ -107,6 +107,9 @@ export function remoteTurnReceiptId(clientId: string, botId: string, turnId: str
     return 'remote-' + createHash('sha256').update(JSON.stringify([clientId, botId, turnId])).digest('hex');
 }
 export interface BotTurn extends RecordBase {
+    preview?: string;
+    previewTruncated?: boolean;
+    previewVersion?: string;
     botId: string;
     prompt: string;
     status: 'running' | 'completed' | 'failed' | 'interrupted';
@@ -395,6 +398,21 @@ export class ClientBotRegistry {
             return { started: true, turn };
         });
     }
+    setTurnPreview(botId: string, id: string, value?: string, truncated = false): boolean {
+        return this.atomic(() => {
+            const turn = this.findTurn(botId, id);
+            if (!turn || turn.status !== 'running') return false;
+            let preview = value?.slice(0, 16384);
+            if (preview !== undefined) {
+                while (Buffer.byteLength(preview) > 16384) preview = preview.slice(0, -1);
+                if (/[\uD800-\uDBFF]$/.test(preview)) preview = preview.slice(0, -1);
+            }
+            const previewTruncated = value !== undefined ? truncated || preview !== value : undefined;
+            if (turn.preview === preview && turn.previewTruncated === previewTruncated) return true;
+            this.put('turn', { ...turn, preview, previewTruncated, previewVersion: preview === undefined ? undefined : hash(JSON.stringify([preview, previewTruncated])) });
+            return true;
+        });
+    }
     finishTurn(botId: string, id: string, input: {
         status: string;
         reply?: string | null;
@@ -405,13 +423,13 @@ export class ClientBotRegistry {
             const turn = this.findTurn(botId, id);
             if (!turn || turn.status !== 'running')
                 return false;
-            this.put('turn', { ...turn, status: input.status as BotTurn['status'], reply: input.reply ?? null, finishedAt: now() });
+            this.put('turn', { ...turn, preview: undefined, previewTruncated: undefined, previewVersion: undefined, status: input.status as BotTurn['status'], reply: input.reply ?? null, finishedAt: now() });
             return true;
         });
     }
     interruptRunningTurns(): number { return this.atomic(() => { let count = 0; for (const turn of this.all<BotTurn>('turn'))
         if (turn.status === 'running') {
-            this.put('turn', { ...turn, status: 'interrupted', finishedAt: now() });
+            this.put('turn', { ...turn, preview: undefined, previewTruncated: undefined, previewVersion: undefined, status: 'interrupted', finishedAt: now() });
             count++;
         } return count; }); }
     readTrigger(botId: string): {

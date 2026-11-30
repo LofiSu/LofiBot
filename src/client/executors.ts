@@ -117,6 +117,39 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
     let received = false
     let stopped = false
     let cancelOutcome: ClientCancelOutcome | undefined
+    let previewId: string | undefined
+    let preview = ''
+    let previewPending = ''
+    let previewTruncated = false
+    let previewClosed = false
+    let previewTimer: ReturnType<typeof setTimeout> | undefined
+    const clearPreview = (close = true) => {
+      if (previewTimer) clearTimeout(previewTimer)
+      previewTimer = undefined; preview = ''; previewPending = ''; previewTruncated = false
+      if (close) previewClosed = true
+      registry.setTurnPreview(saved.id, turnId)
+    }
+    const updatePreview = (text: string, id: unknown) => {
+      if (previewClosed || signal.aborted || typeof id !== 'string' || id.length > 128) return
+      if (!text) { if (id === previewId) { clearPreview(false); previewId = undefined }; return }
+      if (id !== previewId) { previewId = id; preview = ''; previewPending = ''; previewTruncated = false }
+      if (!previewTruncated) {
+        let chunk = previewPending + text.slice(0, 16385)
+        previewPending = /[\uD800-\uDBFF]$/.test(chunk) ? chunk.slice(-1) : ''
+        if (previewPending) chunk = chunk.slice(0, -1)
+        const combined = preview + chunk
+        const bytes = Buffer.from(combined)
+        preview = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, 16384), { stream: bytes.length > 16384 })
+        previewTruncated = bytes.length > 16384 || text.length > 16385
+      }
+      if (!previewTimer) {
+        previewTimer = setTimeout(() => {
+          previewTimer = undefined
+          if (!previewClosed && !signal.aborted) registry.setTurnPreview(saved.id, turnId, preview, previewTruncated)
+        }, 100)
+        previewTimer.unref()
+      }
+    }
     const inboxKey = { source: 'cli', sourceEventId: 'trg_desktop_' + createHash('sha256').update(JSON.stringify(['desktop-' + conversationId, requestId])).digest('hex') }
     const cancelKnown = (): void => {
       for (const taskId of tasks) {
@@ -127,6 +160,7 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
       }
     }
     const abort = (): void => {
+      clearPreview()
       try {
         const outcome = runtime.cancelInboxTrigger(inboxKey)
         cancelOutcome = outcome
@@ -141,6 +175,9 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
     try {
       runtime.store.putDoc('client_bot_request_v1', JSON.stringify(['desktop-' + conversationId, requestId]), { botId: saved.id, turnId })
       await service.dispatch(conversationId, { version: 1, type: 'chat.send', requestId, text: contextualPrompt(saved, prompt, registry.recentCompletedTurns(saved.id)) }, frame => {
+        if (frame.version !== 1 || frame.conversationId !== conversationId || frame.requestId !== requestId) return
+        if (frame.type === 'preview' && typeof frame.text === 'string') updatePreview(frame.text, frame.previewId)
+        if (['reply', 'receipt', 'stopped', 'error', 'request.error'].includes(frame.type)) clearPreview()
         if (frame.type === 'task' && typeof frame.text === 'string') {
           // chatTurn emits only tasks matching this conversation AND durable
           // trigger identity. Defer control writes until its transaction exits.
@@ -159,7 +196,7 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
       if (reply?.trim()) return reply
       if (received) return 'Message already admitted. The result may be queued, running, or outside the current history page. Inspect task history; retrying this identity will not submit it again.'
       throw new Error('The shared Runtime finished without a committed reply.')
-    } finally { signal.removeEventListener('abort', abort) }
+    } finally { clearPreview(); signal.removeEventListener('abort', abort) }
   }
   const adapters: Record<string, Record<string, ClientTurnExecutor>> = { local: Object.create(null) as Record<string, ClientTurnExecutor> }
   for (const agent of configured) {

@@ -35,9 +35,9 @@ export function projectClientTurn(turn: BotTurn, botId = turn.botId) {
   const preview = prefix(reply, 4000)
   const prompt = prefix(turn.prompt, 4000)
   const provisional = turn as BotTurn & { preview?: string; previewTruncated?: boolean }
-  const previewText = typeof provisional.preview === 'string' ? prefix(provisional.preview, 16384) : undefined
+  const previewText = turn.status === 'running' && typeof provisional.preview === 'string' ? prefix(provisional.preview, 16384) : undefined
   return { id: turn.id, version: turn.version, order: turn.order, botId, prompt, promptTruncated: prompt.length < turn.prompt.length,
-    ...(previewText !== undefined ? { preview: previewText, previewTruncated: provisional.previewTruncated === true || previewText.length < provisional.preview!.length } : {}),
+    ...(previewText !== undefined ? { preview: previewText, ...(typeof turn.previewVersion === 'string' ? { previewVersion: turn.previewVersion.slice(0, 64) } : {}), previewTruncated: provisional.previewTruncated === true || previewText.length < provisional.preview!.length } : {}),
     promptOffset: prompt.length, promptVersion: digest(turn.prompt), status: turn.status,
     reply: turn.reply == null ? null : preview, replyTruncated: preview.length < reply.length, replyOffset: preview.length,
     replyVersion: digest(reply), createdAt: turn.createdAt ?? null, finishedAt: turn.finishedAt ?? null,
