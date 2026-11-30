@@ -13,6 +13,9 @@ export interface LongTermMemoryQuery {
   tags?: string[]
   /** Optional tier filter. Absent means hot and cold entries are both eligible. */
   tier?: LongTermMemoryTier
+  /** Server-owned context scope. Applied before scoring, embedding backfill or grants.
+   * Omitted preserves the existing owner CLI retrieval contract; [] returns no hits. */
+  allowedTicketIds?: readonly string[]
 }
 
 export type LongTermMemoryKind = 'note' | 'ticket' | 'decision' | 'digest'
@@ -361,6 +364,8 @@ export class SpillBackedLongTermMemory {
    */
   query(query: LongTermMemoryQuery): LongTermMemoryEntry[] {
     if (!query.ticketId?.trim()) throw new Error('ticketId is required to query memory')
+    const allowed = query.allowedTicketIds === undefined ? undefined : new Set(query.allowedTicketIds)
+    if (allowed?.size === 0) return []
     const words = queryTokens(query.text)
     if (words.length === 0) return []
     const wanted = normalizeTags(query.tags)
@@ -389,6 +394,7 @@ export class SpillBackedLongTermMemory {
       const candidates: QueryCandidate[] = []
       const tagIndex = new Map<string, number[]>()
       for (const entry of this.store.listDocs<LongTermMemoryEntry>('ltm')) {
+        if (allowed && !allowed.has(entry.ticketId)) continue
         if (query.tier && (entry.tier ?? 'hot') !== query.tier) continue
         if (wanted.length && !wanted.every(tag => entry.tags?.includes(tag))) continue
         const body = this.store.getSpill(entry.spillId)

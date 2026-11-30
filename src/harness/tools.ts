@@ -59,6 +59,8 @@ export type ToolContext = {
 
 export interface ToolDeps {
   memory?: SessionMemory
+  /** Runtime derives the scope; model arguments never supply source ticket grants. */
+  recallContext?: (session: ToolSession, query: string) => readonly string[]
   restrictedToolPermissions?: boolean
   assertCurrentToolPermissions?: () => void
   store: Store
@@ -146,11 +148,14 @@ export class ToolRegistry {
   }
 
   memoryIndex(session: ToolSession, query?: string): string | undefined {
-    try {
-      return this.memoryFor(session.role, session.sessionId)?.index(session, query)
-    } catch {
-      return undefined
+    let index: string | undefined
+    try { index = this.memoryFor(session.role, session.sessionId)?.index(session, query) } catch { /* Fail soft. */ }
+    let recalled: readonly string[] = []
+    if (session.role === 'worker' && query?.trim()) {
+      try { recalled = this.deps.recallContext?.(session, query) ?? [] } catch { /* Keep curated navigation. */ }
     }
+    const combined = [index, ...recalled].filter(Boolean).join('\n')
+    return combined ? this.redact(combined) : undefined
   }
 
   /** Preserve full results in the existing spill store; only Workers can recall them.

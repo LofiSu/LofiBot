@@ -77,7 +77,7 @@ import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
 import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
 import { SkillRegistry } from './env/skills.ts'
 import { persistToolPermissions, preflightToolPermissions, storedRestrictedToolPermissions } from './harness/tool-permissions.ts'
-import { ToolRegistry } from './harness/tools.ts'
+import { ToolRegistry, type ToolSession } from './harness/tools.ts'
 import {
   loadConnectorConfig,
   normalizeConnectorConfig,
@@ -503,6 +503,37 @@ export function loadRuntimeFillVault(
     || strictReadIsolationIncludesPath(resolvedPath, policy, system)
   ) return { reason: 'worker-readable-location' }
   return loadFillVault(filePath)
+}
+
+/** Resolve legacy hybrid memory only from live, fully authorized source Tickets.
+ * Compaction never writes to this index. Summaries remain unverified reference data. */
+export function recallScopedContextMemory(
+  store: Store, memory: SpillBackedLongTermMemory, session: ToolSession, query: string,
+): string[] {
+  if (session.role !== 'worker' || !session.ticketId
+    || session.sessionId !== workerSessionId(session.ticketId) || !query.trim()) return []
+  return store.atomic(() => {
+    const current = store.getDoc<Ticket>('ticket', session.ticketId!)
+    if (!current || current.id !== session.ticketId || current.speculative || current.ended?.silent) return []
+    const threads = new Set(current.threadKeys ?? [])
+    const exposed = current.memoryThreadKeys
+    // Changed or legacy provenance stays Ticket-local, matching SessionMemory scope.
+    const shared = threads.size > 0 && Array.isArray(exposed) && exposed.length > 0
+      && new Set(exposed).size === threads.size && exposed.every(key => threads.has(key))
+    const allowedTicketIds = store.listDocs<Ticket>('ticket').filter(source => {
+      if (source.speculative || source.ended?.silent) return false
+      if (source.id === current.id) return true
+      return shared && Array.isArray(source.threadKeys) && source.threadKeys.length > 0
+        && source.threadKeys.every(key => threads.has(key))
+        && (!source.memoryThreadKeys || source.memoryThreadKeys.every(key => threads.has(key)))
+    }).map(source => source.id)
+    return memory.query({ ticketId: current.id, text: query.slice(0, 8_000), limit: 5, allowedTicketIds })
+      .map(entry => JSON.stringify({
+        type: 'unverified-memory-reference', id: entry.id, sourceTicketId: entry.ticketId,
+        spillId: entry.spillId, text: entry.text,
+        evidenceRefs: (entry.refs ?? []).slice(0, 12).map(ref => ref.id),
+      }))
+  })
 }
 
 export class Runtime {
@@ -2013,6 +2044,7 @@ export class Runtime {
       assertCurrentToolPermissions,
       store,
       memory,
+      recallContext: (session, query) => recallScopedContextMemory(store, longTermMemory, session, query),
       scheduleFollowUp: (ticketId, dueAt, instruction) => runtime.scheduleFollowUp(ticketId, dueAt, instruction),
       ports: bindRolePorts(engine),
       env,
