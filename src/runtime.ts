@@ -1,3 +1,4 @@
+import { createAgentTracing, type AgentTracing } from './harness/tracing.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -546,6 +547,7 @@ export class Runtime {
   /** Classifier used by `ingestAsync`; absent in rules mode. */
   readonly slowPathPolicy?: PolicyClassifier
 
+  private readonly tracing?: AgentTracing
   private readonly redact: (text: string) => string
   private readonly batchWindowMs: number
   private readonly admission: AdmissionRules
@@ -621,6 +623,7 @@ export class Runtime {
     slowPathMode: SlowPathMode
     slowPathPolicy?: PolicyClassifier
     redact: (text: string) => string
+    tracing?: AgentTracing
     batchWindowMs: number
     admission: AdmissionRules
     tools: ToolRegistry
@@ -660,6 +663,7 @@ export class Runtime {
     this.a2aRouter = parts.a2aRouter
     this.slowPathMode = parts.slowPathMode
     this.slowPathPolicy = parts.slowPathPolicy
+    this.tracing = parts.tracing
     this.redact = parts.redact
     this.batchWindowMs = parts.batchWindowMs
     this.admission = parts.admission
@@ -2069,7 +2073,9 @@ export class Runtime {
       publishFeaturePr,
       ...(browserErrands ? { browserErrands } : {}),
     })
+    const tracing = createAgentTracing(baseEnv, redact)
     const harness = new Harness({
+      tracing,
       model,
       models,
       tools,
@@ -2406,6 +2412,7 @@ export class Runtime {
       slowPathMode: slowPath.mode,
       ...(slowPath.classifier ? { slowPathPolicy: slowPath.classifier } : {}),
       redact,
+      tracing,
       batchWindowMs: opts.batchWindowMs ?? 0,
       admission,
       tools,
@@ -4105,6 +4112,7 @@ export class Runtime {
       this.daemon.stop()
       this.autoDream?.stop()
       this.remoteResultWait?.clearAll()
+      await this.tracing?.shutdown()
       try {
         await this.tools.close()
       } catch (error) {

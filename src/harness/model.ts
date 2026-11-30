@@ -62,6 +62,8 @@ export interface VisibleStreamRequest {
 }
 
 export interface Model extends SemanticModel {
+  /** Provider model identifier, distinct from the diagnostic adapter name. */
+  readonly modelId?: string
   complete(request: CompletionRequest): Promise<Completion>
   streamVisible?(request: VisibleStreamRequest): Promise<void>
 }
@@ -248,6 +250,7 @@ export class MockModel implements Model, SemanticPolicy {
 /** OpenAI-compatible chat completions. Posts to `{base}/chat/completions` with a Bearer token. */
 export class HttpOpenAI implements Model, SemanticPolicy {
   readonly name = 'HttpOpenAI'
+  get modelId(): string { return this.model }
   private policyTimeoutMs: number
 
   constructor(
@@ -493,6 +496,7 @@ function anthropicMessages(history: ModelMessage[]) {
 /** Native Claude Messages transport. Local tool execution stays in the existing Harness. */
 export class HttpAnthropic implements Model, SemanticPolicy {
   readonly name = 'HttpAnthropic'
+  get modelId(): string { return this.model }
   private policyTimeoutMs = DEFAULT_POLICY_TIMEOUT_MS
 
   constructor(
