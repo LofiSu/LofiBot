@@ -63,7 +63,7 @@ impl Timeline {
                     id,
                     text: entry.text.clone(),
                 },
-                HistoryRole::Assistant => assistant(id, &[], &entry.text, false, false),
+                HistoryRole::Assistant => assistant(id, &[], &entry.text, None, false),
             }
         }));
         let mut known_ids: HashSet<&str> = history.iter().map(|entry| entry.id.as_str()).collect();
@@ -83,38 +83,45 @@ impl Timeline {
         for (index, turn) in turns.iter().enumerate() {
             while replies.peek().is_some_and(|(slot, _)| *slot == index) {
                 let (_, reply) = replies.next().expect("checked continuation reply");
-                messages.push(assistant(format!("saved-{}", reply.id), &[], &reply.text, false, false));
+                messages.push(assistant(format!("saved-{}", reply.id), &[], &reply.text, None, false));
             }
-            messages.push(Message::User {
-                id: format!("prompt-{index}"),
-                text: turn.prompt.clone(),
-            });
+            if !turn.restored_prompt {
+                messages.push(Message::User {
+                    id: format!("prompt-{index}"),
+                    text: turn.prompt.clone(),
+                });
+            }
+            let response = match (turn.reply.is_empty(), turn.preview.is_empty()) {
+                (_, true) => std::borrow::Cow::Borrowed(turn.reply.as_str()),
+                (true, false) => std::borrow::Cow::Borrowed(turn.preview.as_str()),
+                (false, false) => std::borrow::Cow::Owned(format!("{}\n\n{}", turn.reply, turn.preview)),
+            };
             messages.push(assistant(
                 format!("response-{index}"),
                 &turn.progress,
-                &turn.reply,
-                turn.failed,
+                &response,
+                turn.error.as_deref(),
                 busy && index + 1 == turns.len(),
             ));
         }
         messages.extend(replies.map(|(_, reply)| {
-            assistant(format!("saved-{}", reply.id), &[], &reply.text, false, false)
+            assistant(format!("saved-{}", reply.id), &[], &reply.text, None, false)
         }));
     }
 }
 
-fn assistant(id: String, progress: &[String], reply: &str, failed: bool, open: bool) -> Message {
+fn assistant(id: String, progress: &[String], reply: &str, error: Option<&str>, open: bool) -> Message {
     let mut message = Assistant {
         id,
         completed: (!open).then_some(0),
-        error: failed.then(|| reply.to_owned()),
+        error: error.map(str::to_owned),
         ..Assistant::default()
     };
     for status in progress {
         message.set_text_phase(message.parts.len(), TextPhase::Commentary);
         message.parts.push(Part::Text { text: status.clone() });
     }
-    if !failed && !reply.is_empty() {
+    if !reply.is_empty() {
         message.set_text_phase(message.parts.len(), TextPhase::FinalAnswer);
         message.parts.push(Part::Text { text: reply.to_owned() });
     }
@@ -196,11 +203,15 @@ mod tests {
             HistoryEntry {
                 id: "prompt".into(),
                 role: HistoryRole::User,
+                request_id: None,
+                preview_id: None,
                 text: "first\nrequest".into(),
             },
             HistoryEntry {
                 id: "reply".into(),
                 role: HistoryRole::Assistant,
+                request_id: None,
+                preview_id: None,
                 text: "saved result".into(),
             },
         ];
@@ -208,7 +219,7 @@ mod tests {
             prompt: "second request".into(),
             progress: vec!["Queued".into()],
             reply: "live output".into(),
-            failed: false,
+            ..Turn::default()
         }];
 
         timeline.rebuild(&history, &turns, true, &[]);
@@ -230,6 +241,8 @@ mod tests {
         let history = [HistoryEntry {
             id: "known".into(),
             role: HistoryRole::Assistant,
+            request_id: None,
+            preview_id: None,
             text: "Saved reply".into(),
         }];
         let reply = |id: &str| crate::bridge::ContinuationReply {
@@ -261,18 +274,18 @@ mod tests {
     }
 
     #[test]
-    fn exposes_failed_turn_in_the_timeline_error_slot() {
+    fn displays_a_committed_reply_and_terminal_error_together() {
         let mut timeline = Timeline::default();
         timeline.rebuild(&[], &[Turn {
             prompt: "test".into(),
-            reply: "offline".into(),
-            failed: true,
+            reply: "Saved answer".into(),
+            error: Some("offline".into()),
             ..Turn::default()
         }], false, &[]);
         let Some(Message::Assistant(failed)) = timeline.transcript.messages.last() else {
             panic!("expected assistant error");
         };
         assert_eq!(failed.error.as_deref(), Some("offline"));
-        assert!(failed.parts.is_empty());
+        assert!(matches!(failed.parts.as_slice(), [Part::Text { text }] if text == "Saved answer"));
     }
 }

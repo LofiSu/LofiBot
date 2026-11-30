@@ -46,7 +46,7 @@ function snapshot(store: Store, session: string) {
           approvalId: approval.id,
           decision: approval.status,
           state: progress === 'finished' ? 'completed' : progress,
-          replies: store.listApprovalContinuationReplies(ticket.id, approval.id),
+          replies: store.listApprovalContinuationReplies(ticket.id, approval.id, session),
         }]
       }),
     )
