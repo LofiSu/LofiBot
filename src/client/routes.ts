@@ -1,6 +1,6 @@
 import { ClientBotRegistry, memberTurnId, type BotProfile, type BotProfileInput, type BotTurn, type RegistryDevice } from './registry.ts'
 
-export type ClientTurnExecutor = (bot: BotProfile, prompt: string, history: Array<{ prompt: string; reply?: string | null; status: string }>, signal: AbortSignal) => Promise<string>
+export type ClientTurnExecutor = (bot: BotProfile, prompt: string, history: Array<{ prompt: string; reply?: string | null; status: string }>, signal: AbortSignal, context?: { turnId: string }) => Promise<string>
 export interface ClientRouteOptions {
   registry: ClientBotRegistry
   runTurn?: ClientTurnExecutor
@@ -115,7 +115,7 @@ export function createClientRoutes({ registry, runTurn, adapters = {}, inventory
     const controller = new AbortController()
     active.set(key(bot.id, id), controller)
     try {
-      const reply = await execute(bot, turn.prompt, registry.recentCompletedTurns(bot.id), controller.signal)
+      const reply = await execute(bot, turn.prompt, registry.recentCompletedTurns(bot.id), controller.signal, { turnId: id })
       if (typeof reply !== 'string' || !reply.trim() || Buffer.byteLength(reply) > 1_048_576) throw new Error('Invalid executor result.')
       registry.finishTurn(bot.id, id, { status: controller.signal.aborted ? 'interrupted' : 'completed', ...(controller.signal.aborted ? {} : { reply }) })
     } catch {

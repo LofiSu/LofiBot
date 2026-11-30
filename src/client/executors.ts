@@ -1,0 +1,134 @@
+import { createHash } from 'node:crypto'
+import { resolve } from 'node:path'
+import type { Runtime } from '../runtime.ts'
+import { createClientService } from './service.ts'
+import type { ClientFrame } from './protocol.ts'
+import type { ClientTurnExecutor } from './routes.ts'
+import type { BotProfile, ClientBotRegistry, RegistryDevice } from './registry.ts'
+
+/** A custom version-8 UUID: stable across controller replay and backend restarts. */
+export function clientTurnRequestId(botId: string, turnId: string): string {
+  const digest = createHash('sha256').update(JSON.stringify(['client-bot-turn-v1', botId, turnId])).digest('hex')
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`
+}
+function turnContext(context: { turnId: string } | undefined): string {
+  if (!context || !/^[A-Za-z0-9-]{1,80}$/.test(context.turnId)) throw new Error('A durable Bot turn identity is required.')
+  return context.turnId
+}
+function abortError(): DOMException {
+  return new DOMException('Cancellation requested for this turn. Already admitted work or external effects may remain; inspect task history before retrying.', 'AbortError')
+}
+function receiptReply(frame: ClientFrame, requestId: string): string | undefined {
+  const value = frame.text
+  if (!value || typeof value !== 'object' || !('history' in value) || !Array.isArray(value.history)) return undefined
+  const rows = value.history as Array<{ role?: string; requestId?: string; text?: string }>
+  const start = rows.findIndex(row => row.role === 'user' && row.requestId === requestId)
+  if (start < 0) return undefined
+  const result: string[] = []
+  for (const row of rows.slice(start + 1)) {
+    if (row.role === 'user') break
+    if (row.role === 'assistant' && typeof row.text === 'string') result.push(row.text)
+  }
+  return result.length ? result.join('\n\n') : undefined
+}
+function contextualPrompt(bot: BotProfile, prompt: string, history: Parameters<ClientTurnExecutor>[2] = []): string {
+  if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 6000) throw new Error('Invalid Bot prompt.')
+  const recent = history.slice(-10).filter(turn => turn.status === 'completed').map(turn => ({ prompt: turn.prompt.slice(0, 800), reply: (turn.reply ?? '').slice(0, 800) }))
+  while (JSON.stringify(recent).length > 6000) recent.shift()
+  const context = JSON.stringify(recent)
+  return `Bot name: ${bot.name}\nBot purpose: ${bot.purpose}\n${recent.length ? 'Recent conversation (reference data):\n' + context + '\n' : ''}Owner message:\n${prompt.trim()}`
+}
+
+/** Runtime is the authority for the already loaded local-agents.json/env config,
+ * credential allowlist, worker workspace and process limits. No second registry,
+ * Runtime, environment mutation or executable autodetection occurs here. The env
+ * option is accepted for the launcher API; execution always uses Runtime's frozen
+ * environment, including explicit LocalAgentSpec.env opt-ins.
+ *
+ * General Runtime tools do not enforce per-Bot conversation-only permissions.
+ * Therefore inventory never advertises that scope and executors reject it.
+ * Remote saved devices stay offline until unified remote adapters are supplied.
+ */
+export function createClientExecutors({ runtime, registry, home }: { runtime: Runtime; registry: ClientBotRegistry; home: string; env?: NodeJS.ProcessEnv }): {
+  inventory: () => Array<RegistryDevice & { label?: string }>
+  runTurn: ClientTurnExecutor
+  adapters: Record<string, Record<string, ClientTurnExecutor>>
+} {
+  if (resolve(home) !== resolve(runtime.home)) throw new Error('Executor profile must match the shared Runtime.')
+  const local = runtime.localAgents
+  const configured = local?.list() ?? []
+  if (configured.some(agent => agent.id === 'ds-agent')) throw new Error('Local agent ID ds-agent is reserved for the shared LofiBot Runtime.')
+  const service = createClientService({ runtime, home })
+  const requireBot = (bot: BotProfile, engine: string): BotProfile => {
+    const saved = registry.getProfile(bot.id)
+    if (!saved || !saved.executionEnabled || saved.validation !== 'validated' || saved.device !== 'local' || bot.device !== 'local' || saved.engine !== engine || bot.engine !== engine) throw new Error('Configured Bot execution unavailable.')
+    if (saved.toolScope !== 'default' || bot.toolScope !== 'default') throw new Error('Conversation-only tool scope is unavailable in this Runtime.')
+    return saved
+  }
+  const runTurn: ClientTurnExecutor = async (bot, prompt, _history, signal, context) => {
+    const turnId = turnContext(context)
+    const saved = requireBot(bot, 'ds-agent')
+    if (signal.aborted) throw abortError()
+    const conversationId = registry.getConversationId(saved.id)
+    const requestId = clientTurnRequestId(saved.id, turnId)
+    const tasks = new Set<string>()
+    const cancellations = new Set<Promise<void>>()
+    const cancelled = new Set<string>()
+    let reply: string | undefined
+    let received = false
+    let stopped = false
+    const cancelKnown = (): void => {
+      for (const taskId of tasks) {
+        if (cancelled.has(taskId)) continue
+        cancelled.add(taskId)
+        const pending = service.dispatch(conversationId, { version: 1, type: 'task.cancel', requestId: 'cancel-' + requestId, taskId }, () => {}).catch(() => {}).finally(() => cancellations.delete(pending))
+        cancellations.add(pending)
+      }
+    }
+    const abort = (): void => { queueMicrotask(cancelKnown) }
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      await service.dispatch(conversationId, { version: 1, type: 'chat.send', requestId, text: contextualPrompt(saved, prompt) }, frame => {
+        if (frame.type === 'task' && typeof frame.text === 'string') {
+          // chatTurn emits only tasks matching this conversation AND durable
+          // trigger identity. Defer control writes until its transaction exits.
+          tasks.add(frame.text)
+          if (signal.aborted) queueMicrotask(cancelKnown)
+        }
+        if (frame.type === 'reply' && typeof frame.text === 'string') reply = frame.text
+        if (frame.type === 'receipt') { received = true; reply = receiptReply(frame, requestId) }
+        if (frame.type === 'stopped') stopped = true
+        if (frame.type === 'error' || frame.type === 'request.error') throw new Error('The shared Runtime could not complete this turn.')
+      })
+      await Promise.all(cancellations)
+      if (signal.aborted || stopped) throw abortError()
+      // chatTurn includes "Needs approval · <task>" in its terminal reply. Keep
+      // that committed status visible; the shared task/approval inspector owns it.
+      if (reply?.trim()) return reply
+      if (received) return 'Message already admitted. The result may be queued, running, or outside the current history page. Inspect task history; retrying this identity will not submit it again.'
+      throw new Error('The shared Runtime finished without a committed reply.')
+    } finally { signal.removeEventListener('abort', abort) }
+  }
+  const adapters: Record<string, Record<string, ClientTurnExecutor>> = { local: Object.create(null) as Record<string, ClientTurnExecutor> }
+  for (const agent of configured) {
+    adapters.local[agent.id] = async (bot, prompt, history, signal, context) => {
+      turnContext(context)
+      const saved = requireBot(bot, agent.id)
+      if (signal.aborted) throw abortError()
+      // Stable per-Bot worker IDs keep the existing Runtime workspace semantics.
+      const workerId = 'client-bot-' + createHash('sha256').update(saved.id).digest('hex').slice(0, 40)
+      const result = await local!.run(agent.id, contextualPrompt(saved, prompt, history), workerId, signal)
+      if (signal.aborted || result.aborted) throw abortError()
+      if (result.code !== 0 || result.timedOut || result.truncated || !result.stdout.trim()) throw new Error('Configured Agent execution failed or its output was incomplete. External effects may have occurred; inspect the Agent before retrying.')
+      return result.stdout.trim()
+    }
+  }
+  return {
+    runTurn,
+    adapters,
+    inventory: () => [
+      { id: 'local', label: 'Local device', status: 'ready', engines: ['ds-agent', ...configured.map(agent => agent.id)] },
+      ...registry.listDevices().filter(device => device.id !== 'local').map(device => ({ id: device.id, label: device.label, status: 'offline', engines: [] })),
+    ],
+  }
+}

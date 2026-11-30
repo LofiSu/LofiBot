@@ -41,6 +41,7 @@ export interface LocalAgentRunResult {
   code: number | null
   signal?: string
   timedOut: boolean
+  aborted?: boolean
   truncated: boolean
   stdout: string
   stderr: string
@@ -230,7 +231,9 @@ export class LocalAgentRegistry {
     for (const child of children) killGroup(child.pid, child)
   }
 
-  async run(id: string, task: string, workerId: string): Promise<LocalAgentRunResult> {
+  /** Abort stops only this run's process group; it never shuts down sibling agents. */
+  async run(id: string, task: string, workerId: string, signal?: AbortSignal): Promise<LocalAgentRunResult> {
+    if (signal?.aborted) throw new DOMException('Local agent execution aborted before admission.', 'AbortError')
     if (this.closed) throw new UserError('local agents are shut down; delegation is unavailable')
     const spec = this.specs.get(id)
     if (!spec) {
@@ -276,6 +279,7 @@ export class LocalAgentRegistry {
         env: agentEnv(this.env, spec.env ?? []),
         timeoutMs,
         maxOutputBytes,
+        signal,
         onSpawn: child => {
           this.active.add(child)
           const ownerFile = this.env.LOFIBOT_TEST_DELEGATE_OWNER_FILE
@@ -342,11 +346,13 @@ function spawnAgent(input: {
   env: NodeJS.ProcessEnv
   timeoutMs: number
   maxOutputBytes: number
+  signal?: AbortSignal
   onSpawn?: (child: ReturnType<typeof spawn>) => void
   onDone?: (child: ReturnType<typeof spawn>) => void
 }): Promise<LocalAgentRunResult> {
-  const { spec, args, cwd, env, timeoutMs, maxOutputBytes } = input
+  const { spec, args, cwd, env, timeoutMs, maxOutputBytes, signal: abortSignal } = input
   return new Promise((resolve, reject) => {
+    if (abortSignal?.aborted) { reject(new DOMException('Local agent execution aborted before admission.', 'AbortError')); return }
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(spec.command, args, {
@@ -360,22 +366,30 @@ function spawnAgent(input: {
       reject(new UserError(`could not start local agent ${spec.id}: ${messageOf(error)}`))
       return
     }
-    let stdout = ''
-    let stderr = ''
+    let stdout: Buffer = Buffer.alloc(0)
+    let stderr: Buffer = Buffer.alloc(0)
     let truncated = false
     let timedOut = false
     let settled = false
     let spawnHookError: unknown
-    const append = (current: string, chunk: Buffer): string => {
-      if (current.length >= maxOutputBytes) {
-        truncated = true
-        return current
-      }
-      const next = current + String(chunk)
-      if (next.length <= maxOutputBytes) return next
-      truncated = true
-      return next.slice(0, maxOutputBytes)
+    // Capture bytes, not UTF-16 code units. Decode only complete trailing UTF-8
+    // sequences so replacement characters cannot make the byte cap grow.
+    const append = (current: Buffer, chunk: Buffer): Buffer => {
+      const remaining = maxOutputBytes - current.length
+      if (chunk.length > remaining) truncated = true
+      if (remaining <= 0) return current
+      return Buffer.concat([current, chunk.subarray(0, remaining)])
     }
+    const decode = (value: Buffer): string => {
+      const decoded = new TextDecoder().decode(value, { stream: true })
+      // Invalid input bytes can expand to multi-byte replacement characters.
+      // Canonicalize and cap again before exposing the decoded string.
+      const canonical = Buffer.from(decoded)
+      if (canonical.length > maxOutputBytes) truncated = true
+      return new TextDecoder().decode(canonical.subarray(0, maxOutputBytes), { stream: true })
+    }
+    const abort = (): void => { killGroup(child.pid, child) }
+    const cleanup = (): void => { clearTimeout(timer); abortSignal?.removeEventListener('abort', abort); input.onDone?.(child) }
     child.stdout?.on('data', (chunk: Buffer) => { stdout = append(stdout, chunk) })
     child.stderr?.on('data', (chunk: Buffer) => { stderr = append(stderr, chunk) })
     const timer = setTimeout(() => {
@@ -385,8 +399,7 @@ function spawnAgent(input: {
     const settle = (result: LocalAgentRunResult): void => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      input.onDone?.(child)
+      cleanup()
       if (spawnHookError !== undefined) {
         reject(new UserError(`could not initialize local agent ${spec.id}: ${messageOf(spawnHookError)}`))
       } else {
@@ -396,21 +409,25 @@ function spawnAgent(input: {
     child.on('error', error => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      input.onDone?.(child)
+      cleanup()
       reject(new UserError(`could not start local agent ${spec.id}: ${messageOf(error)}`))
     })
     child.on('close', (code, signal) => {
+      const stdoutText = decode(stdout)
+      const stderrText = decode(stderr)
       settle({
         agent: spec.id,
         code,
         ...(signal ? { signal } : {}),
         timedOut,
         truncated,
-        stdout,
-        stderr,
+        ...(abortSignal?.aborted ? { aborted: true } : {}),
+        stdout: stdoutText,
+        stderr: stderrText,
       })
     })
+    abortSignal?.addEventListener('abort', abort, { once: true })
+    if (abortSignal?.aborted) abort()
     try {
       input.onSpawn?.(child)
     } catch (error) {
