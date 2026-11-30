@@ -1,0 +1,239 @@
+
+ RUN  v3.2.7 /Users/sulin/deepseek-super-agent/.worktrees/tool-system-redesign
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > is unavailable without publisher
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > is unavailable without publisher
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses publishing without an owner approval before publisher or gh calls
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses publishing without an owner approval before publisher or gh calls
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > does not publish while the bound owner approval is pending
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-approval approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > does not publish while the bound owner approval is pending
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > records exact host-computed publish metadata in the pending owner approval
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > records exact host-computed publish metadata in the pending owner approval
+[approval] requested ticketId=ticket-approval approvalId=appr_1 actionId=act_e92d10e671e641c3 action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"} | (commit summary unavailable)
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > records exact host-computed publish metadata in the pending owner approval
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > shows a bounded commit summary in the owner approval action text
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > shows a bounded commit summary in the owner approval action text
+[approval] requested ticketId=ticket-summary approvalId=appr_1 actionId=act_8cb3ddd2c5e3567f action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"} | 3 files changed, 12 insertions(+) README.md | 2 ++ notes.txt | 10 ++++++++++
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > shows a bounded commit summary in the owner approval action text
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses an approved publish after its ticket has ended
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-ended approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-ended approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses an approved publish after its ticket has ended
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > rechecks ticket lifecycle after asynchronous approval preparation
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-ending-during-prepare approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-ending-during-prepare approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > rechecks ticket lifecycle after asynchronous approval preparation
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > consumes one approved publish request after its first publication
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-single-use approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-single-use approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > consumes one approved publish request after its first publication
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > admits only one of two overlapping calls on separate SQLite connections
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-overlapping approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-overlapping approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > admits only one of two overlapping calls on separate SQLite connections
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > does not replay approval after local push succeeds but confirmation fails
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-uncertain approvalId=appr_1 actionId=act_e6ef6db19e7b2398 action=publish_feature_pr {"repo":"o/r","head":"08209f8c728f57c3ef0b9573406355eca6d8a8e0","branch":"peanut/uncertain","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-uncertain approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > does not replay approval after local push succeeds but confirmation fails
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > keeps admission consumed when the process stops before publisher entry
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-stopped-before-publisher approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-stopped-before-publisher approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > keeps admission consumed when the process stops before publisher entry
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > resumes only the matching deferred publish in default mode
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-deferred-admitted approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-deferred-admitted approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > resumes only the matching deferred publish in default mode
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > resumes only the matching deferred publish in restricted mode
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-deferred-admitted approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-deferred-admitted approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > resumes only the matching deferred publish in restricted mode
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > leaves an unconfirmed publisher boundary when result persistence fails
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-confirmation-write-fails approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-confirmation-write-fails approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > leaves an unconfirmed publisher boundary when result persistence fails
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses an approved request bound to different metadata
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-approval approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-approval approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses an approved request bound to different metadata
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > is not exposed to router or watchdog
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > is not exposed to router or watchdog
+[daemon] stop
+
+ ✓ test/publish-feature-pr-tool.test.ts (16 tests) 612ms
+stdout | test/fill-tools.test.ts > fill vault tools > loads an owner-only vault file into the Runtime and never logs a value
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=entries=1 target=browser:checkout.example
+[ingress] slow-path mode=rules timeoutMs=3000
+
+ ✓ test/fill-tools.test.ts (14 tests) 100ms
+ ✓ test/local-env-symlink.test.ts (7 tests) 13ms
+
+ Test Files  3 passed (3)
+      Tests  37 passed (37)
+   Start at  07:02:03
+   Duration  1.97s (transform 445ms, setup 0ms, collect 903ms, tests 725ms, environment 0ms, prepare 105ms)

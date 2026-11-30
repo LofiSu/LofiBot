@@ -601,3 +601,14 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ### Phoenix final local gate
 
 `TMPDIR=<dedicated canonical temporary root> pnpm run test --no-file-parallelism` completed: 219 files passed, 6 skipped; 2255 tests passed, 68 skipped; no failures (576.23 seconds). The previous parallel short-timeout failures and interrupted ENOSPC run are retained as environment evidence, not counted as passes. Final lazy-loading code and conditional assignment lookup passed independent code review; security review passed 12 focused tests. Persistent Phoenix 22.1.0 retained genuine Harness success/error traces: successful `list_tasks` produced 4 OK spans, while a scope-denied tool appeared as ERROR; both kept correct parentage and redacted fixture credentials. Local service is loopback-only, telemetry/external resources/embedded assistant disabled, dedicated state owner-only. PR and remote CI are next; no merge or production upgrade is claimed.
+
+
+## M1 tool-system audit and redesign checkpoint (2026-12-01)
+
+Owner requested a detailed tool-system audit, redesign and implementation, then supplied a static audit for careful bug verification. Baseline: origin/main a91f643. Isolated branch: codex/tool-system-redesign; checkout: .worktrees/tool-system-redesign.
+
+Audit and evidence: docs/dev-loop-runs/2026-12-01-tool-system/00-audit.md and artifacts/. Design: 01-design.md. Confirmed defects include missing input validation, duplicate OpenAI call IDs executing twice, cross-worker stop_job, queued/restored completion after cancellation, inconsistent team/job state, undiscovered MCP invocation, uncertain timeout outcomes, unredacted resource text, UTF-8 output errors and misleading trace outcomes. Follow-up Runtime validation, exact PR/fill approval binding and LocalEnv read-path protections were independently checked rather than reported as bypasses.
+
+Evidence: 13 focused files / 89 tests passed; separate 37 boundary tests overlap that set. New contract harness is RED: 5 contracts failed as expected on the unfixed baseline. Real locked OpenTelemetry SDK and local stdio fixtures used; no live model, remote side effect or production deployment. Source remains unchanged. Independent audit review APPROVE; architecture review APPROVE after module ownership, child execution isolation and small-PR sequencing corrections. Owner design review is next. No implementation PR opened or merged; no full-suite or integration pass claimed.
+
+Next: owner review of the concrete design, then implementation planning, failing regression tests, small scoped PRs, independent code/security review and integration verification. Existing PR274/276 are not incorporated automatically. Main session alone owns project state.

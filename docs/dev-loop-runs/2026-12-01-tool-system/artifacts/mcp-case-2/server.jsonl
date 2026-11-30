@@ -1,0 +1,7 @@
+{"at":1796079613966,"event":"received","message":{"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"lofibot-fixture","version":"0.1.0"}},"jsonrpc":"2.0","id":0}}
+{"at":1796079613967,"event":"received","message":{"method":"notifications/initialized","jsonrpc":"2.0"}}
+{"at":1796079613967,"event":"received","message":{"method":"tools/list","jsonrpc":"2.0","id":1}}
+{"at":1796079613967,"event":"list","version":1}
+{"at":1796079613969,"event":"received","message":{"method":"tools/call","params":{"name":"delayed","arguments":{"delay":1300}},"jsonrpc":"2.0","id":2}}
+{"at":1796079615030,"event":"received","message":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"McpError: MCP error -32001: Request timed out"}}}
+{"at":1796079615270,"event":"side-effect","name":"delayed"}

@@ -1,0 +1,8 @@
+FAIL invalid bash args rejected before executor : Missing expected rejection.
+FAIL missing write body rejected before executor : Missing expected rejection.
+FAIL foreign job cannot be stopped : Missing expected rejection.
+FAIL undiscovered MCP cannot reach server : Missing expected rejection.
+FAIL unconfigured team/publisher tools not advertised : spawn_team advertised
+{"contracts":5,"failed":5,"fixtureExecutorCalls":2,"fixtureMcpCalls":1}
+(node:4376) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
