@@ -4,7 +4,16 @@
 
 [English](README.md) · 简体中文
 
-LofiBot 是一个本地运行的 TypeScript 智能助手，把消息和定时事件转成任务。Router 保持对话畅通，Worker 在独立会话中执行任务。任务状态保存在 SQLite 中，重启后可继续使用。
+LofiBot 是一个本地优先的个人 AI 助手，支持持久记忆、定时任务和原生桌面客户端。TypeScript runtime 把消息交给后台 Worker，使用 SQLite 保存状态，再通过桌面、CLI 和已连接信道投递回复。
+
+## 主要能力
+
+- **对话与执行：** Router 接收和处理消息，Worker 在独立的 async ReAct 会话里执行任务，向 Router 回报结果，再由 Router 通过持久化 Outbox 投递可展示的回复。
+- **持久记忆：** 按作用域管理会话记录、可编辑笔记、互链主题页和有界启动上下文，支持跨会话检索。自动整理核查证据，发布带版本的记忆更新。
+- **主动任务：** 常驻 Daemon 接收定时例程和信道事件，Watchdog 检查停滞的任务。
+- **原生桌面：** Rust/Rune 客户端提供持久会话、流式回复、任务与审批视图、项目终端，以及按会话保存的草稿。
+- **工具与控制：** 支持沙箱执行、可选 MCP 服务、本地专业 Agent 和所有者审批流程。
+- **本地调试：** 按需启用 OpenTelemetry，将 Harness 的模型与工具调用追踪发送至本地 Phoenix。
 
 ## 快速开始
 
@@ -21,6 +30,8 @@ pnpm lofibot init
 pnpm lofibot chat "总结当前未关闭的任务"
 pnpm lofibot tasks
 ```
+
+包名、可执行命令和源码运行命令统一为 `lofibot`，配置使用 `LOFIBOT_*`。
 
 更换模型服务商或迁移已有安装，请看[安装指南](docs/zh/install.md)。同时启用飞书和 iMessage 时，先运行 `pnpm lofibot channels check`，再运行 `pnpm lofibot serve --imessage --feishu`。详细配置和 GitHub 接入见[信道文档](docs/REAL_CHANNELS.md)。
 
@@ -72,3 +83,14 @@ Agent 在授权范围内跨会话复用笔记并自动整理。运行 `pnpm lofi
 ### 可视化调试
 
 参见 [Phoenix 本地调试](docs/PHOENIX.md)：查看每轮模型输入输出、工具调用和耗时，默认脱敏，调试服务不可用不影响 Agent 执行。
+
+## 开发验证
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+```
+
+`pnpm test` 使用离线 fixture。配置模型后的验收需显式运行 `pnpm test:live` 或 `pnpm test:desktop-memory:live`。`pnpm demo` 使用真实信道，可能创建 GitHub issue 和评论，运行前请阅读[信道文档](docs/REAL_CHANNELS.md)。
