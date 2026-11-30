@@ -83,7 +83,7 @@ it('renders shared host-independent controls and keeps untrusted previews as tex
   const walk = (node: any) => { if (!node || typeof node !== 'object') return; nodes.push(node); node.children?.forEach(walk); };
   walk(tree);
   expect(nodes.find(node => node.type===BotWorkbench)).toBeDefined();
-  expect(nodes.filter(node => node.props?.role==='tab').map(node=>node.children[0])).toEqual(['Bots','Files','Git','Terminal','Tasks']);
+  expect(nodes.filter(node => node.props?.role==='tab').map(node=>node.children[0])).toEqual(['Bots','Files','Git','Terminal','Tasks','Activity','Settings']);
   expect(nodes.find(node => node.props?.['aria-label']==='File preview').children).toEqual(['<img src=x onerror=alert(1)>']);
   expect(nodes.some(node => node.props?.dangerouslySetInnerHTML)).toBe(false);
   // xterm owns keyboard and IME composition: no wrapper Enter/send handler exists.

@@ -9,7 +9,31 @@ export type SaveDraftResult =
   | { status: 'saved'; draft: ClientDraft }
   | { status: 'conflict'; current: ClientDraft | null; currentRevision: string | null; candidate: DraftRecovery }
 export interface ClientProject { id: string; root: string; enabled?: boolean; validation?: 'pending' | 'validated' }
-export interface ClientPreferences { version: 1; theme: 'system' | 'light' | 'dark'; sidebarCollapsed: boolean }
+export interface ClientPreferences {
+  version: 1; theme: 'system' | 'light' | 'dark'; sidebarCollapsed: boolean
+  audio?: boolean; notifications?: boolean; inspector?: boolean
+  inspectorTab?: 'details' | 'activity' | 'files' | 'changes' | 'tasks' | 'settings'
+  sidebarWidth?: number; inspectorWidth?: number
+  lastProjectId?: string | null; lastConversationId?: string | null
+  terminalHeight?: number; terminalOpen?: boolean
+}
+/** Pure allowlist validation is also used by explicit native settings import. */
+export function validateClientPreferences(input: unknown): ClientPreferences {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(input))) throw new Error('Invalid UI preferences')
+  const value = input as Record<string, unknown>
+  const optional = ['audio', 'notifications', 'inspector', 'inspectorTab', 'sidebarWidth', 'inspectorWidth', 'lastProjectId', 'lastConversationId', 'terminalHeight', 'terminalOpen']
+  if (Object.keys(value).some(key => !['version', 'theme', 'sidebarCollapsed', ...optional].includes(key)) ||
+      value.version !== 1 || (typeof value.theme !== 'string' || !['system', 'light', 'dark'].includes(value.theme)) || typeof value.sidebarCollapsed !== 'boolean') throw new Error('Invalid UI preferences')
+  for (const key of ['audio', 'notifications', 'inspector', 'terminalOpen']) if (key in value && typeof value[key] !== 'boolean') throw new Error('Invalid UI preference ' + key)
+  if ('inspectorTab' in value && (typeof value.inspectorTab !== 'string' || !['details', 'activity', 'files', 'changes', 'tasks', 'settings'].includes(value.inspectorTab))) throw new Error('Invalid inspector tab')
+  for (const [key, min, max] of [['sidebarWidth', 80, 328], ['inspectorWidth', 224, 600], ['terminalHeight', 120, 1000]] as const) {
+    if (key in value && (typeof value[key] !== 'number' || !Number.isFinite(value[key]) || value[key] < min || value[key] > max)) throw new Error('Invalid UI preference ' + key)
+  }
+  if ('lastProjectId' in value && value.lastProjectId !== null && (typeof value.lastProjectId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value.lastProjectId))) throw new Error('Invalid selected project')
+  if ('lastConversationId' in value && value.lastConversationId !== null && (typeof value.lastConversationId !== 'string' || !validDesktopConversationId(value.lastConversationId))) throw new Error('Invalid selected conversation')
+  return { ...value } as unknown as ClientPreferences
+}
 
 const DRAFT = 'client_draft_v1'
 const RECOVERY = 'client_draft_recovery_v1'
@@ -124,14 +148,10 @@ export class ClientState {
   }
 
   savePreferences(input: unknown): ClientPreferences {
-    if (!input || typeof input !== 'object' || Array.isArray(input) ||
-        ![Object.prototype, null].includes(Object.getPrototypeOf(input))) throw new Error('Invalid UI preferences')
-    const value = input as Record<string, unknown>
-    if (Object.keys(value).length !== 3 || Object.keys(value).some(key => !['version', 'theme', 'sidebarCollapsed'].includes(key)) ||
-        value.version !== 1 || !['system', 'light', 'dark'].includes(value.theme as string) ||
-        typeof value.sidebarCollapsed !== 'boolean') throw new Error('Invalid UI preferences')
-    const preferences: ClientPreferences = { version: 1, theme: value.theme as ClientPreferences['theme'], sidebarCollapsed: value.sidebarCollapsed }
+    const validated = validateClientPreferences(input)
     return this.store.atomic(() => {
+      // Older three-field clients cannot erase optional preferences saved by another host.
+      const preferences = validateClientPreferences({ ...this.readPreferences(), ...validated })
       this.store.putDoc(PREFERENCES, 'shared', preferences)
       return preferences
     }, 'immediate')

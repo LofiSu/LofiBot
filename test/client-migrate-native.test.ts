@@ -37,9 +37,8 @@ test('imports exact case-sensitive drafts, all recoveries, pending projects and 
     expect(state.listRecovery('Case').map(item => item.text).sort()).toEqual(['', 'recover this'])
     expect(state.listProjects()).toMatchObject([{ root: '/historic/missing-checkout', enabled: false, validation: 'pending' }])
     expect(state.projectForConversation('Case')?.id).toBe(state.projectForConversation('case')?.id)
-    expect(state.readPreferences()).toEqual({ version: 1, theme: 'dark', sidebarCollapsed: true })
-    expect(report.pendingSettings.map(item => item.key)).toEqual(['audio', 'inspector', 'panes'])
-    expect(report.pendingSettings.find(item => item.key === 'audio')?.value).toBe(true)
+    expect(state.readPreferences()).toEqual({ version: 1, theme: 'dark', sidebarCollapsed: true, audio: true, inspector: false })
+    expect(report.pendingSettings.map(item => item.key)).toEqual(['panes.7'])
     expect(readFileSync(join(options.sourceHome, 'desktop-drafts', hex('Case')), 'utf8')).toBe('generation-1\n  你好\n ')
     for (const file of report.sourceFiles) {
       expect(createHash('sha256').update(readFileSync(file.snapshotPath)).digest('hex')).toBe(file.sha256)
@@ -146,5 +145,46 @@ test('rejects oversized files and symlinked recovery records without partial wri
     expect(() => importLegacyDesktop(store, options)).toThrow(/regular|symlink/)
     expect(state.listProjects()).toEqual([])
     expect(state.listRecovery('Case')).toEqual([])
+  } finally { store.close() }
+})
+
+test('maps native notification/audio inspector and selected project layout without launching shells', () => {
+  const { store, state, options } = fixture()
+  const file = join(options.sourceHome, 'desktop-settings.json')
+  const source = JSON.stringify({ audio: true, notifications: true, inspector: true, inspector_tab: 'changes', conversation: 'Case', project: 7,
+    panes: { '7': { sidebar: 280, inspector: 330 } }, terminals: { '7': { open: true, height: 340, shells: 2 } } })
+  writeFileSync(file, source)
+  try {
+    const report = importLegacyDesktop(store, options)
+    expect(state.readPreferences()).toMatchObject({ audio: true, notifications: true, inspector: true, inspectorTab: 'changes', lastConversationId: 'Case',
+      lastProjectId: state.listProjects()[0]!.id, sidebarWidth: 280, inspectorWidth: 330, terminalOpen: true, terminalHeight: 340 })
+    expect(report.pendingSettings).toMatchObject([{ key: 'terminals.7.shells', value: 2 }])
+    expect(state.listProjects()[0]!.enabled).toBe(false)
+    expect(readFileSync(file, 'utf8')).toBe(source)
+  } finally { store.close() }
+})
+
+test('native settings preserve existing owner preferences and report unselected project layouts', () => {
+  const { store, state, options } = fixture()
+  state.savePreferences({ version: 1, theme: 'light', sidebarCollapsed: false, audio: false, sidebarWidth: 300 })
+  try {
+    const report = importLegacyDesktop(store, options)
+    expect(state.readPreferences()).toMatchObject({ theme: 'light', audio: false, sidebarWidth: 300 })
+    expect(report.mapping.find(item => item.kind === 'client_preferences_v1')?.action).toBe('preserved')
+    expect(report.pendingSettings.some(item => item.key.startsWith('panes'))).toBe(true)
+  } finally { store.close() }
+})
+
+test.each([
+  { audio: 'yes' }, { notifications: 1 }, { inspector_tab: 'unknown' }, { conversation: '../bad' }, { project: 99 },
+  { project: 7, panes: { '7': { sidebar: 'wide' } } }, { project: 7, terminals: { '7': { open: 'yes' } } },
+  { project: 7, terminals: { '7': { height: 1001 } } },
+])('rejects malformed native settings without partial import: %j', settings => {
+  const { store, state, options } = fixture()
+  writeFileSync(join(options.sourceHome, 'desktop-settings.json'), JSON.stringify(settings))
+  try {
+    expect(() => importLegacyDesktop(store, options)).toThrow()
+    expect(state.listProjects()).toEqual([])
+    expect(state.readDraft('Case')).toBeNull()
   } finally { store.close() }
 })

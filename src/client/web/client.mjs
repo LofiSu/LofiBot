@@ -1,3 +1,4 @@
+import { createSharedSettings } from './settings.mjs';
 import { createComposerDrafts, submitComposerOnEnter } from './drafts.mjs';
 import { createWorkspace } from './workspace.mjs';
 import { DshLofiAvatars } from './avatars.mjs';
@@ -29,6 +30,8 @@ SOFTWARE.
 /** Mount via the existing ds-super-agent-tab client factory. */
 export function createClientUI(React, { transport, host = {} }) {
   const h = React.createElement;
+  const settings = createSharedSettings(React, transport, host);
+  const completionEvents = new Set();
   const request = (...args) => transport.request(...args);
   const subscribeSpeech = host.speech?.subscribe ?? (() => () => {});
   const readSpeech = host.speech?.getSnapshot ?? (() => null);
@@ -566,7 +569,10 @@ export function createClientUI(React, { transport, host = {} }) {
           return;
         }
         setTurns(current => [...current.filter(item => item.id !== turn.id), turn]);
-        if (turn.status === 'completed') onCompleted?.(bot.id, (turn.reply || turn.prompt).slice(0, 180));
+        if (turn.status === 'completed') {
+          onCompleted?.(bot.id, (turn.reply || turn.prompt).slice(0, 180));
+          if (!completionEvents.has(turn.id)) { completionEvents.add(turn.id); void settings.controller.completed({ title: bot.name, body: turn.reply || turn.prompt }).catch(settings.controller.reportError); }
+        }
         await clearSentDraft(sentDraft);
         pendingTurn.current = null;
       } catch {
@@ -973,6 +979,7 @@ export function createClientUI(React, { transport, host = {} }) {
         onUpdated?.(data.results.some(item => item.body.status === 'completed'));
         setHistory(current => [entry, ...current.filter(item => item.id !== entry.id)].slice(0, 20));
         if (data.results.every(item => item.body.status === 'completed')) {
+          if (!completionEvents.has(task.id)) { completionEvents.add(task.id); void settings.controller.completed({ title: team.name, body: 'Team dispatch completed.' }).catch(settings.controller.reportError); }
           if (sentDraft !== undefined) await clearSentDraft(sentDraft);
           if (pending.current?.id === task.id) pending.current = null;
         }
@@ -1816,6 +1823,8 @@ export function createClientUI(React, { transport, host = {} }) {
   }
 
   function Bots() {
+    const preferenceState = settings.usePreferences();
+    const preferences = preferenceState.preferences;
     const railScroller = React.useRef(null);
     const [query, setQuery] = React.useState('');
     const [hoveredBot, setHoveredBot] = React.useState(null);
@@ -1829,35 +1838,25 @@ export function createClientUI(React, { transport, host = {} }) {
         return next;
       });
     }
-    const railWidthKey = 'dsh-bots-sidebar-width';
-    const clampRailWidth = width => width < 160 ? 80 : Math.max(240, Math.min(400, width));
+    const clampRailWidth = width => width < 160 ? 80 : Math.max(160, Math.min(328, width));
     const defaultRailWidth = 288;
     const expandedRail = React.useRef(defaultRailWidth);
-    const [railWidth, setRailWidth] = React.useState(() => {
-      try {
-        const expanded = Number(localStorage.getItem(railWidthKey + '-expanded'));
-        if (Number.isFinite(expanded) && expanded >= 240) expandedRail.current = clampRailWidth(expanded);
-        const width = Number(localStorage.getItem(railWidthKey));
-        if (Number.isFinite(width) && width > 0) {
-          const saved = clampRailWidth(width);
-          if (saved !== 80) expandedRail.current = saved;
-          return saved;
-        }
-      } catch { /* Storage may be unavailable in the host. */ }
-      return defaultRailWidth;
-    });
+    const [railWidth, setRailWidth] = React.useState(defaultRailWidth);
+    React.useEffect(() => {
+      if (!preferenceState.loaded) return;
+      const expanded = clampRailWidth(preferences.sidebarWidth);
+      if (expanded !== 80) expandedRail.current = expanded;
+      setRailWidth(preferences.sidebarCollapsed ? 80 : expanded);
+    }, [preferenceState.loaded, preferences.sidebarWidth, preferences.sidebarCollapsed]);
     const railDrag = React.useRef(null);
     const saveRailWidth = width => {
       if (width !== 80) expandedRail.current = width;
-      try {
-        localStorage.setItem(railWidthKey, String(width));
-        localStorage.setItem(railWidthKey + '-expanded', String(expandedRail.current));
-      } catch { /* Keep the in-memory width. */ }
+      settings.controller.set({ sidebarCollapsed: width === 80, sidebarWidth: expandedRail.current });
     };
     const resizeRail = (width, persist = false) => {
       const next = clampRailWidth(width);
       setRailWidth(next);
-      if (persist) saveRailWidth(next);
+      saveRailWidth(next);
       return next;
     };
     const [searching, setSearching] = React.useState(false);
@@ -1867,28 +1866,24 @@ export function createClientUI(React, { transport, host = {} }) {
     const searchInput = React.useRef(null);
     const searchButton = React.useRef(null);
     const restoreSearchFocus = React.useRef(false);
-    const panelWidthKey = 'dsh-bots-inspector-width';
-    const [panelWidth, setPanelWidth] = React.useState(() => {
-      try {
-        const width = Number(localStorage.getItem(panelWidthKey));
-        if (width >= 280 && width <= 880) return Math.round(width);
-      } catch { /* Use the default width when storage is unavailable. */ }
-      return 320;
-    });
+    const [panelWidth, setPanelWidth] = React.useState(320);
+    React.useEffect(() => {
+      if (preferenceState.loaded) setPanelWidth(preferences.inspectorWidth);
+    }, [preferenceState.loaded, preferences.inspectorWidth]);
     const [panelSpace, setPanelSpace] = React.useState(0);
     const inspectorDocked = panelSpace >= 320;
-    const panelMax = Math.max(280, Math.min(880, panelSpace));
+    const panelMax = Math.max(224, Math.min(600, panelSpace));
     const visiblePanelWidth = Math.min(panelWidth, panelMax);
     const panelDrag = React.useRef(null);
     function resizePanel(width, persist = false) {
-      const next = Math.round(Math.max(280, Math.min(panelMax, width)));
+      const next = Math.round(Math.max(224, Math.min(panelMax, width)));
       setPanelWidth(next);
-      if (persist) {
-        try { localStorage.setItem(panelWidthKey, String(next)); } catch { /* Keep the current width in memory. */ }
-      }
+      settings.controller.set({ inspectorWidth: next });
       return next;
     }
-    const [inspecting, setInspecting] = React.useState(false);
+    const [inspecting, applyInspecting] = React.useState(false);
+    const setInspecting = value => { applyInspecting(value); settings.controller.set({ inspector: value }); };
+    React.useEffect(() => { if (preferenceState.loaded) applyInspecting(preferences.inspector); }, [preferenceState.loaded, preferences.inspector]);
     const [inspectorMounted, setInspectorMounted] = React.useState(false);
     React.useLayoutEffect(() => {
       if (inspecting) {
@@ -2031,6 +2026,12 @@ export function createClientUI(React, { transport, host = {} }) {
     const creationDevice = availableDevices.find(device => device.id === deviceId) ?? availableDevices[0];
     const engines = creationDevice?.engines ?? [];
     const [profiles, setProfiles] = React.useState([]);
+    const appliedConversation = React.useRef(null);
+    React.useEffect(() => {
+      if (!preferenceState.loaded || !preferences.lastConversationId || appliedConversation.current === preferences.lastConversationId) return;
+      const bot = profiles.find(entry => entry.conversationId === preferences.lastConversationId);
+      if (bot) { appliedConversation.current = preferences.lastConversationId; setSelected(bot.id); }
+    }, [preferenceState.loaded, preferences.lastConversationId, profiles]);
     const avatarWrites = React.useRef(new Map());
     const [avatarError, setAvatarError] = React.useState(null);
     const [loading, setLoading] = React.useState(true);
@@ -3739,6 +3740,7 @@ export function createClientUI(React, { transport, host = {} }) {
       setInspectorPage('details');
       setAvatarEditor(null);
       setActiveTeam(team);
+      settings.controller.set({ lastConversationId: null });
       setUnreadTeams(current => current.has(team.id) ? new Set([...current].filter(id => id !== team.id)) : current);
     }
 
@@ -3748,6 +3750,8 @@ export function createClientUI(React, { transport, host = {} }) {
       setAvatarEditor(null);
       setActiveTeam(null);
       setSelected(id);
+      const bot = profiles.find(entry => entry.id === id);
+      if (bot?.conversationId) settings.controller.set({ lastConversationId: bot.conversationId });
     }
 
     function renderTeamInspector(team) {
@@ -3957,7 +3961,7 @@ export function createClientUI(React, { transport, host = {} }) {
     h('path', { d: 'M12 7V4m-3 9h.01m6 0h.01M10 16h4M2 12v3m20-3v3' }));
   }
 
-  return { ClientRoot: createWorkspace(React, { transport, host, BotWorkbench: Bots }), BotWorkbench: Bots, PluginReturn, BotIcon, openWorkspace: openBots, request };
+  return { ClientRoot: createWorkspace(React, { transport, host, BotWorkbench: Bots, settings }), BotWorkbench: Bots, PluginReturn, BotIcon, openWorkspace: openBots, request };
 }
 
 /** Both hosts mount exactly the same root component. Disposal is idempotent. */

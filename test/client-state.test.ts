@@ -111,3 +111,16 @@ test('explicit validated registration promotes an imported pending project witho
     expect(state.listProjects()).toHaveLength(1)
   } finally { store.close() }
 })
+
+test('extended UI preferences validate ranges and retain omitted optional owner settings', () => {
+  const home = fixture(), store = new Store(home)
+  try {
+    const state = new ClientState(store)
+    const extended = { version: 1, theme: 'dark', sidebarCollapsed: false, audio: true, notifications: true, inspector: true, inspectorTab: 'changes', sidebarWidth: 288, inspectorWidth: 320, lastProjectId: 'native_project', lastConversationId: 'Chat', terminalHeight: 340, terminalOpen: true }
+    expect(state.savePreferences(extended)).toEqual(extended)
+    expect(state.savePreferences({ version: 1, theme: 'light', sidebarCollapsed: true })).toMatchObject({ audio: true, inspectorTab: 'changes', theme: 'light' })
+    for (const patch of [{audio:'yes'}, {notifications:1}, {inspectorTab:'unknown'}, {sidebarWidth:79}, {sidebarWidth:329}, {inspectorWidth:223}, {inspectorWidth:601}, {terminalHeight:Infinity}, {terminalHeight:119}, {terminalHeight:1001}, {lastConversationId:'../bad'}, {lastConversationId:'a'.repeat(65)}, {lastProjectId:'../bad'}, {terminalOpen:1}, {apiKey:'secret'}]) {
+      expect(() => state.savePreferences({ ...extended, ...patch })).toThrow()
+    }
+  } finally { store.close() }
+})

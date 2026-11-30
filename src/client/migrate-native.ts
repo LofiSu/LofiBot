@@ -4,7 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Store } from '../store/index.ts'
 import { backupStore } from '../store/backup.ts'
-import { ClientState, type ClientPreferences } from './state.ts'
+import { ClientState, validateClientPreferences, type ClientPreferences } from './state.ts'
 import { validDesktopConversationId } from '../cli/desktop-history.ts'
 
 export interface LegacyDesktopImportOptions { sourceHome: string; sourceId: string; backupDirectory: string }
@@ -228,16 +228,66 @@ export function importLegacyDesktop(store: Store, options: LegacyDesktopImportOp
         insert('client_draft_v1', draft.conversationId, { revision, text: draft.text, sourceId: options.sourceId, legacyGeneration: draft.generation }, draft.source)
       }
     }
-    const supported = new Set(['version', 'theme', 'sidebarCollapsed'])
+    // Rust WorkspaceSettings stores project-indexed pane/terminal layouts. The
+    // shared schema has one last-selected layout: map that selection explicitly;
+    // retain all other layouts and shell counts in the import report, never launch.
+    const supported = new Set(['version', 'theme', 'sidebarCollapsed', 'audio', 'notifications', 'inspector', 'inspector_tab', 'conversation', 'project', 'panes', 'terminals'])
+    const pending = (key: string, value: unknown, reason: string) => report.pendingSettings.push({ key, value, reason })
     for (const key of Object.keys(data.settings).sort()) {
-      if (!supported.has(key)) report.pendingSettings.push({ key, value: data.settings[key], reason: 'No equivalent in shared UI preferences; source snapshot retained for deliberate mapping' })
+      if (!supported.has(key)) pending(key, data.settings[key], 'No equivalent shared UI setting; immutable source snapshot retained')
     }
-    if ('theme' in data.settings || 'sidebarCollapsed' in data.settings) {
-      const existing = store.getDoc('client_preferences_v1', 'shared')
-      if (!existing) {
-        const preferences: ClientPreferences = { version: 1, theme: data.settings.theme as ClientPreferences['theme'] ?? 'system', sidebarCollapsed: data.settings.sidebarCollapsed as boolean ?? false }
-        state.savePreferences(preferences)
+    const preferences: ClientPreferences = { version: 1, theme: data.settings.theme as ClientPreferences['theme'] ?? 'system', sidebarCollapsed: data.settings.sidebarCollapsed as boolean ?? false }
+    for (const key of ['audio', 'notifications', 'inspector'] as const) {
+      if (key in data.settings) {
+        if (typeof data.settings[key] !== 'boolean') fail('invalid ' + key + ' preference')
+        preferences[key] = data.settings[key] as boolean
       }
+    }
+    if ('inspector_tab' in data.settings) preferences.inspectorTab = data.settings.inspector_tab as ClientPreferences['inspectorTab']
+    if ('conversation' in data.settings) preferences.lastConversationId = data.settings.conversation as string | null
+    let selectedProject: number | null = null
+    if ('project' in data.settings) {
+      const project = data.settings.project
+      if (project !== null && (typeof project !== 'number' || !Number.isSafeInteger(project) || !data.projects.some(item => item.id === project))) fail('invalid selected project')
+      selectedProject = project as number | null
+      preferences.lastProjectId = selectedProject === null ? null : stableId(options.sourceId, 'project', String(selectedProject))
+    }
+    for (const field of ['panes', 'terminals'] as const) {
+      if (!(field in data.settings)) continue
+      const layouts = object(data.settings[field])
+      for (const [project, raw] of Object.entries(layouts)) {
+        const entry = object(raw)
+        if (selectedProject === null || project !== String(selectedProject)) {
+          pending(field + '.' + project, raw, 'Per-project layout is retained; shared preferences represent only the explicitly selected project')
+          continue
+        }
+        if (field === 'panes') {
+          for (const [key, value] of Object.entries(entry)) {
+            if (key === 'sidebar' || key === 'inspector') {
+              if (typeof value !== 'number' || !Number.isFinite(value)) fail('invalid pane width')
+              // Match Rust Pane::width when reading historic persisted values.
+              if (key === 'sidebar') preferences.sidebarWidth = Math.max(196, Math.min(328, value as number))
+              else preferences.inspectorWidth = Math.max(224, Math.min(356, value as number))
+            } else pending(field + '.' + project + '.' + key, value, 'Unsupported pane field retained in source snapshot')
+          }
+        } else {
+          if ('open' in entry) {
+            if (typeof entry.open !== 'boolean') fail('invalid terminal open preference')
+            preferences.terminalOpen = entry.open as boolean
+          }
+          if (entry.height !== undefined && entry.height !== null) preferences.terminalHeight = entry.height as number
+          for (const [key, value] of Object.entries(entry)) if (!['open', 'height'].includes(key)) {
+            pending(field + '.' + project + '.' + key, value, key === 'shells'
+              ? 'Historic shell count is non-executable metadata; live PTY sessions require explicit user creation'
+              : 'Unsupported terminal field retained in source snapshot')
+          }
+        }
+      }
+    }
+    validateClientPreferences(preferences)
+    if (Object.keys(data.settings).some(key => supported.has(key) && key !== 'version')) {
+      const existing = store.getDoc('client_preferences_v1', 'shared')
+      if (!existing) state.savePreferences(preferences)
       report.mapping.push({ source: 'desktop-settings.json', kind: 'client_preferences_v1', id: 'shared', action: existing ? 'preserved' : 'imported' })
     }
     // Manifest contains only identities/checksums, never draft text or settings.

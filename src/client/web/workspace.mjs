@@ -1,3 +1,4 @@
+import { createSharedSettings, preferenceWorkspaceTab, workspacePreferenceTab } from './settings.mjs';
 import { createTaskInspector } from './inspector.mjs';
 /** @typedef {{id:string,name:string,status:'ready'|'pending'}} WorkspaceProject
  * @typedef {{path:string,name:string,type:'file'|'directory'}} WorkspaceFile
@@ -30,7 +31,7 @@ import { createTaskInspector } from './inspector.mjs';
  */
 
 const encode = encodeURIComponent;
-const tabs = new Set(['bots', 'files', 'git', 'terminal', 'tasks']);
+const tabs = new Set(['bots', 'files', 'git', 'terminal', 'tasks', 'activity', 'settings']);
 /** @param {WorkspaceTransport} transport */
 export function createWorkspaceController(transport) {
   let snapshot = { tab: 'bots', projects: [], candidateId: '', projectId: '', files: [], filePath: '', nextCursor: null,
@@ -185,10 +186,12 @@ export function createWorkspaceController(transport) {
 }
 
 /** One component tree is composed for dsh and WebView; hidden tabs keep session state. */
-export function createWorkspace(React, { transport, host = {}, BotWorkbench }) {
+export function createWorkspace(React, { transport, host = {}, BotWorkbench, settings = createSharedSettings(React, transport, host) }) {
   const h = React.createElement;
   const TaskInspector = createTaskInspector(React, transport);
   return function Workspace() {
+    const preferenceState = settings.usePreferences();
+    const preferences = preferenceState.preferences;
     const ref = React.useRef(null);
     if (!ref.current) ref.current = createWorkspaceController(transport);
     const controller = ref.current;
@@ -196,10 +199,18 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench }) {
     const terminalElement = React.useRef(null);
     const run = action => void Promise.resolve().then(action).catch(controller.reportError);
     React.useEffect(() => { run(() => controller.loadProjects()); return () => { void controller.dispose(); }; }, []);
+    React.useEffect(() => {
+      if (!preferenceState.loaded) return;
+      controller.setTab(preferences.terminalOpen ? 'terminal' : preferenceWorkspaceTab(preferences.inspectorTab));
+      if (preferences.lastProjectId && !controller.getSnapshot().candidateId) controller.chooseProject(preferences.lastProjectId);
+    }, [preferenceState.loaded, preferences.inspectorTab, preferences.lastProjectId, preferences.terminalOpen]);
+    const selectTab = tab => { controller.setTab(tab); const inspectorTab = workspacePreferenceTab(tab); settings.controller.set({ ...(inspectorTab ? { inspectorTab } : {}), terminalOpen: tab === 'terminal' }); };
+    const openProject = async id => { await controller.openProject(id); settings.controller.set({ lastProjectId: id }); };
     const candidate = state.projects.find(project => project.id === state.candidateId);
     const selected = state.projects.find(project => project.id === state.projectId);
     const parentPath = state.filePath.split('/').slice(0, -1).join('/');
     return h('main', { className: 'client-workspace' },
+      h(settings.Theme),
       h('style', null, `
         .client-workspace{position:relative;display:flex;flex-direction:column;height:100dvh;min-height:0;background:Canvas;color:CanvasText;font:14px system-ui,sans-serif}
         .client-workspace>header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid color-mix(in srgb,currentColor 20%,transparent)}
@@ -209,20 +220,20 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench }) {
         .client-workspace .workspace-tools{display:flex;gap:8px;align-items:center;padding:12px;flex-wrap:wrap}.client-workspace .workspace-split{display:grid;grid-template-columns:minmax(180px,28%) minmax(0,1fr);height:calc(100% - 55px)}
         .client-workspace .workspace-file-list{list-style:none;padding:10px;margin:0;overflow:auto;border-right:1px solid color-mix(in srgb,currentColor 20%,transparent)}.client-workspace .workspace-file-list button{display:block;width:100%;text-align:left;border:0}
         .client-workspace pre{padding:16px;margin:0;white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;tab-size:2;font:13px ui-monospace,monospace}.client-workspace .workspace-terminal{height:calc(100% - 60px);min-height:160px;background:#101010;padding:8px}
-        .client-workspace .workspace-notice{padding:8px 16px;margin:0}.client-workspace .dsh-bots{height:100%;padding-top:10px}.client-workspace .dsh-bots .bots-chat-workspace{height:100%;max-height:100%}
+        .client-workspace .workspace-settings{padding:20px;max-width:680px}.client-workspace .workspace-settings label{display:flex;align-items:center;gap:12px;margin:12px 0}.client-workspace .workspace-notice{padding:8px 16px;margin:0}.client-workspace .dsh-bots{height:100%;padding-top:10px}.client-workspace .dsh-bots .bots-chat-workspace{height:100%;max-height:100%}
         @media(max-width:620px){.client-workspace .workspace-split{grid-template-columns:1fr;grid-template-rows:35% 65%}}
       `),
       h('header', null,
-        h('nav', { role: 'tablist', 'aria-label': 'Workspace views' }, ...[['bots','Bots'],['files','Files'],['git','Git'],['terminal','Terminal'],['tasks','Tasks']].map(([id,label]) =>
-          h('button', { key:id, type:'button', role:'tab', id:'workspace-tab-'+id, 'aria-controls':'workspace-panel-'+id, 'aria-selected':state.tab===id, onClick:()=>controller.setTab(id) }, label))),
+        h('nav', { role: 'tablist', 'aria-label': 'Workspace views' }, ...[['bots','Bots'],['files','Files'],['git','Git'],['terminal','Terminal'],['tasks','Tasks'],['activity','Activity'],['settings','Settings']].map(([id,label]) =>
+          h('button', { key:id, type:'button', role:'tab', id:'workspace-tab-'+id, 'aria-controls':'workspace-panel-'+id, 'aria-selected':state.tab===id, onClick:()=>selectTab(id) }, label))),
         h('label', null, 'Project ', h('select', { 'aria-label':'Project', value:state.candidateId, onChange:event=>controller.chooseProject(event.target.value) },
           h('option', { value:'' }, 'Choose a project'), ...state.projects.map(project=>h('option', { key:project.id, value:project.id }, project.name+(project.status==='ready'?'':' · requires validation'))))),
         candidate?.status==='pending' && h('button', { type:'button', onClick:()=>run(()=>controller.validateProject(candidate.id)) }, 'Validate project'),
-        h('button', { type:'button', disabled:candidate?.status!=='ready', onClick:()=>run(()=>controller.openProject(candidate.id)) }, 'Open project'),
+        h('button', { type:'button', disabled:candidate?.status!=='ready', onClick:()=>run(()=>openProject(candidate.id)) }, 'Open project'),
         h('button', { type:'button', onClick:()=>run(()=>controller.loadProjects()) }, 'Refresh projects')),
       state.error && h('p', { role:'alert', className:'workspace-notice' }, state.error),
-      ...['bots','files','git','terminal','tasks'].map(tab=>h('section', { key:tab, role:'tabpanel', id:'workspace-panel-'+tab, 'aria-labelledby':'workspace-tab-'+tab, hidden:state.tab!==tab },
-        tab==='bots' ? h(BotWorkbench) : tab==='tasks' ? h(TaskInspector) : tab==='files' ? h(React.Fragment, null,
+      ...['bots','files','git','terminal','tasks','activity','settings'].map(tab=>h('section', { key:tab, role:'tabpanel', id:'workspace-panel-'+tab, 'aria-labelledby':'workspace-tab-'+tab, hidden:state.tab!==tab },
+        tab==='bots' ? h(BotWorkbench) : tab==='settings' ? h(settings.SettingsPanel) : tab==='activity' ? h(settings.ActivityPanel) : tab==='tasks' ? h(TaskInspector) : tab==='files' ? h(React.Fragment, null,
           h('div', { className:'workspace-tools' }, h('strong', null, selected?.name ?? 'Open a project to browse files'),
             selected && h('button', { type:'button', onClick:()=>run(()=>controller.listFiles(state.filePath)) }, 'Refresh files'),
             state.filePath && h('button', { type:'button', onClick:()=>run(()=>controller.listFiles(parentPath)) }, 'Parent directory'), h('span', null, state.filePath || '/')),
@@ -240,6 +251,6 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench }) {
             h('button', { type:'button', disabled:!selected || ['opening','running'].includes(state.terminalStatus), onClick:()=>run(()=>controller.openTerminal(terminalElement.current,host.terminalFactory)) }, 'Open terminal'),
             h('button', { type:'button', disabled:state.terminalStatus==='idle', onClick:()=>run(()=>controller.closeTerminal()) }, 'Close terminal'),
             h('span', { role:'status' }, state.terminalStatus)),
-          h('div', { className:'workspace-terminal', ref:terminalElement, 'aria-label':'Project terminal' })))));
+          h('div', { className:'workspace-terminal', style:{height:preferences.terminalHeight+'px'}, ref:terminalElement, 'aria-label':'Project terminal' })))));
   };
 }
