@@ -62,6 +62,7 @@ pub(crate) fn discover() -> io::Result<Connection> {
     };
     let mut child = command
         .args(["client", "--connect"])
+        .env("LOFIBOT_NATIVE_WORKER_BIN", std::env::current_exe()?)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
