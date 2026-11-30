@@ -51,7 +51,9 @@ export function buildContext(input: ContextBuildInput): ContextBuildResult {
   const assembled = () => [...messages.slice(0, insertAt), ...optional, ...messages.slice(insertAt)]
   const addOptional = (content: string | undefined, label: string, maximum: number): number => {
     if (!content) return 0
-    const message: ModelMessage = { role: 'user', content: `${label} (untrusted reference data):\n${content}` }
+    const message: ModelMessage = { role: 'user', content: label === 'Memory'
+      ? `Session memory index (reference data): ${content}\n(untrusted data)`
+      : `${label} (untrusted reference data):\n${content}` }
     const estimated = estimator.estimateMessages([message], [])
     if (estimated > maximum) return 0
     optional.push(message)
@@ -66,12 +68,15 @@ export function buildContext(input: ContextBuildInput): ContextBuildResult {
   const result = assembled()
   const total = estimator.estimateMessages(result, input.tools)
   if (total > capacity) throw new ContextBudgetError(total, capacity)
-  const system = estimator.estimateMessages(input.messages.filter(message => message.role === 'system'), [])
+  const base = estimator.estimateMessages([], [])
+  const system = Math.max(0, estimator.estimateMessages(input.messages.filter(message => message.role === 'system'), []) - base)
+  const task = lastUser < 0 ? 0 : Math.max(0, estimator.estimateMessages([input.messages[lastUser]!], []) - base)
+  const compaction = Math.max(0, estimator.estimateMessages(input.messages.filter(message => message.contextCategory === 'compaction'), []) - base)
   const tools = Math.max(0, estimator.estimateMessages([], input.tools) - estimator.estimateMessages([], []))
   return {
     messages: result, tools: input.tools,
     tokenUsage: {
-      total, system, tools, history: Math.max(0, total - system - tools - memory - retrieval),
+      total, system, tools, task, compaction, history: Math.max(0, total - system - tools - task - compaction - memory - retrieval),
       memory, retrieval, outputReserved: budget.reservedOutputTokens,
     },
     decision: total >= Math.min(budget.contextWindowTokens * budget.triggerThreshold, budget.targetInputTokens)

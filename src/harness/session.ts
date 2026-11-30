@@ -126,6 +126,28 @@ export class SessionJournal {
     return entry
   }
 
+  /** Compare-and-append under the existing SQLite writer transaction. */
+  appendCompaction(sessionId: string, expected: readonly JournalEntry[], event: Record<string, unknown>): JournalEntry {
+    if (!this.store.isOpen) throw new Error('Compaction requires an open journal store')
+    return this.store.atomic(() => {
+      if (JSON.stringify(this.history(sessionId)) !== JSON.stringify(expected)) throw new Error('Session changed during compaction')
+      const timestamp = new Date().toISOString()
+      const entry: JournalEntry = { ...event, kind: 'compaction', id: randomUUID(),
+        parentId: this.tails.get(sessionId) ?? null, timestamp, t: timestamp, sessionId }
+      const line = JSON.stringify(entry)
+      this.store.appendMessage(sessionId, 'compaction', line)
+      const existing = this.store.listSessions().find(row => row.id === sessionId)
+      if (existing) this.store.upsertSession({ ...existing, heartbeat: timestamp })
+      // Never publish a rolled-back SQLite checkpoint into the JSONL fallback.
+      this.store.afterCommit(() => {
+        this.tails.set(sessionId, entry.id!)
+        try { fs.appendFileSync(path.join(this.dir, `${sessionId}.jsonl`), `${line}\n`) }
+        catch { this.log('[harness] journal compaction mirror write failed; SQLite checkpoint retained') }
+      })
+      return entry
+    }, 'immediate')
+  }
+
   /** Prior turns for this session. The next model call is built from these entries. */
   history(sessionId: string): JournalEntry[] {
     const lines = this.lines(sessionId)

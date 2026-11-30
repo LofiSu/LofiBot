@@ -22,6 +22,8 @@ export interface TokenEstimator {
 export interface ContextTokenUsage {
   total: number
   system: number
+  task: number
+  compaction: number
   tools: number
   history: number
   memory: number

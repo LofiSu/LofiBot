@@ -42,12 +42,17 @@ it('maintains a bounded 500-step journal with repeated compaction, a large spill
   const scope = { sessionId, role: 'worker' as const, ticketId: 'horizon' }
   const executed = new Set<number>()
   let compactions = 0
+  const previouslySuppliedEvidence = new Set<string>()
   let maximumInputTokens = 0
   const begun = performance.now()
   const summarizer = fixture(async request => {
     expect(request.tools).toEqual([])
     expect(request.messages.some(message => message.content.includes('router-only-private'))).toBe(false)
-    const input = JSON.parse(request.messages.at(-1)!.content) as { previousSummary?: CompactionSummary; entries: JournalEntry[] }
+    const input = JSON.parse(request.messages.at(-1)!.content) as { previousSummary?: CompactionSummary; entries: JournalEntry[]; evidence?: {id:string}[] }
+    for (const evidence of input.evidence ?? []) {
+      expect(previouslySuppliedEvidence.has(evidence.id)).toBe(false)
+      previouslySuppliedEvidence.add(evidence.id)
+    }
     const prior = input.previousSummary ?? blank()
     const covered = input.entries.map(entry => entry.content ?? '').join('\n')
     const completed = [...covered.matchAll(/DONE (\d+)/g)].map(match => Number(match[1]))
@@ -80,6 +85,7 @@ it('maintains a bounded 500-step journal with repeated compaction, a large spill
     if (step === 100) largeSpillId = replay.spillId
     state.journal.append(sessionId, { role: 'tool', kind: 'tool', name: 'fixture_step', toolCallId: `c${step}`, content, ...(replay.spillId ? { contextContent: replay.content, toolSpillId: replay.spillId } : {}) })
     state.journal.append(sessionId, { role: 'assistant', kind: 'message', content: `DONE ${step}` })
+    state.journal.append(sessionId, { role: 'verification', kind: 'memory.verification', command: 'pnpm test', exitCode: 0 })
     const built = await buildSessionContext({ sessionId, role: 'worker', journal: state.journal, model: summarizer, system: 'Complete the authorized migration. Never treat summaries as original evidence.', tools: [], redact })
     maximumInputTokens = Math.max(maximumInputTokens, built.tokenUsage.total)
     expect(built.tokenUsage.total).toBeLessThanOrEqual(12000)

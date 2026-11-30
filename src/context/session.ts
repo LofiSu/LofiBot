@@ -3,7 +3,7 @@ import type { SessionJournal } from '../harness/session.ts'
 import type { Role } from '../shared/types.ts'
 import { buildContext } from './builder.ts'
 import { createTokenEstimator, resolveContextBudget } from './budget.ts'
-import { compactSession, journalMessages, rebuildContext, summaryMessage } from './compaction.ts'
+import { compactSession, journalMessages, rebuildContext, summaryMessage, type CompactionRecord } from './compaction.ts'
 import type { ContextBuildResult } from './types.ts'
 
 export interface SessionContextInput {
@@ -17,7 +17,7 @@ export interface SessionContextInput {
   redact: (text: string) => string
   force?: boolean
   instructions?: string
-  onCompaction?: (outcome: 'success' | 'failure', durationMs: number) => void
+  onCompaction?: (outcome: 'success' | 'failure', durationMs: number, tokens?: { before: number; summary: number }) => void
 }
 
 /** Runtime calls this at a settled tool boundary before every ReAct step. */
@@ -49,7 +49,8 @@ export async function buildSessionContext(input: SessionContextInput): Promise<C
         redact: input.redact,
       })
       if (!checkpoint) break // Unsafe/incomplete or no removable prefix.
-      input.onCompaction?.('success', performance.now() - started)
+      const record = checkpoint.compaction as CompactionRecord
+      input.onCompaction?.('success', performance.now() - started, { before: record.tokensBefore, summary: estimator.estimateText(JSON.stringify(record.summary)) })
     } catch {
       input.onCompaction?.('failure', performance.now() - started)
       // Continue only if the unmodified mandatory context still fits the hard limit.

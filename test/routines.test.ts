@@ -38,10 +38,9 @@ function writeRoutines(home: string, value: unknown): void {
   fs.writeFileSync(path.join(home, 'routines.json'), JSON.stringify(value))
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const runtime of runtimes.splice(0)) {
-    runtime.daemon.stop()
-    runtime.store.close()
+    await runtime.finish()
   }
   for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true })
 })
