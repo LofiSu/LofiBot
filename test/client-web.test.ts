@@ -70,7 +70,7 @@ it('loads workbench inventories through the transport and removes global listene
     const ui = createClientUI(React, { host: { standalone: true }, transport: {
       async request(path: string) { calls.push(path); return Response.json({ bots: [], devices: [], teams: [] }); },
     } });
-    ui.ClientRoot();
+    ui.BotWorkbench();
     const cleanups = effects.map(effect => effect());
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(calls).toContain('/api/bots?view=profiles');

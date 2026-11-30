@@ -1,0 +1,111 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { pathToFileURL } from 'node:url';
+const load = () => import(pathToFileURL(process.cwd() + '/src/client/web/workspace.mjs').href);
+afterEach(() => vi.useRealTimers());
+describe('shared workspace controller', () => {
+  it('requires explicit validation before opening imported projects and previews file text', async () => {
+    const { createWorkspaceController } = await load();
+    const calls: { path: string; body?: unknown }[] = [];
+    const transport = { async request(path: string, init?: RequestInit) {
+      calls.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (path.endsWith('/projects')) return Response.json({ projects: [{ id: 'old', name: 'Imported', status: 'pending' }] });
+      if (path.endsWith('/validate')) return Response.json({ project: { id: 'old', name: 'Imported', status: 'ready' } });
+      if (path.endsWith('/preview')) return Response.json({ text: '<script>hostile</script>', truncated: false });
+      if (path.includes('/files')) return Response.json({ files: [{ path: 'src/a.ts', name: 'a.ts', type: 'file' }], nextCursor: null });
+      return Response.json({});
+    } };
+    const controller = createWorkspaceController(transport);
+    await controller.loadProjects();
+    await expect(controller.openProject('old')).rejects.toThrow(/validat/i);
+    expect(calls.some(call => call.path.endsWith('/open'))).toBe(false);
+    await controller.validateProject('old');
+    await controller.openProject('old');
+    await controller.preview('src/a.ts');
+    expect(controller.getSnapshot().preview.text).toBe('<script>hostile</script>');
+    expect(calls.at(-1)).toEqual({ path: '/api/workspace/projects/old/preview', body: { path: 'src/a.ts' } });
+    controller.dispose();
+  });
+  it('keeps a real terminal session across hidden tabs and closes only on disposal', async () => {
+    vi.useFakeTimers();
+    const { createWorkspaceController } = await load();
+    const calls: { path: string; body?: unknown }[] = [];
+    let onData: ((text: string) => void) | undefined;
+    let dataDisposed = 0; let terminalDisposed = 0;
+    const writes: string[] = [];
+    const terminal = { cols: 90, rows: 24, open() {}, write: (text: string) => writes.push(text), focus() {},
+      onData: (listener: (text: string) => void) => { onData = listener; return { dispose: () => dataDisposed++ }; },
+      dispose: () => terminalDisposed++ };
+    const controller = createWorkspaceController({ async request(path: string, init?: RequestInit) {
+      calls.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (path.endsWith('/projects')) return Response.json({ projects: [{ id: 'p', name: 'Project', status: 'ready' }] });
+      if (path.endsWith('/terminal/open')) return Response.json({ sessionId: 'pty1' });
+      if (path.endsWith('/poll')) return Response.json({ output: '\u001b[32mready\u001b[0m', exited: false });
+      return Response.json({ files: [] });
+    } });
+    await controller.loadProjects(); await controller.openProject('p');
+    await controller.openTerminal({}, () => terminal);
+    onData?.('你好\r'); await Promise.resolve();
+    expect(calls.find(call => call.path.endsWith('/input'))?.body).toEqual({ bytes: [...new TextEncoder().encode('你好\r')] });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(writes.join('')).toContain('ready');
+    controller.setTab('files'); controller.setTab('terminal');
+    expect(calls.filter(call => call.path.endsWith('/terminal/open'))).toHaveLength(1);
+    expect(calls.some(call => call.path.endsWith('/close'))).toBe(false);
+    await controller.dispose(); await controller.dispose();
+    expect(calls.filter(call => call.path.endsWith('/close'))).toHaveLength(1);
+    expect(dataDisposed).toBe(1); expect(terminalDisposed).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+it('renders shared host-independent controls and keeps untrusted previews as text nodes', async () => {
+  const { createWorkspace } = await load();
+  const refs: { current: any }[] = []; let cursor = 0;
+  const React = {
+    Fragment: 'fragment',
+    createElement: (type: unknown, props: any, ...children: any[]) => ({ type, props, children: children.flat() }),
+    useRef(initial: unknown) { return refs[cursor++] ?? (refs[cursor-1] = { current: initial }); },
+    useEffect() {},
+    useSyncExternalStore: (_subscribe: unknown, get: () => unknown) => get(),
+  };
+  const BotWorkbench = () => null;
+  const Workspace = createWorkspace(React, { BotWorkbench, transport: { async request(path: string) {
+    if (path.endsWith('/projects')) return Response.json({ projects: [{ id:'p',name:'Project',status:'ready' }] });
+    if (path.endsWith('/preview')) return Response.json({ text:'<img src=x onerror=alert(1)>' });
+    return Response.json({ files:[] });
+  } } });
+  Workspace();
+  const controller = refs[0]!.current;
+  await controller.loadProjects(); await controller.openProject('p'); await controller.preview('evil.txt');
+  controller.setTab('files'); cursor = 0;
+  const tree = Workspace();
+  const nodes: any[] = [];
+  const walk = (node: any) => { if (!node || typeof node !== 'object') return; nodes.push(node); node.children?.forEach(walk); };
+  walk(tree);
+  expect(nodes.find(node => node.type===BotWorkbench)).toBeDefined();
+  expect(nodes.filter(node => node.props?.role==='tab').map(node=>node.children[0])).toEqual(['Bots','Files','Git','Terminal']);
+  expect(nodes.find(node => node.props?.['aria-label']==='File preview').children).toEqual(['<img src=x onerror=alert(1)>']);
+  expect(nodes.some(node => node.props?.dangerouslySetInnerHTML)).toBe(false);
+  // xterm owns keyboard and IME composition: no wrapper Enter/send handler exists.
+  expect(nodes.find(node=>node.props?.['aria-label']==='Project terminal').props.onKeyDown).toBeUndefined();
+  await controller.dispose();
+});
+
+it('closes a terminal that finishes opening after the workspace was disposed', async () => {
+  const { createWorkspaceController } = await load();
+  let opened: ((response: Response) => void) | undefined;
+  const pending = new Promise<Response>(resolve => { opened = resolve; });
+  const closed: string[] = []; let disposed = 0;
+  const controller = createWorkspaceController({ async request(path: string) {
+    if (path.endsWith('/projects')) return Response.json({ projects:[{id:'p',name:'P',status:'ready'}] });
+    if (path.endsWith('/terminal/open')) return pending;
+    if (path.endsWith('/close')) closed.push(path);
+    return Response.json({ files:[] });
+  } });
+  await controller.loadProjects(); await controller.openProject('p');
+  const opening = controller.openTerminal({}, () => ({ cols:80,rows:24,open(){},dispose(){disposed++;} }));
+  await Promise.resolve(); await controller.dispose();
+  opened!(Response.json({sessionId:'late'})); await opening;
+  expect(closed).toEqual(['/api/workspace/terminal/late/close']);
+  expect(disposed).toBe(1);
+});

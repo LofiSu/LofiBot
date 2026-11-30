@@ -1,3 +1,4 @@
+import { createWorkspace } from './workspace.mjs';
 import { DshLofiAvatars } from './avatars.mjs';
 import { BotsRecording, BotsRecordingError, botsAudioBase64 } from './voice-recording.mjs';
 // New Bot dialog, Bot row, and group row layouts adapted from stablyai/orca at 16852f2d.
@@ -2389,6 +2390,13 @@ export function createClientUI(React, { transport, host = {} }) {
         closeInspector();
         return;
       }
+      if (event.key === 'Escape' && !event.defaultPrevented && !editing && !creatingTeam &&
+          !(event.nativeEvent ?? event).isComposing && !event.target.closest?.('dialog')) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeBots();
+        return;
+      }
       if (event.defaultPrevented || editing || creatingTeam || event.altKey || event.shiftKey ||
         !(event.metaKey || event.ctrlKey) || (event.nativeEvent ?? event).isComposing) return;
       const key = event.key.toLowerCase();
@@ -2407,9 +2415,9 @@ export function createClientUI(React, { transport, host = {} }) {
     }
 
     React.useEffect(() => {
-      if (!isBotsWindow) return;
-      // The desktop shell may leave focus on body until the first click.
+      // Either shell may leave focus on body until the first click.
       function handleUnfocusedShortcut(event) {
+        if (document.querySelector('#workspace-panel-bots')?.hidden) return;
         if ((event.metaKey || event.ctrlKey) && ['n', 'f'].includes(event.key.toLowerCase()) &&
           !event.target.closest?.('.dsh-bots')) handleWorkspaceKey(event);
       }
@@ -2428,9 +2436,8 @@ export function createClientUI(React, { transport, host = {} }) {
     }
     const openVoiceSettings = pluginNavigation?.openList
       ? () => openPlugins('@deepseek-ai/dsh-experimental-voice-input-bundle') : undefined;
-    return h('dialog', {
+    return h('section', {
       className: 'dsh-bots' + (section === 'teams' ? ' bots-team-view' : section === 'bots' ? ' bots-full-chat' : ''), 'aria-label': 'Bots 工作台',
-      ref: element => { if (element && !element.open) element.showModal(); },
       onKeyDown: handleWorkspaceKey,
       onCancel: event => {
         if (event.target !== event.currentTarget) return;
@@ -3967,7 +3974,7 @@ export function createClientUI(React, { transport, host = {} }) {
     h('path', { d: 'M12 7V4m-3 9h.01m6 0h.01M10 16h4M2 12v3m20-3v3' }));
   }
 
-  return { ClientRoot: Bots, PluginReturn, BotIcon, openWorkspace: openBots, request };
+  return { ClientRoot: createWorkspace(React, { transport, host, BotWorkbench: Bots }), BotWorkbench: Bots, PluginReturn, BotIcon, openWorkspace: openBots, request };
 }
 
 /** Both hosts mount exactly the same root component. Disposal is idempotent. */
