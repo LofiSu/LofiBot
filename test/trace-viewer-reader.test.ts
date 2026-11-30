@@ -1,0 +1,53 @@
+import { DatabaseSync } from 'node:sqlite'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, expect, it } from 'vitest'
+import { TraceReader } from '../src/trace-viewer/reader.ts'
+
+const homes: string[] = []
+afterEach(() => { for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true }) })
+function fixture() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-trace-reader-')); homes.push(home)
+  const file = path.join(home, 'phoenix.db'); const db = new DatabaseSync(file)
+  db.exec(`CREATE TABLE projects(id INTEGER PRIMARY KEY,name TEXT); CREATE TABLE traces(id INTEGER PRIMARY KEY,project_rowid INTEGER,trace_id TEXT,start_time TEXT,end_time TEXT); CREATE TABLE spans(id INTEGER PRIMARY KEY,trace_rowid INTEGER,span_id TEXT,parent_id TEXT,name TEXT,span_kind TEXT,start_time TEXT,end_time TEXT,attributes BLOB,status_code TEXT); INSERT INTO projects VALUES(1,'Personal'); INSERT INTO traces VALUES(1,1,'${'a'.repeat(32)}','2026-11-30 22:00:00','2026-11-30 22:00:10');`)
+  const put = (id: string, parent: string | null, name: string, attrs: unknown, status = 'OK', start = '2026-11-30 22:00:01') => db.prepare('INSERT INTO spans(trace_rowid,span_id,parent_id,name,span_kind,start_time,end_time,attributes,status_code) VALUES(1,?,?,?,?,?,?,jsonb(?),?)').run(id,parent,name,'CHAIN',start,'2026-11-30 22:00:10',JSON.stringify(attrs),status)
+  put('root',null,'personal.case',{input:{value:'{"case":"stocks"}'}})
+  return { file, db, put }
+}
+it('decodes nested and flat attributes, orders steps and does not equate root OK with business success', () => {
+  const f=fixture(); f.put('tool','root','tool.invoke',{'tool.name':'mcp__public__fetch_sources',input:{value:'{"ids":["sp500"]}'},output:{value:'{"available":false}' }},'ERROR','2026-11-30 22:00:03')
+  f.put('llm','root','model.complete',{llm:{model_name:'deepseek-flash'},input:{value:'{"messages":[]}'}}); f.put('receipt','root','outbox.receipt',{})
+  f.db.close(); const reader=new TraceReader(f.file)
+  const list=reader.list(); expect(list.projects).toEqual(['Personal']); expect(list.traces[0]).toMatchObject({executionStatus:'finished',errorCount:1,models:['deepseek-flash'],deliveryCount:1})
+  const detail=reader.detail('a'.repeat(32))!; expect(detail.spans.find(s=>s.id==='tool')).toMatchObject({toolName:'mcp__public__fetch_sources',category:'tool',input:{ids:['sp500']},status:'ERROR'}); expect(detail.spans.find(s=>s.id==='llm')?.label).toContain('deepseek-flash'); expect(detail.truncated).toBe(false)
+})
+it('bounds traces and marks missing parents or clipped spans as truncated', () => {
+  const f=fixture(); f.put('orphan','absent','timer.fire',{}); f.db.close(); const reader=new TraceReader(f.file,{maxSpans:1}); expect(reader.detail('a'.repeat(32))?.truncated).toBe(true)
+  const full=new TraceReader(f.file); expect(full.detail('a'.repeat(32))?.truncated).toBe(true); expect(full.detail('b'.repeat(32))).toBeUndefined()
+})
+it('never creates a missing database and refuses malformed trace IDs', () => {
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'lofibot-reader-missing-')); homes.push(home);const file=path.join(home,'missing.db'); const reader=new TraceReader(file)
+  expect(()=>reader.list()).toThrow(); expect(fs.existsSync(file)).toBe(false); expect(()=>reader.detail("' OR 1=1")).toThrow('Invalid trace ID')
+})
+
+it('stops reading at the byte budget and exposes clipped attribute content honestly', () => {
+  const f = fixture(); f.put('large','root','tool.invoke',{input:{value:'x'.repeat(70_000)}}); f.put('received','root','inbox.accept',{})
+  f.db.close()
+  const bounded = new TraceReader(f.file,{maxDetailBytes:256}).detail('a'.repeat(32))!
+  expect(bounded.spans).toHaveLength(1); expect(bounded.truncated).toBe(true)
+  const complete = new TraceReader(f.file).detail('a'.repeat(32))!
+  expect(complete.spans.find(span=>span.id==='large')?.attributes['viewer.readWarning']).toContain('截断')
+  expect(complete.spans.find(span=>span.id==='received')?.category).toBe('task')
+  expect(complete.truncated).toBe(true)
+})
+
+it('uses an internal task title for the list while preserving the whole request', () => {
+  const f = fixture()
+  const original = 'TASK\ntitle=收盘后更新报告\nother=retained'
+  f.db.prepare("UPDATE spans SET attributes=jsonb(?) WHERE span_id='root'").run(JSON.stringify({input:{value:original}}))
+  f.db.close()
+  const result = new TraceReader(f.file).list().traces[0]
+  expect(result?.name).toBe('收盘后更新报告')
+  expect(result?.request).toBe(original)
+})
