@@ -56,7 +56,7 @@ function profileInput(input: Record<string, unknown>, partial = false): Partial<
 }
 async function readInput(request: Request): Promise<Record<string, unknown>> {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') throw new RouteError(415, 'Expected JSON.')
-  if (Number(request.headers.get('content-length')) > 8192) throw new RouteError(413, 'Request too large.')
+  if (Number(request.headers.get('content-length')) > 65536) throw new RouteError(413, 'Request too large.')
   const reader = request.body?.getReader()
   if (!reader) throw new RouteError(400, 'Expected JSON.')
   const chunks: Uint8Array[] = []
@@ -66,7 +66,7 @@ async function readInput(request: Request): Promise<Record<string, unknown>> {
       const { done, value } = await reader.read()
       if (done) break
       total += value.byteLength
-      if (total > 8192) { void reader.cancel().catch(() => {}); throw new RouteError(413, 'Request too large.') }
+      if (total > 65536) { void reader.cancel().catch(() => {}); throw new RouteError(413, 'Request too large.') }
       chunks.push(value)
     }
     const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))

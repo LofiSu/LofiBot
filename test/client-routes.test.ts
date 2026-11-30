@@ -109,7 +109,7 @@ test('rejects malformed and oversized schemas, unavailable execution and unknown
   expect((await routes(request('', { ...profile(), workspaceRoot: '/tmp' })))?.status).toBe(400)
   expect((await routes(request('', [])))?.status).toBe(400)
   expect((await routes(new Request('http://127.0.0.1/api/bots', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' })))?.status).toBe(400)
-  expect((await routes(request('', { text: 'x'.repeat(9000) })))?.status).toBe(413)
+  expect((await routes(request('', { text: 'x'.repeat(65536) })))?.status).toBe(413)
   expect((await routes(new Request('http://127.0.0.1/api/bots', { method: 'DELETE' })))?.status).toBe(405)
   const bot = registry.create(profile())
   const unavailable = createClientRoutes({ registry, inventory, runTurn: undefined })
@@ -249,4 +249,13 @@ test('POST turn and refresh responses share bounded history text versions and re
   expect(refreshed).toMatchObject({ refreshAvailable: true, remote: { state: 'uncertain', uncertainEffects: true }, replyTruncated: true })
   expect(JSON.stringify(refreshed)).not.toContain('never-export-this')
   expect(refreshed.remote.cancelRequestedAt.length).toBeLessThanOrEqual(40)
+})
+
+
+test.each(['中'.repeat(6000), '😀'.repeat(3000), '\u0001'.repeat(5999) + 'x'])('accepts the full message character budget independent of JSON encoding', async prompt => {
+  const { registry, routes } = setup(async (_bot, received) => { expect(received).toBe(prompt); return 'Done' })
+  const bot = registry.create(profile())
+  expect((await routes(request('/' + bot.id + '/turns', { id: 'unicode-budget', prompt })))?.status).toBe(201)
+  expect((await routes(request('/' + bot.id + '/turns', { id: 'too-many-characters', prompt: '中'.repeat(6001) })))?.status).toBe(400)
+  expect((await routes(request('/' + bot.id + '/turns', { id: 'too-many-bytes', prompt: 'x'.repeat(65536) })))?.status).toBe(413)
 })
