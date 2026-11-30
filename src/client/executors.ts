@@ -1,9 +1,12 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { ModelMessage } from '../harness/model.ts'
+import { setTimeout as delay } from 'node:timers/promises'
+import { loadLocalAgentConfig } from '../env/local-agents.ts'
+import { createSshTransport, validateRemoteReply, type RemoteTransport, type RemoteRequest, type RemoteReply } from './remote.ts'
 import type { Runtime } from '../runtime.ts'
 import { createClientService } from './service.ts'
-import type { ClientFrame } from './protocol.ts'
+import type { ClientFrame, ClientService } from './protocol.ts'
 import type { ClientCancelOutcome, ClientTurnExecutor } from './routes.ts'
 import type { BotProfile, ClientBotRegistry, RegistryDevice } from './registry.ts'
 
@@ -58,24 +61,28 @@ function conversationMessages(bot: BotProfile, prompt: string, registry: ClientB
 /** Runtime is the authority for the already loaded local-agents.json/env config,
  * credential allowlist, worker workspace and process limits. No second registry,
  * Runtime, environment mutation or executable autodetection occurs here. The env
- * option is accepted for the launcher API; execution always uses Runtime's frozen
- * environment, including explicit LocalAgentSpec.env opt-ins.
+ * option resolves SSH device configuration and its allowlisted transport env;
+ * local execution uses Runtime's frozen env and LocalAgentSpec.env opt-ins.
  *
  * Conversation-only Bots call the SAME model directly with tools:[] and reject
  * every returned tool call; they never enter Runtime ingress or tool execution.
  * Canonical controller/registry turns own their durable history and receipts.
- * Remote saved devices stay offline until unified remote adapters are supplied.
+ * Saved devices stay offline until their explicit same-file SSH binding has
+ * negotiated an authenticated inventory with the existing remote backend.
  */
-export function createClientExecutors({ runtime, registry, home }: { runtime: Runtime; registry: ClientBotRegistry; home: string; env?: NodeJS.ProcessEnv }): {
+export function createClientExecutors({ runtime, registry, home, env = {}, remoteTransport, service: injectedService }: { runtime: Runtime; registry: ClientBotRegistry; home: string; env?: NodeJS.ProcessEnv; remoteTransport?: RemoteTransport; service?: ClientService }): {
   inventory: () => Array<RegistryDevice & { label?: string }>
   runTurn: ClientTurnExecutor
   adapters: Record<string, Record<string, ClientTurnExecutor>>
+  ready: Promise<void>
+  probeHost(alias: string): Promise<boolean>
+  close(): Promise<void>
 } {
   if (resolve(home) !== resolve(runtime.home)) throw new Error('Executor profile must match the shared Runtime.')
   const local = runtime.localAgents
   const configured = local?.list() ?? []
   if (configured.some(agent => agent.id === 'ds-agent')) throw new Error('Local agent ID ds-agent is reserved for the shared LofiBot Runtime.')
-  const service = createClientService({ runtime, home })
+  const service = injectedService ?? createClientService({ runtime, home })
   const requireBot = (bot: BotProfile, engine: string): BotProfile => {
     const saved = registry.getProfile(bot.id)
     if (!saved || !saved.executionEnabled || saved.validation !== 'validated' || saved.device !== 'local' || bot.device !== 'local' || saved.engine !== engine || bot.engine !== engine) throw new Error('Configured Bot execution unavailable.')
@@ -130,7 +137,8 @@ export function createClientExecutors({ runtime, registry, home }: { runtime: Ru
     }
     signal.addEventListener('abort', abort, { once: true })
     try {
-      await service.dispatch(conversationId, { version: 1, type: 'chat.send', requestId, text: contextualPrompt(saved, prompt) }, frame => {
+      runtime.store.putDoc('client_bot_request_v1', JSON.stringify(['desktop-' + conversationId, requestId]), { botId: saved.id, turnId })
+      await service.dispatch(conversationId, { version: 1, type: 'chat.send', requestId, text: contextualPrompt(saved, prompt, registry.recentCompletedTurns(saved.id)) }, frame => {
         if (frame.type === 'task' && typeof frame.text === 'string') {
           // chatTurn emits only tasks matching this conversation AND durable
           // trigger identity. Defer control writes until its transaction exits.
@@ -169,12 +177,78 @@ export function createClientExecutors({ runtime, registry, home }: { runtime: Ru
       return result.stdout.trim()
     }
   }
+  const devices = loadLocalAgentConfig(home, env).devices
+  const transport = remoteTransport ?? createSshTransport({ env })
+  const cached = new Map<string, string[]>()
+  let closed = false
+  const clientId = devices.length ? runtime.store.atomic(() => {
+    const prior = runtime.store.getDoc<{ id: string }>('client_remote_identity_v1', 'owner')
+    if (prior) return prior.id
+    const id = randomUUID(); runtime.store.putDoc('client_remote_identity_v1', 'owner', { id }); return id
+  }, 'immediate') : ''
+  const matchesSaved = (device: typeof devices[number]) => registry.listDevices().some(saved => saved.id === device.id && saved.alias === device.alias)
+  const probeHost = async (alias: string): Promise<boolean> => {
+    const device = devices.find(device => device.alias === alias && matchesSaved(device))
+    if (!device || closed) return false
+    try {
+      const reply = validateRemoteReply(await transport.request(alias, { version: 1, type: 'hello' }))
+      if (reply.type !== 'inventory') throw new Error('Remote inventory unavailable.')
+      cached.set(device.id, reply.engines)
+      const engines: Record<string, ClientTurnExecutor> = Object.create(null) as Record<string, ClientTurnExecutor>
+      for (const engine of reply.engines) engines[engine] = async (bot, prompt, history, signal, context) => {
+        const turnId = turnContext(context)
+        const saved = registry.getProfile(bot.id)
+        if (closed || !matchesSaved(device) || !saved || saved.device !== device.id || saved.engine !== engine || bot.engine !== engine || bot.device !== device.id || saved.toolScope !== 'default' || bot.toolScope !== 'default' || !saved.executionEnabled || saved.validation !== 'validated' || !cached.get(device.id)?.includes(engine)) throw new Error('Configured remote Bot unavailable.')
+        if (signal.aborted) throw abortError()
+        const identity = { clientId, botId: saved.id, turnId, engine }
+        const frame: RemoteRequest = { version: 1, type: 'run', ...identity, name: saved.name, purpose: saved.purpose, prompt, history: history.slice(-10).filter(row => row.status === 'completed').map(row => ({ prompt: row.prompt.slice(0, 2000), reply: (row.reply ?? '').slice(0, 2000), status: 'completed' })) }
+        const requestRemote = async (frame: RemoteRequest): Promise<RemoteReply> => {
+          try { return validateRemoteReply(await transport.request(device.alias, frame)) }
+          catch (error) { cached.delete(device.id); throw error }
+        }
+        let cancellation: Promise<void> | undefined
+        const abort = () => {
+          context?.onCancelOutcome?.({ cancelledBeforeAdmission: false, uncertainEffects: true, alreadyFinished: false })
+          cancellation ??= transport.request(device.alias, { version: 1, type: 'cancel', ...identity }).then(reply => {
+            const checked = validateRemoteReply(reply)
+            if (checked.type === 'turn' && checked.cancellation) context?.onCancelOutcome?.(checked.cancellation)
+          }).catch(() => { cached.delete(device.id) })
+        }
+        signal.addEventListener('abort', abort, { once: true })
+        try {
+          let result: RemoteReply
+          try { result = await requestRemote(frame) }
+          catch {
+            // A lost SSH stream is not a failed/cancelled action. Reconnect only
+            // to read its SAME receipt; never generate a new execution identity.
+            result = await requestRemote({ version: 1, type: 'status', ...identity })
+          }
+          const deadline = Date.now() + 120_000
+          while (result.type === 'turn' && result.turn?.status === 'running' && Date.now() < deadline && !signal.aborted) {
+            await delay(200)
+            result = await requestRemote({ version: 1, type: 'status', ...identity })
+          }
+          if (signal.aborted) throw abortError()
+          if (result.type !== 'turn' || result.turn?.status !== 'completed' || result.turn.truncated || !result.turn.reply?.trim()) throw new Error('Remote result unavailable or incomplete; external effects may be unknown. Reconnect with the same identity.')
+          return result.turn.reply
+        } finally { signal.removeEventListener('abort', abort); await cancellation }
+      }
+      adapters[device.id] = engines
+      return true
+    } catch { cached.delete(device.id); return false }
+  }
+  let next = 0
+  const warm = async () => { while (!closed && next < devices.length) { const device = devices[next++]; await probeHost(device.alias) } }
+  const ready = Promise.all([warm(), warm()]).then(() => {})
   return {
     runTurn,
     adapters,
+    ready,
+    probeHost,
+    async close() { closed = true; cached.clear(); await transport.close(); await ready },
     inventory: () => [
       { id: 'local', label: 'Local device', status: 'ready', engines: ['ds-agent', ...configured.map(agent => agent.id)], toolScopes: ['conversation'] },
-      ...registry.listDevices().filter(device => device.id !== 'local').map(device => ({ id: device.id, label: device.label, status: 'offline', engines: [] })),
+      ...registry.listDevices().filter(device => device.id !== 'local').map(device => ({ id: device.id, label: device.label, status: !closed && cached.has(device.id) ? 'ready' : 'offline', engines: !closed ? [...(cached.get(device.id) ?? [])] : [] })),
     ],
   }
 }

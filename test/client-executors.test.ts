@@ -48,6 +48,7 @@ test('uses one Runtime with deterministic inbox identity and isolated Bot histor
   expect(aTrigger.channel?.thread).toBe('desktop-' + registry.getConversationId(a.id))
   expect(bTrigger.channel?.thread).not.toBe(aTrigger.channel?.thread)
   expect(aTrigger.text).toContain(a.purpose)
+  expect(runtime.store.getDoc('client_bot_request_v1', JSON.stringify([aTrigger.channel!.thread, clientTurnRequestId(a.id, 'turn-a')]))).toEqual({ botId: a.id, turnId: 'turn-a' })
   expect(JSON.stringify(readDesktopHistory(runtime.store, bTrigger.channel!.thread))).not.toContain('Alpha message')
   expect(executors.inventory()[0]?.toolScopes).toContain('conversation')
 })
@@ -243,4 +244,22 @@ test('keeps durable turn identity independent of the executor layer and compatib
   expect(clientTurnRequestId('bot-one', 'turn-one')).toBe(id)
   expect(clientTurnRequestId('bot-two', 'turn-one')).not.toBe(id)
   expect(clientTurnRequestId('bot-one', 'turn-two')).not.toBe(id)
+})
+
+test('uses the injected shared service and writes canonical request references before dispatch', async () => {
+  const { runtime, registry, home } = setup()
+  let calls = 0
+  const executors = createClientExecutors({ runtime, registry, home, service: { async dispatch(conversationId, request, emit) {
+    calls++
+    const value = request as { requestId: string }
+    const reference = runtime.store.getDoc<{ botId: string; turnId: string }>('client_bot_request_v1', JSON.stringify(['desktop-' + conversationId, value.requestId]))!
+    expect(registry.findTurn(reference.botId, reference.turnId)?.prompt).toBe('Canonical owner prompt')
+    emit({ version: 1, conversationId, requestId: value.requestId, type: 'reply', text: 'Shared service reply' })
+  } } })
+  const bot = registry.create(profile('Shared service'))
+  const routes = createClientRoutes({ registry, ...executors })
+  expect(await (await routes(send(bot.id, 'shared-service', 'Canonical owner prompt')))!.json()).toMatchObject({ status: 'completed', reply: 'Shared service reply' })
+  expect(calls).toBe(1)
+  expect(runtime.store.listDocs('trigger')).toEqual([])
+  await executors.close()
 })

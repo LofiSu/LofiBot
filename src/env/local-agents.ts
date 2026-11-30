@@ -31,6 +31,9 @@ export interface LocalAgentSpec {
   env?: string[]
 }
 
+export interface LocalAgentDeviceSpec { id: string; transport: 'ssh'; alias: string }
+export interface LocalAgentConfig { agents: LocalAgentSpec[]; devices: LocalAgentDeviceSpec[] }
+
 export interface LocalAgentInfo {
   id: string
   description?: string
@@ -77,10 +80,10 @@ const SPEC_KEYS = new Set(['id', 'command', 'args', 'description', 'timeoutMs', 
  * Missing or blank configuration means "no local agents", not an error; a
  * malformed entry fails loudly so the owner can fix it.
  */
-export function loadLocalAgents(
+export function loadLocalAgentConfig(
   home: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
-): LocalAgentSpec[] {
+): LocalAgentConfig {
   const file = path.join(home, LOCAL_AGENTS_FILE)
   let content: string | undefined
   try {
@@ -95,7 +98,7 @@ export function loadLocalAgents(
   if (content !== undefined) {
     // An empty file is "no local agents", and it also suppresses the
     // environment seed: the file wins, including when the owner blanks it.
-    if (!content.trim()) return []
+    if (!content.trim()) return { agents: [], devices: [] }
     try {
       raw = JSON.parse(content)
     } catch (error) {
@@ -103,7 +106,7 @@ export function loadLocalAgents(
     }
   } else {
     const seed = env[LOCAL_AGENTS_ENV]?.trim()
-    if (!seed) return []
+    if (!seed) return { agents: [], devices: [] }
     try {
       raw = JSON.parse(seed)
     } catch (seedError) {
@@ -116,7 +119,25 @@ export function loadLocalAgents(
       ? (raw as { agents: unknown[] }).agents
       : undefined
   if (!list) throw new UserError(`${LOCAL_AGENTS_FILE} must be an array or {"agents": [...]}`)
-  return normalizeLocalAgents(list)
+  const devices: LocalAgentDeviceSpec[] = []
+  if (!Array.isArray(raw)) {
+    const object = raw as Record<string, unknown>
+    if (Object.keys(object).some(key => !['version', 'agents', 'devices'].includes(key)) || (object.version !== undefined && object.version !== 1) || (object.devices !== undefined && object.version !== 1)) throw new UserError('Invalid local-agents.json configuration version or fields')
+    if (object.devices !== undefined) {
+      if (!Array.isArray(object.devices) || object.devices.length > 16) throw new UserError('At most 16 SSH devices may be configured')
+      for (const item of object.devices) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new UserError('Invalid SSH device')
+        const device = item as Record<string, unknown>
+        if (Object.keys(device).some(key => !['id', 'transport', 'alias'].includes(key)) || device.transport !== 'ssh' || typeof device.id !== 'string' || device.id === 'local' || !/^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}|legacy:[a-f0-9]{64})$/.test(device.id) || typeof device.alias !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(device.alias) || devices.some(entry => entry.id === device.id || entry.alias === device.alias)) throw new UserError('Invalid or duplicate SSH device identity or alias')
+        devices.push({ id: device.id, transport: 'ssh', alias: device.alias })
+      }
+    }
+  }
+  return { agents: normalizeLocalAgents(list), devices }
+}
+
+export function loadLocalAgents(home: string, env: Readonly<Record<string, string | undefined>> = process.env): LocalAgentSpec[] {
+  return loadLocalAgentConfig(home, env).agents
 }
 
 export function normalizeLocalAgents(list: readonly unknown[]): LocalAgentSpec[] {
