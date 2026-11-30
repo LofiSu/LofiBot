@@ -91,3 +91,9 @@ describe.each([['openai', HttpOpenAI], ['anthropic', HttpAnthropic]] as const)('
     expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body)).max_tokens).toBe(30)
   })
 })
+
+it('loads the configured context window for standalone model clients', async () => {
+  const { createModelFromEnv } = await import('../src/harness/model.ts')
+  const model = createModelFromEnv({ LOFIBOT_API_BASE: 'http://127.0.0.1:9/v1', LOFIBOT_API_KEY: 'fixture-key', LOFIBOT_API_MODEL: 'fixture', LOFIBOT_CONTEXT_BUDGET: JSON.stringify({ contextWindowTokens: 32000 }) })
+  expect(model.contextBudget?.contextWindowTokens).toBe(32000)
+})

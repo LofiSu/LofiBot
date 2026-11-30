@@ -1,3 +1,4 @@
+import { resolveContextBudget } from '../context/budget.ts'
 import { prepareCompletion } from '../context/invocation.ts'
 import type { ContextBudgetConfig, TokenEstimator } from '../context/types.ts'
 import type { MemoryImage } from '../memory/image.ts'
@@ -652,7 +653,9 @@ export class HttpAnthropic implements Model, SemanticPolicy {
 
 function createLiveModel(live: LiveApi, env: NodeJS.ProcessEnv): HttpAnthropic | HttpOpenAI {
   const Client = live.protocol === 'anthropic-messages' ? HttpAnthropic : HttpOpenAI
-  return new Client(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+  const client = new Client(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+  client.contextBudget = resolveContextBudget(env.LOFIBOT_CONTEXT_BUDGET ? JSON.parse(env.LOFIBOT_CONTEXT_BUDGET) : undefined)
+  return client
 }
 
 function timeoutFromEnv(env: NodeJS.ProcessEnv): number {
