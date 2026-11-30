@@ -41,6 +41,13 @@ export function createWorkspaceController(transport) {
   const abort = new AbortController();
   let disposed = false;
   let generation = 0;
+  let closing;
+  const terminalOperations = new Set();
+  const trackTerminal = operation => {
+    const pending = Promise.resolve(operation); terminalOperations.add(pending);
+    void pending.finally(() => terminalOperations.delete(pending)).catch(() => {});
+    return pending;
+  };
   const update = patch => { if (!disposed) { snapshot = { ...snapshot, ...patch }; for (const listener of listeners) listener(); } };
   async function request(path, body, signal = abort.signal) {
     const response = await transport.request(path, { signal, ...(body === undefined ? {} : {
@@ -151,14 +158,17 @@ export function createWorkspaceController(transport) {
     },
     /** Explicit new-shell action; its project identity never follows later selection. */
     newTerminal() { return terminals.add(terminalProject()); },
-    attachTerminal(id, element, factory) { return terminals.attach(id, element, factory); },
-    openTerminal(element, factory) { return terminals.open(terminalProject(), element, factory); },
+    attachTerminal(id, element, factory) { return trackTerminal(terminals.attach(id, element, factory)); },
+    openTerminal(element, factory) { return trackTerminal(terminals.open(terminalProject(), element, factory)); },
     selectTerminal(id) { terminals.select(id); },
-    closeTerminal(id) { return terminals.close(id); },
-    async dispose() {
-      if (disposed) return;
+    closeTerminal(id) { return trackTerminal(terminals.close(id)); },
+    dispose() {
+      if (closing) return closing;
       disposed = true; generation++; abort.abort(); listeners.clear();
-      await terminals.dispose();
+      // Pending opens may reveal a session ID only after unmount. Keep the
+      // transport alive until their late-session cleanup also settles.
+      closing = Promise.allSettled([terminals.dispose(), ...terminalOperations]).then(() => {});
+      return closing;
     },
   };
   return api;
@@ -168,6 +178,8 @@ export function createWorkspaceController(transport) {
 export function createWorkspace(React, { transport, host = {}, BotWorkbench, settings = createSharedSettings(React, transport, host) }) {
   const h = React.createElement;
   const TaskInspector = createTaskInspector(React, transport);
+  const controllers = new Set();
+  let closing;
   function TerminalPane({ tab, active, height, controller }) {
     const element = React.useRef(null);
     React.useEffect(() => {
@@ -178,16 +190,16 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench, set
       tab.error && h('p', { role: 'alert' }, tab.error),
       h('div', { ref: element, style: { height: height + 'px', minHeight: '120px' }, 'aria-label': tab.label + ' terminal' }));
   }
-  return function Workspace() {
+  const Workspace = function Workspace() {
     const preferenceState = settings.usePreferences();
     const preferences = preferenceState.preferences;
     const ref = React.useRef(null);
-    if (!ref.current) ref.current = createWorkspaceController(transport);
+    if (!ref.current) { ref.current = createWorkspaceController(transport); controllers.add(ref.current); }
     const controller = ref.current;
     const state = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot);
     const rootRef = React.useRef(null);
     const run = action => void Promise.resolve().then(action).catch(controller.reportError);
-    React.useEffect(() => { run(() => controller.loadProjects()); return () => { void controller.dispose(); }; }, []);
+    React.useEffect(() => { run(() => controller.loadProjects()); return () => { void controller.dispose().finally(() => controllers.delete(controller)).catch(() => {}); }; }, []);
     React.useEffect(() => {
       if (!preferenceState.loaded) return;
       controller.setTab(preferences.terminalOpen ? 'terminal' : preferenceWorkspaceTab(preferences.inspectorTab));
@@ -262,4 +274,6 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench, set
             ...state.terminalTabs.map(shell => h(TerminalPane, { key:shell.id, tab:shell, active:shell.id===state.activeTerminalId, height:preferences.terminalHeight, controller })))))));
 
   };
+  Workspace.dispose = () => closing ??= Promise.allSettled([...controllers].map(controller => controller.dispose())).then(() => { controllers.clear(); });
+  return Workspace;
 }

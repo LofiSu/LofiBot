@@ -479,7 +479,8 @@ export function createClientUI(React, { transport, host = {} }) {
     return timestamps.length ? new Date(Math.min(...timestamps)) : null;
   }
 
-  const { useComposerDraft, DraftRecovery } = createComposerDrafts(React, transport, host);
+  const composerDrafts = createComposerDrafts(React, transport, host);
+  const { useComposerDraft, DraftRecovery } = composerDrafts;
 
   function SendGlyph({ sending }) {
     return h('svg', { key: sending ? 'waiting' : 'send', className: 'bots-send-glyph', viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true },
@@ -3985,7 +3986,12 @@ export function createClientUI(React, { transport, host = {} }) {
     h('path', { d: 'M12 7V4m-3 9h.01m6 0h.01M10 16h4M2 12v3m20-3v3' }));
   }
 
-  return { ClientRoot: createWorkspace(React, { transport, host, BotWorkbench: Bots, settings }), BotWorkbench: Bots, PluginReturn, BotIcon, openWorkspace: openBots, request };
+  const ClientRoot = createWorkspace(React, { transport, host, BotWorkbench: Bots, settings });
+  let closing;
+  const dispose = () => closing ??= Promise.allSettled([
+    ClientRoot.dispose(), composerDrafts.flushAll(), settings.controller.dispose(),
+  ]).then(() => {});
+  return { ClientRoot, BotWorkbench: Bots, PluginReturn, BotIcon, openWorkspace: openBots, request, dispose };
 }
 
 /** Both hosts mount exactly the same root component. Disposal is idempotent. */

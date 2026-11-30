@@ -164,7 +164,7 @@ export function createComposerDrafts(React, transport, host = {}) {
         }) }, 'Copy'),
         h('button', { type: 'button', onClick: () => run(() => controller.discard(item.id)) }, 'Discard recovery'))));
   }
-  return { useComposerDraft, DraftRecovery };
+  return { useComposerDraft, DraftRecovery, flushAll: () => Promise.all([...controllers.values()].map(controller => controller.release())) };
 }
 
 /** Shared keyboard semantics for both Bot and team composers. */

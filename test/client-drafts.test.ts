@@ -60,3 +60,13 @@ it('does not overwrite typing while an explicit saved-version reload is pending'
  await controller.load();slow=true;const choosing=controller.useSaved();controller.setText('typed during reload');release!(Response.json({draft:{text:'old',revision:'r1'},revision:'r1',recovery:[]}));await choosing;
  expect(controller.getSnapshot().text).toBe('typed during reload');await controller.release();
 });
+
+it('flushAll awaits dirty cached composers without depending on a React unmount return value',async()=>{
+ const {createComposerDrafts}=await load();const backend=server(null);let finish: (()=>void)|undefined;
+ const waiting=new Promise<void>(resolve=>{finish=resolve;});
+ const transport={async request(path:string,init?:RequestInit){if(init?.method==='POST')await waiting;return backend.transport.request(path,init);}};
+ const React={useEffect(){},useSyncExternalStore:(_subscribe:unknown,read:()=>unknown)=>read()};
+ const drafts=createComposerDrafts(React,transport);const [,, ,controller]=drafts.useComposerDraft('bot:cached');await controller.load();controller.setText('  last draft\n');
+ const flush=drafts.flushAll();let done=false;void flush.then(()=>{done=true;});await Promise.resolve();expect(done).toBe(false);
+ finish!();await flush;expect(backend.text).toBe('  last draft\n');
+});

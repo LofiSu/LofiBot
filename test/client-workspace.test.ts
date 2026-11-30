@@ -104,8 +104,8 @@ it('closes a terminal that finishes opening after the workspace was disposed', a
   } });
   await controller.loadProjects(); await controller.openProject('p');
   const opening = controller.openTerminal({}, () => ({ cols:80,rows:24,open(){},dispose(){disposed++;} }));
-  await Promise.resolve(); await controller.dispose();
-  opened!(Response.json({sessionId:'late'})); await opening;
+  await Promise.resolve(); const cleanup = controller.dispose(); expect(controller.dispose()).toBe(cleanup);
+  opened!(Response.json({sessionId:'late'})); await opening; await cleanup;
   expect(closed).toEqual(['/api/workspace/terminal/late/close']);
   expect(disposed).toBe(1);
 });
@@ -140,4 +140,14 @@ it('does not offer a new conversation for unrelated project validation conflicts
  const {createWorkspaceController}=await load();let mutations=0;
  const controller=createWorkspaceController({async request(path:string){if(path.endsWith('/projects'))return Response.json({projects:[{id:'p',name:'Pending elsewhere',status:'ready'}]});mutations++;return Response.json({error:'Project requires validation'},{status:409});}});
  await controller.loadProjects();await expect(controller.openProject('p','chat')).rejects.toThrow();expect(controller.getSnapshot().projectConflict).toBeNull();await expect(controller.newProjectConversation()).rejects.toThrow();expect(mutations).toBe(1);expect(controller.getSnapshot().terminalTabs).toEqual([]);await controller.dispose();
+});
+
+it('waits for an explicit tab close already in flight when the whole workspace unloads',async()=>{
+ const {createWorkspaceController}=await load();let finish: (()=>void)|undefined;
+ const closeResponse=new Promise<void>(resolve=>{finish=resolve;});
+ const controller=createWorkspaceController({async request(path:string){if(path.endsWith('/close'))await closeResponse;return Response.json(path.endsWith('/projects')?{projects:[{id:'p',name:'P',status:'ready'}]}:path.endsWith('/terminal/open')?{sessionId:'owned'}:path.endsWith('/poll')?{output:'',exited:false}:{files:[]});}});
+ await controller.loadProjects();await controller.openProject('p');
+ const id=await controller.openTerminal({},()=>({cols:80,rows:24,open(){},write(){},focus(){},onData(){return{dispose(){}};},dispose(){}}));
+ const closingTab=controller.closeTerminal(id);const disposing=controller.dispose();let settled=false;void disposing.then(()=>{settled=true;});await new Promise(resolve=>setTimeout(resolve,0));expect(settled).toBe(false);
+ finish!();await closingTab;await disposing;
 });

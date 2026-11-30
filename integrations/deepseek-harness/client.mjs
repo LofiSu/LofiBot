@@ -95,12 +95,16 @@ export function mountDshClient(ctx, React, transport, capabilities = {}) {
     const dispose = ctx.slots.inject(name, () => ctx.slots.register({ name, ...entry }, component));
     if (typeof dispose === 'function') disposers.push(dispose);
   }
-  let disposed = false;
+  let closing;
   return { ...ui, dispose() {
-    if (disposed) return;
-    disposed = true;
-    for (const dispose of disposers.reverse()) dispose();
-    return speech.dispose();
+    if (closing) return closing;
+    let finished;
+    closing = new Promise(resolve => { finished = resolve; });
+    const cleanups = [...disposers.reverse(), () => speech.dispose(), () => ui.dispose()].map(dispose => {
+      try { return dispose(); } catch (error) { return Promise.reject(error); }
+    });
+    void Promise.allSettled(cleanups).then(() => finished());
+    return closing;
   } };
 }
 
@@ -168,6 +172,33 @@ export function createDshTransport(ctx, { fetch: send = globalThis.fetch } = {})
   };
 }
 
+/** View resources clean up while their authenticated transport is still live.
+ * Host effects may ignore the returned promise: timeout/errors are handled here,
+ * and the capability is always revoked after the bounded cleanup window.
+ */
+export function createDshDisposer({ mounted, transport, style, timeoutMs = 5000 }) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 10000) throw new Error('Invalid cleanup deadline.');
+  let closing;
+  return () => {
+    if (closing) return closing;
+    closing = (async () => {
+      let deadline;
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => mounted.dispose()),
+          new Promise(resolve => { deadline = setTimeout(resolve, timeoutMs); }),
+        ]);
+      } catch { /* Cleanup failure cannot become an unhandled host-effect rejection. */ }
+      finally {
+        clearTimeout(deadline);
+        try { style?.remove(); } catch { /* Capability must still be revoked. */ }
+        try { transport.dispose(); } catch { /* Final local revocation is best effort. */ }
+      }
+    })();
+    return closing;
+  };
+}
+
 /** Actual installed dsh ModuleLoader contract (0.2.2-rc.5). React comes from
  * the host; the same source UI and xterm implementation are built for both hosts. */
 export function registerDshPlugin(loader, { Terminal, terminalStyles } = {}) {
@@ -189,13 +220,7 @@ export function registerDshPlugin(loader, { Terminal, terminalStyles } = {}) {
           let mounted;
           try { mounted = mountDshClient(ctx, React, transport, { terminalFactory: options => new Terminal(options) }); }
           catch (error) { style.remove(); transport.dispose(); throw error; }
-          let disposed = false;
-          const dispose = () => {
-            if (disposed) return;
-            disposed = true;
-            style.remove(); transport.dispose();
-            return mounted.dispose();
-          };
+          const dispose = createDshDisposer({ mounted, transport, style });
           ctx.effect(() => dispose, 'lofibot: shared client UI');
           return dispose;
         },

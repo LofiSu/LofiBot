@@ -121,7 +121,7 @@ test('real ModuleLoader factory mounts shared slots, speech and terminal assets,
   expect(slots).toHaveLength(3)
   expect(styles).toHaveLength(1)
   expect(vi.getTimerCount()).toBe(1)
-  dispose(); effects[0](); dispose()
+  const closing = dispose(); expect(effects[0]()).toBe(closing); expect(dispose()).toBe(closing); await closing
   expect(remove).toHaveBeenCalledTimes(1)
   expect(removed).toHaveBeenCalledTimes(3)
   expect(vi.getTimerCount()).toBe(0)
@@ -145,7 +145,7 @@ test('same-build IIFE is a real self-contained host client and metadata is an ac
     slots: { inject(_slot: string, register: () => void) { register(); return () => {} }, register() {} },
   })
   expect(injectedStyles[0].textContent).toBe(terminalCss)
-  dispose()
+  await dispose()
   const manifest = JSON.parse(readFileSync(path.join(base, 'package.json'), 'utf8'))
   expect(manifest.exports['.']).toBe('./server.mjs')
   expect(manifest.exports['./client']).toBe('./dist/dsh.js')
@@ -188,4 +188,82 @@ test('unload or cancellation revokes a pending descriptor before it reaches the 
   await expect(transport.request('/api/bots')).rejects.toThrow('Invalid local LofiBot connection')
   expect(send).not.toHaveBeenCalled()
   transport.dispose()
+})
+
+test('disposal waits for real transport cleanup requests before aborting the capability', async () => {
+  const { createDshTransport, createDshDisposer } = await client()
+  const calls: string[] = []
+  let finishClose: (() => void) | undefined
+  const closing = new Promise<void>(resolve => { finishClose = resolve })
+  const transport = createDshTransport({ connection: { isLoopback: true, rpc: { call: async () => ({ ok: true, value: descriptor }) } } }, {
+    fetch: async (url: string | URL, init: RequestInit) => {
+      const path = new URL(String(url)).pathname; calls.push(path)
+      if (path.endsWith('/close')) await closing
+      expect(init.signal?.aborted).toBe(false)
+      return Response.json({})
+    },
+  })
+  const remove = vi.fn()
+  const mounted = { dispose: vi.fn(async () => {
+    await Promise.all([
+      transport.request('/api/workspace/terminal/owned/close', { method: 'POST', body: '{}' }),
+      transport.request('/api/workspace/drafts/bot%3Aowned', { method: 'POST', body: JSON.stringify({ text: 'pending', expectedRevision: null }) }),
+    ])
+  }) }
+  const dispose = createDshDisposer({ mounted, transport, style: { remove } })
+  const first = dispose(); expect(dispose()).toBe(first)
+  await vi.waitFor(() => expect(calls).toHaveLength(2))
+  expect(remove).not.toHaveBeenCalled()
+  finishClose!(); await first
+  expect(mounted.dispose).toHaveBeenCalledTimes(1); expect(remove).toHaveBeenCalledTimes(1)
+  await expect(transport.request('/api/bots')).rejects.toThrow()
+})
+
+test('disposal reaches its deadline and handles cleanup rejection without unhandled promises', async () => {
+  const { createDshDisposer } = await client()
+  vi.useFakeTimers()
+  const abort = vi.fn(), remove = vi.fn()
+  const dispose = createDshDisposer({ mounted: { dispose: () => new Promise(() => {}) }, transport: { dispose: abort }, style: { remove }, timeoutMs: 40 })
+  const closing = dispose(); expect(dispose()).toBe(closing)
+  await vi.advanceTimersByTimeAsync(41); await closing
+  expect(abort).toHaveBeenCalledTimes(1); expect(remove).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0)
+  const rejected = createDshDisposer({ mounted: { dispose: () => Promise.reject(Error('cleanup failed')) }, transport: { dispose: abort }, style: { remove } })
+  await expect(rejected()).resolves.toBeUndefined()
+})
+
+test('mounted shared UI awaits every owned PTY including a late open before transport revocation', async () => {
+  const { mountDshClient, createDshTransport, createDshDisposer } = await client()
+  let finishOpen: (() => void) | undefined, finishCloses: (() => void) | undefined
+  const opening = new Promise<void>(resolve => { finishOpen = resolve })
+  const closing = new Promise<void>(resolve => { finishCloses = resolve })
+  const reached: string[] = []; let opens = 0
+  const transport = createDshTransport({ connection: { isLoopback: true, rpc: { call: async () => ({ ok: true, value: descriptor }) } } }, {
+    fetch: async (url: string | URL, init: RequestInit) => {
+      const path = new URL(String(url)).pathname; reached.push(path)
+      if (path.endsWith('/projects')) return Response.json({ projects: [{ id: 'p', name: 'Owned', status: 'ready' }] })
+      if (path.endsWith('/terminal/open')) { const number = ++opens; if (number === 2) await opening; return Response.json({ sessionId: 'session-' + number }) }
+      if (path.endsWith('/close')) { await closing; expect(init.signal?.aborted).toBe(false) }
+      return Response.json(path.endsWith('/poll') ? { output: '', exited: false } : { files: [] })
+    },
+  })
+  const refs: { current: any }[] = []
+  const React = { createElement() {}, useEffect() {}, useRef: (current: unknown) => { const ref = { current }; refs.push(ref); return ref }, useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read() }
+  const mounted = mountDshClient({ get() {}, layout: { selectPanel() {} }, slots: { inject: (_name: string, register: () => unknown) => { register(); return () => {} }, register() {} } }, React, transport)
+  mounted.ClientRoot()
+  const workspace = refs[0]!.current
+  await workspace.loadProjects(); await workspace.openProject('p')
+  const terminal = () => ({ cols: 80, rows: 24, open() {}, write() {}, focus() {}, onData: () => ({ dispose() {} }), dispose() {} })
+  await workspace.openTerminal({}, terminal)
+  const pendingOpen = workspace.openTerminal({}, terminal)
+  await vi.waitFor(() => expect(opens).toBe(2))
+  const dispose = createDshDisposer({ mounted, transport, style: { remove() {} } })
+  const disposed = dispose(); let settled = false; void disposed.then(() => { settled = true })
+  await vi.waitFor(() => expect(reached).toContain('/api/workspace/terminal/session-1/close'))
+  expect(settled).toBe(false)
+  finishOpen!()
+  await vi.waitFor(() => expect(reached).toContain('/api/workspace/terminal/session-2/close'))
+  expect(settled).toBe(false)
+  finishCloses!(); await pendingOpen; await disposed
+  expect(reached.filter(path => path.endsWith('/close'))).toHaveLength(2)
+  await expect(transport.request('/api/bots')).rejects.toThrow()
 })
