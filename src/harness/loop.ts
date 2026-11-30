@@ -1,6 +1,7 @@
 import { buildContext, ContextBudgetError } from '../context/builder.ts'
 import { completeWithContext } from '../context/invocation.ts'
 import { buildSessionContext } from '../context/session.ts'
+import type { AgentTracing } from './tracing.ts'
 import type { MemoryImage } from '../memory/image.ts'
 import { withSessionRole } from '../core/session-role.ts'
 import { redactRecord } from '../env/sanitize.ts'
@@ -42,6 +43,7 @@ function humanEvidence(store: Store, trigger: Trigger | undefined): string | und
 }
 
 export interface HarnessOptions {
+  tracing?: AgentTracing
   model: Model
   /** Optional per-role models (Router is usually lighter than the Worker). */
   models?: Partial<Record<Role, Model>>
@@ -1080,12 +1082,13 @@ export class Harness {
       this.appendEvidence(sessionId, pendingEvidence)
       await runTurn({
         model: this.modelFor(role),
+        tracing: this.opts.tracing,
         tools: this.opts.tools,
         journal: this.opts.journal,
         log: this.opts.log,
         metrics: this.opts.metrics,
         redact: this.opts.redact,
-        session: { id: sessionId, role, ticketId },
+        session: { id: sessionId, role, ticketId, assignmentId: this.opts.tracing && ticketId ? this.opts.store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)?.id : undefined },
         prompt,
         evidenceText: evidenceText ?? null,
         prompts: this.opts.prompts,
@@ -1110,13 +1113,14 @@ export class Harness {
 }
 
 export async function runTurn(input: {
+  tracing?: AgentTracing
   model: Model
   tools: ToolRegistry
   journal: SessionJournal
   log: (line: string) => void
   metrics: Metrics
   redact: (text: string) => string
-  session: { id: string; role: Role; ticketId?: string }
+  session: { id: string; role: Role; ticketId?: string; assignmentId?: string }
   prompt: string
   evidenceText?: string | null
   prompts?: PromptFiles
@@ -1127,17 +1131,25 @@ export async function runTurn(input: {
   pause?: () => string | undefined
   onModelFailure?: () => void
 }): Promise<void> {
-  return withSessionRole(input.session.role, () => runTurnBody(input))
+  return withSessionRole(input.session.role, () => input.tracing
+    ? input.tracing.run('agent.turn', 'CHAIN', {
+      'session.id': input.session.id,
+      'lofibot.role': input.session.role,
+      ...(input.session.ticketId ? { 'lofibot.ticket_id': input.session.ticketId } : {}),
+      ...(input.session.assignmentId ? { 'lofibot.assignment_id': input.session.assignmentId } : {}),
+    }, undefined, () => runTurnBody(input))
+    : runTurnBody(input))
 }
 
 async function runTurnBody(input: {
+  tracing?: AgentTracing
   model: Model
   tools: ToolRegistry
   journal: SessionJournal
   log: (line: string) => void
   metrics: Metrics
   redact: (text: string) => string
-  session: { id: string; role: Role; ticketId?: string }
+  session: { id: string; role: Role; ticketId?: string; assignmentId?: string }
   prompt: string
   evidenceText?: string | null
   prompts?: PromptFiles
@@ -1229,7 +1241,10 @@ async function runTurnBody(input: {
       input.metrics.increment('context.tokens.retrieval', usage.retrieval)
       input.metrics.increment('context.tokens.output_reserved', usage.outputReserved)
       imageReads.clear()
-      out = await completeWithContext(input.model, { role: input.session.role, messages: outbound, tools })
+      const request = { role: input.session.role, messages: outbound, tools }
+      out = input.tracing
+        ? await input.tracing.run('model.complete', 'LLM', { 'llm.model_name': input.model.modelId ?? input.model.name }, request, () => completeWithContext(input.model, request))
+        : await completeWithContext(input.model, request)
     } catch (error) {
       if (error instanceof ContextBudgetError) input.metrics.increment('context.overflow')
       const message = error instanceof Error ? error.message : String(error)
@@ -1283,12 +1298,15 @@ async function runTurnBody(input: {
       let verification: VerificationRecord | undefined
       let readImage: (() => MemoryImage | undefined) | undefined
       try {
-        const result = await input.tools.invoke(toolCall, {
+        const invoke = () => input.tools.invoke(toolCall, {
           sessionId: input.session.id,
           role: input.session.role,
           ticketId: input.session.ticketId,
           captureVerification: record => { verification = record },
         }, input.model instanceof HttpAnthropic && imageReads.size < 4 ? read => { readImage = read } : undefined)
+        const result = input.tracing
+          ? await input.tracing.run('tool.invoke', 'TOOL', { 'tool.name': toolCall.name, 'lofibot.tool_call_id': toolCall.id }, toolCall.args, invoke)
+          : await invoke()
         content = redact(JSON.stringify(result))
       } catch (error) {
         readImage = undefined

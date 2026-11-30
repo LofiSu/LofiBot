@@ -812,3 +812,20 @@ head so a later reader can separate the reviewed tree from the merged tree.
 - No open implementation PRs. #142 (MCP client) and #143 (Router direct-chat)
   are open with blocking review comments and are not part of this PR.
 - Live bake-off and real Feishu acceptance are evidence tasks, not PRs.
+
+## M1 Phoenix tracing — 2026-12-01
+
+- Baseline: `6993588`; implementation branch `codex/phoenix-tracing`.
+- Independent code and security reviews: APPROVE on the working implementation; both ran 3 focused suites / 11 tests successfully. Ambient auth-header inheritance, oversized embedded JSON/data URL disclosure, and indirect tool-error disclosure were identified and corrected before approval.
+- Real local acceptance: Phoenix 22.1.0 at loopback port 6006 persisted a CHAIN plus LLM and TOOL spans via OTLP HTTP protobuf. A genuine Harness `runTurn` with an offline model persisted 4 spans (2 LLM, 1 tool, 1 turn), verified same parent and absence of fixture credentials in SQLite. The memory tool was denied by its scope guard and appeared as ERROR, exercising error visibility; the model proceeded to its next step. Browser UI confirmed the execution tree, model input/output and redaction. No live-model task or production process was used.
+- Initial full suite: 214 files passed / 4 failed / 6 skipped; 2247 tests passed / 5 failed / 68 skipped. Canonical temp-directory retries passed the failed slices. Full canonical rerun and final PR gates are pending; no integration claim.
+
+### Phoenix final local gate
+
+`TMPDIR=<dedicated canonical temporary root> pnpm run test --no-file-parallelism` completed: 219 files passed, 6 skipped; 2255 tests passed, 68 skipped; no failures (576.23 seconds). The previous parallel short-timeout failures and interrupted ENOSPC run are retained as environment evidence, not counted as passes. Final lazy-loading code and conditional assignment lookup passed independent code review; security review passed 12 focused tests. Persistent Phoenix 22.1.0 retained genuine Harness success/error traces: successful `list_tasks` produced 4 OK spans, while a scope-denied tool appeared as ERROR; both kept correct parentage and redacted fixture credentials. Local service is loopback-only, telemetry/external resources/embedded assistant disabled, dedicated state owner-only. PR and remote CI are next; no merge or production upgrade is claimed.
+
+## Phoenix tracing corrective review — 2026-12-01
+
+Baseline `c9780e7` passed [required CI attempt 2](https://github.com/LofiSu/LofiBot/actions/runs/46502909428/attempts/2) and [Native CI](https://github.com/LofiSu/LofiBot/actions/runs/46502514980). Four unresolved CodeRabbit discussions were verified against the source before applying corrections: numeric/boolean known credentials now use the runtime redactor while benign primitive types remain intact; model spans use the configured provider model ID without changing adapter identity; only 64 selected property descriptors are read; and the guide explains that ignored intake triggers produce no Harness trace.
+
+Regression tests failed before the corresponding implementation fixes. Revised local verification passed six focused suites with 56 tests (Phoenix tracing/harness/wire, Anthropic transport, slow-path model and visible model streaming), typecheck, lint (621 tracked files), build, diff checks and all 34 package smoke checks. Independent code and security rereviews each approved the corrective diff and passed all 18 Phoenix tests. The earlier complete local result of 2,255 passed tests applies to `c9780e7`; no new whole-suite local result is claimed for this corrective commit. Required CI will verify the pushed head before integration.

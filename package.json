@@ -16,10 +16,11 @@
     "LICENSE",
     "docs/MODULES.md",
     "docs/ANTHROPIC_AGENT_MEMORY.md",
-    "docs/REAL_CHANNELS.md"
+    "docs/REAL_CHANNELS.md",
+    "docs/PHOENIX.md"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts",
@@ -54,6 +55,10 @@
     "vitest": "^3.2.4"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.301.2",
+    "@opentelemetry/resources": "^3.1.1",
+    "@opentelemetry/sdk-trace": "3.1.1"
   }
 }
