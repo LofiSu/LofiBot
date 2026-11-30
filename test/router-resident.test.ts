@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { cliTrigger } from '../src/channels/cli.ts'
 import { imTrigger } from '../src/channels/im.ts'
 import type { Runtime } from '../src/runtime.ts'
 import { freshRuntime, shutdown, tempHome } from './fixtures.ts'
@@ -167,6 +168,85 @@ describe('resident Router Session', () => {
     const replay = seen.at(-1) ?? ''
     expect(replay).toContain('FIRST_TURN')
     expect(replay).toContain('SECOND_TURN')
+  })
+
+  it('includes the complete granted request and acceptance rules in both turns', async () => {
+    const tail = 'Required check failed: final reply missing. Public callback is unverified.'
+    const text = 'Review the deployment acceptance criteria. '.repeat(6) + tail
+    const turns = { router: [] as string[], worker: [] as string[] }
+    const runtime = boot({ model: new ScriptedModel(request => {
+      if (request.role === 'worker' || request.role === 'router') {
+        turns[request.role].push(request.messages.map(message => message.content).join('\n'))
+      }
+      return { text: 'ok' }
+    }) })
+    runtime.ingest(cliTrigger({ text }))
+    await runtime.jobsSettled()
+    for (const messages of Object.values(turns)) {
+      expect(messages.join('\n')).toContain(text)
+      expect(messages.join('\n')).toContain('An overall pass requires evidence for every required check')
+    }
+  })
+
+  it('keeps the restored body out of Router fan-out', async () => {
+    const tail = 'The final verification is still missing.'
+    const text = 'Review the deployment acceptance criteria. '.repeat(6) + tail
+    const routerTurns: string[] = []
+    const runtime = boot({
+      routerShards: [{ id: 'one', filter: 'source:cli' }, { id: 'two', filter: 'source:cli' }],
+      model: new ScriptedModel(request => {
+        if (request.role === 'router' && lastPrompt(request).startsWith('TICKET_CREATED')) {
+          routerTurns.push(request.messages.map(message => message.content).join('\n'))
+        }
+        return { text: 'ok' }
+      }),
+    })
+    runtime.ingest(cliTrigger({ text }))
+    await runtime.jobsSettled()
+    expect(routerTurns).toHaveLength(2)
+    expect(routerTurns.every(turn => turn.includes('The message is a preview') && !turn.includes(tail))).toBe(true)
+  })
+
+  it.each(['direct-final', 'progress', undefined])('only an explicit final direct CLI %s suppresses the Worker', async purpose => {
+    let workerStarted = false
+    const runtime = boot({ model: new ScriptedModel(request => {
+      const prompt = lastPrompt(request)
+      if (request.role === 'worker') workerStarted = true
+      if (request.role === 'router' && prompt.startsWith('TICKET_CREATED')
+        && !request.messages.some(message => message.toolCallId === 'initial_reply')) {
+        return { toolCalls: [{
+          id: 'initial_reply', name: 'reply_user',
+          args: { ticketId: field(prompt, 'ticketId'), text: 'Checked the supplied deployment evidence.', purpose },
+        }] }
+      }
+      return { text: 'done' }
+    }) })
+    runtime.ingest(cliTrigger({ text: 'Check the deployment' }))
+    await runtime.jobsSettled()
+    expect(workerStarted).toBe(purpose !== 'direct-final')
+  })
+
+  it('cannot redispatch a work ticket as its own conversation', async () => {
+    const attempts: string[] = []
+    const model = new ScriptedModel(request => {
+      const prompt = lastPrompt(request)
+      if (request.role === 'router' && prompt.startsWith('TICKET_CREATED')
+        && !request.messages.some(message => message.toolCallId === 'self_dispatch')) {
+        attempts.push(field(prompt, 'ticketId'))
+        return { toolCalls: [{
+          id: 'self_dispatch', name: 'dispatch_work',
+          args: { conversationTicketId: field(prompt, 'ticketId'), triggerId: field(prompt, 'triggerId'), title: 'duplicate work' },
+        }] }
+      }
+      return { text: 'ok' }
+    })
+    const runtime = boot({ model })
+    runtime.ingest(cliTrigger({ text: 'Check the deployment' }))
+    await runtime.jobsSettled()
+    expect(attempts).toHaveLength(1)
+    expect(runtime.store.listDocs('ticket')).toHaveLength(1)
+    expect(runtime.store.listMessages('router').some(row =>
+      row.body.includes('dispatch_work requires the live conversation envelope'))).toBe(true)
   })
 
   it('gives the report turn the resident observations', async () => {

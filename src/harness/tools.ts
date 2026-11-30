@@ -2,12 +2,14 @@ import { desktopPreviewScope } from './desktop-reply-preview.ts'
 import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
 import type { MemoryImage } from '../memory/image.ts'
 import { APPROVAL_ANSWERS } from '../core/approval-card.ts'
+import { isConversationTicket } from '../core/conversation.ts'
 import { approvalActionId, pendingApproval } from '../core/collab.ts'
 import {
   activeAssignmentId,
   beginDelegateOperation,
   finishDelegateOperation,
 } from '../core/external-effects.ts'
+import { withSessionRole } from '../core/session-role.ts'
 import { ticketStage } from '../core/stage.ts'
 import {
   fillAction,
@@ -27,7 +29,7 @@ import { readObjectFor } from '../memory/acl.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { UserError } from '../shared/errors.ts'
 import type { EnvPort, EnvRunOptions, RolePortFor, RolePorts } from '../shared/ports.ts'
-import type { ApprovalRequest, Disposition, PublishApprovalBinding, Role, Ticket } from '../shared/types.ts'
+import { threadKey, type ApprovalRequest, type Decision, type Disposition, type PublishApprovalBinding, type Role, type Ticket, type Trigger } from '../shared/types.ts'
 import { settleSpeculation, visibleTickets } from '../speculate/index.ts'
 import type { ToolCall, ToolSpec } from './model.ts'
 import type { McpToolSourceLike } from './mcp.ts'
@@ -42,6 +44,8 @@ export interface ToolSession {
   ticketId?: string
   captureVerification?: (record: VerificationRecord) => void
   deferredApprovalId?: string
+  reportRecovery?: boolean
+  reportTurn?: { assignmentId?: string; settled: boolean }
 }
 
 /** Role-discriminated tool context. Workers receive WorkerPorts, never the Engine. */
@@ -53,6 +57,8 @@ export type ToolContext = {
     captureVerification?: ToolSession['captureVerification']
     callId?: string
     deferredApprovalId?: string
+    reportRecovery?: boolean
+    reportTurn?: ToolSession['reportTurn']
     ports: RolePortFor<R>
   }
 }[Role]
@@ -133,6 +139,10 @@ export class ToolRegistry {
         log,
         scheduleJob: deps.scheduleJob,
         routerTurn: deps.routerTurn,
+        restrictedToolPermissions: deps.restrictedToolPermissions,
+        assertCurrentToolPermissions: deps.assertCurrentToolPermissions,
+        replyRecoveredCli: (ticketId, text, purpose, route) =>
+          withSessionRole('router', () => deps.ports.router.reply(ticketId, text, purpose, route)),
         teams: deps.teams,
         publishFeaturePr: deps.publishFeaturePr,
         fill: deps.fill,
@@ -323,6 +333,8 @@ function assertShardOwner(
   }
 }
 
+const WORKER_REPORT_KINDS = ['progress', 'ready', 'failed', 'dropped', 'blocked', 'waiting']
+
 /** Main Agent tools close over Route-level ports. That is the only session allowed to speak. */
 function mainAgentTools(
   ports: RolePortFor<'router'>,
@@ -469,17 +481,35 @@ function mainAgentTools(
         if (!conversationTicketId) throw new UserError('dispatch_work needs conversationTicketId')
         if (!title) throw new UserError('dispatch_work needs title')
         assertShardOwner(store, ctx.sessionId, { ticketId: conversationTicketId, triggerId })
-        const decision = ports.decide(triggerId, {
-          kind: 'accept',
-          title,
-          scope,
-          strength: 'explicit',
-          reason: 'router-dispatch',
+        const envelope = store.getDoc<Ticket>('ticket', conversationTicketId)
+        if (!envelope || !isConversationTicket(envelope) || envelope.ended
+          || !envelope.inputs.some(input => input.triggerId === triggerId)) {
+          throw new UserError('dispatch_work requires the live conversation envelope that received this trigger')
+        }
+        const { decision, fresh } = store.atomic(() => {
+          const prior = store.listDocs<Decision>('decision').filter(item => item.triggerIds.includes(triggerId))
+          const decision = ports.decide(triggerId, {
+            kind: 'accept',
+            title,
+            scope,
+            strength: 'explicit',
+            reason: 'router-dispatch',
+          })
+          const fresh = decision.kind === 'accept' && !prior.some(item => item.id === decision.id)
+          if (fresh && decision.ticketId) {
+            if (thread) ports.subscribe(decision.ticketId, thread, { contextOnly: true })
+            const work = store.getDoc<Ticket>('ticket', decision.ticketId)
+            const pending = work?.assignments.at(-1)
+            if (work && pending?.state === 'pending') {
+              pending.routerDispatchPending = true
+              store.putDoc('ticket', work.id, work)
+            }
+          }
+          return { decision, fresh }
         })
         const workId = decision.ticketId
-        if (workId && thread) ports.subscribe(workId, thread, { contextOnly: true })
-        if (workId) deps.launchWork?.(workId)
-        log(`[harness] dispatch_work workTicketId=${workId ?? '-'} conversation=${conversationTicketId}`)
+        if (fresh && workId) deps.launchWork?.(workId)
+        log(`[harness] dispatch_work workTicketId=${workId ?? '-'} conversation=${conversationTicketId} fresh=${fresh}`)
         return { decision: decision.kind, ticketId: workId, conversationTicketId }
       }),
     },
@@ -492,6 +522,9 @@ interface WorkerToolDeps {
   log: (line: string) => void
   scheduleJob: (job: { id: string; sessionId: string; ticketId: string }) => void
   routerTurn: (prompt: string) => Promise<void>
+  restrictedToolPermissions?: boolean
+  assertCurrentToolPermissions?: () => void
+  replyRecoveredCli: (ticketId: string, text: string, purpose: string, route: string) => void
   teams?: TeamRegistry
   publishFeaturePr?: FeaturePrPublisher
   fill?: { vault: FillVault; target?: FillTarget }
@@ -698,12 +731,12 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
     },
     {
       name: 'report_to_router',
-      description: 'Report progress. deliver=true lets the router speak.',
+      description: 'Report progress or an explicit outcome. Use ready for a verified final result. A terminal report is sent once.',
       parameters: schema({
         ticketId: { type: 'string' },
         text: { type: 'string' },
         deliver: { type: 'boolean' },
-        kind: { type: 'string' },
+        kind: { type: 'string', description: `One of: ${WORKER_REPORT_KINDS.join(', ')}.` },
       }),
       roles: ['worker'],
       run: guard('worker', 'report_to_router', async (args, ctx) => {
@@ -718,13 +751,59 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         const deliver = args.deliver === true
         const text = String(args.text ?? '').replace(/\n/g, ' ')
         const kind = String(args.kind ?? (deliver ? 'ready' : 'progress'))
-        const result = ports.report(ticketId, { kind, text, deliver })
+        if (!WORKER_REPORT_KINDS.includes(kind)) {
+          throw new UserError('report kind must be progress, ready, failed, dropped, blocked, or waiting')
+        }
+        const turn = ctx.reportTurn
+        const { result, settled } = store.atomic(() => {
+          const assignment = store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)
+          if (turn && turn.assignmentId !== assignment?.id) {
+            throw new UserError('this Worker turn belongs to a superseded assignment')
+          }
+          if (turn?.settled || (!turn && assignment?.state === 'ended')) {
+            throw new UserError('this Worker turn has already reported its outcome')
+          }
+          const result = ports.report(ticketId, { kind, text, deliver })
+          const reported = turn && kind !== 'progress'
+            ? store.getDoc<Ticket>('ticket', ticketId)?.assignments.find(item => item.id === turn.assignmentId)
+            : undefined
+          return { result, settled: reported?.state === 'ended' }
+        })
+        // A later follow-up may report again on an open ticket after waiting,
+        // blocked or failed. A settled turn cannot report twice.
+        if (turn && settled) turn.settled = true
         settleSpeculation(env, ctx.sessionId, result.verdict)
         if (result.verdict === 'discard') log(`[speculate] rollback workdir session=${ctx.sessionId}`)
         // The gate, not the model, decides whether the router may speak.
         const announced = result.verdict === 'deliver'
+        const ticket = ctx.reportRecovery && announced && !deps.restrictedToolPermissions
+          ? store.getDoc<Ticket>('ticket', ticketId)
+          : undefined
+        const origin = ticket ? store.getDoc<Trigger>('trigger', ticket.originTriggerId) : undefined
+        const route = origin?.source === 'cli' && origin.human && origin.addressed === 'direct'
+          && origin.threads.length === 1 && origin.threads[0]?.source === 'cli'
+          ? threadKey(origin.threads[0])
+          : undefined
+        const assignmentId = ticket?.assignments.at(-1)?.id
+        const existingReplies = route && ticket?.channels.length === 1 && ticket.threadKeys.includes(route)
+          ? new Set(store.listReplies().filter(reply => reply.ticketId === ticketId).map(reply => reply.id))
+          : undefined
         const prompt = ['REPORT', `deliver=${announced ? 'true' : 'false'}`, `ticketId=${ticketId}`, `reportText=${text}`].join('\n')
         await deps.routerTurn(prompt)
+        if (route && existingReplies && store.isOpen) {
+          store.atomic(() => {
+            deps.assertCurrentToolPermissions?.()
+            const current = store.getDoc<Ticket>('ticket', ticketId)
+            if (!current || current.ended?.by === 'human' || pendingApproval(current)
+              || current.assignments.at(-1)?.id !== assignmentId
+              || current.channels.length !== 1 || current.channels[0]?.source !== 'cli'
+              || current.channels[0]?.thread !== origin?.threads[0]?.id) return
+            if (store.listReplies().some(reply => reply.ticketId === ticketId && reply.channel === 'cli'
+              && reply.status === 'sent' && !/^(acknowledg|progress|status)/i.test(reply.purpose)
+              && !existingReplies.has(reply.id))) return
+            deps.replyRecoveredCli(ticketId, text, kind === 'ready' ? 'result' : 'worker-outcome', route)
+          })
+        }
         return { ...result, deliver: announced }
       }),
     },

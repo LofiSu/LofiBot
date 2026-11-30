@@ -1,8 +1,10 @@
 import type { MemoryImage } from '../memory/image.ts'
 import { withSessionRole } from '../core/session-role.ts'
 import { redactRecord } from '../env/sanitize.ts'
+import { UserError } from '../shared/errors.ts'
 import type { Metrics } from '../metrics/metrics.ts'
 import { formatRefs, triggerRef } from '../memory/graph.ts'
+import { readObjectFor, SPILL_PAGE } from '../memory/acl.ts'
 import type { VerificationRecord } from '../memory/verification.ts'
 import type { Assignment, Role, Ticket, Trigger } from '../shared/types.ts'
 import { HttpAnthropic, type Model, type ModelMessage } from './model.ts'
@@ -114,7 +116,7 @@ export function normalizeQueueLimit(value: number | undefined): number {
 }
 
 /** Async ReAct loop plus the in-process daemon that launches workers. */
-export function routerPromptFor(ticket: Ticket, extraLines: readonly string[] = []): string {
+export function routerPromptFor(ticket: Ticket, extraLines: readonly string[] = [], humanMessage?: string): string {
   const mode = ticket.speculative ? 'speculative' : 'normal'
   const directChat = directChatThread(ticket)
   const proactive = isProactiveTicket(ticket)
@@ -127,8 +129,8 @@ export function routerPromptFor(ticket: Ticket, extraLines: readonly string[] = 
     // The title is capped at 80 characters; a direct chat needs the whole
     // message because the Router answers it without a Worker reading the brief.
     // A proactive or connector wake carries the concrete fact the same way.
-    ...(directChat || proactive || connector ? [`message=${ticket.brief}`] : []),
-    ...(ticket.spillId && !directChat && !proactive && !connector ? [
+    ...(humanMessage !== undefined || directChat || proactive || connector ? [`message=${humanMessage ?? ticket.brief}`] : []),
+    ...(ticket.spillId && humanMessage === undefined && !directChat && !proactive && !connector ? [
       'The task title is a preview. The complete instruction is saved and available to the assigned Worker via read_object.',
       'Let the Worker read the complete instruction. Do not ask the user to resend it just because the title is abbreviated.',
     ] : []),
@@ -285,7 +287,14 @@ export class Harness {
       return Promise.resolve()
     }
     const shard = directChatRouterShard(envelope) ?? 'default'
-    const prompt = conversationPromptFor(envelope, trigger)
+    const preview = conversationPromptFor(envelope, trigger)
+    const spillId = typeof trigger.meta.spillId === 'string' ? trigger.meta.spillId : undefined
+    const message = spillId ? this.taskBrief(envelope, trigger.text, `trigger:${trigger.id}`) : trigger.text
+    const prompt = conversationPromptFor(envelope, { ...trigger, text: message }, [
+      ...(spillId && message === trigger.text
+        ? ['The message is a preview. Defer substantive judgments until the complete request is available.']
+        : []),
+    ])
     this.opts.log(`[harness] conversation turn ticketId=${envelope.id} triggerId=${trigger.id} shard=${shard}`)
     return this.track(this.routerExclusive(shard, () => this.run(
       routerSessionId(shard),
@@ -293,6 +302,8 @@ export class Harness {
       undefined,
       `${this.withRouterHistory(shard, prompt)}\nshard=${shard}`,
       humanEvidence(this.opts.store, trigger),
+      [],
+      `${this.withRouterHistory(shard, preview)}\nshard=${shard}`,
     )))
   }
 
@@ -321,9 +332,23 @@ export class Harness {
     }
     if (!ticket.assignments.at(-1)) throw new Error(`ticket ${ticket.id} has no assignment`)
     const refsLine = formatRefs(ticket.refs)
+    const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
+    const directHuman = trigger?.addressed === 'direct' && trigger.human && !scheduledTrigger(trigger.id)
+    const humanMessage = directHuman && shards.length === 1 ? this.taskBrief(ticket) : undefined
+    const directCli = directHuman && trigger.source === 'cli'
+      && ticket.channels.length === 1 && ticket.channels[0]?.source === 'cli'
+    const priorFinalReplies = new Set(directCli
+      ? this.opts.store.listReplies().filter(reply => reply.ticketId === ticket.id && reply.purpose === 'direct-final').map(reply => reply.id)
+      : [])
     const routerPrompt = routerPromptFor(ticket, [
       ...(refsLine ? [refsLine] : []),
-    ])
+      ...(directCli
+        ? ['If you can answer this CLI request using the supplied evidence, send one complete reply with purpose=direct-final. Use purpose=progress only when the Worker still needs to do work.']
+        : []),
+      ...(directHuman && ticket.spillId && (humanMessage === undefined || humanMessage === ticket.brief)
+        ? ['The message is a preview. Defer substantive judgments to a Worker that can read the granted original.']
+        : []),
+    ], humanMessage)
     // Sequence point (T06/T08): Router turn(s) complete first. A Router veto
     // (assess_trigger stop/ignore) ends the ticket, and the Worker never starts.
     // Capacity is picked after the Routers so a veto never consumes a slot.
@@ -352,6 +377,14 @@ export class Harness {
         }
         return undefined
       }
+      if (directCli && this.opts.stopAnsweredDirectChat && this.opts.store.listReplies().some(
+        reply => reply.ticketId === ticket.id && reply.channel === 'cli' && reply.status === 'sent' && reply.purpose === 'direct-final'
+          && !priorFinalReplies.has(reply.id),
+      )) {
+        const current = this.opts.store.getDoc<Ticket>('ticket', ticket.id)
+        if (current && !current.ended) this.opts.stopAnsweredDirectChat(current, 'direct CLI request answered by Router')
+        return undefined
+      }
       return this.startOrQueue(ticket.id)
     }
     let chain: Promise<void> = Promise.resolve()
@@ -365,6 +398,11 @@ export class Harness {
           'router',
           undefined,
           `${this.withRouterHistory(shard, routerPrompt)}\nshard=${shard}`,
+          undefined,
+          [],
+          humanMessage !== undefined && ticket.spillId
+            ? `${this.withRouterHistory(shard, routerPromptFor(ticket, refsLine ? [refsLine] : [], ticket.brief))}\nshard=${shard}`
+            : undefined,
         )))
       }
     }
@@ -602,7 +640,11 @@ export class Harness {
       async () => {
         if (!this.opts.store.isOpen) return
         const trigger = this.opts.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
-        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node), humanEvidence(this.opts.store, trigger))
+        const evidence = humanEvidence(this.opts.store, trigger)
+        const reportPending = trigger?.addressed === 'direct' && evidence !== undefined && !ticket.speculative
+          ? () => this.workerReportPending(ticket.id, assignment.id)
+          : undefined
+        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node, evidence !== undefined), evidence, [], undefined, reportPending, undefined, assignment.id)
       },
     ).finally(() => {
       this.activeWorkers.delete(ticket.id)
@@ -610,17 +652,53 @@ export class Harness {
     })
   }
 
-  private workerTask(ticket: Ticket, node?: string): string {
+  private workerReportPending(ticketId: string, assignmentId: string): boolean {
+    if (!this.opts.store.isOpen || this.pauseReason(ticketId)) return false
+    const ticket = this.opts.store.getDoc<Ticket>('ticket', ticketId)
+    const assignment = ticket?.assignments.at(-1)
+    return !!ticket && !ticket.ended && !ticket.speculative
+      && assignment?.id === assignmentId && assignment.state === 'running'
+      && (!assignment.report || !TERMINAL_REPORT_KINDS.has(assignment.report.kind))
+      && !this.opts.store.listJobs().some(job => job.ticketId === ticketId
+        && (job.status === 'running'
+          || (assignment.startedAt !== undefined && job.createdAt >= assignment.startedAt
+            && this.opts.store.getDoc('job_completion', job.id) !== undefined)))
+  }
+
+  private taskBrief(ticket: Ticket, fallback = ticket.brief, handle = ticket.spillId): string {
+    if (!handle) return fallback
+    try {
+      const reader = { ticketId: ticket.id }
+      let page = readObjectFor(this.opts.store, handle, reader)
+      // Keep ordinary human requests complete without inlining large external objects.
+      if (page.total > SPILL_PAGE * 5) return fallback
+      let text = page.text
+      while (page.nextOffset !== undefined) {
+        page = readObjectFor(this.opts.store, handle, reader, { offset: page.nextOffset })
+        text += page.text
+      }
+      return text
+    } catch (error) {
+      if (!(error instanceof UserError)) throw error
+      return fallback
+    }
+  }
+
+  private workerTask(ticket: Ticket, node?: string, humanInput = false): string {
     const mode = ticket.speculative ? 'speculative' : 'normal'
+    const brief = humanInput ? this.taskBrief(ticket) : ticket.brief
     const task = [
       'TASK',
       `ticketId=${ticket.id}`,
       `title=${ticket.title}`,
       `mode=${mode}`,
       `thread=${ticket.threadKeys[0] ?? ''}`,
-      `brief=${ticket.brief}`,
+      `brief=${brief}`,
     ]
-    if (ticket.spillId) task.push(`spillId=${ticket.spillId}`)
+    if (ticket.spillId) {
+      task.push(`spillId=${ticket.spillId}`)
+      if (brief === ticket.brief) task.push('The brief is a preview. Read the granted spill completely before relying on the request. If unavailable, report the missing evidence.')
+    }
     if (node) task.push(`node=${node}`)
     const refs = formatRefs(ticket.refs)
     if (refs) task.push(refs)
@@ -657,6 +735,7 @@ export class Harness {
     const sessionId = workerSessionId(ticketId)
     return this.track(this.enqueue(sessionId, () => this.run(
       sessionId, 'worker', ticketId, lines.join('\n'), humanEvidence(this.opts.store, trigger),
+      [], undefined, undefined, undefined, ticket?.assignments.at(-1)?.id,
     )))
   }
 
@@ -768,7 +847,8 @@ export class Harness {
       return this.run(
         session, role, role === 'worker' ? ticket.id : undefined, build(guidance),
         separateEvidence ? undefined : combinedEvidence || undefined, separateEvidence ? evidence : undefined,
-        role === 'worker' ? onWorkerModelFailure : undefined,
+        undefined, undefined, role === 'worker' ? onWorkerModelFailure : undefined,
+        role === 'worker' ? assignment.id : undefined,
       )
     }
 
@@ -1044,7 +1124,8 @@ export class Harness {
 
   private async run(
     sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
-    pendingEvidence: string[] = [], onModelFailure?: () => void,
+    pendingEvidence: string[] = [], journalPrompt?: string, reportPending?: () => boolean,
+    onModelFailure?: () => void, admittedAssignmentId?: string,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     // A resident Router owns one stable creation time; a ticket turn must not
@@ -1069,12 +1150,15 @@ export class Harness {
         metrics: this.opts.metrics,
         redact: this.opts.redact,
         session: { id: sessionId, role, ticketId },
+        assignmentId: admittedAssignmentId,
         prompt,
         evidenceText: evidenceText ?? null,
+        journalPrompt,
         prompts: this.opts.prompts,
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
         pause: () => this.pauseReason(ticketId, prompt, role === 'worker'),
+        reportPending,
         onModelFailure,
       })
     } finally {
@@ -1102,10 +1186,13 @@ export async function runTurn(input: {
   session: { id: string; role: Role; ticketId?: string }
   prompt: string
   evidenceText?: string | null
+  journalPrompt?: string
   prompts?: PromptFiles
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
   maxSteps?: number
+  reportPending?: () => boolean
+  assignmentId?: string
   /** Return a reason to stop this turn before the next model call or tool call. */
   pause?: () => string | undefined
   onModelFailure?: () => void
@@ -1123,10 +1210,13 @@ async function runTurnBody(input: {
   session: { id: string; role: Role; ticketId?: string }
   prompt: string
   evidenceText?: string | null
+  journalPrompt?: string
   prompts?: PromptFiles
   localAgents?: readonly LocalAgentInfo[]
   skills?: readonly SkillInfo[]
   maxSteps?: number
+  reportPending?: () => boolean
+  assignmentId?: string
   pause?: () => string | undefined
   onModelFailure?: () => void
 }): Promise<void> {
@@ -1160,12 +1250,28 @@ async function runTurnBody(input: {
   })
   messages.push({ role: 'user', content: prompt })
   input.journal.append(input.session.id, {
-    role: 'user', kind: 'message', content: prompt,
+    role: 'user', kind: 'message', content: input.journalPrompt === undefined ? prompt : redact(input.journalPrompt),
     ...(input.evidenceText === undefined ? {}
       : { evidenceText: input.evidenceText === null ? null : redact(input.evidenceText) }),
   })
   const tools = await input.tools.specsFor(input.session.role, input.session.id)
   const maxSteps = input.maxSteps ?? 10
+  const reportingTool = tools.find(tool => tool.name === 'report_to_router')
+  const reportTurn = input.session.role === 'worker' ? { assignmentId: input.assignmentId, settled: false } : undefined
+  const mayRecoverReport = () => input.session.role === 'worker' && reportingTool !== undefined
+    && input.reportPending?.() === true
+  let recoveringReport = false
+  const failUnreported = async (reason: string): Promise<void> => {
+    if (!mayRecoverReport()) return
+    try {
+      await input.tools.invoke({
+        id: 'host_unreported_turn', name: 'report_to_router',
+        args: { kind: 'failed', text: reason, deliver: true },
+      }, { sessionId: input.session.id, role: 'worker', ticketId: input.session.ticketId, reportRecovery: true, reportTurn })
+    } catch (error) {
+      input.log(`[harness] worker report recovery failed session=${input.session.id}: ${redact(error instanceof Error ? error.message : String(error))}`)
+    }
+  }
   const imageReads = new Map<ModelMessage, () => MemoryImage | undefined>()
   for (let step = 0; step < maxSteps; step += 1) {
     const paused = input.pause?.()
@@ -1178,8 +1284,8 @@ async function runTurnBody(input: {
     }
     input.log(`[harness] async-react step=${step} session=${input.session.id} role=${input.session.role}`)
     const started = performance.now()
-    // A model/transport failure ends this turn cleanly. The assignment stays
-    // running, which is exactly the signal the Watchdog detects (T43).
+    // A model failure ends the turn. Report it when this turn still owns the
+    // active assignment; other paths retain their normal Watchdog recovery.
     let out: Awaited<ReturnType<Model['complete']>>
     try {
       input.metrics.increment('model.call')
@@ -1188,12 +1294,16 @@ async function runTurnBody(input: {
         return image ? { ...message, toolImage: image } : message
       }) : messages
       imageReads.clear()
-      out = await input.model.complete({ role: input.session.role, messages: outbound, tools })
+      out = await input.model.complete({
+        role: input.session.role, messages: outbound,
+        tools: recoveringReport && reportingTool ? [reportingTool] : tools,
+      })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       input.log(`[harness] model error session=${input.session.id} role=${input.session.role} error=${message}`)
       input.metrics.increment('model.error')
       input.journal.append(input.session.id, { kind: 'error', content: `model error: ${message}` })
+      await failUnreported('The model failed before reporting an outcome. The result is unverified. Check any effects before retrying.')
       input.onModelFailure?.()
       return
     }
@@ -1205,7 +1315,16 @@ async function runTurnBody(input: {
     }))
     messages.push({ role: 'assistant', content: text, toolCalls: calls })
     input.journal.append(input.session.id, { role: 'assistant', kind: 'message', content: text, toolCalls: calls })
-    if (calls.length === 0) break
+    if (calls.length === 0) {
+      if (!recoveringReport && text.trim() && step + 1 < maxSteps && mayRecoverReport()) {
+        recoveringReport = true
+        const content = 'Send the answer you already wrote through report_to_router. Set deliver=true and explicitly report ready, failed, blocked, waiting, or dropped. Do not perform or repeat any other action. Report unverified or incomplete work honestly.'
+        messages.push({ role: 'user', content })
+        input.journal.append(input.session.id, { role: 'user', kind: 'message', content, evidenceText: null })
+        continue
+      }
+      break
+    }
     for (let index = 0; index < calls.length; index += 1) {
       const toolCall = calls[index]!
       const pausedBeforeTool = input.pause?.()
@@ -1241,11 +1360,20 @@ async function runTurnBody(input: {
       let verification: VerificationRecord | undefined
       let readImage: (() => MemoryImage | undefined) | undefined
       try {
+        if (recoveringReport && (toolCall.name !== 'report_to_router' || !mayRecoverReport())) {
+          throw new UserError('only the pending report is allowed during report recovery')
+        }
+        if (recoveringReport && (!TERMINAL_REPORT_KINDS.has(String(toolCall.args.kind))
+          || toolCall.args.deliver !== true || !String(toolCall.args.text ?? '').trim())) {
+          throw new UserError('report recovery requires an explicit terminal outcome and deliver=true')
+        }
         const result = await input.tools.invoke(toolCall, {
           sessionId: input.session.id,
           role: input.session.role,
           ticketId: input.session.ticketId,
           captureVerification: record => { verification = record },
+          reportRecovery: recoveringReport,
+          reportTurn,
         }, input.model instanceof HttpAnthropic && imageReads.size < 4 ? read => { readImage = read } : undefined)
         content = redact(JSON.stringify(result))
       } catch (error) {
@@ -1264,7 +1392,9 @@ async function runTurnBody(input: {
       })
       if (verification) input.journal.append(input.session.id, { ...verification })
     }
+    if (recoveringReport) break
   }
+  await failUnreported('The Worker stopped without reporting an outcome. The result is unverified.')
 }
 
 /** Bound the replayed transcript. The full journal stays on disk. */

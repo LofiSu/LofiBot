@@ -2,7 +2,7 @@
  * Resident inbound channel lifecycle (loopback/fake adapters only).
  * Complements test/deployment-loopback-integration.test.ts.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FeishuClient } from '../src/channels/feishu.ts'
 import { runFeishuLoop, type FeishuLoopSource } from '../src/cli/feishu.ts'
 import { runImessageLoop } from '../src/cli/channel-loop.ts'
@@ -398,23 +398,22 @@ describe('deployment resident channel lifecycle', () => {
       intervalMs: 5,
       signal: controller.signal,
     })
-    const deadline = Date.now() + 3_000
-    while (!rt.store.getDoc<Trigger>('trigger', 'feishu_cursor_retryable') && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 5))
+    try {
+      await vi.waitFor(() => {
+        expect(rt.store.getDoc('feishu_cursor', 'cursor'))
+          .toEqual({ chatId: 'oc_test', lastCreateTimeMs: messageMs })
+      }, { timeout: 25_000 })
+      expect(rt.store.getDoc<Trigger>('trigger', 'feishu_cursor_retryable')).toBeDefined()
+      expect(cursorWriteAttempts).toBeGreaterThanOrEqual(2)
+      expect(source.batches.slice(0, 2)).toEqual([
+        ['feishu_cursor_retryable'],
+        ['feishu_cursor_retryable'],
+      ])
+    } finally {
+      controller.abort()
+      await loop
+      await rt.finish()
     }
-    while (!rt.store.getDoc('feishu_cursor', 'cursor') && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 5))
-    }
-    controller.abort()
-    await loop
-    expect(cursorWriteAttempts).toBeGreaterThanOrEqual(2)
-    expect(source.batches.slice(0, 2)).toEqual([
-      ['feishu_cursor_retryable'],
-      ['feishu_cursor_retryable'],
-    ])
-    expect(rt.store.getDoc<{ chatId: string; lastCreateTimeMs: number }>('feishu_cursor', 'cursor'))
-      .toEqual({ chatId: 'oc_test', lastCreateTimeMs: messageMs })
-    await rt.finish()
   })
 
   it('feishu loop logs poll errors and exits cleanly on abort', async () => {

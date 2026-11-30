@@ -167,6 +167,8 @@ export interface Mandate {
 export interface Assignment {
   id: string
   state: 'pending' | 'running' | 'ended'
+  /** A Router accepted this dispatch but has not started its Worker. */
+  routerDispatchPending?: boolean
   speculative: boolean
   workerSessionId?: string
   /** Worker mesh node that owns this assignment. Logical placement only. */

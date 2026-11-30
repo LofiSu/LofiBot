@@ -356,6 +356,21 @@ describe('Feishu conversation-first 1:1', () => {
     expect(directChatThread(envelope)).toBe('feishu:oc_p2p')
   })
 
+  it('gives the owning Router a long direct request without replaying its spill body', async () => {
+    const text = 'Please review the deployment criteria. '.repeat(6) + 'The required callback remains unverified.'
+    const turns: string[] = []
+    const runtime = makeRuntime(new ScriptedModel(request => {
+      if (request.role === 'router') turns.push(request.messages.map(message => message.content).join('\n'))
+      return { text: 'done' }
+    }))
+    runtime.ingest(feishuDirectTrigger('trg_long_direct', text))
+    await runtime.jobsSettled()
+    expect(turns.at(-1)).toContain(text)
+    runtime.ingest(feishuDirectTrigger('trg_short_direct', '你好'))
+    await runtime.jobsSettled()
+    expect(turns.at(-1)).not.toContain('The required callback remains unverified.')
+  })
+
   it('finish waits for a detached settle batch before closing the store', async () => {
     let releaseModel!: () => void
     let markStarted!: () => void
@@ -400,7 +415,11 @@ describe('Feishu conversation-first 1:1', () => {
       const prompt = lastPrompt(request)
       if (request.role === 'worker') {
         workerPrompts.push(prompt)
-        return { text: 'worker started' }
+        if (request.messages.some(message => message.toolCallId === 'work-ready')) return { text: 'done' }
+        return { toolCalls: [{
+          id: 'work-ready', name: 'report_to_router',
+          args: { ticketId: field(prompt, 'ticketId'), kind: 'ready', text: 'Investigation complete.' },
+        }] }
       }
       if (request.role !== 'router') return { text: 'noop' }
       if (prompt.startsWith('TICKET_CREATED')) {
@@ -440,8 +459,8 @@ describe('Feishu conversation-first 1:1', () => {
       const dispatched = request.messages.some(m => m.role === 'tool' && m.name === 'dispatch_work')
       if (!dispatched) {
         return {
-          toolCalls: [{
-            id: 'd1',
+          toolCalls: ['d1', 'd2'].map(id => ({
+            id,
             name: 'dispatch_work',
             args: {
               triggerId: field(prompt, 'triggerId'),
@@ -450,7 +469,7 @@ describe('Feishu conversation-first 1:1', () => {
               scope: '调查登录超时问题',
               thread: 'im:feishu:oc_p2p',
             },
-          }],
+          })),
         }
       }
       return { text: 'done' }
@@ -467,7 +486,10 @@ describe('Feishu conversation-first 1:1', () => {
     expect(envelopes).toHaveLength(1)
     expect(runtime.store.listReplies().some(r => r.text.includes('查'))).toBe(true)
     const work = runtime.store.listDocs<Ticket>('ticket').find(t => !isConversationTicket(t))!
-    expect(work.assignments.some(a => a.state === 'pending' || a.state === 'running')).toBe(true)
+    const dispatches = runtime.log.text().split('\n').filter(line => line.includes('[harness] dispatch_work'))
+    expect(dispatches).toHaveLength(2)
+    expect(dispatches.filter(line => line.endsWith('fresh=true'))).toHaveLength(1)
+    expect(work.assignments[0]?.report?.kind).toBe('ready')
     expect(work.ended?.outcome).not.toBe('stopped')
     expect(runtime.log.text()).not.toContain(`worker skipped ticketId=${work.id} ended=answered-direct-chat`)
   })
