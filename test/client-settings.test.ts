@@ -33,3 +33,16 @@ it('sends only changed preference fields so concurrent hosts cannot overwrite un
  await Promise.all([a.flush(),b.flush()]);expect(saved).toMatchObject({audio:true,notifications:true});expect(writes).toEqual([{version:1,audio:true},{version:1,notifications:true}]);
  await a.load();expect(a.getSnapshot().preferences.notifications).toBe(true);await a.release();await b.release();
 });
+
+it('scopes the same light theme to each shared root without changing host document attributes',async()=>{
+ const {createSharedSettings}=await load();const {vi}=await import('vitest');
+ const html={dataset:{hostTheme:'keep'},style:{colorScheme:'host'}};const body={setAttribute:vi.fn(),removeAttribute:vi.fn()};
+ vi.stubGlobal('document',{documentElement:html,body});vi.stubGlobal('matchMedia',()=>({matches:false,addEventListener(){},removeEventListener(){}}));
+ const effects:(()=>unknown)[]=[];const React={createElement(){},useEffect:(effect:()=>unknown)=>effects.push(effect),useSyncExternalStore:(_subscribe:unknown,get:()=>unknown)=>get()};
+ try{
+  const roots=[{dataset:{},style:{}},{dataset:{},style:{}}];
+  for(const root of roots){const shared=createSharedSettings(React,{request:async()=>Response.json({version:1,theme:'light',sidebarCollapsed:false})});await shared.controller.load();shared.Theme({rootRef:{current:root}});effects.at(-1)!();}
+  expect(roots).toEqual([{dataset:{clientTheme:'light'},style:{colorScheme:'light'}},{dataset:{clientTheme:'light'},style:{colorScheme:'light'}}]);
+  expect(html).toEqual({dataset:{hostTheme:'keep'},style:{colorScheme:'host'}});expect(body.setAttribute).not.toHaveBeenCalled();expect(body.removeAttribute).not.toHaveBeenCalled();
+ }finally{vi.unstubAllGlobals();}
+});

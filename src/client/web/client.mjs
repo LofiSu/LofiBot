@@ -3070,7 +3070,7 @@ export function createClientUI(React, { transport, host = {} }) {
         .dsh-bots .bots-team-inspector-members button{display:flex;align-items:center;gap:8px;margin:0;padding:5px 8px;border:0;border-radius:8px;text-align:left;font-size:13px}
         .dsh-bots .bots-inspector-hint{font-size:13px;color:#aaa}
         .dsh-bots .bots-chat-workspace .bots-composer button{transition:background-color 100ms ease,opacity 100ms ease,transform 100ms ease}
-        @scope (html[data-ds-theme-source] body:not([data-ds-dark-theme]) .dsh-bots) {
+        @scope (.client-workspace[data-client-theme="light"] .dsh-bots) {
           :scope,:scope .bots-chat-workspace,:scope.bots-full-chat .bots-chat-workspace,:scope .bots-dialog{
             color-scheme:light;color:#202020;background:#fdfdfd;
             --bot-line:#dedede;--bot-tint:#f1f1f1;--bot-accent:#795338;
@@ -3285,7 +3285,7 @@ export function createClientUI(React, { transport, host = {} }) {
           }
         }
         .dsh-bots .bots-offer-error{grid-column:2;margin:0;font-size:13px;line-height:18px;color:#f89696;overflow-wrap:anywhere}
-        @scope (html[data-ds-theme-source] body:not([data-ds-dark-theme]) .dsh-bots) {
+        @scope (.client-workspace[data-client-theme="light"] .dsh-bots) {
           :scope .bots-offer-dialog{--bots-offer-action-card:#eee;--bots-offer-action-row:#e5e5e5}
           :scope .bots-offer-error{color:#a82c35}
         }
@@ -3311,7 +3311,7 @@ export function createClientUI(React, { transport, host = {} }) {
           .dsh-bots .bots-chat-workspace #dsh-team-inspector{background:color-mix(in srgb,currentColor 5%,var(--bots-team-ground,#121212))}
           .dsh-bots #dsh-team-inspector .bots-inspector-section{margin-bottom:22px}
           .dsh-bots :is(#dsh-team-inspector,#dsh-bot-inspector) .bots-inspector-nav button[aria-selected=true]{background:#292929}
-          html[data-ds-theme-source] body:not([data-ds-dark-theme]) .dsh-bots :is(#dsh-team-inspector,#dsh-bot-inspector) .bots-inspector-nav button[aria-selected=true]{background:#e5e5e5}
+          .client-workspace[data-client-theme="light"] .dsh-bots :is(#dsh-team-inspector,#dsh-bot-inspector) .bots-inspector-nav button[aria-selected=true]{background:#e5e5e5}
           .dsh-bots #dsh-team-inspector .bots-team-settings-card{display:grid;gap:2px;padding:0;border:0;border-radius:0;background:none}
           .dsh-bots #dsh-team-inspector .bots-team-settings-card > :is(div,button){
             min-height:52px;padding-inline:16px;border-radius:4px;background:var(--bots-team-card,#1f1f1f);font-size:15px;line-height:20px

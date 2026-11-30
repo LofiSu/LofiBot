@@ -141,18 +141,17 @@ export function createSharedSettings(React, transport, host = {}) {
       h('button',{type:'button',onClick:()=>void activity.loadTasks().catch(activity.reportError)},'Refresh activity'),
       h('ol',null,...snapshot.tasks.map(task=>h('li',{key:task.id},h('strong',null,task.title),h('p',null,task.state+(task.outcome?' · '+task.outcome:'')),h('time',{dateTime:task.createdAt},task.createdAt)))));
   }
-  function Theme() {
+  function Theme({ rootRef }) {
     const {preferences:p}=usePreferences();
     React.useEffect(()=>{
-      if(typeof document==='undefined')return;
+      const root=rootRef.current;if(!root)return;
       const media=globalThis.matchMedia?.('(prefers-color-scheme: dark)');
       const apply=()=>{
         const dark=p.theme==='dark'||(p.theme==='system'&&media?.matches);
-        document.documentElement.dataset.dsThemeSource='shared';document.documentElement.style.colorScheme=p.theme==='system'?'light dark':p.theme;
-        if(dark)document.body.setAttribute('data-ds-dark-theme','');else document.body.removeAttribute('data-ds-dark-theme');
+        root.dataset.clientTheme=dark?'dark':'light';root.style.colorScheme=dark?'dark':'light';
         host.applyTheme?.(p.theme);
       };apply();media?.addEventListener?.('change',apply);return()=>media?.removeEventListener?.('change',apply);
-    },[p.theme]);
+    },[p.theme,rootRef]);
     return null;
   }
   return {controller,usePreferences,SettingsPanel,ActivityPanel,Theme};

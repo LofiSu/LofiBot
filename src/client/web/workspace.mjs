@@ -151,6 +151,7 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench, set
     if (!ref.current) ref.current = createWorkspaceController(transport);
     const controller = ref.current;
     const state = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+    const rootRef = React.useRef(null);
     const run = action => void Promise.resolve().then(action).catch(controller.reportError);
     React.useEffect(() => { run(() => controller.loadProjects()); return () => { void controller.dispose(); }; }, []);
     React.useEffect(() => {
@@ -163,8 +164,8 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench, set
     const candidate = state.projects.find(project => project.id === state.candidateId);
     const selected = state.projects.find(project => project.id === state.projectId);
     const parentPath = state.filePath.split('/').slice(0, -1).join('/');
-    return h('main', { className: 'client-workspace' },
-      h(settings.Theme),
+    return h('main', { className: 'client-workspace', ref: rootRef },
+      h(settings.Theme, { rootRef }),
       h('style', null, `
         .client-workspace{position:relative;display:flex;flex-direction:column;height:100dvh;min-height:0;background:Canvas;color:CanvasText;font:14px system-ui,sans-serif}
         .client-workspace>header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid color-mix(in srgb,currentColor 20%,transparent)}
