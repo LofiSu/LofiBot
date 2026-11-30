@@ -1,3 +1,7 @@
+import { createLocalBugFixProfile } from '../env/native-workflow-config.ts'
+import { prepareClientChannels, startClientChannels } from './channels.ts'
+import { createClientHistoryRoutes } from './history.ts'
+import { createRemoteRoutes } from './remote.ts'
 import { existsSync } from 'node:fs'
 import { ensureConversationProfiles } from './conversations.ts'
 import { ClientBotRegistry } from './registry.ts'
@@ -19,7 +23,10 @@ import { createClientService } from './service.ts'
 import { startClientServer } from './server.ts'
 
 /** One resident Runtime owns work and memory across both UI hosts. */
-export async function startClientBackend({ home, model, env = process.env, assetsDirectory }: { home: string; model?: Model; env?: NodeJS.ProcessEnv; assetsDirectory?: string | false }): Promise<{ connection: ClientConnection; close(): Promise<void> }> {
+export async function startClientBackend({ home, model, env = process.env, assetsDirectory }: { home: string; model?: Model; env?: NodeJS.ProcessEnv; assetsDirectory?: string | false }): Promise<{ connection: ClientConnection; close(): Promise<void>; closed: Promise<void> }> {
+  const prepared = prepareClientChannels(home, process.argv, env)
+  let signalClosed!: () => void
+  const closed = new Promise<void>(resolve => { signalClosed = resolve })
   let publish!: (value: ClientConnection) => void
   let failed!: (error: unknown) => void
   const ready = new Promise<ClientConnection>((resolve, reject) => { publish = resolve; failed = reject })
@@ -30,6 +37,8 @@ export async function startClientBackend({ home, model, env = process.env, asset
   let runtime: Runtime | undefined
   let server: Awaited<ReturnType<typeof startClientServer>> | undefined
   let native: ReturnType<typeof createNativeClient> | undefined
+  let execution: ReturnType<typeof createClientExecutors> | undefined
+  let channels: Awaited<ReturnType<typeof startClientChannels>> | undefined
   let workspace: ReturnType<typeof createWorkspaceRoutes> | undefined
   try {
     const moduleDirectory = dirname(fileURLToPath(import.meta.url))
@@ -38,45 +47,62 @@ export async function startClientBackend({ home, model, env = process.env, asset
     gateway = await startEmbeddedGateway(home, env)
     const runtimeEnv: NodeJS.ProcessEnv = { ...env, ...(gateway ? { LOFIBOT_GATEWAY_URL: gateway.url, LOFIBOT_GATEWAY_TOKEN: gateway.token } : {}) }
     const selected = model ?? (runtimeEnv.LOFIBOT_ALLOW_MOCK_FIXTURE === '1' ? createModelFromEnv(runtimeEnv) : requireLiveModelFromEnv(runtimeEnv))
-    runtime = Runtime.create({ home, env: runtimeEnv, model: selected, jobDelayMs: 20, watchdogIntervalMs: 60_000 })
+    runtime = Runtime.create({ home, nativeBugFix: createLocalBugFixProfile(home), env: runtimeEnv, model: selected, jobDelayMs: 20, watchdogIntervalMs: 60_000 })
     // Resident memory is profile-wide; do not select one foreground thread and
     // accidentally starve the other host's conversations during recovery.
     runtime.start({ inbox: true, routines: true, proactive: true, connectors: true, assessPending: selected.name !== 'MockModel' })
     const token = randomBytes(32).toString('hex')
     const state = new ClientState(runtime.store)
-    let execution!: ReturnType<typeof createClientExecutors>
     const registry = new ClientBotRegistry(runtime.store, () => execution?.inventory() ?? [])
-    execution = createClientExecutors({ runtime, registry, home, env: runtimeEnv })
     registry.interruptRunningTurns()
     ensureConversationProfiles(runtime.store)
     const builtWorker = [resolve(moduleDirectory, '../../desktop/target/debug/lofibot-desktop'), resolve(moduleDirectory, '../../../../MacOS/lofibot-desktop')].find(candidate => existsSync(candidate))
     native = createNativeClient({ store: runtime.store, executable: runtimeEnv.LOFIBOT_NATIVE_WORKER_BIN ?? builtWorker })
-    workspace = createWorkspaceRoutes({ state, native })
+    const service = createClientService({ runtime, home, workspaceRootForConversation: async conversationId => {
+      const project = state.projectForConversation(conversationId)
+      if (!project) return undefined
+      if (project.enabled !== true || project.validation !== 'validated') throw new Error('Conversation project requires validation.')
+      const canonical = await native!.validateRoot(project.root)
+      if (canonical !== project.root) throw new Error('Conversation project root changed.')
+      return canonical
+    } })
+    execution = createClientExecutors({ runtime, registry, home, env: runtimeEnv, service })
+    void execution.ready.catch(error => runtime!.log.info('Remote inventory unavailable: ' + String(error)))
+    channels = await startClientChannels(runtime, prepared)
+    const historyRoutes = createClientHistoryRoutes({ store: runtime.store, registry })
+    const remoteRoutes = createRemoteRoutes({ store: runtime.store, registry, executors: execution })
+    workspace = createWorkspaceRoutes({ state, native, registry, store: runtime.store })
     const stateRoutes = createClientStateRoutes(state)
     const botRoutes = createClientRoutes({ registry, ...execution })
     let stop: () => Promise<void> = async () => {}
-    server = await startClientServer({ service: createClientService({ runtime, home }), token, assets, onShutdown: () => stop(),
-      handleRequest: async request => await stateRoutes(request) ?? await workspace!(request) ?? await botRoutes(request) })
+    server = await startClientServer({ service, token, assets, onShutdown: () => stop(),
+      handleRequest: async request => await stateRoutes(request) ?? await workspace!(request) ?? historyRoutes(request) ?? await remoteRoutes(request) ?? await botRoutes(request) })
     const connection: ClientConnection = { version: 1, address: server.address, token }
+    runtime.log.info(`lofibot serve ready home=${home} pid=${process.pid} model=${runtime.model.name}`)
     publish(connection)
     let closing: Promise<void> | undefined
     stop = () => closing ??= (async () => {
       try {
         await server!.close()
+        await service.close?.()
+        await channels?.close()
+        await execution?.close()
         workspace?.close()
         await native?.close()
         try { await runtime!.finish() } finally { await gateway?.close() }
-      } finally { await lease.close() }
+      } finally { await lease.close(); signalClosed() }
     })()
-    return { connection, close: stop }
+    return { connection, close: stop, closed }
   } catch (error) {
     failed(error)
     try {
       await server?.close()
+      await channels?.close()
+      await execution?.close()
       workspace?.close()
       await native?.close()
       try { await runtime?.finish() } finally { await gateway?.close() }
-    } finally { await lease.close() }
+    } finally { await lease.close(); signalClosed() }
     throw error
   }
 }

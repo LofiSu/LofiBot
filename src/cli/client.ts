@@ -1,3 +1,4 @@
+import { runClientBridge } from './client-bridge.ts'
 import { spawn } from 'node:child_process'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -34,6 +35,7 @@ export async function connectClient(home: string, { entryPath = process.argv[1],
 }
 
 export async function runClientCommand(home: string, args: string[]): Promise<void> {
+  if (args.length === 1 && args[0] === '--bridge') { await runClientBridge({ home }); return }
   if (args.length === 0 || (args.length === 1 && args[0] === '--connect')) {
     console.log(JSON.stringify(await connectClient(home)))
     return
@@ -54,13 +56,15 @@ export async function runClientCommand(home: string, args: string[]): Promise<vo
   const backend = await startClientBackend({ home })
   await new Promise<void>((resolve, reject) => {
     let stopping = false
-    const shutdown = () => {
-      if (stopping) { process.exitCode = 1; process.exit(1) }
+    const shutdown = (signal: NodeJS.Signals) => {
+      if (stopping) { console.log(`[serve] second signal=${signal}; force exit`); process.exitCode = 1; process.exit(1) }
       stopping = true
+      console.log(`[serve] shutdown signal=${signal}; draining (send again to force exit)`)
       void backend.close().then(() => { cleanup(); resolve() }, error => { cleanup(); reject(error) })
     }
     const cleanup = () => { process.off('SIGINT', shutdown); process.off('SIGTERM', shutdown) }
     process.on('SIGINT', shutdown)
     process.on('SIGTERM', shutdown)
+    void backend.closed.then(() => { console.log('[serve] stopped'); cleanup(); resolve() })
   })
 }

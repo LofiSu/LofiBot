@@ -51,7 +51,7 @@ export async function startClientServer({ service, token, port = 0, maxBufferedB
     // Browser preflights carry no bearer credentials. They grant only this route,
     // method and header set; the actual POST still requires authentication.
     if (req.method === 'OPTIONS') {
-      if ((!/^\/v1\/conversations\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/requests$/.test(req.url ?? '') && !/^\/api\/(bots|workspace)(?:[/?]|$)/.test(req.url ?? '')) || !req.headers.origin || !['GET', 'POST'].includes(String(req.headers['access-control-request-method']))
+      if ((!/^\/v1\/conversations\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/requests$/.test(req.url ?? '') && !/^\/api\/(bots|workspace|client-remote)(?:[/?]|$)/.test(req.url ?? '')) || !req.headers.origin || !['GET', 'POST'].includes(String(req.headers['access-control-request-method']))
         || String(req.headers['access-control-request-headers'] ?? '').split(',').some(header => !['authorization', 'content-type'].includes(header.trim().toLowerCase()))) { fail(403); return }
       res.writeHead(204, { 'access-control-allow-origin': req.headers.origin, 'access-control-allow-methods': 'GET,POST', 'access-control-allow-headers': 'authorization,content-type', vary: 'Origin' }); res.end(); return
     }
@@ -64,7 +64,7 @@ export async function startClientServer({ service, token, port = 0, maxBufferedB
       setImmediate(() => { void onShutdown().catch(() => {}) })
       return
     }
-    if (handleRequest && /^\/api\/(bots|workspace)(?:[/?]|$)/.test(req.url ?? '') && ['GET', 'POST'].includes(req.method ?? '')) {
+    if (handleRequest && /^\/api\/(bots|workspace|client-remote)(?:[/?]|$)/.test(req.url ?? '') && ['GET', 'POST'].includes(req.method ?? '')) {
       if (Number(req.headers['content-length']) > MAX_CLIENT_BODY_BYTES) { fail(413); return }
       const body: Buffer[] = []
       let bytes = 0

@@ -25,7 +25,7 @@ export type ClientRequest = { version: 1; requestId: string } & (
 )
 export interface ClientFrame { version: 1; conversationId: string; requestId: string; type: string; [key: string]: unknown }
 export type ClientEmit = (frame: ClientFrame) => void
-export interface ClientService { dispatch(conversationId: string, request: unknown, emit: ClientEmit): Promise<void> }
+export interface ClientService { close?(): Promise<void>; dispatch(conversationId: string, request: unknown, emit: ClientEmit): Promise<void> }
 const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)
 export function validateClientRequest(conversationId: string, value: unknown): ClientRequest {
   if (!validDesktopConversationId(conversationId) || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid client request.')

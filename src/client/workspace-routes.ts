@@ -1,4 +1,8 @@
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { validDesktopConversationId } from '../cli/desktop-history.ts'
+import type { ClientBotRegistry } from './registry.ts'
+import type { Store } from '../store/sqlite.ts'
 import type { ClientProject, ClientState } from './state.ts'
 import { NativeClientError, type NativeClient } from './native.ts'
 
@@ -48,7 +52,7 @@ function query(url: URL, keys: string[]): void {
 
 /** Mount only AFTER the shared server's Host/Origin/bearer checks. These routes
  * are explicit owner UI actions; never dispatch them from model tool output. */
-export function createWorkspaceRoutes({ state, native }: { state: ClientState; native: NativeClient }) {
+export function createWorkspaceRoutes({ state, native, registry, store }: { state: ClientState; native: NativeClient; registry?: ClientBotRegistry; store?: Store }) {
   const decoders = new Map<string, TextDecoder>()
   const handler = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url)
@@ -65,7 +69,7 @@ export function createWorkspaceRoutes({ state, native }: { state: ClientState; n
         const project = state.registerValidatedProjectRoot(root)
         return json({ project: summary(project) }, 201)
       }
-      const projectRoute = new RegExp(`^/api/workspace/projects/(${IDENTIFIER})/(validate|open|files|preview|git/status|git/diff|terminal/open)$`).exec(url.pathname)
+      const projectRoute = new RegExp(`^/api/workspace/projects/(${IDENTIFIER})/(validate|open|conversations|files|preview|git/status|git/diff|terminal/open)$`).exec(url.pathname)
       if (projectRoute) {
         const [, projectId, operation] = projectRoute
         const selected = state.listProjects().find(project => project.id === projectId)
@@ -82,8 +86,27 @@ export function createWorkspaceRoutes({ state, native }: { state: ClientState; n
           return json({ project: summary(state.registerValidatedProjectRoot(root)) })
         }
         if (request.method === 'POST' && operation === 'open') {
-          query(url, []); await body(request, [])
+          query(url, [])
+          const input = await body(request, ['conversationId'])
+          if (input.conversationId !== undefined) {
+            if (typeof input.conversationId !== 'string' || !validDesktopConversationId(input.conversationId)) throw new NativeClientError('Invalid conversation identity.')
+            const bound = state.projectForConversation(input.conversationId)
+            if (bound && bound.id !== selected.id) return json({ code: 'conversation_project_conflict', error: 'This conversation belongs to another project. Start a new conversation for this project.' }, 409)
+            state.assignConversation(input.conversationId, selected.id)
+          }
           return json({ project: summary(selected) })
+        }
+        if (request.method === 'POST' && operation === 'conversations') {
+          query(url, []); await body(request, [])
+          if (!registry || !store) throw new NativeClientError('Project conversation service unavailable.', 503)
+          const result = store.atomic(() => {
+            const name = (path.basename(selected.root) || 'Project').slice(0, 55) + ' · ' + randomUUID().slice(0, 8)
+            const bot = registry.create({ name, purpose: 'Work on owner tasks in this project.', device: 'local', engine: 'ds-agent' })
+            const conversationId = registry.getConversationId(bot.id)
+            state.assignConversation(conversationId, selected.id)
+            return { bot, conversationId, project: summary(selected) }
+          }, 'immediate')
+          return json(result, 201)
         }
         if (request.method === 'GET' && operation === 'files') {
           query(url, ['path', 'cursor'])
