@@ -8,6 +8,14 @@ import { validDesktopConversationId } from '../cli/desktop-history.ts'
  */
 export const CLIENT_PROTOCOL_VERSION = 1
 export const MAX_CLIENT_BODY_BYTES = 262_144
+/** Admission failure before a chat turn starts; retry with the SAME UUID.
+ * HTTP keeps the NDJSON response and emits request.error/client_overloaded.
+ */
+export class ClientOverloadError extends Error {
+  readonly code = 'client_overloaded'
+  readonly retryable = true
+  constructor() { super('Client turn capacity reached. Retry the same request later.'); this.name = 'ClientOverloadError' }
+}
 export type ClientRequest = { version: 1; requestId: string } & (
   | { type: 'chat.send'; text: string }
   | { type: 'history.list' | 'catalog.list' | 'tasks.list' | 'approvals.list' }
