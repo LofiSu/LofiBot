@@ -89,3 +89,17 @@ it('does not attribute an unclaimed channel outcome to this dispatcher flush', a
     expect(span.attributes['lofibot.outcome']).toBe('delivered')
   } finally { store.close(); await tracing.shutdown(); fs.rmSync(home, { recursive: true, force: true }) }
 })
+
+it('does not export empty polling spans', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-trace-idle-'))
+  const exporter = new InMemorySpanExporter()
+  const tracing = createAgentTracing({ LOFIBOT_TRACE_ENABLED: '1' }, String, exporter)!
+  const store = new Store(home, { tracing })
+  try {
+    const outbox = new Outbox(store, [])
+    await outbox.flush()
+    await outbox.flush()
+    await tracing.flush()
+    expect(exporter.getFinishedSpans()).toHaveLength(0)
+  } finally { store.close(); await tracing.shutdown(); fs.rmSync(home, { recursive: true, force: true }) }
+})

@@ -1,6 +1,6 @@
 import { fork, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,10 +15,12 @@ import { casePrompt, type CaseName } from './scenarios.ts'
 const name = process.argv[2]
 if (name !== 'stocks' && name !== 'x') throw new Error('Usage: node --import tsx scripts/personal-agent-live/run.ts stocks|x [evidence-directory]')
 const caseName: CaseName = name
-const evidence = path.resolve(process.argv[3] ?? path.join('/tmp', `lofibot-personal-${name}-${Date.now()}`))
+let evidence = path.resolve(process.argv[3] ?? path.join('/tmp', `lofibot-personal-${name}-${Date.now()}`))
 if (existsSync(evidence)) throw new Error('Evidence directory must be new; failed attempts are never overwritten')
 mkdirSync(evidence, { recursive: true, mode: 0o700 })
 chmodSync(evidence, 0o700)
+// macOS SBPL matches canonical paths; /tmp is a symlink to /private/tmp.
+evidence = realpathSync(evidence)
 const api = Object.fromEntries(Object.entries(parseEnv(readFileSync(path.join(homedir(), 'Library/Application Support/LofiBot/AlwaysOn/runtime.env'), 'utf8')))
   .filter(([key]) => key.startsWith('LOFIBOT_API_') || key === 'LOFIBOT_PROVIDER'))
 const model = requireLiveModelFromEnv(api)

@@ -145,3 +145,7 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ### Phoenix final local gate
 
 `TMPDIR=<dedicated canonical temporary root> pnpm run test --no-file-parallelism` completed: 219 files passed, 6 skipped; 2255 tests passed, 68 skipped; no failures (576.23 seconds). The previous parallel short-timeout failures and interrupted ENOSPC run are retained as environment evidence, not counted as passes. Final lazy-loading code and conditional assignment lookup passed independent code review; security review passed 12 focused tests. Persistent Phoenix 22.1.0 retained genuine Harness success/error traces: successful `list_tasks` produced 4 OK spans, while a scope-denied tool appeared as ERROR; both kept correct parentage and redacted fixture credentials. Local service is loopback-only, telemetry/external resources/embedded assistant disabled, dedicated state owner-only. PR and remote CI are next; no merge or production upgrade is claimed.
+
+## M1/M10 Personal Agent live acceptance — 2026-12-01
+
+`phoenix_implementation` delivered lifecycle source/tests (`9433fc1`); `personal_live_cases` delivered bounded public-read scripts/docs/tests (`ff86ac8`, integrated as `222ec95`). `phoenix_code_review` independently approved lifecycle/corrective and final runner diffs; `phoenix_security` approved lifecycle and fixed public-source registry. Root owns all live execution, grading and project state. Workers did not merge or alter production.

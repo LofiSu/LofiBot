@@ -114,7 +114,16 @@ export class Outbox {
       } } catch { /* Delivery is already committed; ignore observation errors. */ }
       return result
     }
-    const next = this.chain.then(() => this.tracing ? this.tracing.run('outbox.flush', 'CHAIN', {}, undefined, operation) : operation())
+    const next = this.chain.then(() => {
+      if (!this.tracing) return this.flushOnce()
+      let due = true
+      try {
+        due = this.store.isOpen && this.store.listDueOutbox(new Date().toISOString())
+          .some(row => !this.channels || this.channels.has(row.channel))
+      } catch { /* Preserve business error handling if the observation fails. */ }
+      // Idle polling is not a delivery attempt and must not flood the case trace.
+      return due ? this.tracing.run('outbox.flush', 'CHAIN', {}, undefined, operation) : this.flushOnce()
+    })
     this.chain = next.then(() => undefined, () => undefined)
     return next
   }
