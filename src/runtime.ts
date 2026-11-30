@@ -29,6 +29,7 @@ import { withSessionRole } from './core/session-role.ts'
 import { bindRolePorts } from './core/role-ports.ts'
 import type { Host } from './core/host.ts'
 import { WorkflowDispatch, type NativeBugFixOptions } from './core/workflow-dispatch.ts'
+import { BennyReports } from './core/workflow-benny-report.ts'
 import { githubRepoFromEnv } from './channels/github-source.ts'
 import { parseBashAllowNetwork } from './env/bash-allow-network.ts'
 import { parseBashTimeoutMs } from './env/bash-timeout.ts'
@@ -366,6 +367,9 @@ export const DEFAULT_MESH_QUEUE = 100
  * result with one of these is settled even when a pause holds its verdict.
  */
 const REMOTE_ENDING_REPORT_KINDS = new Set(['ready', 'failed', 'dropped', 'blocked', 'waiting'])
+
+/** How long a Benny event waits for its original settings before it needs owner action. */
+const BENNY_ADMISSION_GRACE_MS = 24 * 60 * 60_000
 
 /**
  * Parse `LOFIBOT_MEMORY_MAX_ENTRIES` / `LOFIBOT_MEMORY_MAX_AGE_DAYS` as
@@ -3272,7 +3276,8 @@ export class Runtime {
     if (this.store.inboxEventState(OWNER_INBOX_ID, key)) return
     const result = this.store.appendInboxEvent({
       inboxId: OWNER_INBOX_ID, ...key, route: 'benny-triage',
-      payload: JSON.stringify({ version: 1, reportId, admission: this.bennyTriage.admission }), readyAt: Date.now(),
+      payload: JSON.stringify({ version: 1, reportId, admission: this.bennyTriage.admission, queuedAt: Date.now() }),
+      readyAt: Date.now(),
     })
     if (result === 'conflict') throw new UserError('conflicting Benny triage event')
     this.store.afterCommit(() => this.wakeInbox())
@@ -3461,12 +3466,24 @@ export class Runtime {
       for (const event of run.events) {
         try {
           if (event.source === 'benny-triage') {
-            const payload = JSON.parse(event.payload) as { version: number; reportId: string; admission?: string }
+            const payload = JSON.parse(event.payload) as { version: number; reportId: string; admission?: string; queuedAt?: number }
             if (payload.version !== 1 || payload.reportId !== event.sourceEventId || !/^[a-f0-9]{64}$/.test(payload.reportId)) {
               throw new Error('invalid Benny triage event')
             }
-            if (!this.bennyTriage || this.stopBennyTriage.signal.aborted || payload.admission !== this.bennyTriage.admission) {
+            if (!this.bennyTriage || this.stopBennyTriage.signal.aborted) {
               deferred.push(event.id)
+            } else if (payload.admission !== this.bennyTriage.admission) {
+              // Settings changed after admission. Hold the report for the
+              // original settings, but end the hold once the owner has
+              // classified it explicitly or the grace period has passed.
+              if (new BennyReports(this.store, () => true).findForClassification(payload.reportId)?.classification) {
+                // Finished with the run.
+              } else if (Date.now() - (payload.queuedAt ?? 0) > BENNY_ADMISSION_GRACE_MS) {
+                this.store.failInboxEvent(run.id, event.id, Date.now())
+                this.log.info(`[inbox] event=${event.id}: Benny triage settings changed; run \`lofibot benny triage ${payload.reportId}\``)
+              } else {
+                deferred.push(event.id)
+              }
             } else {
               const signal = AbortSignal.any([this.stopBennyTriage.signal, AbortSignal.timeout(30_000)])
               const result = await this.bennyTriage.classify(this.store, payload.reportId, signal)

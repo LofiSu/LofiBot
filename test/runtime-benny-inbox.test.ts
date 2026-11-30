@@ -66,3 +66,47 @@ it('classifies a durable Slack report once after its receiving process has close
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('ends a held Benny event after owner classification or the admission grace period', async () => {
+  const home = tempHome()
+  const scope = (thread: string) => ({ owner: 'owner', project: 'product', origin: {
+    workspace: 'TTEAM', channel: 'CPRODUCT', thread, message: thread,
+  } })
+  const handler = vi.fn<NonNullable<RuntimeOptions['bennyTriage']>['classify']>(async () => 'classified')
+  const open = (admission: string) => Runtime.create({
+    home,
+    model: new ScriptedModel(() => ({ text: 'fixture' })),
+    bennyTriage: { admission, classify: handler },
+  })
+  const now = Date.now.bind(Date)
+  let offset = 0
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + offset)
+  let runtime = open('original')
+  try {
+    const reports = new BennyReports(runtime.store, () => true, id => runtime.acceptBennyReport(id))
+    const manual = reports.receive(scope('200.000001'), 'Wrong list count')!
+    const stale = reports.receive(scope('300.000001'), 'Slow page')!
+    const key = (id: string) => ({ source: 'benny-triage', sourceEventId: id })
+    await runtime.finish()
+
+    runtime = open('rotated')
+    new BennyReports(runtime.store, () => true).classify(scope('200.000001'), { kind: 'defect', summary: 'Wrong list count' })
+    const log = vi.spyOn(runtime.log, 'info')
+    runtime.start({ inbox: true })
+    await runtime.drainInbox()
+    expect(runtime.store.inboxEventState(OWNER_INBOX_ID, key(manual.id))).toBe('finished')
+    expect(runtime.store.inboxEventState(OWNER_INBOX_ID, key(stale.id))).toBe('queued')
+
+    offset = 25 * 60 * 60_000
+    await vi.waitFor(async () => {
+      await runtime.drainInbox()
+      expect(runtime.store.inboxEventState(OWNER_INBOX_ID, key(stale.id))).toBe('failed')
+    }, { timeout: 8_000, interval: 100 })
+    expect(handler).not.toHaveBeenCalled()
+    expect(log.mock.calls.flat().some(line => line.includes(`lofibot benny triage ${stale.id}`))).toBe(true)
+  } finally {
+    if (runtime.store.isOpen) await runtime.finish()
+    clock.mockRestore()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
