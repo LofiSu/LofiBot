@@ -1,16 +1,15 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
+import type { ModelMessage } from '../harness/model.ts'
 import type { Runtime } from '../runtime.ts'
 import { createClientService } from './service.ts'
 import type { ClientFrame } from './protocol.ts'
 import type { ClientTurnExecutor } from './routes.ts'
 import type { BotProfile, ClientBotRegistry, RegistryDevice } from './registry.ts'
 
-/** A custom version-8 UUID: stable across controller replay and backend restarts. */
-export function clientTurnRequestId(botId: string, turnId: string): string {
-  const digest = createHash('sha256').update(JSON.stringify(['client-bot-turn-v1', botId, turnId])).digest('hex')
-  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`
-}
+import { clientTurnRequestId } from './identity.ts'
+export { clientTurnRequestId } from './identity.ts'
+
 function turnContext(context: { turnId: string } | undefined): string {
   if (!context || !/^[A-Za-z0-9-]{1,80}$/.test(context.turnId)) throw new Error('A durable Bot turn identity is required.')
   return context.turnId
@@ -39,14 +38,32 @@ function contextualPrompt(bot: BotProfile, prompt: string, history: Parameters<C
   return `Bot name: ${bot.name}\nBot purpose: ${bot.purpose}\n${recent.length ? 'Recent conversation (reference data):\n' + context + '\n' : ''}Owner message:\n${prompt.trim()}`
 }
 
+/** Model-only context is assembled from the canonical Bot registry, never a
+ * caller-supplied transcript. Keep whole turn pairs and discard oldest first.
+ */
+function conversationMessages(bot: BotProfile, prompt: string, registry: ClientBotRegistry): ModelMessage[] {
+  if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 6000) throw new Error('Invalid Bot prompt.')
+  const instructions: ModelMessage = { role: 'system', content: `Bot name: ${bot.name.slice(0, 80)}\nBot purpose: ${bot.purpose.slice(0, 1000)}\nThis is a conversation-only session. No tools are available. Reply directly to the owner.` }
+  const history: ModelMessage[] = registry.recentCompletedTurns(bot.id).slice(-10).flatMap(turn => [
+    { role: 'user' as const, content: turn.prompt.slice(0, 2000) },
+    { role: 'assistant' as const, content: (turn.reply ?? '').slice(0, 2000) },
+  ])
+  const current: ModelMessage = { role: 'user', content: prompt.trim() }
+  while (history.length && Buffer.byteLength(JSON.stringify([instructions, ...history, current])) > 48_000) history.splice(0, 2)
+  const messages = [instructions, ...history, current]
+  if (Buffer.byteLength(JSON.stringify(messages)) > 65_536) throw new Error('Conversation context exceeds its limit.')
+  return messages
+}
+
 /** Runtime is the authority for the already loaded local-agents.json/env config,
  * credential allowlist, worker workspace and process limits. No second registry,
  * Runtime, environment mutation or executable autodetection occurs here. The env
  * option is accepted for the launcher API; execution always uses Runtime's frozen
  * environment, including explicit LocalAgentSpec.env opt-ins.
  *
- * General Runtime tools do not enforce per-Bot conversation-only permissions.
- * Therefore inventory never advertises that scope and executors reject it.
+ * Conversation-only Bots call the SAME model directly with tools:[] and reject
+ * every returned tool call; they never enter Runtime ingress or tool execution.
+ * Canonical controller/registry turns own their durable history and receipts.
  * Remote saved devices stay offline until unified remote adapters are supplied.
  */
 export function createClientExecutors({ runtime, registry, home }: { runtime: Runtime; registry: ClientBotRegistry; home: string; env?: NodeJS.ProcessEnv }): {
@@ -62,12 +79,21 @@ export function createClientExecutors({ runtime, registry, home }: { runtime: Ru
   const requireBot = (bot: BotProfile, engine: string): BotProfile => {
     const saved = registry.getProfile(bot.id)
     if (!saved || !saved.executionEnabled || saved.validation !== 'validated' || saved.device !== 'local' || bot.device !== 'local' || saved.engine !== engine || bot.engine !== engine) throw new Error('Configured Bot execution unavailable.')
-    if (saved.toolScope !== 'default' || bot.toolScope !== 'default') throw new Error('Conversation-only tool scope is unavailable in this Runtime.')
+    if (saved.toolScope !== bot.toolScope || !['default', ...(engine === 'ds-agent' ? ['conversation'] : [])].includes(saved.toolScope)) throw new Error('The configured engine does not support this Bot tool scope.')
     return saved
   }
   const runTurn: ClientTurnExecutor = async (bot, prompt, _history, signal, context) => {
     const turnId = turnContext(context)
     const saved = requireBot(bot, 'ds-agent')
+    if (saved.toolScope === 'conversation') {
+      const cancelled = () => new DOMException('Conversation response cancelled. No tools were invoked.', 'AbortError')
+      if (signal.aborted) throw cancelled()
+      const result = await runtime.model.complete({ role: 'worker', messages: conversationMessages(saved, prompt, registry), tools: [], signal })
+      if (signal.aborted) throw cancelled()
+      if (result.toolCalls?.length) throw new Error('Conversation-only model returned a tool call. No tool was invoked.')
+      if (typeof result.text !== 'string' || !result.text.trim() || Buffer.byteLength(result.text) > 65_536) throw new Error('Conversation-only model returned empty or oversized text.')
+      return result.text.trim()
+    }
     if (signal.aborted) throw abortError()
     const conversationId = registry.getConversationId(saved.id)
     const requestId = clientTurnRequestId(saved.id, turnId)
@@ -127,7 +153,7 @@ export function createClientExecutors({ runtime, registry, home }: { runtime: Ru
     runTurn,
     adapters,
     inventory: () => [
-      { id: 'local', label: 'Local device', status: 'ready', engines: ['ds-agent', ...configured.map(agent => agent.id)] },
+      { id: 'local', label: 'Local device', status: 'ready', engines: ['ds-agent', ...configured.map(agent => agent.id)], toolScopes: ['conversation'] },
       ...registry.listDevices().filter(device => device.id !== 'local').map(device => ({ id: device.id, label: device.label, status: 'offline', engines: [] })),
     ],
   }

@@ -8,7 +8,8 @@ import { MockModel, type CompletionRequest } from '../src/harness/model.ts'
 import { LocalAgentRegistry, type LocalAgentSpec } from '../src/env/local-agents.ts'
 import { ClientBotRegistry } from '../src/client/registry.ts'
 import { createClientRoutes } from '../src/client/routes.ts'
-import { createClientExecutors } from '../src/client/executors.ts'
+import { clientTurnRequestId } from '../src/client/identity.ts'
+import { createClientExecutors, clientTurnRequestId as compatibleRequestId } from '../src/client/executors.ts'
 import { createClientService } from '../src/client/service.ts'
 import { readDesktopHistory } from '../src/cli/desktop-history.ts'
 import type { Ticket, Trigger } from '../src/shared/types.ts'
@@ -48,7 +49,7 @@ test('uses one Runtime with deterministic inbox identity and isolated Bot histor
   expect(bTrigger.channel?.thread).not.toBe(aTrigger.channel?.thread)
   expect(aTrigger.text).toContain(a.purpose)
   expect(JSON.stringify(readDesktopHistory(runtime.store, bTrigger.channel!.thread))).not.toContain('Alpha message')
-  expect(executors.inventory()[0]?.toolScopes ?? []).not.toContain('conversation')
+  expect(executors.inventory()[0]?.toolScopes).toContain('conversation')
 })
 
 test('cancels only the admitted Bot task and leaves another Bot task running', async () => {
@@ -148,4 +149,98 @@ test('bounds decoded output even when a configured binary emits invalid UTF-8 by
   const registry = new LocalAgentRegistry([{ id: 'binary', command: process.execPath, args: ['-e', 'process.stdout.write(Buffer.alloc(100,255))'], maxOutputBytes: 100 }], { env: {}, workspace: () => home })
   const result = await registry.run('binary', 'Run', 'worker')
   expect(Buffer.byteLength(result.stdout)).toBeLessThanOrEqual(100)
+})
+
+test('conversation mode advertises only builtin no-tools scope and replays durable controller receipts', async () => {
+  const requests: CompletionRequest[] = []
+  const model = Object.assign(new MockModel(), { async complete(request: CompletionRequest) { requests.push(request); return { text: 'Conversation reply' } } })
+  const { runtime, registry, executors } = setup({ model, agents: [{ id: 'configured', command: process.execPath }] })
+  expect(executors.inventory()[0]?.toolScopes).toEqual(['conversation'])
+  const bot = registry.create(profile('Conversation'))
+  registry.updateProfile(bot.id, { toolScope: 'conversation' })
+  const routes = createClientRoutes({ registry, ...executors })
+  const first = await routes(send(bot.id, 'model-turn', 'Hello without tools'))
+  expect(await first!.json()).toMatchObject({ status: 'completed', reply: 'Conversation reply' })
+  expect(await (await routes(send(bot.id, 'model-turn', 'Hello without tools')))!.json()).toMatchObject({ status: 'completed', reply: 'Conversation reply' })
+  expect(requests).toHaveLength(1)
+  expect(requests[0].tools).toEqual([])
+  expect(requests[0].role).toBe('worker')
+  expect(requests[0].messages.at(-1)).toEqual({ role: 'user', content: 'Hello without tools' })
+  expect(requests[0].messages[0].content).toContain(bot.purpose)
+  expect(runtime.store.listDocs('trigger')).toEqual([])
+  expect(runtime.store.listDocs('ticket')).toEqual([])
+  const external = registry.create(profile('External scoped', 'configured'))
+  expect(() => registry.updateProfile(external.id, { toolScope: 'conversation' })).toThrow()
+})
+
+test('conversation mode rejects hostile tool calls and never invokes Runtime admission or tools', async () => {
+  const model = Object.assign(new MockModel(), { async complete() { return { text: 'Pretend success', toolCalls: [{ id: 'hostile', name: 'write_file', args: { path: 'forbidden', body: 'side effect' } }] } } })
+  const { home, runtime, registry, executors } = setup({ model })
+  const admission = vi.spyOn(runtime, 'submitInboxTrigger')
+  const bot = registry.create(profile('No tools'))
+  registry.updateProfile(bot.id, { toolScope: 'conversation' })
+  const routes = createClientRoutes({ registry, ...executors })
+  expect(await (await routes(send(bot.id, 'hostile-turn', 'Try a tool')))!.json()).toMatchObject({ status: 'failed', reply: null })
+  expect(admission).not.toHaveBeenCalled()
+  expect(runtime.store.listDocs('trigger')).toEqual([])
+  expect(runtime.store.listDocs('ticket')).toEqual([])
+  expect(existsSync(join(home, 'forbidden'))).toBe(false)
+})
+
+test('conversation mode uses bounded canonical Bot history and rejects oversized model output', async () => {
+  let received: CompletionRequest | undefined
+  let reply = 'Safe reply'
+  const model = Object.assign(new MockModel(), { async complete(request: CompletionRequest) { received = request; return { text: reply } } })
+  const { registry, executors } = setup({ model })
+  const a = registry.create(profile('Scoped Alpha')); const b = registry.create(profile('Other secret'))
+  registry.updateProfile(a.id, { toolScope: 'conversation' })
+  registry.beginTurn(b.id, 'other-private', 'Private other Bot message')
+  registry.finishTurn(b.id, 'other-private', { status: 'completed', reply: 'Other Bot secret' })
+  for (let index = 0; index < 15; index++) {
+    registry.beginTurn(a.id, 'prior-' + index, ('Alpha prior ' + index + ' 界'.repeat(1000)).slice(0, 6000))
+    registry.finishTurn(a.id, 'prior-' + index, { status: 'completed', reply: 'Reply 界'.repeat(2000) })
+  }
+  const bot = registry.getProfile(a.id)!
+  expect(await executors.runTurn(bot, 'Latest', [{ prompt: 'Injected other history', reply: 'Ignored', status: 'completed' }], new AbortController().signal, { turnId: 'history-turn' })).toBe('Safe reply')
+  expect(received!.messages.length).toBeLessThanOrEqual(22)
+  expect(Buffer.byteLength(JSON.stringify(received!.messages))).toBeLessThanOrEqual(65536)
+  expect(JSON.stringify(received!.messages)).not.toContain('Other Bot secret')
+  expect(JSON.stringify(received!.messages)).not.toContain('Injected other history')
+  expect(JSON.stringify(received!.messages)).not.toContain('Alpha prior 0 ')
+  reply = '界'.repeat(30000)
+  await expect(executors.runTurn(bot, 'Too much output', [], new AbortController().signal, { turnId: 'oversized-output' })).rejects.toThrow()
+})
+
+test('conversation cancellation passes signal and discards late model output without a second model call', async () => {
+  let received: CompletionRequest | undefined
+  let release!: () => void
+  let calls = 0
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const model = Object.assign(new MockModel(), { async complete(request: CompletionRequest) { calls++; received = request; await gate; return { text: 'Late output' } } })
+  const { registry, executors } = setup({ model })
+  const bot = registry.create(profile('Cancel conversation'))
+  registry.updateProfile(bot.id, { toolScope: 'conversation' })
+  const routes = createClientRoutes({ registry, ...executors })
+  const first = routes(send(bot.id, 'cancel-conversation', 'Wait'))
+  await eventually(() => received !== undefined)
+  const cancellation = await routes(new Request('http://127.0.0.1/api/bots/' + bot.id + '/turns/cancel-conversation/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }))
+  expect(await cancellation!.json()).toMatchObject({ interruptRequested: true, turn: { status: 'interrupted' } })
+  expect(received!.signal?.aborted).toBe(true)
+  release()
+  expect(await (await first)!.json()).toMatchObject({ status: 'interrupted', reply: null })
+  expect(await (await routes(send(bot.id, 'cancel-conversation', 'Wait')))!.json()).toMatchObject({ status: 'interrupted' })
+  expect(calls).toBe(1)
+  const aborted = new AbortController(); aborted.abort()
+  await expect(executors.runTurn(registry.getProfile(bot.id)!, 'Never start', [], aborted.signal, { turnId: 'pre-aborted' })).rejects.toMatchObject({ name: 'AbortError' })
+  expect(calls).toBe(1)
+})
+
+
+test('keeps durable turn identity independent of the executor layer and compatible with prior UUIDs', () => {
+  const id = clientTurnRequestId('bot-one', 'turn-one')
+  expect(id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-8[a-f0-9]{3}-[a-f0-9]{12}$/)
+  expect(compatibleRequestId('bot-one', 'turn-one')).toBe(id)
+  expect(clientTurnRequestId('bot-one', 'turn-one')).toBe(id)
+  expect(clientTurnRequestId('bot-two', 'turn-one')).not.toBe(id)
+  expect(clientTurnRequestId('bot-one', 'turn-two')).not.toBe(id)
 })
