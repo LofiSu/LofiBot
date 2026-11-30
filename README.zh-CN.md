@@ -8,7 +8,7 @@ LofiBot 是一个本地运行的 TypeScript 智能助手，把消息和定时事
 
 ## 快速开始
 
-需要 Node.js 22+、pnpm 和 OpenAI 兼容模型。将下列示例值替换成你的模型配置。
+需要 Node.js 22.15+、pnpm 和 OpenAI 兼容模型。将下列示例值替换成你的模型配置。
 
 ```bash
 git clone https://github.com/LofiSu/LofiBot.git
@@ -68,3 +68,7 @@ Router 负责回复，Worker 向它回报执行结果，由 Outbox 负责投递�
 Agent 在授权范围内跨会话复用笔记并自动整理。运行 `pnpm lofibot memory` 查看索引，运行 `pnpm lofibot memory archive` 查看历史快照。[记忆架构详解](docs/ANTHROPIC_AGENT_MEMORY.md)
 
 [架构说明](docs/zh/architecture.md) · [模块参考](docs/MODULES.md) · [安全说明](docs/zh/safety.md) · [MIT 许可证](LICENSE)
+
+### 可视化调试
+
+参见 [Phoenix 本地调试](docs/PHOENIX.md)：查看每轮模型输入输出、工具调用和耗时，默认脱敏，调试服务不可用不影响 Agent 执行。

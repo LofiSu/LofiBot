@@ -8,7 +8,7 @@ LofiBot is a local TypeScript agent that turns messages and scheduled events int
 
 ## Quick start
 
-Requires Node.js 22+, pnpm, and an OpenAI-compatible model. Replace the example values with your model settings.
+Requires Node.js 22.15+, pnpm, and an OpenAI-compatible model. Replace the example values with your model settings.
 
 ```bash
 git clone https://github.com/LofiSu/LofiBot.git
@@ -25,6 +25,8 @@ pnpm lofibot tasks
 See [installation](docs/install.md) for other providers or to migrate an existing checkout. For Feishu and iMessage, run `pnpm lofibot channels check` before `pnpm lofibot serve --imessage --feishu`. See [channel setup](docs/REAL_CHANNELS.md) for details and GitHub.
 
 For a native chat window, see the [Rune desktop client](desktop/README.md). It connects to the same Agent runtime and can render an offline preview without opening a window.
+
+For local model/tool traces, see [Phoenix debugging](docs/PHOENIX.md). It is opt-in and keeps the collector independent of Agent execution.
 
 ## Architecture
 

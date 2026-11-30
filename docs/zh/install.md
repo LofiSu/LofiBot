@@ -4,13 +4,13 @@ title: 安装和运行
 lang: zh-CN
 nav: install
 alt: /install/
-description: "安装 lofibot 并跑实况 demo。需要 Node.js 22、pnpm，以及一个 OpenAI 兼容模型。"
+description: "安装 lofibot 并跑实况 demo。需要 Node.js 22.15、pnpm，以及一个 OpenAI 兼容模型。"
 permalink: /zh/install/
 ---
 
 # 安装和运行
 
-Node.js 22 或更高。版本写在 [package.json]({{ site.repository_url }}/blob/main/package.json) 的 `engines` 里。存储用 `node:sqlite`。包管理用 [pnpm](https://pnpm.io/)。
+Node.js 22.15 或更高。版本写在 [package.json]({{ site.repository_url }}/blob/main/package.json) 的 `engines` 里。存储用 `node:sqlite`。包管理用 [pnpm](https://pnpm.io/)。
 
 ```bash
 git clone https://github.com/LofiSu/LofiBot.git
