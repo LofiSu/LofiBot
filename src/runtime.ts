@@ -1,3 +1,4 @@
+import { traceEvent, traceOutcome, type TraceCarrier } from './shared/trace.ts'
 import { createAgentTracing, type AgentTracing } from './harness/tracing.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -131,6 +132,9 @@ interface InboxHandoff {
 export type { NativeBugFixOptions, NativeBugFixSelection } from './core/workflow-dispatch.ts'
 
 export interface RuntimeOptions {
+  /** Trusted host context only. Never read from incoming Trigger metadata or messages. */
+  tracingParent?: TraceCarrier
+  tracingProject?: string
   home: string
   model?: Model
   /** Per-role overrides (T07/T10). Live mode also reads LOFIBOT_ROUTER_MODEL etc. */
@@ -764,7 +768,8 @@ export class Runtime {
         + ` hosts=${browserErrands.allowedHosts.join(',')}`,
       )
     }
-    const store = new Store(opts.home)
+    const tracing = createAgentTracing(baseEnv, redact, undefined, { parent: opts.tracingParent, project: opts.tracingProject })
+    const store = new Store(opts.home, { tracing })
     try {
       persistToolPermissions(store, restrictedTools)
     } catch (error) {
@@ -2073,7 +2078,6 @@ export class Runtime {
       publishFeaturePr,
       ...(browserErrands ? { browserErrands } : {}),
     })
-    const tracing = createAgentTracing(baseEnv, redact)
     const harness = new Harness({
       tracing,
       model,
@@ -2671,7 +2675,7 @@ export class Runtime {
         const context = this.memory.recallForThread(thread.key)
         const memory = context ? [{ id: 'curated-thread-memory', text: context, refs: [] }] : []
         const history = this.harness.routerHistory(shard, 12)
-        const outcome = await assessWithMainAgent(this.model, triggers, live, 'policy-v1', memory, history)
+        const outcome = await assessWithMainAgent(this.model, triggers, live, 'policy-v1', memory, history, this.tracing)
         if (!this.store.isOpen) return
         const decision = withSessionRole('router', () => this.engine.commitAssessed(thread.key, ids, outcome))
         this.harness.routerObserve(shard, {
@@ -2738,6 +2742,7 @@ export class Runtime {
     const runId = this.store.claimInboxRecovery(OWNER_INBOX_ID, Date.now())
     this.startupRecoveryBlocked = runId === undefined
     if (runId === undefined) return
+    traceEvent(this.tracing, 'recovery.start', { 'lofibot.inbox_run_id': runId }, undefined, { status: 'claimed' })
     try {
       this.armResidentRouters()
       this.recoverInterrupted()
@@ -2746,20 +2751,23 @@ export class Runtime {
       this.assessPending(undefined, undefined, true)
     } catch (error) {
       this.store.finishInboxRun(runId, Date.now())
+      traceEvent(this.tracing, 'recovery.end', { 'lofibot.inbox_run_id': runId }, undefined, { status: 'failed', failed: true })
       throw error
     }
     this.startupRecovery = this.settleStartupRecovery(runId)
   }
 
   private async settleStartupRecovery(runId: number): Promise<void> {
+    let failed = false
     try {
       await this.assessmentsSettled()
       await this.harness.jobsSettled()
       await this.workflowDispatch?.drain()
     } catch (error) {
+      failed = true
       this.log.info(`[recovery] startup work did not settle: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
-      if (this.store.isOpen) this.store.finishInboxRun(runId, Date.now())
+      if (this.store.isOpen && this.store.finishInboxRun(runId, Date.now())) traceEvent(this.tracing, 'recovery.end', { 'lofibot.inbox_run_id': runId }, undefined, { status: failed ? 'failed' : 'finished', failed })
       this.startupRecovery = undefined
     }
   }
@@ -3434,7 +3442,12 @@ export class Runtime {
     }
   }
 
-  private async processInboxRun(run: InboxRun): Promise<void> {
+  private processInboxRun(run: InboxRun): Promise<void> {
+    const operation = () => this.processInboxRunBody(run)
+    return this.tracing ? this.tracing.run('inbox.run', 'CHAIN', { 'lofibot.inbox_run_id': run.id, 'lofibot.event_count': run.events.length }, undefined, operation) : operation()
+  }
+
+  private async processInboxRunBody(run: InboxRun): Promise<void> {
     try {
       this.armResidentRouters()
       const threads = new Map<string, Set<string>>()
@@ -3509,11 +3522,13 @@ export class Runtime {
       await this.harness.jobsSettled()
       await this.workflowDispatch?.drain()
       const now = Date.now()
-      if (retries.length || deferred.length) this.store.retryInboxRun(run.id, now, now + 1000, retries, deferred)
-      else this.store.finishInboxRun(run.id, now)
+      if (retries.length || deferred.length) {
+        const committed = this.store.retryInboxRun(run.id, now, now + 1000, retries, deferred)
+        if (committed) traceOutcome(this.tracing, retries.length ? 'retry' : 'held', retries.length > 0)
+      } else if (this.store.finishInboxRun(run.id, now)) traceOutcome(this.tracing, 'finished')
     } catch (error) {
       const now = Date.now()
-      this.store.retryInboxRun(run.id, now, now + 1000)
+      if (this.store.retryInboxRun(run.id, now, now + 1000)) traceOutcome(this.tracing, 'retry', true)
       this.log.info(`[inbox] run=${run.id} retry: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -3872,7 +3887,12 @@ export class Runtime {
    * Clear the pause and run the RESUME turns in this process.
    * A paused ticket in another process picks up the cleared flag on its next step.
    */
-  async resume(ticketId: string, input: PauseInput = {}): Promise<ResumeOutcome> {
+  resume(ticketId: string, input: PauseInput = {}): Promise<ResumeOutcome> {
+    const operation = () => this.resumeBody(ticketId, input)
+    return this.tracing ? this.tracing.run('recovery.resume', 'CHAIN', { 'lofibot.ticket_id': ticketId }, undefined, operation) : operation()
+  }
+
+  private async resumeBody(ticketId: string, input: PauseInput): Promise<ResumeOutcome> {
     const native = this.store.workflows.ticketProgress(ticketId)
     const outcome = native ? this.store.atomic(() => {
       const result = this.engine.resume(ticketId, input)
@@ -3881,6 +3901,7 @@ export class Runtime {
       }
       return result
     }, 'immediate') : this.engine.resume(ticketId, input)
+    traceOutcome(this.tracing, outcome.resumed ? 'resumed' : 'not-paused')
     if (outcome.resumed) this.publish('ticket.resumed', { ticketId, pausedAt: outcome.pausedAt })
     if (outcome.resumed && !outcome.ticket.ended) {
       if (native) await this.workflowDispatch?.kick(ticketId)

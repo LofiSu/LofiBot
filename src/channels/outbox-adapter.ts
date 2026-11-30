@@ -1,3 +1,4 @@
+import { traceOutcome, type TracePort } from '../shared/trace.ts'
 import { finishOutboxSendOperation, recordOutboxSendStart } from '../core/external-effects.ts'
 import { storedRestrictedToolPermissions } from '../harness/tool-permissions.ts'
 import type { OutboxRow } from '../shared/types.ts'
@@ -57,6 +58,7 @@ function retryBaseMs(row: OutboxRow): number {
 }
 
 export interface OutboxOptions {
+  tracing?: TracePort
   channels?: readonly string[]
   log?: (line: string) => void
 }
@@ -71,6 +73,7 @@ export interface OutboxOptions {
 export class Outbox {
   private timer?: ReturnType<typeof setInterval>
   private chain: Promise<unknown> = Promise.resolve()
+  private readonly tracing?: TracePort
   private readonly log: (line: string) => void
   private readonly channels?: ReadonlySet<string>
 
@@ -79,6 +82,7 @@ export class Outbox {
     private readonly adapters: readonly OutboundAdapter[],
     options: OutboxOptions = {},
   ) {
+    this.tracing = options.tracing ?? store.tracing
     this.log = options.log ?? (() => undefined)
     this.channels = options.channels ? new Set(options.channels) : undefined
   }
@@ -99,7 +103,21 @@ export class Outbox {
   }
 
   flush(): Promise<OutboxResult> {
-    const next = this.chain.then(() => this.flushOnce())
+    const operation = async () => {
+      let due: Map<string, number> | undefined
+      try {
+        if (this.tracing && this.store.isOpen) due = new Map(this.store.listDueOutbox(new Date().toISOString()).map(row => [row.id, row.attempts ?? 0]))
+      } catch { /* Observation must not affect delivery. */ }
+      const result = await this.flushOnce()
+      try { if (due && this.store.isOpen) {
+        const rows = this.store.listOutbox().filter(row => due.has(row.id))
+        const unknown = rows.some(row => row.status === 'unknown_outcome')
+        const retry = rows.some(row => row.status === 'pending' && (row.attempts ?? 0) > (due.get(row.id) ?? 0))
+        traceOutcome(this.tracing, unknown ? 'unknown_outcome' : result.failed ? 'failed' : retry ? 'retry' : result.pending ? 'pending' : result.sent ? 'delivered' : 'empty', unknown || result.failed > 0 || retry)
+      } } catch { /* Delivery is already committed; ignore observation errors. */ }
+      return result
+    }
+    const next = this.chain.then(() => this.tracing ? this.tracing.run('outbox.flush', 'CHAIN', {}, undefined, operation) : operation())
     this.chain = next.then(() => undefined, () => undefined)
     return next
   }
@@ -157,13 +175,18 @@ export class Outbox {
       let result: { externalId: string }
       let acceptedProgressId: string | undefined
       try {
-        result = adapter.sendWithProgress
+        const send = async () => {
+          const receipt = adapter.sendWithProgress
           ? await adapter.sendWithProgress(row, (target, externalId) => {
             acceptedProgressId = externalId
             this.store.updateSendingOutboxProgress(row.id, target, externalId)
             acceptedProgressId = undefined
           })
           : await adapter.send(row)
+          traceOutcome(this.tracing, 'provider-accepted')
+          return receipt
+        }
+        result = this.tracing ? await this.tracing.run('outbox.send', 'TOOL', { 'lofibot.outbox_id': row.id, 'lofibot.ticket_id': row.ticketId, 'lofibot.channel': row.channel }, { text: row.text, target: row.target }, send) : await send()
       } catch (error) {
         if (acceptedProgressId) {
           this.preserveUncertainSend(row, now, acceptedProgressId)

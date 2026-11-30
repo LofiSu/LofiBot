@@ -1,3 +1,4 @@
+import { traceEvent, traceOutcome } from '../shared/trace.ts'
 import type { ConsolidatedClaims } from './claims.ts'
 import type { DreamCheckpoint } from './progress.ts'
 import type { MemoryImage } from './image.ts'
@@ -81,6 +82,11 @@ export class SessionMemory {
   }
 
   execute(session: MemorySession, args: Record<string, unknown>, captureImage?: (image: MemoryImage) => void): string {
+    const operation = () => this.executeBody(session, args, captureImage)
+    return this.store.tracing ? this.store.tracing.runSync(args.command === 'view' ? 'memory.read' : 'memory.write', 'TOOL', { 'session.id': session.sessionId, 'lofibot.role': session.role, 'lofibot.ticket_id': session.ticketId }, args, operation) : operation()
+  }
+
+  private executeBody(session: MemorySession, args: Record<string, unknown>, captureImage?: (image: MemoryImage) => void): string {
     if (args.command === 'view') {
       const view = () => this.notes.execute(this.noteScope(session, this.workerTicket(session)), args, captureImage)
       return captureImage ? this.store.readSnapshot(view) : view()
@@ -90,7 +96,9 @@ export class SessionMemory {
       if (ticket?.speculative || ticket?.ended?.silent) {
         throw new UserError('Speculative workers cannot write persistent memory')
       }
-      return this.notes.executeWithFeedback(this.noteScope(session, ticket), args)
+      const result = this.notes.executeWithFeedback(this.noteScope(session, ticket), args)
+      if (this.store.tracing) this.store.afterCommit(() => traceEvent(this.store.tracing, 'memory.write.committed', { 'session.id': session.sessionId, 'lofibot.ticket_id': session.ticketId }, { command: args.command, path: args.path }, { status: 'committed' }))
+      return result
     })
     return memoryNoteResult(outcome)
   }
@@ -243,12 +251,18 @@ export class SessionMemory {
   }
 
   index(session: MemorySession): string | undefined {
-    try {
-      return this.notes.readIndex(this.noteScope(session, this.workerTicket(session)))
-    } catch {
-      // An absent or unreadable index must not interrupt a normal turn.
-      return undefined
+    const operation = () => {
+      try {
+        const result = this.notes.readIndex(this.noteScope(session, this.workerTicket(session)))
+        traceOutcome(this.store.tracing, result ? 'loaded' : 'empty')
+        return result
+      } catch {
+        // Preserve the existing fail-open read behavior, but expose the real outcome.
+        traceOutcome(this.store.tracing, 'unavailable', true)
+        return undefined
+      }
     }
+    return this.store.tracing ? this.store.tracing.runSync('memory.index', 'CHAIN', { 'session.id': session.sessionId, 'lofibot.role': session.role, 'lofibot.ticket_id': session.ticketId }, undefined, operation) : operation()
   }
 }
 

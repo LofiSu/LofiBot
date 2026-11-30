@@ -2,12 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import type { Context, Span } from '@opentelemetry/api'
 import type { SpanExporter } from '@opentelemetry/sdk-trace'
+import { normalizeTraceCarrier, type TracePort, type TraceCarrier, type TraceAttributes, type TraceKind } from '../shared/trace.ts'
 
-export interface AgentTracing {
-  run<T>(name: string, kind: 'CHAIN' | 'LLM' | 'TOOL', attributes: Record<string, string>, input: unknown, operation: () => Promise<T>): Promise<T>
+export interface AgentTracing extends TracePort {
   flush(): Promise<void>
   shutdown(): Promise<void>
 }
+export interface AgentTracingOptions { parent?: TraceCarrier; project?: string }
 
 const SENSITIVE_KEY = /(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|^error$|^stack$)/i
 const BINARY_KEY = /^(?:toolImage|image|images|image_url|imageUrl|data|base64|bytes|buffer)$/i
@@ -72,10 +73,14 @@ async function bounded(operation: () => Promise<void>): Promise<void> {
 }
 
 /** Private provider: never registers or replaces global OTel providers/context managers. */
-export function createAgentTracing(env: NodeJS.ProcessEnv, redact: (text: string) => string, exporter?: SpanExporter): AgentTracing | undefined {
+export function createAgentTracing(env: NodeJS.ProcessEnv, redact: (text: string) => string, exporter?: SpanExporter, options: AgentTracingOptions = {}): AgentTracing | undefined {
   if (env.LOFIBOT_TRACE_ENABLED !== '1') return undefined
   if (process.env.OTEL_EXPORTER_OTLP_HEADERS || process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS) return undefined
   try {
+    const parentCarrier = options.parent === undefined ? undefined : normalizeTraceCarrier(options.parent)
+    if (options.parent !== undefined && !parentCarrier) return undefined
+    const project = options.project ?? 'lofibot'
+    if (!/^[a-zA-Z0-9_. -]{1,80}$/.test(project)) return undefined
     const endpoint = new URL(env.LOFIBOT_TRACE_ENDPOINT ?? 'http://127.0.0.1:6006/v1/traces')
     if (endpoint.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname)
       || endpoint.username || endpoint.password || endpoint.search || endpoint.hash || endpoint.pathname !== '/v1/traces') return undefined
@@ -100,43 +105,86 @@ export function createAgentTracing(env: NodeJS.ProcessEnv, redact: (text: string
       }),
       maxQueueSize: 256, maxExportBatchSize: 32, scheduledDelayMillis: 1000, exportTimeoutMillis: 1000,
     })
+    let safeProject = 'lofibot'
+    safely(() => { safeProject = redact(project) })
     const provider = new TracerProvider({
-      resource: resourceFromAttributes({ 'service.name': 'lofibot', 'openinference.project.name': 'lofibot' }),
+      resource: resourceFromAttributes({ 'service.name': 'lofibot', 'openinference.project.name': safeProject }),
       spanProcessors: [processor],
       spanLimits: { attributeValueLengthLimit: MAX_CAPTURE, attributeCountLimit: 32, eventCountLimit: 0 },
     })
     const tracer = provider.getTracer('lofibot.harness')
     const contexts = new AsyncLocalStorage<Context>()
+    const initial = parentCarrier ? trace.setSpanContext(ROOT_CONTEXT, { ...parentCarrier, isRemote: true }) : ROOT_CONTEXT
+    const failures = new WeakSet<Span>()
     let closed = false
-    return {
+    const current = (): Context => contexts.getStore() ?? initial
+    const markOutcome = (status: string, failed = false): void => safely(() => {
+      const span = trace.getSpan(current())
+      if (failed && span) { failures.add(span); span.setStatus({ code: SpanStatusCode.ERROR }) }
+      span?.setAttribute('lofibot.outcome', redact(status).slice(0, 256))
+    })
+    const begin = (name: string, kind: TraceKind, attributes: TraceAttributes, input: unknown) => {
+      let span: Span | undefined
+      let parent = current()
+      safely(() => {
+        span = tracer.startSpan(name, {}, parent)
+        parent = trace.setSpan(parent, span)
+        span.setAttribute('openinference.span.kind', kind)
+        for (const [key, value] of Object.entries(attributes)) {
+          if (value === undefined) continue
+          const text = String(value)
+          const filtered = SENSITIVE_KEY.test(key) ? '[redacted]' : redact(text)
+          span.setAttribute(key, typeof value === 'string' || filtered !== text ? filtered.slice(0, 256) : value)
+        }
+        if (input !== undefined) {
+          span.setAttribute('input.value', capture(input, redact))
+          span.setAttribute('input.mime_type', 'application/json')
+        }
+      })
+      return { span, parent }
+    }
+    const complete = (span: Span | undefined, result: unknown): void => safely(() => {
+      if (result !== undefined) {
+        span?.setAttribute('output.value', capture(result, redact))
+        span?.setAttribute('output.mime_type', 'application/json')
+      }
+    })
+    const succeed = (span: Span | undefined): void => safely(() => { if (span && !failures.has(span)) span.setStatus({ code: SpanStatusCode.OK }) })
+    const api: AgentTracing = {
+      carrier() {
+        const context = trace.getSpanContext(current())
+        return context && normalizeTraceCarrier(context)
+      },
+      outcome: markOutcome,
+      event(name, attributes, data, outcome) {
+        if (closed) return
+        safely(() => api.runSync(name, 'CHAIN', attributes, data, () => {
+          if (outcome) markOutcome(outcome.status, outcome.failed)
+        }))
+      },
       async run(name, kind, attributes, input, operation) {
         if (closed) return operation()
-        let span: Span | undefined
-        let parent = contexts.getStore() ?? ROOT_CONTEXT
-        safely(() => {
-          span = tracer.startSpan(name, {}, parent)
-          span.setAttribute('openinference.span.kind', kind)
-          for (const [key, value] of Object.entries(attributes)) span.setAttribute(key, redact(value).slice(0, 256))
-          if (input !== undefined) {
-            span.setAttribute('input.value', capture(input, redact))
-            span.setAttribute('input.mime_type', 'application/json')
-          }
-          parent = trace.setSpan(parent, span)
-        })
+        const { span, parent } = begin(name, kind, attributes, input)
         try {
           const result = await contexts.run(parent, operation)
-          safely(() => {
-            if (result !== undefined) {
-              span?.setAttribute('output.value', capture(result, redact))
-              span?.setAttribute('output.mime_type', 'application/json')
-            }
-            span?.setStatus({ code: SpanStatusCode.OK })
-          })
+          complete(span, result)
+          succeed(span)
           return result
         } catch (error) {
-          // Provider/tool errors can contain request bodies, URLs and credentials.
-          // Preserve the original application error but export no message/stack.
-          safely(() => { span?.setStatus({ code: SpanStatusCode.ERROR }) })
+          safely(() => { if (span) failures.add(span); span?.setStatus({ code: SpanStatusCode.ERROR }) })
+          throw error
+        } finally { safely(() => { span?.end() }) }
+      },
+      runSync(name, kind, attributes, input, operation) {
+        if (closed) return operation()
+        const { span, parent } = begin(name, kind, attributes, input)
+        try {
+          const result = contexts.run(parent, operation)
+          complete(span, result)
+          succeed(span)
+          return result
+        } catch (error) {
+          safely(() => { if (span) failures.add(span); span?.setStatus({ code: SpanStatusCode.ERROR }) })
           throw error
         } finally { safely(() => { span?.end() }) }
       },
@@ -148,5 +196,6 @@ export function createAgentTracing(env: NodeJS.ProcessEnv, redact: (text: string
         contexts.disable()
       },
     }
+    return api
   } catch { return undefined }
 }
