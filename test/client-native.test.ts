@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -43,7 +43,68 @@ function fixture(source = stub, options: { requestTimeoutMs?: number; maxRespons
   fixtures.push({ home, store, native })
   return { home, root, executable, store, state, project, native }
 }
-function alive(pid: number): boolean { try { process.kill(pid, 0); return true } catch { return false } }
+function linuxProcessDetails(stat: string): string {
+  // comm is parenthesized and may itself contain spaces or ')' characters.
+  const end = stat.lastIndexOf(') ')
+  const [state, ppid, pgid] = end < 0 ? [] : stat.slice(end + 2).trim().split(/\s+/)
+  return state && /^[A-Zt]$/.test(state) && /^\d+$/.test(ppid ?? '') && /^\d+$/.test(pgid ?? '') ? `${state} ppid=${ppid} pgid=${pgid}` : 'unknown'
+}
+function processStatus(pid: number): { running: boolean; detail: string } {
+  try { process.kill(pid, 0) } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH' ? { running: false, detail: 'absent' } : { running: true, detail: 'unknown (signal probe failed)' }
+  }
+  try {
+    const detail = process.platform === 'linux'
+      ? linuxProcessDetails(readFileSync(`/proc/${pid}/stat`, 'utf8'))
+      : execFileSync('/bin/ps', ['-o', 'stat=,ppid=,pgid=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    // Zombies have exited; only their parent's wait/reap is outstanding. All
+    // other states, including sleeping/stopped or unreadable, remain a leak.
+    return { running: !/^Z/.test(detail), detail: detail || 'unknown' }
+  } catch {
+    // It may have exited between probes. Never interpret permission/query
+    // failures as successful cleanup of a potentially still-running process.
+    try { process.kill(pid, 0) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return { running: false, detail: 'absent' }
+    }
+    return { running: true, detail: 'unknown (state query failed)' }
+  }
+}
+function alive(pid: number): boolean { return processStatus(pid).running }
+
+
+test('Linux process status parses parenthesized names and preserves non-zombie states', () => {
+  for (const state of ['Z', 'R', 'S', 'T', 't', 'D', 'I']) {
+    expect(linuxProcessDetails(`123 (fixture ) with spaces) ${state} 1 123 123 0 0`)).toBe(`${state} ppid=1 pgid=123`)
+  }
+  expect(linuxProcessDetails('unreadable')).toBe('unknown')
+})
+
+test('process liveness distinguishes an unreaped zombie from a running child', async () => {
+  // Keep the parent alive so init timing cannot erase the zombie fixture.
+  const parent = spawn('/usr/bin/python3', ['-c', `import os
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+print(pid, flush=True)
+input()
+os.waitpid(pid, 0)
+`], { stdio: ['pipe', 'pipe', 'pipe'] })
+  const closed = new Promise<void>((resolve, reject) => { parent.once('close', code => code === 0 ? resolve() : reject(new Error('Zombie fixture failed'))); parent.once('error', reject) })
+  try {
+    const pid = await new Promise<number>((resolve, reject) => { parent.stdout.once('data', chunk => resolve(Number(String(chunk).trim()))); parent.once('error', reject) })
+    let state = ''
+    for (let attempt = 0; attempt < 100; attempt++) {
+      state = execFileSync('/bin/ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim()
+      if (state.startsWith('Z')) break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    expect(state).toMatch(/^Z/)
+    expect(() => process.kill(pid, 0)).not.toThrow()
+    expect(alive(pid)).toBe(false)
+    expect(alive(parent.pid!)).toBe(true)
+    expect(alive(process.pid)).toBe(true)
+  } finally { parent.stdin.end('reap\n'); await closed }
+})
 
 test('fixed root, clean environment, byte output and durable project authority', async () => {
   const fixtureData = fixture()
@@ -193,7 +254,7 @@ test('natural exits, terminal errors and disconnects release quota without expli
   }
 })
 
-test.skipIf(!process.env.LOFIBOT_TEST_NATIVE_WORKER)('real worker exits naturally and backend close reaps PTY descendants under output backpressure', async () => {
+test.skipIf(!process.env.LOFIBOT_TEST_NATIVE_WORKER)('real worker exits naturally and backend close stops PTY descendants under output backpressure', async () => {
   const { native: unused, store, state, home, root } = fixture()
   await unused.close()
   const previousHome = process.env.HOME, previousShell = process.env.SHELL
@@ -232,7 +293,9 @@ test.skipIf(!process.env.LOFIBOT_TEST_NATIVE_WORKER)('real worker exits naturall
     // No terminal polls: PTY output queue is saturated when stdin closes.
     await native.close()
     for (let attempt = 0; attempt < 100 && (alive(shellPid) || alive(childPid) || alive(pressurePid)); attempt++) await new Promise(resolve => setTimeout(resolve, 20))
-    expect(alive(workerPid)).toBe(false); expect(alive(shellPid)).toBe(false); expect(alive(childPid)).toBe(false); expect(alive(pressurePid)).toBe(false)
+    const statuses = Object.entries({ workerPid, shellPid, childPid, pressurePid }).map(([role, pid]) => ({ role, pid, ...processStatus(pid) }))
+    console.info('[native shutdown] ' + statuses.map(row => `${row.role}=${row.pid} ${row.detail}`).join('; '))
+    for (const row of statuses) expect(row.running, `${row.role}=${row.pid} ${row.detail}`).toBe(false)
   } finally {
     await native.close()
     if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome
