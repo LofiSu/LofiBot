@@ -1,3 +1,4 @@
+import { createTerminalManager } from './terminals.mjs';
 import { createSharedSettings, preferenceWorkspaceTab, workspacePreferenceTab } from './settings.mjs';
 import { createTaskInspector } from './inspector.mjs';
 /** @typedef {{id:string,name:string,status:'ready'|'pending'}} WorkspaceProject
@@ -35,12 +36,11 @@ const tabs = new Set(['bots', 'files', 'git', 'terminal', 'tasks', 'activity', '
 /** @param {WorkspaceTransport} transport */
 export function createWorkspaceController(transport) {
   let snapshot = { tab: 'bots', projects: [], candidateId: '', projectId: '', files: [], filePath: '', nextCursor: null,
-    preview: null, git: null, diff: null, error: '', terminalStatus: 'idle' };
+    preview: null, git: null, diff: null, error: '', terminalStatus: 'idle', terminalTabs: [], activeTerminalId: '' };
   const listeners = new Set();
   const abort = new AbortController();
   let disposed = false;
   let generation = 0;
-  let terminalState = null;
   const update = patch => { if (!disposed) { snapshot = { ...snapshot, ...patch }; for (const listener of listeners) listener(); } };
   async function request(path, body, signal = abort.signal) {
     const response = await transport.request(path, { signal, ...(body === undefined ? {} : {
@@ -58,41 +58,21 @@ export function createWorkspaceController(transport) {
     if (!id) throw new Error('Select and open a validated project first.');
     return '/api/workspace/projects/' + encode(id);
   };
-  // Closing uses an independent signal: cancelling outstanding reads must not cancel cleanup.
-  function closeSession(sessionId) {
-    const signal = new AbortController().signal;
-    return request('/api/workspace/terminal/' + encode(sessionId) + '/close', {}, signal).catch(() => {});
-  }
-  async function closeTerminal() {
-    const current = terminalState;
-    if (!current) return;
-    terminalState = null;
-    current.disposed = true;
-    current.abort.abort();
-    clearTimeout(current.timer);
-    for (const subscription of current.subscriptions) subscription.dispose();
-    current.observer?.disconnect();
-    current.terminal?.dispose();
-    update({ terminalStatus: 'idle' });
-    if (current.sessionId) await closeSession(current.sessionId);
-  }
-  async function terminalOperation(current, operation, body) {
-    return request('/api/workspace/terminal/' + encode(current.sessionId) + '/' + operation, body, current.abort.signal);
-  }
-  async function poll(current) {
-    if (current.disposed || disposed) return;
-    try {
-      const result = await terminalOperation(current, 'poll', {});
-      if (current.disposed || disposed) return;
-      if (typeof result.output === 'string' && result.output) current.terminal.write(result.output);
-      if (result.exited) { update({ terminalStatus: 'exited' }); return; }
-      current.timer = setTimeout(() => void poll(current), 250);
-    } catch (error) { if (!current.disposed) { fail(error); update({ terminalStatus: 'failed' }); } }
-  }
+  const terminals = createTerminalManager(transport, { onError: fail });
+  terminals.subscribe(() => {
+    const state = terminals.getSnapshot();
+    const active = state.tabs.find(tab => tab.id === state.activeId);
+    update({ terminalTabs: state.tabs, activeTerminalId: state.activeId, terminalStatus: active?.status ?? 'idle' });
+  });
+  const terminalProject = () => {
+    const project = snapshot.projects.find(item => item.id === snapshot.projectId && item.status === 'ready');
+    if (!project) throw new Error('Open a validated project before creating a shell.');
+    return project;
+  };
   const api = {
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    setTab(tab) { if (tabs.has(tab)) { update({ tab }); if (tab === 'terminal') terminalState?.terminal?.focus(); } },
+    setTab(tab) { if (tabs.has(tab)) { update({ tab }); if (tab === 'terminal') terminals.focus(); } },
     chooseProject(candidateId) { update({ candidateId }); },
     reportError: fail,
     async loadProjects() {
@@ -110,8 +90,6 @@ export function createWorkspaceController(transport) {
       if (snapshot.projects.find(project => project.id === id)?.status !== 'ready') throw new Error('Project requires explicit validation.');
       const turn = ++generation;
       await request(projectPath(id) + '/open', {});
-      if (disposed || generation !== turn) return;
-      await closeTerminal();
       if (disposed || generation !== turn) return;
       update({ projectId: id, candidateId: id, files: [], filePath: '', nextCursor: null, preview: null, git: null, diff: null, error: '' });
       await api.listFiles('');
@@ -137,49 +115,16 @@ export function createWorkspaceController(transport) {
       const result = await request(projectPath() + '/git/diff?' + new URLSearchParams({ path }));
       if (turn === generation) update({ diff: { path, text: result.text ?? '', truncated: result.truncated === true }, error: '' });
     },
-    /** @param {HTMLElement} element @param {TerminalFactory} terminalFactory */
-    async openTerminal(element, terminalFactory) {
-      if (terminalState) { terminalState.terminal?.focus(); return; }
-      const path = projectPath();
-      if (typeof terminalFactory !== 'function') throw new Error('This host has not connected its terminal renderer.');
-      const current = { disposed: false, abort: new AbortController(), terminal: null, sessionId: null, subscriptions: [], timer: null, observer: null, input: Promise.resolve() };
-      terminalState = current;
-      update({ terminalStatus: 'opening', error: '' });
-      try {
-        const terminal = await terminalFactory({ cursorBlink: true, convertEol: false, scrollback: 5000 });
-        current.terminal = terminal;
-        if (current.disposed || disposed) { terminal.dispose(); return; }
-        terminal.open(element);
-        const result = await request(path + '/terminal/open', { cols: terminal.cols || 80, rows: terminal.rows || 24 }, current.abort.signal);
-        if (typeof result.sessionId !== 'string' || !result.sessionId) throw new Error('Invalid terminal session response.');
-        current.sessionId = result.sessionId;
-        if (current.disposed || disposed) { await closeSession(result.sessionId); return; }
-        current.subscriptions.push(terminal.onData(data => {
-          if (current.disposed) return;
-          const bytes = Array.from(new TextEncoder().encode(data));
-          // Preserve keystroke order across network backpressure; xterm owns IME composition.
-          current.input = current.input.then(() => current.disposed ? undefined : terminalOperation(current, 'input', { bytes })).catch(fail);
-        }));
-        if (terminal.onResize) current.subscriptions.push(terminal.onResize(size => { if (!current.disposed) void terminalOperation(current, 'resize', size).catch(fail); }));
-        if (typeof ResizeObserver !== 'undefined' && terminal.resize) {
-          current.observer = new ResizeObserver(entries => {
-            const rect = entries[0]?.contentRect;
-            if (!rect || rect.width < 20 || rect.height < 20 || current.disposed) return;
-            const cols = Math.max(2, Math.floor(rect.width / 9)); const rows = Math.max(1, Math.floor(rect.height / 18));
-            if (terminal.cols !== cols || terminal.rows !== rows) terminal.resize(cols, rows);
-          });
-          current.observer.observe(element);
-        }
-        update({ terminalStatus: 'running' }); terminal.focus(); void poll(current);
-      } catch (error) {
-        if (!current.disposed) { await closeTerminal(); fail(error); update({ terminalStatus: 'failed' }); throw error; }
-      }
-    },
-    closeTerminal,
+    /** Explicit new-shell action; its project identity never follows later selection. */
+    newTerminal() { return terminals.add(terminalProject()); },
+    attachTerminal(id, element, factory) { return terminals.attach(id, element, factory); },
+    openTerminal(element, factory) { return terminals.open(terminalProject(), element, factory); },
+    selectTerminal(id) { terminals.select(id); },
+    closeTerminal(id) { return terminals.close(id); },
     async dispose() {
       if (disposed) return;
       disposed = true; generation++; abort.abort(); listeners.clear();
-      await closeTerminal();
+      await terminals.dispose();
     },
   };
   return api;
@@ -189,6 +134,16 @@ export function createWorkspaceController(transport) {
 export function createWorkspace(React, { transport, host = {}, BotWorkbench, settings = createSharedSettings(React, transport, host) }) {
   const h = React.createElement;
   const TaskInspector = createTaskInspector(React, transport);
+  function TerminalPane({ tab, active, height, controller }) {
+    const element = React.useRef(null);
+    React.useEffect(() => {
+      void controller.attachTerminal(tab.id, element.current, host.terminalFactory).catch(controller.reportError);
+      // The manager owns lifecycle. Hiding/reselecting a panel is not a close.
+    }, [tab.id, controller]);
+    return h('div', { role: 'tabpanel', id: 'shell-panel-' + tab.id, 'aria-labelledby': 'shell-tab-' + tab.id, hidden: !active, style: { height: '100%' } },
+      tab.error && h('p', { role: 'alert' }, tab.error),
+      h('div', { ref: element, style: { height: height + 'px', minHeight: '120px' }, 'aria-label': tab.label + ' terminal' }));
+  }
   return function Workspace() {
     const preferenceState = settings.usePreferences();
     const preferences = preferenceState.preferences;
@@ -196,7 +151,6 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench, set
     if (!ref.current) ref.current = createWorkspaceController(transport);
     const controller = ref.current;
     const state = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-    const terminalElement = React.useRef(null);
     const run = action => void Promise.resolve().then(action).catch(controller.reportError);
     React.useEffect(() => { run(() => controller.loadProjects()); return () => { void controller.dispose(); }; }, []);
     React.useEffect(() => {
@@ -247,10 +201,15 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench, set
           h('div', { className:'workspace-split' }, h('div', null, h('pre', { 'aria-label':'Git status' }, state.git?.text ?? ''),
             h('ul', { className:'workspace-file-list' }, ...(state.git?.changes??[]).map(change=>h('li', { key:change.path }, h('button', { type:'button', onClick:()=>run(()=>controller.gitDiff(change.path)) }, change.status+' '+change.path))))),
             h('article', null, h('pre', { 'aria-label':'Git diff' }, state.diff?.text ?? 'Choose a change to inspect its diff.'), state.diff?.truncated && h('p', { role:'status' }, 'Diff truncated.')))) : h(React.Fragment, null,
-          h('div', { className:'workspace-tools' }, h('strong', null, selected?.name ?? 'Open a project to start a terminal'),
-            h('button', { type:'button', disabled:!selected || ['opening','running'].includes(state.terminalStatus), onClick:()=>run(()=>controller.openTerminal(terminalElement.current,host.terminalFactory)) }, 'Open terminal'),
-            h('button', { type:'button', disabled:state.terminalStatus==='idle', onClick:()=>run(()=>controller.closeTerminal()) }, 'Close terminal'),
-            h('span', { role:'status' }, state.terminalStatus)),
-          h('div', { className:'workspace-terminal', style:{height:preferences.terminalHeight+'px'}, ref:terminalElement, 'aria-label':'Project terminal' })))));
+          h('div', { className:'workspace-tools' },
+            h('button', { type:'button', disabled:!selected || state.terminalTabs.length >= 12, onClick:()=>run(()=>controller.newTerminal()) }, selected ? 'New shell in ' + selected.name : 'Open a project to start a shell'),
+            h('span', { role:'status' }, state.terminalTabs.length + ' / 12 shell tabs')),
+          h('nav', { role:'tablist', 'aria-label':'Shell tabs' }, ...state.terminalTabs.map(shell => h('span', { key:shell.id },
+            h('button', { type:'button', role:'tab', id:'shell-tab-'+shell.id, 'aria-controls':'shell-panel-'+shell.id, 'aria-selected':shell.id===state.activeTerminalId, onClick:()=>controller.selectTerminal(shell.id) }, shell.label + ' · ' + shell.status),
+            h('button', { type:'button', 'aria-label':'Close '+shell.label, onClick:()=>run(()=>controller.closeTerminal(shell.id)) }, '×')))),
+          h('p', { className:'workspace-notice' }, 'Shells keep running across tabs and projects. Closing this window closes its shells.'),
+          h('div', { className:'workspace-terminal', style:{height:preferences.terminalHeight+'px'}, 'aria-label':'Project terminal' },
+            ...state.terminalTabs.map(shell => h(TerminalPane, { key:shell.id, tab:shell, active:shell.id===state.activeTerminalId, height:preferences.terminalHeight, controller })))))));
+
   };
 }

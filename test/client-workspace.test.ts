@@ -109,3 +109,15 @@ it('closes a terminal that finishes opening after the workspace was disposed', a
   expect(closed).toEqual(['/api/workspace/terminal/late/close']);
   expect(disposed).toBe(1);
 });
+
+it('keeps both projects shells alive through project and workspace tab switches',async()=>{
+ const {createWorkspaceController}=await load();const calls:string[]=[];let opened=0;
+ const controller=createWorkspaceController({async request(path:string){calls.push(path);return Response.json(path.endsWith('/projects')?{projects:[{id:'a',name:'A',status:'ready'},{id:'b',name:'B',status:'ready'}]}:path.endsWith('/terminal/open')?{sessionId:'session'+(++opened)}:path.endsWith('/poll')?{output:'',exited:false}:{files:[]});}});
+ const terminal=()=>({cols:80,rows:24,open(){},write(){},focus(){},onData(){return{dispose(){}};},dispose(){}});
+ await controller.loadProjects();await controller.openProject('a');const a=await controller.openTerminal({},terminal);
+ await controller.openProject('b');const b=await controller.openTerminal({},terminal);controller.setTab('files');controller.setTab('terminal');controller.selectTerminal(a);
+ expect(controller.getSnapshot().terminalTabs.map((tab:any)=>tab.projectId)).toEqual(['a','b']);
+ expect(controller.getSnapshot().activeTerminalId).toBe(a);expect(calls.filter(path=>path.endsWith('/close'))).toEqual([]);
+ await controller.closeTerminal(b);expect(calls.filter(path=>path.endsWith('/close'))).toEqual(['/api/workspace/terminal/session2/close']);
+ await controller.dispose();expect(calls.filter(path=>path.endsWith('/close'))).toHaveLength(2);
+});
