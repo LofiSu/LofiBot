@@ -84,7 +84,7 @@ test('dispatches stable member identities, persists cancellation, and never over
 
 test('supports encoded legacy identity without granting imported execution and rotates trigger tokens once', async () => {
   const { registry, store, routes } = setup()
-  const id = 'legacy:' + 'a'.repeat(64)
+  const id = 'saved-' + 'a'.repeat(64)
   store.putDoc('client_bot_profile_v1', id, { id, version: 1, order: 0, name: 'Imported', purpose: 'Help', createdAt: '', avatar: 'initial', avatarBody: null, avatarSeed: null, execution: { enabled: false, validation: 'pending', device: 'local', deviceId: null, engine: 'ds-agent', toolScope: 'default' }, approvalGranted: false })
   expect(await body(await routes(request('/' + encodeURIComponent(id) + '/turns')))).toEqual({ turns: [] })
   expect((await routes(request('/' + id + '/turns', { id: 'new-turn', prompt: 'Run' })))?.status).toBe(503)

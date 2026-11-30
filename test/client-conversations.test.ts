@@ -1,3 +1,4 @@
+import { createClientRoutes } from '../src/client/routes.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -37,5 +38,25 @@ test('existing native conversations remain visible and keep their original histo
     const count = registry.list().length
     ensureConversationProfiles(runtime.store)
     expect(registry.list()).toHaveLength(count)
+  } finally { await runtime.finish(); rmSync(home, { recursive: true, force: true }) }
+})
+
+
+test('bootstrapped conversations support partial profile updates', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'client-profile-update-'))
+  const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
+  try {
+    ensureConversationProfiles(runtime.store)
+    const registry = new ClientBotRegistry(runtime.store, [{ id: 'local', status: 'ready', engines: ['ds-agent'], toolScopes: ['conversation'] }])
+    const bot = registry.list()[0]!
+    expect(bot.purpose).toBe('Help the owner with tasks.')
+    const routes = createClientRoutes({ registry, inventory: [{ id: 'local', status: 'ready', engines: ['ds-agent'], toolScopes: ['conversation'] }] })
+    const update = (patch: object) => routes(new Request('http://127.0.0.1/api/bots/' + bot.id + '/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }))
+    expect((await update({ name: 'Renamed' }))?.status).toBe(200)
+    const saved = runtime.store.getDoc<Record<string, unknown>>('client_bot_profile_v1', bot.id)!
+    runtime.store.putDoc('client_bot_profile_v1', bot.id, { ...saved, purpose: '' })
+    expect((await update({ name: 'Renamed again', toolScope: 'conversation' }))?.status).toBe(200)
+    expect(registry.list().find(profile => profile.id === bot.id)).toMatchObject({ name: 'Renamed again', toolScope: 'conversation' })
+    expect((await update({ purpose: '' }))?.status).toBe(400)
   } finally { await runtime.finish(); rmSync(home, { recursive: true, force: true }) }
 })

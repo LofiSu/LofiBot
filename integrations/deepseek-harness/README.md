@@ -20,6 +20,16 @@ The main build must produce a **self-contained classic IIFE** from `client.mjs`,
 
 When installed separately from the owning checkout, install the matching `lofibot` main package alongside it so `lofibot/package.json` resolves. Merely copying this adapter directory without its matching main runtime is unsupported and reports a clear error.
 
+## Native project capabilities
+
+Chat, settings and business state use Node only. Project registration, files, Git and PTY require the protected native helper; the npm package does not contain a native executable. For a plugin-only checkout installation, build it without launching the desktop window:
+
+```sh
+cargo build --locked --manifest-path desktop/Cargo.toml
+```
+
+The shared backend discovers `desktop/target/debug/lofibot-desktop` in the checkout. With an installed npm package, set `LOFIBOT_NATIVE_WORKER_BIN` to the absolute native executable from a matching LofiBot desktop distribution before starting the backend. A backend already running must be stopped and restarted to pick up this host capability. Linux also needs GTK3/WebKitGTK 4.1 libraries to build the helper; confined Git inspection currently reports unsupported there. Without the helper, project operations return an explicit unavailable message; chat remains usable.
+
 ## Connection and trust boundary
 
 The server requires authenticated `ctx.connection.rpc.handle` and Cordis lifecycle effects. It registers only private channel `/lofibot-client`, endpoint `connect`. This channel is not registered with Typert, MCP, commands or model tools. Only an authenticated owner Peer with interactive `answer` participation receives a connection descriptor. Requests cannot choose a home, executable, backend address or launch arguments.

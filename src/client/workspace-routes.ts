@@ -80,7 +80,7 @@ export function createWorkspaceRoutes({ state, native, registry, store }: { stat
           query(url, [])
           await body(request, [])
           const root = await native.validateRoot(selected.root)
-          // Do not silently reassign imported conversation identities to a
+          // Do not silently reassign existing conversation identities to a
           // different project when its stored root was an alias or symlink.
           if (root !== selected.root) throw new NativeClientError('Project root is not canonical; register the canonical checkout explicitly.', 409)
           return json({ project: summary(state.registerValidatedProjectRoot(root)) })

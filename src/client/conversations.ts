@@ -22,7 +22,7 @@ export function ensureConversationProfiles(store: Store): void {
       if (names.has(name.toLowerCase())) throw new Error('Native conversation profile name conflict.')
       names.add(name.toLowerCase())
       store.putDoc('client_bot_profile_v1', id, {
-        id, version: 1, order: order++, name, purpose: '', createdAt: conversation.lastAt ?? new Date().toISOString(),
+        id, version: 1, order: order++, name, purpose: 'Help the owner with tasks.', createdAt: conversation.lastAt ?? new Date().toISOString(),
         avatar: 'initial', avatarBody: null, avatarSeed: 0, conversationId: conversation.id,
         execution: { enabled: true, validation: 'validated', device: 'local', deviceId: null, engine: 'ds-agent', toolScope: 'default' }, approvalGranted: false,
       })

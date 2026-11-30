@@ -128,7 +128,7 @@ export function loadLocalAgentConfig(
       for (const item of object.devices) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) throw new UserError('Invalid SSH device')
         const device = item as Record<string, unknown>
-        if (Object.keys(device).some(key => !['id', 'transport', 'alias'].includes(key)) || device.transport !== 'ssh' || typeof device.id !== 'string' || device.id === 'local' || !/^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}|legacy:[a-f0-9]{64})$/.test(device.id) || typeof device.alias !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(device.alias) || devices.some(entry => entry.id === device.id || entry.alias === device.alias)) throw new UserError('Invalid or duplicate SSH device identity or alias')
+        if (Object.keys(device).some(key => !['id', 'transport', 'alias'].includes(key)) || device.transport !== 'ssh' || typeof device.id !== 'string' || device.id === 'local' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(device.id) || typeof device.alias !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(device.alias) || devices.some(entry => entry.id === device.id || entry.alias === device.alias)) throw new UserError('Invalid or duplicate SSH device identity or alias')
         devices.push({ id: device.id, transport: 'ssh', alias: device.alias })
       }
     }

@@ -18,7 +18,7 @@ export interface ClientRouteOptions {
 class RouteError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
-const validId = (value: unknown): value is string => typeof value === 'string' && /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}|legacy:[a-f0-9]{64})$/.test(value)
+const validId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)
 const validRequestId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9-]{1,80}$/.test(value)
 function schema(input: Record<string, unknown>, fields: string[]): void {
   if (Object.keys(input).some(key => !fields.includes(key))) throw new RouteError(400, 'Unknown request field.')

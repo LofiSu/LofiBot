@@ -21,8 +21,6 @@ interface RecordBase {
     id: string;
     version: 1;
     order: number;
-    sourceId?: string;
-    legacyKeys?: string[];
 }
 interface Execution {
     enabled: boolean;
@@ -216,7 +214,7 @@ export class ClientBotRegistry {
             if (!current)
                 return undefined;
             const name = text(input.name ?? current.name, 80, 'Bot name');
-            const purpose = text(input.purpose ?? current.purpose, 1000, 'Bot purpose');
+            const purpose = input.purpose === undefined ? current.purpose : text(input.purpose, 1000, 'Bot purpose');
             this.unique('profile', 'name', name, id);
             const old = current.execution;
             const device = input.device ?? old.deviceId ?? old.device;
@@ -228,14 +226,14 @@ export class ClientBotRegistry {
                 if (this.history(id).some(row => row.status === 'running'))
                     return null;
             }
-            // Editing identity never grants imported pending execution. Runtime revalidation is explicit.
+            // Editing identity never grants pending execution. Runtime revalidation is explicit.
             const execution = changed ? { ...old, device, deviceId: device === 'local' ? null : device, engine, toolScope, enabled: old.enabled, validation: old.enabled ? 'validated' : 'pending' } : old;
             if (toolScope !== 'conversation' && old.toolScope === 'conversation')
                 this.revokeTrigger(id);
             return this.project(this.put('profile', { ...current, name, purpose, execution }));
         });
     }
-    /** Explicit owner action to validate an imported execution target, never an incidental read. */
+    /** Explicit owner action to validate a pending execution target, never an incidental read. */
     validateExecution(id: string): BotProfile {
         return this.atomic(() => {
             const bot = this.requireProfile(id);

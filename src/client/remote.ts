@@ -16,7 +16,7 @@ export type RemoteReply = { version: 1; type: 'inventory'; engines: string[] }
   | { version: 1; type: 'turn'; turn: { id: string; status: 'running' | 'completed' | 'failed' | 'interrupted'; reply?: string | null; truncated?: boolean } | null; cancellation?: ClientCancelOutcome }
   | { version: 1; type: 'error'; code: 'invalid_request' | 'unavailable' | 'not_found' | 'conflict' | 'overloaded' }
 export interface RemoteTransport { request(alias: string, frame: RemoteRequest): Promise<RemoteReply>; close(): Promise<void> }
-const id = (value: unknown): value is string => typeof value === 'string' && /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}|legacy:[a-f0-9]{64})$/.test(value)
+const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)
 const engineId = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value)
 function fields(value: Record<string, unknown>, keys: string[]) { if (Object.keys(value).some(key => !keys.includes(key))) throw new Error('Unknown remote protocol field.') }
 function object(value: unknown): Record<string, unknown> { if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a protocol object.'); return value as Record<string, unknown> }

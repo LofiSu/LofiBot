@@ -69,7 +69,7 @@ describe('shared Bot registry', () => {
     });
     it('projects normalized imports as history without granting execution or trigger authority', () => {
         const { store, registry } = setup();
-        const id = 'legacy:' + 'a'.repeat(64);
+        const id = 'saved-' + 'a'.repeat(64);
         store.putDoc('client_bot_profile_v1', id, { id, version: 1, sourceId: 'old', order: 0, name: 'Imported', purpose: 'Help', execution: { enabled: false, validation: 'pending', device: 'local', deviceId: null, engine: 'ds-agent', toolScope: 'default' }, audit: { legacyToolScope: 'conversation' }, approvalGranted: false });
         store.putDoc('client_bot_trigger_v1', 'trigger', { id: 'trigger', botId: id, enabled: false, revoked: true, prompt: 'Old', audit: { tokenHash: 'a'.repeat(64) } });
         store.putDoc('client_bot_turn_v1', 'old-turn', { id: 'old-turn', botId: id, prompt: 'Old', status: 'interrupted', order: 0 });
@@ -110,8 +110,8 @@ it('keeps device configuration separate from readiness and validates avatar muta
 it('retains normalized imported membership, cancellation, offer, and revoked token audit', () => {
     const { store, registry } = setup();
     const bot = registry.create(profile());
-    const team = 'legacy:' + 'b'.repeat(64);
-    const dispatch = 'legacy:' + 'c'.repeat(64);
+    const team = 'saved-' + 'b'.repeat(64);
+    const dispatch = 'saved-' + 'c'.repeat(64);
     store.putDoc('client_bot_team_v1', team, { id: team, version: 1, order: 0, name: 'Imported team' });
     store.putDoc('client_bot_team_member_v1', 'member', { id: 'member', teamId: team, botId: bot.id, position: 3 });
     store.putDoc('client_bot_dispatch_v1', dispatch, { id: dispatch, teamId: team, prompt: 'Old dispatch', order: 0, executable: false, createdAt: null });

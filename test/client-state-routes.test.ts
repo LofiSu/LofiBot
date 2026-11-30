@@ -17,7 +17,7 @@ test('both hosts share logical composer keys, exact revisions and conflict recov
     return { response, data: await response.json() }
   }
   try {
-    const path = 'drafts/' + encodeURIComponent('bot:legacy:' + 'a'.repeat(64))
+    const path = 'drafts/' + encodeURIComponent('bot:saved-' + 'a'.repeat(64))
     expect((await request(path)).data).toEqual({ draft: null, revision: null, recovery: [] })
     const saved = (await request(path, { text: '  draft\n', expectedRevision: null })).data
     expect(saved.status).toBe('saved')

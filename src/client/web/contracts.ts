@@ -1,4 +1,4 @@
-/** Response-compatible legacy operations are required until the v1 registry API replaces them. */
+/** Shared authenticated transport used by both UI hosts. */
 export interface ClientTransport {
   request(path: string, init?: RequestInit): Promise<Response>;
 }

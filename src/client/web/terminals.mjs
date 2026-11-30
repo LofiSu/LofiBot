@@ -1,7 +1,6 @@
 /** Window-owned PTY tabs. Every tab pins its original project and session ID;
  * hiding a tab or switching projects never closes its shell. Explicit tab close
- * closes one session; disposing the window closes all sessions it owns. Historic
- * imported shell counts are never used to spawn executable sessions.
+ * closes one session; disposing the window closes all sessions it owns.
  */
 export function createTerminalManager(transport, { maxTabs = 12, onError = () => {} } = {}) {
   const limit = Math.max(1, Math.min(12, maxTabs));

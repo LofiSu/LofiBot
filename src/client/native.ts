@@ -147,7 +147,8 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
   const listings = new Map<string, Listing>()
   const terminals = new Map<string, Terminal>()
   function spawnWorker(root: string): Worker {
-    if (closed || !executable) throw new NativeClientError('Native capabilities are unavailable.', 503)
+    if (closed) throw new NativeClientError('Native capabilities are unavailable after shutdown.', 503)
+    if (!executable) throw new NativeClientError('Project capabilities are unavailable without the LofiBot native helper. Build the desktop native binary or configure LOFIBOT_NATIVE_WORKER_BIN.', 503)
     if (workers.size >= MAX_WORKERS) throw new NativeClientError('Too many native sessions.', 429)
     const approved = store.listDocs<Project>(PROJECT).filter(project => project.enabled === true && project.validation === 'validated' && typeof project.root === 'string' && project.root.length <= 4096 && !project.root.includes('\0') && path.isAbsolute(project.root) && project.root !== root).map(project => project.root).slice(0, 128)
     const worker = new Worker(executable, root, requestTimeoutMs, maxResponseBytes, () => {
@@ -309,7 +310,7 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
       id(sessionId)
       const entry = terminals.get(sessionId)
       if (!entry) throw new NativeClientError('Unknown terminal.', 404)
-      // Closing is always allowed, including when imported metadata was revoked.
+      // Closing is always allowed, including when project access was revoked.
       await retireTerminal(sessionId, entry)
     },
     async close(): Promise<void> {
