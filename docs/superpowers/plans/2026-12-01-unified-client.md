@@ -1,3 +1,5 @@
+> Owner update: legacy migration and task-created backups are explicitly cancelled. Delete obsolete implementations and migration-only code; retain only the unified system. Earlier migration/backup tasks below are superseded.
+
 # Unified LofiBot Client Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development to implement independently scoped tasks in isolated worktrees. The main orchestrator owns integration and persistent project state.

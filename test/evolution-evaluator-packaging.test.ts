@@ -132,7 +132,7 @@ describe('published package layout', () => {
       splitName: 'train',
     })
     const childScript = argv.find(arg => arg.endsWith('evolution-eval-child.mjs'))
-    expect(childScript).toBe(path.join(publishedRoot, 'dist/scripts/evolution-eval-child.mjs'))
+    expect(childScript).toBe(path.join(fs.realpathSync(publishedRoot), 'dist/scripts/evolution-eval-child.mjs'))
     expect(childScript && fs.existsSync(childScript)).toBe(true)
     expect(argv).not.toContain('--import')
     expect(argv).not.toContain('tsx')
