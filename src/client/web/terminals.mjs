@@ -13,7 +13,10 @@ export function createTerminalManager(transport, { maxTabs = 12, onError = () =>
   };
   async function request(path, body, signal) {
     const response = await transport.request(path, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), signal });
-    if(!response.ok) throw new Error(`Terminal request failed (${response.status}).`);
+    if(!response.ok) {
+      const failure=await response.json().catch(()=>null);
+      throw new Error(typeof failure?.error==='string'?failure.error:`Terminal request failed (${response.status}).`);
+    }
     return response.status===204?{}:response.json();
   }
   const operation = (record,op,body) => request('/api/workspace/terminal/'+encodeURIComponent(record.sessionId)+'/'+op,body,record.abort.signal);
@@ -85,7 +88,7 @@ export function createTerminalManager(transport, { maxTabs = 12, onError = () =>
             const bytes=Array.from(new TextEncoder().encode(data));
             record.input=record.input.then(()=>record.closed||record.ioStopped?undefined:operation(record,'input',{bytes})).catch(error=>finish(record,'failed',error.message));
           }));
-          if(terminal.onResize)record.subscriptions.push(terminal.onResize(size=>{if(!record.closed&&!record.ioStopped)void operation(record,'resize',size).catch(error=>finish(record,'failed',error.message));}));
+          if(terminal.onResize)record.subscriptions.push(terminal.onResize(size=>{if(!record.closed&&!record.ioStopped)void operation(record,'resize',{cols:size.cols,rows:size.rows}).catch(error=>finish(record,'failed',error.message));}));
           if(typeof ResizeObserver!=='undefined'&&terminal.resize){
             record.observer=new ResizeObserver(entries=>{
               const rect=entries[0]?.contentRect;if(!rect||rect.width<20||rect.height<20||record.closed||record.ioStopped)return;

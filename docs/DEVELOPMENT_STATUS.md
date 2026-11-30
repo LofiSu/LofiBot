@@ -215,3 +215,8 @@ Evidence: source archive SHA-256 `d434de22e3bc4026f4c5e341af5e81161a1fa90d1a002a
 Active contracts: client_backend owns explicit SSH adapters using shared local-agents.json and common remote backend; shared_frontend owns atomic preference patches/theme scoping; webview_desktop owns shared channel lifecycle extraction. Root owns final wiring, master state, migration/replacement, reviews and PR. No task overlaps another agent's files.
 
 Next: integrate those contracts, finish common serve/client lifecycle and profile migration commands, run source and relocated package dual-host acceptance, independent code/security/QA review, full offline gate and required GitHub CI. Actual installed plugin/app replacement and user-data migration follow reviewable verified candidates; existing data remains backed up. Goal remains active.
+
+
+## Unified client — direct cleanup scope update
+
+Owner cancelled legacy migration and task-created backups; migration code/tests, profile transition guard, backup directory and old UI source copies are deleted. Candidate `864b6da` includes unified lifecycle and clean-build fixes. Package smoke 34/34 and Rust 28/28 passed; final serial offline suite and awaitable dsh resource disposal remain in progress. No PR, merge or installed replacement is claimed.

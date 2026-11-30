@@ -7,10 +7,10 @@ it('pins input and resize to independent shells across projects and closes only 
  vi.useFakeTimers();const {createTerminalManager}=await load();const calls:any[]=[];let next=0;
  const manager=createTerminalManager({async request(path:string,init:RequestInit){calls.push({path,body:JSON.parse(String(init.body))});return Response.json(path.endsWith('/open')?{sessionId:'session'+(++next)}:path.endsWith('/poll')?{output:'',exited:false}:{});}});
  const a=terminal(),b=terminal();const first=await manager.open({id:'p1',name:'One'}, {},()=>a);const second=await manager.open({id:'p2',name:'Two'}, {},()=>b);
- manager.select(first);a.type('pwd\r');b.type('echo two\r');a.resizeEvent({cols:100,rows:30});await Promise.resolve();await Promise.resolve();
+ manager.select(first);a.type('pwd\r');b.type('echo two\r');a.resizeEvent({cols:100,rows:30,colsChanged:true,rowsChanged:true});await Promise.resolve();await Promise.resolve();
  expect(calls.find(c=>c.path==='/api/workspace/terminal/session1/input')?.body.bytes).toEqual([...new TextEncoder().encode('pwd\r')]);
  expect(calls.find(c=>c.path==='/api/workspace/terminal/session2/input')?.body.bytes).toEqual([...new TextEncoder().encode('echo two\r')]);
- expect(calls.some(c=>c.path==='/api/workspace/terminal/session1/resize')).toBe(true);
+ expect(calls.find(c=>c.path==='/api/workspace/terminal/session1/resize')?.body).toEqual({cols:100,rows:30});
  expect(manager.getSnapshot().tabs.map((tab:any)=>tab.projectId)).toEqual(['p1','p2']);
  await manager.close(first);expect(calls.filter(c=>c.path.endsWith('/close')).map(c=>c.path)).toEqual(['/api/workspace/terminal/session1/close']);expect(b.disposed).toBe(0);
  expect(manager.getSnapshot().activeId).toBe(second);await manager.dispose();expect(calls.filter(c=>c.path.endsWith('/close'))).toHaveLength(2);expect(a.disposed).toBe(1);expect(b.disposed).toBe(1);expect(vi.getTimerCount()).toBe(0);
