@@ -75,6 +75,37 @@ interface Trigger extends RecordBase {
     tokenHash?: string;
     audit?: unknown;
 }
+export interface RemoteTurnReference {
+    version: 1;
+    clientId: string;
+    botId: string;
+    turnId: string;
+    engine: string;
+    deviceId: string;
+    alias: string;
+    receiptId: string;
+    createdAt: string;
+}
+export interface RemoteTurnEvidence {
+    receiptId: string;
+    status: 'running' | 'completed' | 'failed' | 'interrupted';
+    reply?: string | null;
+    truncated?: boolean;
+}
+export interface RemoteCancelOutcome { cancelledBeforeAdmission: boolean; uncertainEffects: boolean; alreadyFinished: boolean }
+export interface RemoteTurnAudit {
+    state: 'uncertain' | 'confirmed';
+    observedStatus?: RemoteTurnEvidence['status'];
+    uncertainEffects: boolean;
+    cancelRequestedAt?: string;
+    cancelAcknowledgedAt?: string;
+    cancelOutcome?: RemoteCancelOutcome;
+    checkedAt?: string;
+    reconciledFrom?: 'failed' | 'interrupted';
+}
+export function remoteTurnReceiptId(clientId: string, botId: string, turnId: string): string {
+    return 'remote-' + createHash('sha256').update(JSON.stringify([clientId, botId, turnId])).digest('hex');
+}
 export interface BotTurn extends RecordBase {
     botId: string;
     prompt: string;
@@ -82,6 +113,8 @@ export interface BotTurn extends RecordBase {
     reply?: string | null;
     createdAt?: string | null;
     finishedAt?: string | null;
+    refreshAvailable?: boolean;
+    remote?: RemoteTurnAudit;
 }
 interface Offer extends RecordBase {
     draft: BotProfileInput;
@@ -283,6 +316,62 @@ export class ClientBotRegistry {
     history(botId: string): BotTurn[] { const recorded = this.all<BotTurn>('turn').filter(turn => turn.botId === botId).sort((a, b) => a.order - b.order); return projectConversationTurns(this.store, botId, this.getConversationId(botId), recorded); }
     recentCompletedTurns(botId: string) { return this.history(botId).filter(row => row.status === 'completed').slice(-10).map(({ prompt, reply, status }) => ({ prompt, reply, status })); }
     findTurn(botId: string, id: string): BotTurn | undefined { const turn = this.get<BotTurn>('turn', id); return turn?.botId === botId ? turn : undefined; }
+    remoteTurnReference(botId: string, turnId: string): RemoteTurnReference | undefined {
+        if (!this.findTurn(botId, turnId)) return undefined;
+        const reference = this.store.getDoc<RemoteTurnReference>('client_remote_receipt_v1', JSON.stringify([botId, turnId]));
+        return reference?.botId === botId && reference.turnId === turnId ? reference : undefined;
+    }
+    /** Only the admitted controller turn may bind an outbound execution endpoint. */
+    bindRemoteTurn(input: Omit<RemoteTurnReference, 'version' | 'receiptId' | 'createdAt'>): RemoteTurnReference {
+        return this.atomic(() => {
+            const bot = this.project(this.requireProfile(input.botId));
+            const turn = this.findTurn(input.botId, input.turnId);
+            if (!turn || turn.status !== 'running' || input.deviceId === 'local' || !this.listDevices().some(device => device.id === input.deviceId && device.alias === input.alias) || !bot.executionEnabled || bot.validation !== 'validated' || bot.device !== input.deviceId || bot.engine !== input.engine || bot.toolScope !== 'default'
+                || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.clientId) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(input.alias)) throw new RangeError('Invalid admitted remote turn binding.');
+            const prior = this.remoteTurnReference(input.botId, input.turnId);
+            const receiptId = remoteTurnReceiptId(input.clientId, input.botId, input.turnId);
+            if (prior) {
+                if (['clientId', 'botId', 'turnId', 'engine', 'deviceId', 'alias'].some(key => prior[key as keyof RemoteTurnReference] !== input[key as keyof typeof input]) || prior.receiptId !== receiptId) throw new RangeError('Remote turn binding changed.');
+                return prior;
+            }
+            const reference: RemoteTurnReference = { ...input, version: 1, receiptId, createdAt: now() };
+            this.store.putDoc('client_remote_receipt_v1', JSON.stringify([input.botId, input.turnId]), reference);
+            this.put('turn', { ...turn, refreshAvailable: true, remote: { state: 'uncertain', uncertainEffects: true } });
+            return reference;
+        });
+    }
+    private requireRemoteReference(botId: string, turnId: string, reference: RemoteTurnReference): BotTurn {
+        const saved = this.remoteTurnReference(botId, turnId);
+        if (!saved || ['clientId', 'botId', 'turnId', 'engine', 'deviceId', 'alias', 'receiptId', 'createdAt', 'version'].some(key => saved[key as keyof RemoteTurnReference] !== reference[key as keyof RemoteTurnReference])
+            || saved.receiptId !== remoteTurnReceiptId(saved.clientId, botId, turnId)) throw new RangeError('Remote receipt reference does not match this turn.');
+        const profile = this.project(this.requireProfile(botId));
+        if (profile.device !== saved.deviceId || profile.engine !== saved.engine || !this.listDevices().some(device => device.id === saved.deviceId && device.alias === saved.alias)) throw new RangeError('Original remote endpoint binding changed.');
+        return this.findTurn(botId, turnId)!;
+    }
+    noteRemoteCancellation(botId: string, turnId: string, reference: RemoteTurnReference, outcome?: RemoteCancelOutcome): BotTurn {
+        return this.atomic(() => {
+            const turn = this.requireRemoteReference(botId, turnId, reference);
+            if (turn.status === 'completed') return turn;
+            if (outcome && ['cancelledBeforeAdmission', 'uncertainEffects', 'alreadyFinished'].some(key => typeof outcome[key as keyof RemoteCancelOutcome] !== 'boolean')) throw new RangeError('Invalid remote cancellation evidence.');
+            return this.put('turn', { ...turn, refreshAvailable: !outcome?.cancelledBeforeAdmission, remote: { ...turn.remote, state: 'uncertain', uncertainEffects: outcome?.uncertainEffects ?? true, cancelRequestedAt: turn.remote?.cancelRequestedAt ?? now(), ...(outcome ? { cancelAcknowledgedAt: now(), cancelOutcome: { ...outcome } } : {}) } });
+        });
+    }
+    /** Read-only remote status evidence can correct an uncertain local terminal
+     * attempt. It never starts execution, enables a profile, or rewrites a known
+     * completed local result. Cancellation request/ack audit remains intact.
+     */
+    reconcileRemoteTurn(botId: string, turnId: string, reference: RemoteTurnReference, evidence: RemoteTurnEvidence): BotTurn {
+        return this.atomic(() => {
+            const turn = this.requireRemoteReference(botId, turnId, reference);
+            if (turn.status === 'completed') return turn;
+            if (evidence.receiptId !== reference.receiptId || !['running', 'completed', 'failed', 'interrupted'].includes(evidence.status) || evidence.truncated
+                || (evidence.reply != null && (typeof evidence.reply !== 'string' || Buffer.byteLength(evidence.reply) > 131072)) || (evidence.status === 'completed' && !evidence.reply?.trim())) throw new RangeError('Remote evidence does not match the original receipt.');
+            const terminal = evidence.status !== 'running';
+            const corrected = turn.status !== 'running' && terminal;
+            const remote: RemoteTurnAudit = { ...turn.remote, state: terminal ? 'confirmed' : 'uncertain', observedStatus: evidence.status, uncertainEffects: evidence.status !== 'completed' && turn.remote?.cancelOutcome?.cancelledBeforeAdmission !== true, checkedAt: now(), ...(corrected && (turn.status === 'failed' || turn.status === 'interrupted') ? { reconciledFrom: turn.remote?.reconciledFrom ?? turn.status } : {}) };
+            return this.put('turn', { ...turn, ...(corrected ? { status: evidence.status as BotTurn['status'], reply: evidence.reply ?? null, finishedAt: now() } : {}), refreshAvailable: evidence.status !== 'completed' && remote.uncertainEffects, remote });
+        });
+    }
     beginTurn(botId: string, id: string, input: string): {
         started: boolean;
         turn: BotTurn;

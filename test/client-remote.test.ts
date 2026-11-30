@@ -8,9 +8,9 @@ import { afterEach, expect, test } from 'vitest'
 import { Store } from '../src/store/sqlite.ts'
 import { ClientBotRegistry } from '../src/client/registry.ts'
 import { loadLocalAgentConfig, loadLocalAgents } from '../src/env/local-agents.ts'
-import { createRemoteRoutes, createSshTransport, type RemoteRequest, type RemoteReply } from '../src/client/remote.ts'
+import { createRemoteRoutes, createSshTransport, remoteTurnReceiptId, type RemoteRequest, type RemoteReply } from '../src/client/remote.ts'
 import { runClientBridge } from '../src/cli/client-bridge.ts'
-import type { ClientTurnExecutor } from '../src/client/routes.ts'
+import { createClientRoutes, type ClientTurnExecutor } from '../src/client/routes.ts'
 import { createClientExecutors } from '../src/client/executors.ts'
 import { Runtime } from '../src/runtime.ts'
 import { MockModel } from '../src/harness/model.ts'
@@ -122,10 +122,11 @@ test('executor inventory activates only explicitly configured saved aliases and 
   const device = registry.addDevice({ label: 'Office', alias: 'office-host' })
   writeFileSync(join(home, 'local-agents.json'), JSON.stringify({ version: 1, agents: [], devices: [{ id: device.id, transport: 'ssh', alias: device.alias }] }))
   const requests: RemoteRequest[] = []
-  execution = createClientExecutors({ runtime, registry, home, remoteTransport: { async request(alias, frame): Promise<RemoteReply> { expect(alias).toBe('office-host'); requests.push(frame); if (frame.type === 'hello' || frame.type === 'inventory') return { version: 1, type: 'inventory', engines: ['configured'] }; return { version: 1, type: 'turn', turn: { id: 'receipt', status: 'completed', reply: 'Remote configured reply' } } }, async close() {} } })
+  execution = createClientExecutors({ runtime, registry, home, remoteTransport: { async request(alias, frame): Promise<RemoteReply> { expect(alias).toBe('office-host'); requests.push(frame); if (frame.type === 'hello' || frame.type === 'inventory') return { version: 1, type: 'inventory', engines: ['configured'] }; return { version: 1, type: 'turn', turn: { id: remoteTurnReceiptId(frame.clientId, frame.botId, frame.turnId), status: 'completed', reply: 'Remote configured reply' } } }, async close() {} } })
   await execution.ready
   expect(execution.inventory().find(entry => entry.id === device.id)).toMatchObject({ status: 'ready', engines: ['configured'] })
   const bot = registry.create({ name: 'Remote', purpose: 'Help', device: device.id, engine: 'configured' })
+  registry.beginTurn(bot.id, 'remote-turn', 'Remote message')
   expect(await execution.adapters[device.id].configured(bot, 'Remote message', [], new AbortController().signal, { turnId: 'remote-turn' })).toBe('Remote configured reply')
   expect(requests.filter(frame => frame.type === 'run')).toHaveLength(1)
   expect(JSON.stringify(requests)).not.toContain(home)
@@ -187,9 +188,10 @@ test('reconnect after a lost run stream polls the same receipt instead of invoki
   const device = registry.addDevice({ label: 'Office', alias: 'office-host' })
   writeFileSync(join(home, 'local-agents.json'), JSON.stringify({ version: 1, agents: [], devices: [{ id: device.id, transport: 'ssh', alias: device.alias }] }))
   const frames: RemoteRequest[] = []
-  execution = createClientExecutors({ runtime, registry, home, remoteTransport: { async request(_alias, frame): Promise<RemoteReply> { frames.push(frame); if (frame.type === 'hello' || frame.type === 'inventory') return { version: 1, type: 'inventory', engines: ['configured'] }; if (frame.type === 'run') throw new Error('disconnected after admission'); return { version: 1, type: 'turn', turn: { id: 'same-receipt', status: 'completed', reply: 'Recovered' } } }, async close() {} } })
+  execution = createClientExecutors({ runtime, registry, home, remoteTransport: { async request(_alias, frame): Promise<RemoteReply> { frames.push(frame); if (frame.type === 'hello' || frame.type === 'inventory') return { version: 1, type: 'inventory', engines: ['configured'] }; if (frame.type === 'run') throw new Error('disconnected after admission'); return { version: 1, type: 'turn', turn: { id: remoteTurnReceiptId(frame.clientId, frame.botId, frame.turnId), status: 'completed', reply: 'Recovered' } } }, async close() {} } })
   await execution.ready
   const bot = registry.create({ name: 'Remote', purpose: 'Help', device: device.id, engine: 'configured' })
+  registry.beginTurn(bot.id, 'same-turn', 'Work')
   expect(await execution.adapters[device.id].configured(bot, 'Work', [], new AbortController().signal, { turnId: 'same-turn' })).toBe('Recovered')
   expect(frames.filter(frame => frame.type === 'run')).toHaveLength(1)
   expect(frames.filter(frame => frame.type === 'status')).toHaveLength(1)
@@ -223,13 +225,14 @@ test('remote adapter sends a separate scoped cancel and never infers acknowledge
   execution = createClientExecutors({ runtime, registry, home, remoteTransport: { async request(_alias, frame): Promise<RemoteReply> {
     frames.push(frame)
     if (frame.type === 'hello' || frame.type === 'inventory') return { version: 1, type: 'inventory', engines: ['configured'] }
-    if (frame.type === 'run') { await gate; return { version: 1, type: 'turn', turn: { id: 'cancelled', status: 'interrupted', reply: null } } }
+    if (frame.type === 'run') { await gate; return { version: 1, type: 'turn', turn: { id: remoteTurnReceiptId(frame.clientId, frame.botId, frame.turnId), status: 'interrupted', reply: null } } }
     release()
-    return { version: 1, type: 'turn', turn: { id: 'cancelled', status: 'interrupted' }, cancellation: { cancelledBeforeAdmission: false, uncertainEffects: true, alreadyFinished: false } }
+    return { version: 1, type: 'turn', turn: { id: remoteTurnReceiptId(frame.clientId, frame.botId, frame.turnId), status: 'interrupted' }, cancellation: { cancelledBeforeAdmission: false, uncertainEffects: true, alreadyFinished: false } }
   }, async close() { release() } } })
   await execution.ready
   const bot = registry.create({ name: 'Remote', purpose: 'Help', device: device.id, engine: 'configured' })
   const abort = new AbortController(); const outcomes: object[] = []
+  registry.beginTurn(bot.id, 'cancel-same-turn', 'Work')
   const pending = execution.adapters[device.id].configured(bot, 'Work', [], abort.signal, { turnId: 'cancel-same-turn', onCancelOutcome: value => outcomes.push(value) }).catch(error => error)
   abort.abort()
   expect(await pending).toMatchObject({ name: 'AbortError' })
@@ -279,6 +282,7 @@ test('failed SSH reconnect leaves the configured device offline and never execut
   execution = createClientExecutors({ runtime, registry, home, remoteTransport: { async request(_alias, frame): Promise<RemoteReply> { if (frame.type === 'hello' || frame.type === 'inventory') return { version: 1, type: 'inventory', engines: ['configured'] }; throw new Error('SSH lost') }, async close() {} } })
   await execution.ready
   const bot = registry.create({ name: 'Remote', purpose: 'Help', device: device.id, engine: 'configured' })
+  registry.beginTurn(bot.id, 'unknown-outcome', 'Never fallback')
   await expect(execution.adapters[device.id].configured(bot, 'Never fallback', [], new AbortController().signal, { turnId: 'unknown-outcome' })).rejects.toThrow()
   expect(execution.inventory().find(entry => entry.id === device.id)).toMatchObject({ status: 'offline', engines: [] })
   expect(runtime.store.listDocs('trigger')).toEqual([])
@@ -293,4 +297,142 @@ test('concurrent engine edits cannot change the engine of an already staged remo
   expect(await first!.json()).toMatchObject({ type: 'turn', turn: { status: 'completed', reply: 'ds-agent' } })
   expect(calls[0]).toBe('ds-agent')
   expect([200, 409]).toContain(second!.status)
+})
+
+test('readonly refresh recovers an offline failed attempt after restart without another remote run', async () => {
+  let executions = 0; let offline = true
+  const remote = remoteSetup(async () => { executions++; return 'Original remote completion' })
+  const home = homeDir(); let runtime = Runtime.create({ home, model: new MockModel(), env: {} }); runtimes.push(runtime)
+  let execution!: ReturnType<typeof createClientExecutors>
+  let registry = new ClientBotRegistry(runtime.store, () => execution.inventory())
+  const device = registry.addDevice({ label: 'Office', alias: 'office-host' })
+  writeFileSync(join(home, 'local-agents.json'), JSON.stringify({ version: 1, agents: [], devices: [{ id: device.id, transport: 'ssh', alias: device.alias }] }))
+  const frames: RemoteRequest[] = []
+  const transport = () => ({ async request(_alias: string, frame: RemoteRequest): Promise<RemoteReply> {
+    frames.push(frame)
+    if (frame.type === 'status' && offline) throw new Error('offline beyond original invocation')
+    const result = await (await remote.routes(routeRequest(frame)))!.json() as RemoteReply
+    if (frame.type === 'run' && offline) throw new Error('stream lost after execution')
+    return result
+  }, async close() {} })
+  execution = createClientExecutors({ runtime, registry, home, remoteTransport: transport() })
+  await execution.ready
+  const bot = registry.create({ name: 'Source', purpose: 'Help', device: device.id, engine: 'ds-agent' })
+  let routes = createClientRoutes({ registry, ...execution })
+  const submitted = await routes(new Request('http://127.0.0.1/api/bots/' + bot.id + '/turns', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'offline-turn', prompt: 'Original work' }) }))
+  expect(await submitted!.json()).toMatchObject({ status: 'failed', refreshAvailable: true, remote: { uncertainEffects: true } })
+  expect(executions).toBe(1)
+  await execution.close(); await runtime.finish(); runtimes.splice(runtimes.indexOf(runtime), 1)
+  offline = false
+  runtime = Runtime.create({ home, model: new MockModel(), env: {} }); runtimes.push(runtime)
+  registry = new ClientBotRegistry(runtime.store, () => execution.inventory())
+  execution = createClientExecutors({ runtime, registry, home, remoteTransport: transport() }); await execution.ready
+  routes = createClientRoutes({ registry, ...execution })
+  const refresh = () => routes(new Request('http://127.0.0.1/api/bots/' + bot.id + '/turns/offline-turn/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }))
+  const result = await refresh()
+  expect(await result!.json()).toMatchObject({ status: 'completed', reply: 'Original remote completion', refreshAvailable: false, remote: { reconciledFrom: 'failed', uncertainEffects: false } })
+  const calls = frames.length; await refresh(); expect(frames).toHaveLength(calls)
+  expect(frames.filter(frame => frame.type === 'run')).toHaveLength(1)
+  expect(executions).toBe(1)
+  await execution.close()
+})
+
+test('refresh rejects changed Bot, engine and device bindings before querying any endpoint', async () => {
+  const home = homeDir(); const runtime = Runtime.create({ home, model: new MockModel(), env: {} }); runtimes.push(runtime)
+  let execution!: ReturnType<typeof createClientExecutors>
+  const registry = new ClientBotRegistry(runtime.store, () => execution.inventory())
+  const device = registry.addDevice({ label: 'Office', alias: 'office-host' })
+  writeFileSync(join(home, 'local-agents.json'), JSON.stringify({ version: 1, agents: [], devices: [{ id: device.id, transport: 'ssh', alias: device.alias }] }))
+  let status = 0
+  execution = createClientExecutors({ runtime, registry, home, remoteTransport: { async request(_alias, frame): Promise<RemoteReply> { if (frame.type === 'hello') return { version: 1, type: 'inventory', engines: ['ds-agent', 'configured'] }; if (frame.type === 'status') status++; throw new Error('lost stream') }, async close() {} } }); await execution.ready
+  const bot = registry.create({ name: 'Source', purpose: 'Help', device: device.id, engine: 'ds-agent' })
+  const other = registry.create({ name: 'Other', purpose: 'Help', device: device.id, engine: 'ds-agent' })
+  registry.beginTurn(bot.id, 'bound-turn', 'Work')
+  await execution.adapters[device.id]['ds-agent'](bot, 'Work', [], new AbortController().signal, { turnId: 'bound-turn' }).catch(() => {})
+  registry.finishTurn(bot.id, 'bound-turn', { status: 'failed' })
+  const before = status
+  await execution.probeHost('office-host')
+  await expect(execution.refreshTurn(other.id, 'bound-turn')).rejects.toThrow()
+  registry.updateProfile(bot.id, { engine: 'configured' })
+  await expect(execution.refreshTurn(bot.id, 'bound-turn')).rejects.toThrow()
+  registry.updateProfile(bot.id, { engine: 'ds-agent', device: 'local' })
+  await expect(execution.refreshTurn(bot.id, 'bound-turn')).rejects.toThrow()
+  expect(status).toBe(before)
+  expect(registry.findTurn(bot.id, 'bound-turn')?.status).toBe('failed')
+  await execution.close()
+})
+
+test('refresh preserves cancellation uncertainty and audit until exact completion evidence arrives', async () => {
+  const home = homeDir(); const runtime = Runtime.create({ home, model: new MockModel(), env: {} }); runtimes.push(runtime)
+  let execution!: ReturnType<typeof createClientExecutors>
+  const registry = new ClientBotRegistry(runtime.store, () => execution.inventory())
+  const device = registry.addDevice({ label: 'Office', alias: 'office-host' })
+  writeFileSync(join(home, 'local-agents.json'), JSON.stringify({ version: 1, agents: [], devices: [{ id: device.id, transport: 'ssh', alias: device.alias }] }))
+  let status: 'running' | 'interrupted' | 'completed' = 'running'; const frames: RemoteRequest[] = []
+  execution = createClientExecutors({ runtime, registry, home, remoteTransport: { async request(_alias, frame): Promise<RemoteReply> { frames.push(frame); if (frame.type === 'hello' || frame.type === 'inventory') return { version: 1, type: 'inventory', engines: ['ds-agent'] }; return { version: 1, type: 'turn', turn: { id: remoteTurnReceiptId(frame.clientId, frame.botId, frame.turnId), status, reply: status === 'completed' ? 'Completed before cancellation could prevent effects' : null } } }, async close() {} } }); await execution.ready
+  const bot = registry.create({ name: 'Uncertain cancellation', purpose: 'Help', device: device.id, engine: 'ds-agent' })
+  registry.beginTurn(bot.id, 'cancel-audit', 'Work')
+  const reference = registry.bindRemoteTurn({ clientId: runtime.store.getDoc<{ id: string }>('client_remote_identity_v1', 'owner')!.id, botId: bot.id, turnId: 'cancel-audit', deviceId: device.id, engine: 'ds-agent', alias: device.alias })
+  registry.noteRemoteCancellation(bot.id, 'cancel-audit', reference, { cancelledBeforeAdmission: false, uncertainEffects: true, alreadyFinished: false })
+  registry.finishTurn(bot.id, 'cancel-audit', { status: 'interrupted' })
+  expect(await execution.refreshTurn(bot.id, 'cancel-audit')).toMatchObject({ status: 'interrupted', refreshAvailable: true, remote: { observedStatus: 'running', uncertainEffects: true, cancelOutcome: { uncertainEffects: true } } })
+  status = 'interrupted'
+  expect(await execution.refreshTurn(bot.id, 'cancel-audit')).toMatchObject({ status: 'interrupted', refreshAvailable: true, remote: { uncertainEffects: true } })
+  const raw = runtime.store.getDoc<{ execution: object }>('client_bot_profile_v1', bot.id)!
+  runtime.store.putDoc('client_bot_profile_v1', bot.id, { ...raw, execution: { ...raw.execution, enabled: false, validation: 'pending' } })
+  status = 'completed'
+  expect(await execution.refreshTurn(bot.id, 'cancel-audit')).toMatchObject({ status: 'completed', refreshAvailable: false, remote: { reconciledFrom: 'interrupted', uncertainEffects: false, cancelOutcome: { uncertainEffects: true }, cancelRequestedAt: expect.any(String), cancelAcknowledgedAt: expect.any(String) } })
+  expect(registry.getProfile(bot.id)?.executionEnabled).toBe(false)
+  expect(frames.filter(frame => frame.type === 'run')).toEqual([])
+  await execution.close()
+})
+
+test('wrong remote receipt evidence and changed aliases cannot rewrite an uncertain local turn', async () => {
+  const home = homeDir(); const runtime = Runtime.create({ home, model: new MockModel(), env: {} }); runtimes.push(runtime)
+  let execution!: ReturnType<typeof createClientExecutors>
+  const registry = new ClientBotRegistry(runtime.store, () => execution.inventory())
+  const device = registry.addDevice({ label: 'Office', alias: 'office-host' })
+  writeFileSync(join(home, 'local-agents.json'), JSON.stringify({ version: 1, agents: [], devices: [{ id: device.id, transport: 'ssh', alias: device.alias }] }))
+  let calls = 0
+  execution = createClientExecutors({ runtime, registry, home, remoteTransport: { async request(_alias, frame): Promise<RemoteReply> { if (frame.type === 'hello' || frame.type === 'inventory') return { version: 1, type: 'inventory', engines: ['ds-agent'] }; calls++; return { version: 1, type: 'turn', turn: { id: 'a-different-receipt', status: 'completed', reply: 'Wrong Bot evidence' } } }, async close() {} } }); await execution.ready
+  const bot = registry.create({ name: 'Bound', purpose: 'Help', device: device.id, engine: 'ds-agent' })
+  registry.beginTurn(bot.id, 'wrong-proof', 'Work')
+  const reference = registry.bindRemoteTurn({ clientId: runtime.store.getDoc<{ id: string }>('client_remote_identity_v1', 'owner')!.id, botId: bot.id, turnId: 'wrong-proof', deviceId: device.id, engine: 'ds-agent', alias: device.alias })
+  registry.finishTurn(bot.id, 'wrong-proof', { status: 'failed' })
+  const before = registry.findTurn(bot.id, 'wrong-proof')
+  await expect(execution.refreshTurn(bot.id, 'wrong-proof')).rejects.toMatchObject({ status: 409, code: 'remote_receipt_mismatch' })
+  expect(registry.findTurn(bot.id, 'wrong-proof')).toEqual(before)
+  expect(() => registry.reconcileRemoteTurn(bot.id, 'wrong-proof', { ...reference, engine: 'other' }, { receiptId: reference.receiptId, status: 'completed', reply: 'Injected' })).toThrow()
+  const raw = runtime.store.getDoc<Record<string, unknown>>('client_bot_device_v1', device.id)!
+  runtime.store.putDoc('client_bot_device_v1', device.id, { ...raw, alias: 'a-new-host' })
+  await expect(execution.refreshTurn(bot.id, 'wrong-proof')).rejects.toMatchObject({ status: 409, code: 'remote_reference_changed' })
+  expect(calls).toBe(1)
+  const routes = createClientRoutes({ registry, ...execution })
+  expect((await routes(new Request('http://127.0.0.1/api/bots/' + bot.id + '/turns/wrong-proof/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ engine: 'other' }) })))?.status).toBe(400)
+  await execution.close()
+})
+
+test('refresh controls have bounded admission and timeout without turning disconnect into cancellation', async () => {
+  const home = homeDir(); const runtime = Runtime.create({ home, model: new MockModel(), env: {} }); runtimes.push(runtime)
+  let execution!: ReturnType<typeof createClientExecutors>
+  const registry = new ClientBotRegistry(runtime.store, () => execution.inventory())
+  const device = registry.addDevice({ label: 'Office', alias: 'office-host' })
+  writeFileSync(join(home, 'local-agents.json'), JSON.stringify({ version: 1, agents: [], devices: [{ id: device.id, transport: 'ssh', alias: device.alias }] }))
+  const frames: RemoteRequest[] = []
+  execution = createClientExecutors({ runtime, registry, home, refreshTimeoutMs: 100, remoteTransport: { async request(_alias, frame): Promise<RemoteReply> { frames.push(frame); if (frame.type === 'hello' || frame.type === 'inventory') return { version: 1, type: 'inventory', engines: ['ds-agent'] }; return new Promise(() => {}) }, async close() {} } }); await execution.ready
+  const bots = Array.from({ length: 5 }, (_, index) => {
+    const bot = registry.create({ name: 'Control ' + index, purpose: 'Help', device: device.id, engine: 'ds-agent' })
+    const turnId = 'control-turn-' + index
+    registry.beginTurn(bot.id, turnId, 'Work')
+    registry.bindRemoteTurn({ clientId: runtime.store.getDoc<{ id: string }>('client_remote_identity_v1', 'owner')!.id, botId: bot.id, turnId, deviceId: device.id, engine: 'ds-agent', alias: device.alias })
+    registry.finishTurn(bot.id, turnId, { status: 'failed' }); return { ...bot, testTurnId: turnId }
+  })
+  const pending = bots.slice(0, 4).map(bot => execution.refreshTurn(bot.id, bot.testTurnId).catch(error => error))
+  const duplicate = execution.refreshTurn(bots[0].id, bots[0].testTurnId).catch(error => error)
+  await expect(execution.refreshTurn(bots[4].id, bots[4].testTurnId)).rejects.toMatchObject({ status: 429, code: 'remote_refresh_overloaded' })
+  for (const result of await Promise.all([...pending, duplicate])) expect(result).toMatchObject({ status: 503, code: 'remote_status_unavailable' })
+  expect(frames.filter(frame => frame.type === 'status')).toHaveLength(4)
+  expect(frames.filter(frame => frame.type === 'cancel' || frame.type === 'run')).toEqual([])
+  expect(registry.findTurn(bots[0].id, bots[0].testTurnId)).toMatchObject({ status: 'failed', refreshAvailable: true, remote: { uncertainEffects: true } })
+  await execution.close()
 })

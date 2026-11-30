@@ -3,12 +3,12 @@ import { resolve } from 'node:path'
 import type { ModelMessage } from '../harness/model.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { loadLocalAgentConfig } from '../env/local-agents.ts'
-import { createSshTransport, validateRemoteReply, type RemoteTransport, type RemoteRequest, type RemoteReply } from './remote.ts'
+import { createSshTransport, remoteTurnReceiptId, validateRemoteReply, type RemoteTransport, type RemoteRequest, type RemoteReply } from './remote.ts'
 import type { Runtime } from '../runtime.ts'
 import { createClientService } from './service.ts'
 import type { ClientFrame, ClientService } from './protocol.ts'
-import type { ClientCancelOutcome, ClientTurnExecutor } from './routes.ts'
-import type { BotProfile, ClientBotRegistry, RegistryDevice } from './registry.ts'
+import { ClientRefreshError, type ClientCancelOutcome, type ClientTurnExecutor } from './routes.ts'
+import type { BotProfile, BotTurn, ClientBotRegistry, RegistryDevice, RemoteTurnReference } from './registry.ts'
 
 import { clientTurnRequestId } from './identity.ts'
 export { clientTurnRequestId } from './identity.ts'
@@ -70,14 +70,16 @@ function conversationMessages(bot: BotProfile, prompt: string, registry: ClientB
  * Saved devices stay offline until their explicit same-file SSH binding has
  * negotiated an authenticated inventory with the existing remote backend.
  */
-export function createClientExecutors({ runtime, registry, home, env = {}, remoteTransport, service: injectedService }: { runtime: Runtime; registry: ClientBotRegistry; home: string; env?: NodeJS.ProcessEnv; remoteTransport?: RemoteTransport; service?: ClientService }): {
+export function createClientExecutors({ runtime, registry, home, env = {}, remoteTransport, service: injectedService, refreshTimeoutMs = 10_000 }: { runtime: Runtime; registry: ClientBotRegistry; home: string; env?: NodeJS.ProcessEnv; remoteTransport?: RemoteTransport; service?: ClientService; refreshTimeoutMs?: number }): {
   inventory: () => Array<RegistryDevice & { label?: string }>
   runTurn: ClientTurnExecutor
   adapters: Record<string, Record<string, ClientTurnExecutor>>
   ready: Promise<void>
   probeHost(alias: string): Promise<boolean>
+  refreshTurn(botId: string, turnId: string): Promise<BotTurn>
   close(): Promise<void>
 } {
+  if (!Number.isSafeInteger(refreshTimeoutMs) || refreshTimeoutMs < 1 || refreshTimeoutMs > 30_000) throw new Error('Invalid remote refresh timeout.')
   if (resolve(home) !== resolve(runtime.home)) throw new Error('Executor profile must match the shared Runtime.')
   const local = runtime.localAgents
   const configured = local?.list() ?? []
@@ -201,6 +203,7 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
         if (closed || !matchesSaved(device) || !saved || saved.device !== device.id || saved.engine !== engine || bot.engine !== engine || bot.device !== device.id || saved.toolScope !== 'default' || bot.toolScope !== 'default' || !saved.executionEnabled || saved.validation !== 'validated' || !cached.get(device.id)?.includes(engine)) throw new Error('Configured remote Bot unavailable.')
         if (signal.aborted) throw abortError()
         const identity = { clientId, botId: saved.id, turnId, engine }
+        const reference = registry.bindRemoteTurn({ ...identity, deviceId: device.id, alias: device.alias })
         const frame: RemoteRequest = { version: 1, type: 'run', ...identity, name: saved.name, purpose: saved.purpose, prompt, history: history.slice(-10).filter(row => row.status === 'completed').map(row => ({ prompt: row.prompt.slice(0, 2000), reply: (row.reply ?? '').slice(0, 2000), status: 'completed' })) }
         const requestRemote = async (frame: RemoteRequest): Promise<RemoteReply> => {
           try { return validateRemoteReply(await transport.request(device.alias, frame)) }
@@ -208,10 +211,15 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
         }
         let cancellation: Promise<void> | undefined
         const abort = () => {
+          try { registry.noteRemoteCancellation(saved.id, turnId, reference) } catch { /* Preserve uncertainty if audit storage is unavailable. */ }
           context?.onCancelOutcome?.({ cancelledBeforeAdmission: false, uncertainEffects: true, alreadyFinished: false })
           cancellation ??= transport.request(device.alias, { version: 1, type: 'cancel', ...identity }).then(reply => {
             const checked = validateRemoteReply(reply)
-            if (checked.type === 'turn' && checked.cancellation) context?.onCancelOutcome?.(checked.cancellation)
+            if (checked.type === 'turn' && checked.turn?.id === reference.receiptId && checked.cancellation) {
+              registry.noteRemoteCancellation(saved.id, turnId, reference, checked.cancellation)
+              registry.reconcileRemoteTurn(saved.id, turnId, reference, { receiptId: checked.turn.id, ...checked.turn })
+              context?.onCancelOutcome?.(checked.cancellation)
+            }
           }).catch(() => { cached.delete(device.id) })
         }
         signal.addEventListener('abort', abort, { once: true })
@@ -228,6 +236,7 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
             await delay(200)
             result = await requestRemote({ version: 1, type: 'status', ...identity })
           }
+          if (result.type === 'turn' && result.turn) registry.reconcileRemoteTurn(saved.id, turnId, reference, { receiptId: result.turn.id, ...result.turn })
           if (signal.aborted) throw abortError()
           if (result.type !== 'turn' || result.turn?.status !== 'completed' || result.turn.truncated || !result.turn.reply?.trim()) throw new Error('Remote result unavailable or incomplete; external effects may be unknown. Reconnect with the same identity.')
           return result.turn.reply
@@ -237,6 +246,42 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
       return true
     } catch { cached.delete(device.id); return false }
   }
+  const refreshing = new Map<string, Promise<BotTurn>>()
+  const validateEndpoint = (reference: RemoteTurnReference): void => {
+    const bot = registry.getProfile(reference.botId)
+    const configured = devices.find(device => device.id === reference.deviceId && device.alias === reference.alias)
+    const owner = runtime.store.getDoc<{ id: string }>('client_remote_identity_v1', 'owner')
+    if (closed || !bot || bot.device !== reference.deviceId || bot.engine !== reference.engine || !configured || !matchesSaved(configured) || owner?.id !== reference.clientId || reference.receiptId !== remoteTurnReceiptId(reference.clientId, reference.botId, reference.turnId)) throw new ClientRefreshError(409, 'remote_reference_changed', 'The original remote endpoint binding changed. Restore and verify it before refreshing.')
+  }
+  const refreshTurn = async (botId: string, turnId: string): Promise<BotTurn> => {
+    const turn = registry.findTurn(botId, turnId)
+    if (!turn) throw new ClientRefreshError(404, 'remote_turn_not_found', 'Turn not found in this Bot.')
+    if (turn.status === 'completed' || turn.status === 'running') return turn
+    const reference = registry.remoteTurnReference(botId, turnId)
+    if (!reference) throw new ClientRefreshError(404, 'remote_receipt_not_found', 'This turn has no durable remote receipt reference.')
+    validateEndpoint(reference)
+    const key = JSON.stringify([botId, turnId])
+    const existing = refreshing.get(key)
+    if (existing) return existing
+    if (refreshing.size >= 4) throw new ClientRefreshError(429, 'remote_refresh_overloaded', 'Remote status refresh capacity reached.')
+    const work = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        const timeout = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new ClientRefreshError(503, 'remote_status_unavailable', 'Remote status is unavailable. The original outcome remains uncertain.')), refreshTimeoutMs) })
+        const result = validateRemoteReply(await Promise.race([transport.request(reference.alias, { version: 1, type: 'status', clientId: reference.clientId, botId, turnId, engine: reference.engine }), timeout]))
+        validateEndpoint(reference)
+        if (result.type !== 'turn' || !result.turn) throw new ClientRefreshError(503, 'remote_status_unavailable', 'The original remote receipt is not available. Its outcome remains uncertain.')
+        if (result.turn.id !== reference.receiptId) throw new ClientRefreshError(409, 'remote_receipt_mismatch', 'Remote status did not match the original receipt.')
+        return registry.reconcileRemoteTurn(botId, turnId, reference, { receiptId: result.turn.id, ...result.turn })
+      } catch (error) {
+        if (error instanceof ClientRefreshError) throw error
+        if (error instanceof RangeError) throw new ClientRefreshError(409, 'remote_receipt_mismatch', 'Remote evidence did not match the original receipt.')
+        throw new ClientRefreshError(503, 'remote_status_unavailable', 'Remote status is unavailable. The original outcome remains uncertain.')
+      } finally { clearTimeout(timer) }
+    })()
+    refreshing.set(key, work)
+    try { return await work } finally { if (refreshing.get(key) === work) refreshing.delete(key) }
+  }
   let next = 0
   const warm = async () => { while (!closed && next < devices.length) { const device = devices[next++]; await probeHost(device.alias) } }
   const ready = Promise.all([warm(), warm()]).then(() => {})
@@ -245,6 +290,7 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
     adapters,
     ready,
     probeHost,
+    refreshTurn,
     async close() { closed = true; cached.clear(); await transport.close(); await ready },
     inventory: () => [
       { id: 'local', label: 'Local device', status: 'ready', engines: ['ds-agent', ...configured.map(agent => agent.id)], toolScopes: ['conversation'] },

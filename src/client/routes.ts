@@ -1,7 +1,9 @@
+import { projectClientTurn } from './history.ts'
 import { ClientBotRegistry, memberTurnId, type BotProfile, type BotProfileInput, type BotTurn, type RegistryDevice } from './registry.ts'
 
 export interface ClientCancelOutcome { cancelledBeforeAdmission: boolean; uncertainEffects: boolean; alreadyFinished: boolean }
 export type ClientTurnExecutor = (bot: BotProfile, prompt: string, history: Array<{ prompt: string; reply?: string | null; status: string }>, signal: AbortSignal, context?: { turnId: string; onCancelOutcome?: (outcome: ClientCancelOutcome) => void }) => Promise<string>
+export class ClientRefreshError extends Error { constructor(readonly status: 404 | 409 | 429 | 503, readonly code: string, message: string) { super(message) } }
 export interface ClientRouteOptions {
   registry: ClientBotRegistry
   runTurn?: ClientTurnExecutor
@@ -10,6 +12,7 @@ export interface ClientRouteOptions {
   /** The backend must pass the same authoritative inventory to its registry. */
   inventory?: Array<RegistryDevice & { label?: string }> | (() => Array<RegistryDevice & { label?: string }>)
   probeHost?: (alias: string) => Promise<boolean>
+  refreshTurn?: (botId: string, turnId: string) => Promise<BotTurn>
   maxConcurrentTurns?: number
 }
 class RouteError extends Error {
@@ -82,7 +85,7 @@ async function readInput(request: Request): Promise<Record<string, unknown>> {
  * POST waits for a terminal result to preserve the current UI contract; GET can
  * observe running state meanwhile. Disconnecting does not revoke an admitted turn.
  */
-export function createClientRoutes({ registry, runTurn, adapters = {}, inventory = [], probeHost, maxConcurrentTurns = 16 }: ClientRouteOptions): (request: Request) => Promise<Response | undefined> {
+export function createClientRoutes({ registry, runTurn, adapters = {}, inventory = [], probeHost, refreshTurn, maxConcurrentTurns = 16 }: ClientRouteOptions): (request: Request) => Promise<Response | undefined> {
   if (!Number.isSafeInteger(maxConcurrentTurns) || maxConcurrentTurns < 1 || maxConcurrentTurns > 256) throw new RangeError('Invalid execution admission limit.')
   const active = new Map<string, AbortController>()
   let activeProbes = 0
@@ -143,7 +146,7 @@ export function createClientRoutes({ registry, runTurn, adapters = {}, inventory
   const dispatchSnapshot = (team: ReturnType<ClientBotRegistry['listTeams']>[number]) => registry.listDispatches(team.id).map(entry => ({
     ...entry,
     active: team.botIds.some(botId => active.has(key(botId, memberTurnId(team.id, entry.id, botId)))),
-    results: team.botIds.map(botId => ({ botId, body: registry.findTurn(botId, memberTurnId(team.id, entry.id, botId)) ?? { status: registry.isDispatchCancelled(team.id, entry.id) ? 'cancelled' : 'not-started' } })),
+    results: team.botIds.map(botId => { const turn = registry.findTurn(botId, memberTurnId(team.id, entry.id, botId)); return { botId, body: turn ? projectClientTurn(turn) : { status: registry.isDispatchCancelled(team.id, entry.id) ? 'cancelled' : 'not-started' } } }),
   }))
   const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } })
   return async request => {
@@ -232,8 +235,8 @@ export function createClientRoutes({ registry, runTurn, adapters = {}, inventory
           registry.recordDispatch(team.id, id, prompt)
           const results = await Promise.all(team.botIds.map(async botId => {
             const turnId = memberTurnId(team.id, id, botId)
-            if (registry.isDispatchCancelled(team.id, id)) return { botId, body: registry.findTurn(botId, turnId) ?? { status: 'cancelled' }, status: 200 }
-            try { return { botId, ...await executeTurn(botById(botId), turnId, prompt) } }
+            if (registry.isDispatchCancelled(team.id, id)) { const turn = registry.findTurn(botId, turnId); return { botId, body: turn ? projectClientTurn(turn) : { status: 'cancelled' }, status: 200 } }
+            try { const result = await executeTurn(botById(botId), turnId, prompt); return { botId, status: result.status, body: projectClientTurn(result.body) } }
             catch (error) { const status = error instanceof RouteError ? error.status : error instanceof RangeError ? 409 : 500; return { botId, status, body: { error: status === 500 ? 'Unable to dispatch to this Bot.' : error instanceof Error ? error.message : 'Unable to dispatch.' } } }
           }))
           return json({ results })
@@ -259,16 +262,22 @@ export function createClientRoutes({ registry, runTurn, adapters = {}, inventory
           return json(registry.configureTrigger(bot.id, { enabled: input.enabled, prompt: input.prompt as string | undefined }))
         }
         if (parts.length === 2 && parts[1] === 'turns') {
-          if (request.method === 'GET') return json({ turns: registry.history(bot.id) })
+          if (request.method === 'GET') return json({ turns: registry.history(bot.id).map(turn => projectClientTurn(turn)) })
           const { id, prompt } = turnInput(input)
           const result = await executeTurn(bot, id, prompt)
-          return json(result.body, result.status)
+          return json(projectClientTurn(result.body), result.status)
+        }
+        if (parts.length === 4 && parts[1] === 'turns' && parts[3] === 'refresh') {
+          post(); schema(input, [])
+          if (!registry.findTurn(bot.id, parts[2])) throw new RouteError(404, 'Turn not found in this Bot.')
+          if (!refreshTurn) throw new RouteError(503, 'Remote status refresh unavailable.')
+          return json(projectClientTurn(await refreshTurn(bot.id, parts[2])))
         }
         if (parts.length === 4 && parts[1] === 'turns' && parts[3] === 'cancel') {
           post(); schema(input, [])
           const result = cancelTurn(bot.id, parts[2])
           if (!result.turn) throw new RouteError(404, 'Turn not found in this Bot.')
-          return json(result)
+          return json({ ...result, turn: result.turn ? projectClientTurn(result.turn) : undefined })
         }
         if (parts.length === 3 && parts[1] === 'execution' && parts[2] === 'validate') {
           post(); schema(input, [])
@@ -277,6 +286,7 @@ export function createClientRoutes({ registry, runTurn, adapters = {}, inventory
       }
       return json({ error: 'Route not found.' }, 404)
     } catch (error) {
+      if (error instanceof ClientRefreshError) return json({ error: error.message, code: error.code }, error.status)
       if (error instanceof RouteError) return json({ error: error.message, ...(error.status === 429 ? { code: 'client_overloaded', retryable: true } : {}) }, error.status)
       if (error instanceof RangeError) {
         const status = /not found/i.test(error.message) ? 404 : /already|duplicate/i.test(error.message) ? 409 : /unavailable|requires validation/i.test(error.message) ? 503 : 400

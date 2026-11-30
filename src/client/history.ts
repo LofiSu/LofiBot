@@ -16,6 +16,35 @@ function prefix(text: string, maximum: number): string {
   return text.slice(0, end)
 }
 
+function publicRemote(turn: BotTurn) {
+  const value = turn.remote
+  if (!value || !['uncertain', 'confirmed'].includes(value.state)) return undefined
+  const outcome = value.cancelOutcome
+  return { state: value.state, uncertainEffects: typeof value.uncertainEffects === 'boolean' ? value.uncertainEffects : true,
+    ...(['running', 'completed', 'failed', 'interrupted'].includes(value.observedStatus ?? '') ? { observedStatus: value.observedStatus } : {}),
+    ...(typeof value.cancelRequestedAt === 'string' ? { cancelRequestedAt: value.cancelRequestedAt.slice(0, 40) } : {}),
+    ...(typeof value.cancelAcknowledgedAt === 'string' ? { cancelAcknowledgedAt: value.cancelAcknowledgedAt.slice(0, 40) } : {}),
+    ...(typeof value.checkedAt === 'string' ? { checkedAt: value.checkedAt.slice(0, 40) } : {}),
+    ...(['failed', 'interrupted'].includes(value.reconciledFrom ?? '') ? { reconciledFrom: value.reconciledFrom } : {}),
+    ...(outcome && [outcome.cancelledBeforeAdmission, outcome.uncertainEffects, outcome.alreadyFinished].every(item => typeof item === 'boolean') ? { cancelOutcome: { cancelledBeforeAdmission: outcome.cancelledBeforeAdmission, uncertainEffects: outcome.uncertainEffects, alreadyFinished: outcome.alreadyFinished } } : {}) }
+}
+
+/** Identical bounded text/version/audit projection for GET and POST turn results. */
+export function projectClientTurn(turn: BotTurn, botId = turn.botId) {
+  const reply = turn.reply ?? ''
+  const preview = prefix(reply, 4000)
+  const prompt = prefix(turn.prompt, 4000)
+  const provisional = turn as BotTurn & { preview?: string; previewTruncated?: boolean }
+  const previewText = typeof provisional.preview === 'string' ? prefix(provisional.preview, 16384) : undefined
+  return { id: turn.id, version: turn.version, order: turn.order, botId, prompt, promptTruncated: prompt.length < turn.prompt.length,
+    ...(previewText !== undefined ? { preview: previewText, previewTruncated: provisional.previewTruncated === true || previewText.length < provisional.preview!.length } : {}),
+    promptOffset: prompt.length, promptVersion: digest(turn.prompt), status: turn.status,
+    reply: turn.reply == null ? null : preview, replyTruncated: preview.length < reply.length, replyOffset: preview.length,
+    replyVersion: digest(reply), createdAt: turn.createdAt ?? null, finishedAt: turn.finishedAt ?? null,
+    ...(typeof turn.refreshAvailable === 'boolean' ? { refreshAvailable: turn.refreshAvailable } : {}),
+    ...(publicRemote(turn) ? { remote: publicRemote(turn) } : {}) }
+}
+
 /** Read-only bounded projections over the existing Store, never a second history store.
  * Cursors are bot-bound and authenticated for this handler's lifetime. */
 export function createClientHistoryRoutes({ store, registry }: { store: Store; registry: ClientBotRegistry }): (request: Request) => Response | undefined {
@@ -71,18 +100,7 @@ export function createClientHistoryRoutes({ store, registry }: { store: Store; r
         eligible = turns.filter(turn => compare(turn, anchor) < 0)
       }
       const selected: ReturnType<typeof project>[] = []
-      function project(turn: BotTurn) {
-        const reply = turn.reply ?? ''
-        const preview = prefix(reply, 4000)
-        const prompt = prefix(turn.prompt, 4000)
-        const provisional = turn as BotTurn & { preview?: string; previewTruncated?: boolean }
-        const previewText = typeof provisional.preview === 'string' ? prefix(provisional.preview, 16384) : undefined
-        return { id: turn.id, version: turn.version, order: turn.order, botId, prompt, promptTruncated: prompt.length < turn.prompt.length,
-          ...(previewText !== undefined ? { preview: previewText, previewTruncated: provisional.previewTruncated === true || previewText.length < provisional.preview!.length } : {}),
-          promptOffset: prompt.length, promptVersion: digest(turn.prompt), status: turn.status,
-          reply: turn.reply == null ? null : preview, replyTruncated: preview.length < reply.length, replyOffset: preview.length,
-          replyVersion: digest(reply), createdAt: turn.createdAt ?? null, finishedAt: turn.finishedAt ?? null }
-      }
+      const project = (turn: BotTurn) => projectClientTurn(turn, botId)
       const envelope = () => {
         const hasMore = eligible.length > selected.length
         return { bot, turns: selected, hasMore, before: hasMore && selected.length ? cursor(botId, eligible[eligible.length - selected.length]!) : null }

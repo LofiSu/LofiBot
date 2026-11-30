@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { Store } from '../src/store/index.ts'
 import { ClientBotRegistry, memberTurnId } from '../src/client/registry.ts'
+import { createClientHistoryRoutes } from '../src/client/history.ts'
 import { createClientRoutes, type ClientTurnExecutor } from '../src/client/routes.ts'
 
 const stores: Store[] = []
@@ -229,4 +230,23 @@ test('preserves a committed Runtime result when cancellation acknowledgement say
   expect(await body(await routes(request('/' + bot.id + '/turns/finished-ack/cancel', {})))).toMatchObject({ alreadyFinished: true, uncertainEffects: false, turn: { status: 'running' } })
   release()
   expect(await body(await pending)).toMatchObject({ status: 'completed', reply: 'Committed result' })
+})
+
+test('POST turn and refresh responses share bounded history text versions and remote metadata', async () => {
+  const { store, registry, routes } = setup(async () => '界'.repeat(200000))
+  const bot = registry.create(profile('Large reply'))
+  const response = await routes(request('/' + bot.id + '/turns', { id: 'large-post', prompt: 'P'.repeat(6000) }))
+  const projected = await body(response)
+  expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(256 * 1024)
+  expect(projected).toMatchObject({ replyTruncated: true, promptTruncated: true, replyOffset: expect.any(Number), replyVersion: expect.any(String), promptVersion: expect.any(String) })
+  const history = createClientHistoryRoutes({ store, registry })
+  const get = await body(history(request('/' + bot.id + '/turns')))
+  expect(projected).toEqual(get.turns[0])
+  const raw = registry.findTurn(bot.id, 'large-post')!
+  store.putDoc('client_bot_turn_v1', raw.id, { ...raw, status: 'failed', refreshAvailable: true, remote: { state: 'uncertain', uncertainEffects: true, cancelRequestedAt: 'timestamp'.repeat(10000), secret: 'never-export-this' } })
+  const refreshing = createClientRoutes({ registry, inventory, refreshTurn: async () => registry.findTurn(bot.id, raw.id)! })
+  const refreshed = await body(await refreshing(request('/' + bot.id + '/turns/' + raw.id + '/refresh', {})))
+  expect(refreshed).toMatchObject({ refreshAvailable: true, remote: { state: 'uncertain', uncertainEffects: true }, replyTruncated: true })
+  expect(JSON.stringify(refreshed)).not.toContain('never-export-this')
+  expect(refreshed.remote.cancelRequestedAt.length).toBeLessThanOrEqual(40)
 })

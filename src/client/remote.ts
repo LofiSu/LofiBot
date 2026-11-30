@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto'
 import { ENV_ALLOWLIST } from '../env/sanitize.ts'
 import type { Store } from '../store/sqlite.ts'
 import { createClientRoutes, type ClientRouteOptions, type ClientCancelOutcome } from './routes.ts'
-import type { ClientBotRegistry } from './registry.ts'
+import { remoteTurnReceiptId, type ClientBotRegistry } from './registry.ts'
+export { remoteTurnReceiptId } from './registry.ts'
 
 export const MAX_REMOTE_REQUEST_BYTES = 131_072
 export const MAX_REMOTE_RESPONSE_BYTES = 1_048_576
@@ -84,7 +85,7 @@ export function createRemoteRoutes({ store, registry, executors }: { store: Stor
     try { frame = validateRemoteRequest(await readRemoteBody(request.body, MAX_REMOTE_REQUEST_BYTES)) } catch { return json({ version: 1, type: 'error', code: 'invalid_request' }, 400) }
     if (frame.type === 'hello' || frame.type === 'inventory') return json({ version: 1, type: 'inventory', engines: inventory() })
     const bindingId = digest([frame.clientId, frame.botId])
-    const turnId = 'remote-' + digest([frame.clientId, frame.botId, frame.turnId])
+    const turnId = remoteTurnReceiptId(frame.clientId, frame.botId, frame.turnId)
     let counted = false
     let stagedBot: string | undefined
     try {
@@ -177,7 +178,7 @@ export function createSshTransport({ spawnProcess = spawn, env = process.env, ti
     async request(alias, value) {
       const frame = validateRemoteRequest(value)
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(alias) || closed) throw new Error('SSH transport unavailable.')
-      if (owned.size >= maxConcurrent || (frame.type === 'run' && running >= Math.max(1, maxConcurrent - 2))) throw new Error('SSH transport capacity reached.')
+      if (owned.size >= maxConcurrent || (frame.type !== 'cancel' && owned.size >= maxConcurrent - 1) || (frame.type === 'run' && running >= Math.max(1, maxConcurrent - 2))) throw new Error('SSH transport capacity reached.')
       const line = JSON.stringify(frame) + '\n'
       return new Promise<RemoteReply>((resolve, reject) => {
         const child = spawnProcess('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '--', alias, 'lofibot client --bridge'], { detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: cleanEnv })
@@ -188,7 +189,7 @@ export function createSshTransport({ spawnProcess = spawn, env = process.env, ti
           if (done) return; done = true; clearTimeout(timer); active.delete(child); if (frame.type === 'run') running--
           if (reply) resolve(reply); else { kill(child); reject(new Error('SSH transport lost; remote outcome may be unknown. Reconnect with the same identity.')) }
         }
-        const timer = setTimeout(() => finish(), frame.type === 'hello' || frame.type === 'inventory' ? Math.min(timeoutMs, 10_000) : timeoutMs)
+        const timer = setTimeout(() => finish(), frame.type === 'run' ? timeoutMs : Math.min(timeoutMs, 10_000))
         active.set(child, () => finish())
         child.on('error', () => finish()); child.stdin?.on('error', () => finish())
         child.stderr?.on('data', (chunk: Buffer) => { diagnosticSize += chunk.length; if (diagnosticSize > 32768) finish() })
