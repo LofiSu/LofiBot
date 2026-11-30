@@ -9,7 +9,7 @@ Evidence directory: `/private/tmp/lofibot-personal-stocks-1796076554466` (owner-
 [Phoenix execution tree](http://127.0.0.1:6006/projects/UHJvamVjdDoz/traces/60f739883f637a85faa3154ae4d53a42).
 
 - Actual case duration: 22:09:14.647–22:15:48.049 UTC, November 30. Persisted Phoenix contains 756 spans, one root and zero parent IDs missing from this tree. It includes real model/tool, memory, inbox, recovery, timer and Outbox paths. Controller OK denotes observed execution, not business correctness.
-- Actual first PID 21536 stopped at 22:10:50.898 UTC; distinct PID 27616 started at 22:12:17.058 UTC. The Agent created timer `1724aa4d8835478d221817be077b7103a49d4d843af2daab97702d044bc2df7d` for ticket_2 at 22:12:14.648 UTC. After startup recovery it fired at 22:14:24.792 UTC: **130.144 seconds late**, not on time. A new inbox run consumed its event without another owner prompt.
+- Actual first PID 21536 stopped at 22:10:50.898 UTC; distinct PID 27616 started at 22:12:17.058 UTC. The Agent created timer `1724aa4d8835478d221817be077b7103a49d4d843af2daab97702d044bc2df7d` for ticket_2 at 22:10:50.647 UTC, due at 22:12:14.648 UTC. After startup recovery it fired at 22:14:24.792 UTC: **130.144 seconds late**, not on time. A new inbox run consumed its event without another owner prompt.
 - Agent created `state/workspaces/worker_ticket_2/artifacts/market.html`, `market.json` and `market-round2.json`. The original HTML is preserved unedited, with no script tag. [Loopback preview](http://127.0.0.1:8767/market.html) is a single-file, script-disabled viewer.
 - Parent independently compared all nine close values with saved public Yahoo response bodies. All match. Eight computable daily percentage changes match to the reported rounding; CSI300 correctly leaves the percentage null when no previous close is available.
 - Current market inference correctly identifies the latest US close. A-share Shanghai/Shenzhen daily observations are stale and board source unavailable; the report labels these limits rather than inventing current values. This is partial market coverage, not a complete A-share daily report.
@@ -36,3 +36,7 @@ The first run exposed macOS strict sandbox rejection of lexical `/tmp` workspace
 ## Next product acceptance gaps
 
 Reliable task continuation beyond a bounded turn; final Router report delivery; scheduling before a long first turn consumes its budget; late timer visibility during startup recovery; calendar-table interpretation; preference correction/recall in a fresh Worker; fresh authenticated X read access if later authorized. These are product gaps to test and fix separately, not silently repaired acceptance artifacts.
+
+## Engineering verification
+
+Canonical offline run: 225 files passed, 6 skipped; 2,283 tests passed, 68 skipped (273.28 seconds). Typecheck, lint and build passed. Independent QA confirmed overall business acceptance FAIL, numerical correctness, real timer/PID evidence and the calendar/delivery/memory limitations. No private chat research is included in this public-data baseline.
