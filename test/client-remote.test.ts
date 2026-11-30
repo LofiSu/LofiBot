@@ -12,6 +12,7 @@ import { createRemoteRoutes, createSshTransport, remoteTurnReceiptId, type Remot
 import { runClientBridge } from '../src/cli/client-bridge.ts'
 import { createClientRoutes, type ClientTurnExecutor } from '../src/client/routes.ts'
 import { createClientExecutors } from '../src/client/executors.ts'
+import { startClientServer } from '../src/client/server.ts'
 import { Runtime } from '../src/runtime.ts'
 import { MockModel } from '../src/harness/model.ts'
 
@@ -26,7 +27,7 @@ function remoteSetup(execute: ClientTurnExecutor = async () => 'Remote reply') {
   const inventory = () => [{ id: 'local', status: 'ready', engines: ['ds-agent', 'configured'] }]
   const registry = new ClientBotRegistry(store, inventory)
   const executors = { inventory, runTurn: execute, adapters: { local: { configured: execute } } }
-  return { store, registry, routes: createRemoteRoutes({ store, registry, executors }) }
+  return { store, registry, routes: createRemoteRoutes({ store, registry, executors, controller: createClientRoutes({ registry, ...executors }) }) }
 }
 
 test('loads SSH devices from the one local-agents config and rejects alias/profile injection', () => {
@@ -53,7 +54,9 @@ test('runs and reconnects to durable scoped receipts without duplicate execution
   expect(await (await routes(routeRequest(runRequest)))!.json()).toEqual(first)
   expect(await (await routes(routeRequest({ version: 1, type: 'status', ...identity })))!.json()).toEqual(first)
   expect(calls).toBe(1)
-  const second = createRemoteRoutes({ store, registry: new ClientBotRegistry(store, [{ id: 'local', status: 'ready', engines: ['ds-agent'] }]), executors: { inventory: () => [{ id: 'local', status: 'ready', engines: ['ds-agent'] }], runTurn: async () => { calls++; return 'Wrong' }, adapters: {} } })
+  const restartedRegistry = new ClientBotRegistry(store, [{ id: 'local', status: 'ready', engines: ['ds-agent'] }])
+  const restartedExecutors = { inventory: () => [{ id: 'local', status: 'ready', engines: ['ds-agent'] }], runTurn: async () => { calls++; return 'Wrong' }, adapters: {} }
+  const second = createRemoteRoutes({ store, registry: restartedRegistry, executors: restartedExecutors, controller: createClientRoutes({ registry: restartedRegistry, ...restartedExecutors }) })
   expect(await (await second(routeRequest({ version: 1, type: 'status', ...identity })))!.json()).toEqual(first)
   const unknown = await routes(routeRequest({ ...runRequest, engine: 'unknown', turnId: 'other' }))
   expect(unknown!.status).toBe(503); expect(calls).toBe(1)
@@ -67,7 +70,8 @@ test('remote cancellation acknowledges exact scope and completed outcomes remain
   const inventory = () => [{ id: 'local', status: 'ready', engines: ['ds-agent'] }]
   const registry = new ClientBotRegistry(store, inventory)
   const gate = new Promise<void>(resolve => { release = resolve })
-  const routes = createRemoteRoutes({ store, registry, executors: { inventory, adapters: {}, runTurn: async (_bot, _prompt, _history, received) => { signal = received; await gate; return 'Late' } } })
+  const executors = { inventory, adapters: {}, runTurn: (async (_bot, _prompt, _history, received) => { signal = received; await gate; return 'Late' }) satisfies ClientTurnExecutor }
+  const routes = createRemoteRoutes({ store, registry, executors, controller: createClientRoutes({ registry, ...executors }) })
   const pending = routes(routeRequest(runRequest))
   for (let i = 0; !signal && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 2))
   const wrong = await routes(routeRequest({ version: 1, type: 'cancel', ...identity, botId: 'other-bot' }))
@@ -263,7 +267,7 @@ test('remote backend execution shares its Runtime and canonical receipt metadata
   let execution!: ReturnType<typeof createClientExecutors>
   const registry = new ClientBotRegistry(runtime.store, () => execution.inventory())
   execution = createClientExecutors({ runtime, registry, home })
-  const routes = createRemoteRoutes({ store: runtime.store, registry, executors: execution })
+  const routes = createRemoteRoutes({ store: runtime.store, registry, executors: execution, controller: createClientRoutes({ registry, ...execution }) })
   const first = await (await routes(routeRequest(runRequest)))!.json()
   expect(first).toMatchObject({ type: 'turn', turn: { status: 'completed', reply: expect.stringContaining('ready:') } })
   expect(await (await routes(routeRequest(runRequest)))!.json()).toEqual(first)
@@ -435,4 +439,57 @@ test('refresh controls have bounded admission and timeout without turning discon
   expect(frames.filter(frame => frame.type === 'cancel' || frame.type === 'run')).toEqual([])
   expect(registry.findTurn(bots[0].id, bots[0].testTurnId)).toMatchObject({ status: 'failed', refreshAvailable: true, remote: { uncertainEffects: true } })
   await execution.close()
+})
+
+
+test.each(['bridge-run-ui-cancel', 'ui-run-bridge-cancel'] as const)('one controller aborts the actual executor across %s', async direction => {
+  const store = new Store(homeDir()); stores.push(store)
+  const inventory = () => [{ id: 'local', status: 'ready', engines: ['ds-agent'] }]
+  const registry = new ClientBotRegistry(store, inventory)
+  let signal: AbortSignal | undefined
+  let release!: () => void
+  let hold = false
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const executors = { inventory, runTurn: async (_bot: unknown, _prompt: unknown, _history: unknown, received: AbortSignal) => {
+    if (!hold) return 'Seed receipt'
+    signal = received; await gate
+    return 'Late result must not become a committed reply'
+  } }
+  const controller = createClientRoutes({ registry, ...executors })
+  const remote = createRemoteRoutes({ store, registry, executors, controller })
+  const token = 'shared-controller-owner-token-1234567890'
+  const server = await startClientServer({ token, service: { async dispatch() {} }, handleRequest: async request => await remote(request) ?? await controller(request) })
+  const bridge = async (frame: RemoteRequest) => {
+    let output = ''
+    await runClientBridge({ home: '/unused-connector-home', connect: async () => ({ version: 1, address: server.address, token }), input: Readable.from([JSON.stringify(frame) + '\n']), output: new Writable({ write(chunk, _encoding, done) { output += chunk; done() } }) })
+    return JSON.parse(output) as RemoteReply
+  }
+  const ui = async (path: string, body: object) => {
+    const response = await fetch(server.address + path, { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    expect(response.status).toBeLessThan(300)
+    return response.json()
+  }
+  let pending: Promise<unknown> | undefined
+  try {
+    expect(await bridge(runRequest)).toMatchObject({ turn: { status: 'completed', reply: 'Seed receipt' } })
+    const bot = registry.list()[0]
+    const current = { ...identity, turnId: 'cross-cancel' }
+    const receiptId = remoteTurnReceiptId(current.clientId, current.botId, current.turnId)
+    hold = true
+    pending = direction === 'bridge-run-ui-cancel'
+      ? bridge({ ...runRequest, ...current })
+      : ui('/api/bots/' + bot.id + '/turns', { id: receiptId, prompt: runRequest.type === 'run' ? runRequest.prompt : 'Work' })
+    for (let attempt = 0; !signal && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 5))
+    expect(signal).toBeDefined()
+    if (direction === 'bridge-run-ui-cancel') {
+      expect(await ui('/api/bots/' + bot.id + '/turns/' + receiptId + '/cancel', {})).toMatchObject({ interruptRequested: true, uncertainEffects: true, turn: { status: 'interrupted' } })
+    } else {
+      expect(await bridge({ version: 1, type: 'cancel', ...current })).toMatchObject({ turn: { id: receiptId, status: 'interrupted' }, cancellation: { uncertainEffects: true, alreadyFinished: false } })
+    }
+    expect(signal!.aborted).toBe(true)
+    release(); await pending
+    expect(registry.findTurn(bot.id, receiptId)).toMatchObject({ status: 'interrupted', reply: null })
+    expect(await bridge({ version: 1, type: 'status', ...current })).toMatchObject({ turn: { id: receiptId, status: 'interrupted', reply: null } })
+    expect(await bridge({ version: 1, type: 'cancel', ...current })).toMatchObject({ cancellation: { alreadyFinished: true, uncertainEffects: false } })
+  } finally { release(); await pending; await server.close() }
 })

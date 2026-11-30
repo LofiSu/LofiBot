@@ -2,7 +2,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { ENV_ALLOWLIST } from '../env/sanitize.ts'
 import type { Store } from '../store/sqlite.ts'
-import { createClientRoutes, type ClientRouteOptions, type ClientCancelOutcome } from './routes.ts'
+import type { createClientRoutes, ClientRouteOptions, ClientCancelOutcome } from './routes.ts'
 import { remoteTurnReceiptId, type ClientBotRegistry } from './registry.ts'
 export { remoteTurnReceiptId } from './registry.ts'
 
@@ -71,9 +71,10 @@ export async function readRemoteBody(body: ReadableStream<Uint8Array> | null, ma
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 /** Owner-authenticated capability endpoint, mounted by the SAME backend. Store
- * bindings and turn receipts survive SSH/bridge restarts. No second Runtime. */
-export function createRemoteRoutes({ store, registry, executors }: { store: Store; registry: ClientBotRegistry; executors: Pick<ClientRouteOptions, 'inventory' | 'runTurn' | 'adapters'> }): (request: Request) => Promise<Response | undefined> {
-  const controller = createClientRoutes({ registry, ...executors })
+ * bindings and turn receipts survive SSH/bridge restarts. The backend injects
+ * its sole turn controller so UI and SSH cancel the same active execution. */
+export function createRemoteRoutes({ store, registry, executors, controller }: { store: Store; registry: ClientBotRegistry; controller: ReturnType<typeof createClientRoutes>; executors: Pick<ClientRouteOptions, 'inventory' | 'runTurn' | 'adapters'> }): (request: Request) => Promise<Response | undefined> {
+  if (typeof controller !== 'function') throw new Error('A shared Bot turn controller is required.')
   let runningRequests = 0
   const stagedBots = new Set<string>()
   const inventory = () => (typeof executors.inventory === 'function' ? executors.inventory() : executors.inventory ?? []).find(device => device.id === 'local' && device.status === 'ready')?.engines ?? []

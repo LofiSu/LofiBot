@@ -73,10 +73,10 @@ export async function startClientBackend({ home, model, env = process.env, asset
     void execution.ready.catch(error => runtime!.log.info('Remote inventory unavailable: ' + String(error)))
     channels = await startClientChannels(runtime, prepared)
     const historyRoutes = createClientHistoryRoutes({ store: runtime.store, registry })
-    const remoteRoutes = createRemoteRoutes({ store: runtime.store, registry, executors: execution })
+    const botRoutes = createClientRoutes({ registry, ...execution })
+    const remoteRoutes = createRemoteRoutes({ store: runtime.store, registry, executors: execution, controller: botRoutes })
     workspace = createWorkspaceRoutes({ state, native, registry, store: runtime.store })
     const stateRoutes = createClientStateRoutes(state)
-    const botRoutes = createClientRoutes({ registry, ...execution })
     let stop: () => Promise<void> = async () => {}
     server = await startClientServer({ service, token, assets, onShutdown: () => stop(),
       handleRequest: async request => await stateRoutes(request) ?? await workspace!(request) ?? historyRoutes(request) ?? await remoteRoutes(request) ?? await botRoutes(request) })
