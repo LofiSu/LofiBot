@@ -1,44 +1,37 @@
-# Shared Bots client adapter
+# LofiBot dsh plugin
 
-`client.mjs` registers the dsh sidebar, main panel, and plugin-return overlay.
-It imports the same `createClientUI` root used by `src/client/web/desktop.mjs`.
-The dsh host supplies its React instance and authenticated `ClientTransport`;
-WebView supplies the transport to `mountDesktopClient`. Neither shared component
-nor desktop entry accesses a dsh context or native dsh window bridge.
+This is a thin DeepSeek Harness plugin for the same LofiBot backend and shared Web UI used by the desktop WebView. It creates no Runtime, business database, sidecar HTTP server, per-turn home or configuration namespace. Host speech readiness and plugin navigation remain in the adapter.
 
-Run `node scripts/build-client.mjs` after installing explicit dependencies React,
-React DOM, and esbuild. The two ESM entries share an extracted root chunk. This
-adapter intentionally provides no third-party installer or source patcher.
-Hosts must call the returned disposer when their panel/plugin is unloaded.
-Speech readiness, subscriptions, stream disposal, and dsh plugin navigation stay
-in the adapter; absence of speech capability retains the UI's unavailable state.
-`HostCapabilities` and `ClientTransport` are documented in `contracts.ts`.
+## Build and install
 
-The shared UI preserves Bot profiles/avatars, devices, teams and dispatch,
-offers, triggers, templates, Markdown, recording, keyboard shortcuts, inspectors,
-and light/dark CSS. Local storage contains only rail/inspector widths. All Bot,
-turn, team and offer state is loaded through the transport. Rendering builds
-React text/Markdown nodes; raw HTML injection is not enabled.
+Use Node.js 22+ and a complete matching LofiBot checkout or installed main package. In the main package root:
 
-## Required backend compatibility (not yet supplied by v1 conversations)
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+test -s integrations/deepseek-harness/dist/dsh.js
+```
 
-The transport accepts legacy `/api/bots` paths and returns browser `Response`
-objects with `ok`, `status`, and `json()`. It must honor abort signals and reject
-network errors. UI mutations contain JSON bodies. Required operations:
+In Harness **Plugins → Add plugin → Install third-party plugin**, select the absolute local directory `integrations/deepseek-harness` beneath that built main package. The supported local installation uses the host's normal profile dependency/link and bundle manager. Do not edit application bundles, patch vendor source, or copy the old plugin's generated client/server files. Keep the main package and its production dependencies in place while the plugin is linked.
 
-- Inventory: GET `/api/bots` (devices) and `?view=profiles` (profiles), POST `/api/bots`.
-- Profiles: POST `/api/bots/:id/profile` and `/api/bots/:id/avatar`.
-- Conversations: GET/POST `/api/bots/:id/turns`, POST `/:turnId/cancel` below turns.
-- Teams: GET/POST `/api/bots/teams`, GET `?preview=1`, GET/POST
-  `/api/bots/teams/:id/dispatch`, POST `/:dispatchId/cancel` below dispatch.
-- Offers: GET `/api/bots/offers`, POST `/api/bots/offers/:id/decision`.
-- Triggers: GET/POST `/api/bots/:id/trigger`.
-- Devices: POST `/api/bots/devices`, POST `/api/bots/devices/:id/probe`.
+The package exports `server.mjs` and its generated `dist/dsh.js` client. `manifest.json` is a Cordis loader patch list, expressed as JSON (valid YAML), referenced by the observed `dsh.bundle.patch` field. It inserts `@lofibot/dsh-client`. The client uses the observed `window.__ModuleLoader__.load({id,factory})` registration, with React supplied by the host. These contracts were checked read-only against installed Harness `0.2.2-rc.5` sources and its existing local linked-plugin installation.
 
-The v1 `/v1/conversations/:id/requests` chat/history/catalog/tasks/approvals API
-alone does not implement this contract. Do not route these calls to that endpoint
-without an explicit backend translation. Full dual-host acceptance requires the
-registry operations and authenticated WebView/dsh bootstraps from the host work.
+The main build must produce a **self-contained classic IIFE** from `client.mjs`, embed the exact installed `@xterm/xterm/css/xterm.css` text through `__LOFIBOT_XTERM_CSS__`, and place that same build output at `dist/client/assets/dsh.js` and `integrations/deepseek-harness/dist/dsh.js`. Both hosts call the same `createClientUI` implementation and use the same xterm dependency and stylesheet. A split ESM asset is not a compatible ModuleLoader entry. The main package's published files must include this integration and its generated output. The browser asset is self-contained; the server delegates to the owning main package's compiled connector/configuration modules and `dist/cli/main.js`.
 
-Third-party notices remain alongside avatars and embedded Geist font; recording
-and workbench source retain their original MIT notices.
+When installed separately from the owning checkout, install the matching `lofibot` main package alongside it so `lofibot/package.json` resolves. Merely copying this adapter directory without its matching main runtime is unsupported and reports a clear error.
+
+## Connection and trust boundary
+
+The server requires authenticated `ctx.connection.rpc.handle` and Cordis lifecycle effects. It registers only private channel `/lofibot-client`, endpoint `connect`. This channel is not registered with Typert, MCP, commands or model tools. Only an authenticated owner Peer with interactive `answer` participation receives a connection descriptor. Requests cannot choose a home, executable, backend address or launch arguments.
+
+The server calls the shared `resolveClientProfileHome()` and `connectClient(home, {entryPath})`, with an explicitly resolved compiled CLI path. Default profile selection and explicit `LOFIBOT_HOME` therefore match desktop. Legacy-profile transition errors are preserved as unavailable status; selecting or migrating history is an owner operation, not an automatic plugin side effect.
+
+The client requires a local owning host connection, validates an exact HTTP `127.0.0.1` origin and bounded bearer token, then fetches the shared `/api/` and `/v1/` operations. Tokens stay in a plugin closure, never URLs, local storage, model tools or logs. Fetch omits cookies and rejects redirects. A 401 or safe read reconnect obtains a fresh descriptor after backend restart. Ambiguous failed mutations are never replayed automatically.
+
+Unload removes slots/styles, speech subscriptions, polling and in-flight transport access. It leaves the shared profile daemon running for other hosts. Missing supported host services or incomplete built terminal assets produces an explicit error.
+
+## Acceptance and replacement
+
+Offline tests emulate the actual host RPC/ModuleLoader shape, execute the self-contained browser build, verify compiled CLI resolution, exercise backend credential refresh and reject untrusted peers/addresses/launch parameters. They do not mutate an installed Harness profile.
+
+Installation, disabling the former `@local/ds-super-agent-tab` and separate MCP runtime, migration of existing history, host restart and live speech/GUI acceptance remain integration/owner actions. Review migration and backup evidence before replacing an existing installation; running this plugin's tests does not establish those actions occurred.

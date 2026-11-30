@@ -1,4 +1,5 @@
 import { createClientUI } from '../../src/client/web/client.mjs';
+import * as Xterm from '@xterm/xterm';
 
 /** dsh speech is deliberately confined to this host adapter. */
 export function createSpeechBridge(ctx) {
@@ -101,4 +102,113 @@ export function mountDshClient(ctx, React, transport, capabilities = {}) {
     for (const dispose of disposers.reverse()) dispose();
     return speech.dispose();
   } };
+}
+
+/** Validate before attaching any bearer header; tokens never enter URLs/storage. */
+export function validateConnection(value) {
+  if (!value || value.version !== 1 || typeof value.address !== 'string' || typeof value.token !== 'string' || !/^[\x21-\x7e]{32,256}$/.test(value.token)) throw new Error('Invalid local LofiBot connection.');
+  let url;
+  try { url = new URL(value.address); } catch { throw new Error('Invalid local LofiBot connection.'); }
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('Invalid local LofiBot connection.');
+  return { address: url.origin, token: value.token };
+}
+
+/** Transport capability lives only in this plugin closure and refreshes via
+ * authenticated host RPC after backend/host connection generations change. */
+export function createDshTransport(ctx, { fetch: send = globalThis.fetch } = {}) {
+  if (typeof ctx?.connection?.rpc?.call !== 'function' || ctx.connection.isLoopback !== true || typeof send !== 'function') throw new Error('Unsupported dsh host: local authenticated Connection RPC is required.');
+  const lifetime = new AbortController();
+  let connection;
+  let connecting;
+  let disposed = false;
+  const reset = () => { connection = undefined; };
+  const unsubscribe = typeof ctx.on === 'function' ? ctx.on('connection/reset', reset) : undefined;
+  async function discover(signal) {
+    lifetime.signal.throwIfAborted();
+    connecting ??= (async () => {
+      const result = await ctx.connection.rpc.call('/lofibot-client', 'connect', {}, lifetime.signal);
+      if (!result?.ok) throw new Error('The shared LofiBot backend is unavailable.');
+      return validateConnection(result.value);
+    })().finally(() => { connecting = undefined; });
+    const next = await connecting;
+    lifetime.signal.throwIfAborted();
+    signal?.throwIfAborted();
+    connection = next;
+    return next;
+  }
+  return {
+    async request(operation, init = {}) {
+      lifetime.signal.throwIfAborted();
+      if (typeof operation !== 'string' || !/^\/(api|v1)\//.test(operation) || operation.includes('\\') || operation.includes('#')) throw new Error('Invalid client operation.');
+      const signal = init.signal ? AbortSignal.any([init.signal, lifetime.signal]) : lifetime.signal;
+      signal.throwIfAborted();
+      const method = String(init.method ?? 'GET').toUpperCase();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const current = connection ?? await discover(signal);
+        const url = new URL(operation, current.address);
+        if (url.origin !== current.address || !/^\/(api|v1)\//.test(url.pathname)) throw new Error('Invalid client operation.');
+        const headers = new Headers(init.headers);
+        headers.set('Authorization', 'Bearer ' + current.token);
+        if (init.body !== undefined) headers.set('Content-Type', 'application/json');
+        let response;
+        try {
+          response = await send(url.href, { ...init, method, headers, signal, credentials: 'omit', cache: 'no-store', redirect: 'error' });
+        } catch {
+          reset(); signal.throwIfAborted();
+          // A lost mutation response is ambiguous: never replay it automatically.
+          if (attempt === 0 && ['GET', 'HEAD'].includes(method)) continue;
+          throw new Error('The shared LofiBot backend disconnected. Reconnect before retrying.');
+        }
+        if (response.status === 401 && attempt === 0) { await response.body?.cancel(); reset(); continue; }
+        return response;
+      }
+      throw new Error('The shared LofiBot backend is unavailable.');
+    },
+    dispose() { if (disposed) return; disposed = true; lifetime.abort(); connection = undefined; unsubscribe?.(); },
+  };
+}
+
+/** Actual installed dsh ModuleLoader contract (0.2.2-rc.5). React comes from
+ * the host; the same source UI and xterm implementation are built for both hosts. */
+export function registerDshPlugin(loader, { Terminal, terminalStyles } = {}) {
+  if (typeof loader?.load !== 'function') throw new Error('Unsupported dsh host: ModuleLoader is unavailable.');
+  loader.load({
+    id: '@lofibot/dsh-client',
+    factory(require) {
+      const React = require('react');
+      if (typeof React?.createElement !== 'function') throw new Error('Unsupported dsh host: host React is unavailable.');
+      return {
+        inject: ['slots', 'locale', 'layout', 'connection'],
+        apply(ctx) {
+          if (typeof ctx?.effect !== 'function' || typeof ctx?.slots?.inject !== 'function' || typeof ctx?.slots?.register !== 'function' || typeof ctx?.layout?.selectPanel !== 'function') throw new Error('Unsupported dsh host: slots, layout and Cordis effects are required.');
+          if (typeof Terminal !== 'function' || typeof terminalStyles !== 'string' || !terminalStyles || !globalThis.document?.head) throw new Error('Build the complete LofiBot dsh assets, including terminal styles, before enabling this plugin.');
+          const transport = createDshTransport(ctx);
+          const style = document.createElement('style');
+          style.textContent = terminalStyles;
+          document.head.appendChild(style);
+          let mounted;
+          try { mounted = mountDshClient(ctx, React, transport, { terminalFactory: options => new Terminal(options) }); }
+          catch (error) { style.remove(); transport.dispose(); throw error; }
+          let disposed = false;
+          const dispose = () => {
+            if (disposed) return;
+            disposed = true;
+            style.remove(); transport.dispose();
+            return mounted.dispose();
+          };
+          ctx.effect(() => dispose, 'lofibot: shared client UI');
+          return dispose;
+        },
+      };
+    },
+  });
+}
+
+// Build the dsh entry as a classic self-contained IIFE. Inline the exact xterm
+// stylesheet from the installed shared dependency through the build define.
+if (typeof window !== 'undefined') {
+  registerDshPlugin(window.__ModuleLoader__, {
+    Terminal: Xterm.Terminal,
+    terminalStyles: typeof __LOFIBOT_XTERM_CSS__ === 'string' ? __LOFIBOT_XTERM_CSS__ : undefined,
+  });
 }
