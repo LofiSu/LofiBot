@@ -12,7 +12,7 @@ describe('shared client host boundary', () => {
     const a = mountClient({}, renderer, React, ui);
     const b = mountClient({}, renderer, React, ui);
     expect(rendered).toEqual([{ type: ui.ClientRoot }, { type: ui.ClientRoot }]);
-    a(); a(); b();
+    await Promise.all([a(), a(), b()]);
     expect(disposed).toBe(2);
   });
   it('preserves injected request receiver and arguments', async () => {

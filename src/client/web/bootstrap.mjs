@@ -2,6 +2,21 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { mountDesktopClient } from './desktop.mjs';
 
+/** The only native message is a fixed acknowledgement for the window-close
+ * request. No paths, commands, credentials or arbitrary operations enter IPC.
+ */
+export function installStandaloneLifecycle(mounted, target = window) {
+  let disposing;
+  let closing;
+  const dispose = () => disposing ??= Promise.resolve().then(() => mounted());
+  const requestClose = () => closing ??= dispose().finally(() => {
+    try { target.ipc?.postMessage('lofibot-view-closed'); } catch { /* Native timeout remains the final fallback. */ }
+  }).catch(() => {});
+  target.addEventListener('lofibot-close-request', requestClose);
+  target.addEventListener('pagehide', () => { void dispose().catch(() => {}); }, { once: true });
+  return { dispose, requestClose };
+}
+
 /** Authentication is a per-tab capability, never another business/profile store. */
 function start() {
   const container = document.getElementById('app');
@@ -30,10 +45,12 @@ function start() {
     terminalFactory: options => new Terminal(options),
     closeWorkspace: () => window.close(),
   });
-  addEventListener('pagehide', () => mounted(), { once: true });
+  installStandaloneLifecycle(mounted, window);
 }
 
-try { start(); } catch {
-  const container = document.getElementById('app');
-  if (container) container.textContent = 'LofiBot 界面未能启动，请重新打开客户端。';
+if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+  try { start(); } catch {
+    const container = document.getElementById('app');
+    if (container) container.textContent = 'LofiBot 界面未能启动，请重新打开客户端。';
+  }
 }

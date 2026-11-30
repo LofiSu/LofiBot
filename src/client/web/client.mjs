@@ -3998,6 +3998,6 @@ export function createClientUI(React, { transport, host = {} }) {
 export function mountClient(container, renderer, React, ui) {
   const root = renderer.createRoot(container);
   root.render(React.createElement(ui.ClientRoot));
-  let disposed = false;
-  return () => { if (!disposed) { disposed = true; root.unmount(); } };
+  let closing;
+  return () => closing ??= Promise.resolve().then(() => ui.dispose?.()).finally(() => root.unmount());
 }
