@@ -76,17 +76,6 @@ export interface ProactiveConfig {
   chatId?: string
 }
 
-export const DEFAULT_PROACTIVE_CONFIG: Readonly<ProactiveConfig> = {
-  enabled: false,
-  intervalMinutes: DEFAULT_PROACTIVE_INTERVAL_MINUTES,
-  timezone: 'Asia/Shanghai',
-  quietStart: DEFAULT_PROACTIVE_QUIET_START,
-  quietEnd: DEFAULT_PROACTIVE_QUIET_END,
-  minIntervalMinutes: DEFAULT_PROACTIVE_MIN_INTERVAL_MINUTES,
-  maxPerDay: DEFAULT_PROACTIVE_MAX_PER_DAY,
-  activeThreadCooldownMinutes: DEFAULT_PROACTIVE_ACTIVE_THREAD_MINUTES,
-}
-
 export interface ProactiveContact {
   at: number
   triggerId: string

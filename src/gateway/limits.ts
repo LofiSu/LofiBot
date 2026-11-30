@@ -81,10 +81,6 @@ export class GatewayLimits {
     this.restedUntil.set(providerId, this.now() + Math.max(0, durationMs))
   }
 
-  unrest(providerId: string): void {
-    this.restedUntil.delete(providerId)
-  }
-
   retryAfterMs(providerId: string): number {
     const rested = this.restedFor(providerId)
     if (rested > 0) return rested

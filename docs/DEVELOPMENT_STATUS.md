@@ -211,3 +211,7 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ### Phoenix final local gate
 
 `TMPDIR=<dedicated canonical temporary root> pnpm run test --no-file-parallelism` completed: 219 files passed, 6 skipped; 2255 tests passed, 68 skipped; no failures (576.23 seconds). The previous parallel short-timeout failures and interrupted ENOSPC run are retained as environment evidence, not counted as passes. Final lazy-loading code and conditional assignment lookup passed independent code review; security review passed 12 focused tests. Persistent Phoenix 22.1.0 retained genuine Harness success/error traces: successful `list_tasks` produced 4 OK spans, while a scope-denied tool appeared as ERROR; both kept correct parentage and redacted fixture credentials. Local service is loopback-only, telemetry/external resources/embedded assistant disabled, dedicated state owner-only. PR and remote CI are next; no merge or production upgrade is claimed.
+
+## 2026-12-01 simplification checkpoint
+
+Isolated branch `codex/layered-review-cleanup`, base `36663f6`; earlier checkpoint tables remain historical. Owner chose removal of unconnected dispatch/RSI instead of integrating #177/#187. Pinned review method adopted; unused entries and equivalent repetitions pruned. Focused 98 tests and path-normalized 14 tests passed; type/lint/build passed before the final deletion scope. Full final offline gate and independent rereview are in progress. No PR/merge or integration success claimed yet. See [audit](CODE_SIMPLIFICATION_REVIEW.md).

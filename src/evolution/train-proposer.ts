@@ -86,20 +86,3 @@ export class TrainFailureProposer implements CandidateProposer {
     return null
   }
 }
-
-export class MockFixtureProposer implements CandidateProposer {
-  constructor(private readonly variants: DeliverGateStrategyV1[]) {}
-
-  propose(input: {
-    baseline: DeliverGateStrategyV1
-    parentStrategy: DeliverGateStrategyV1
-    trainFailures: EvolutionEvalCase[]
-    memory: import('./types.ts').PolicyMemoryCarrier
-    seed: number
-    failureCaseId: string
-    seenDirections: Set<string>
-  }): DeliverGateStrategyV1 | null {
-    const idx = input.trainFailures.findIndex(item => item.id === input.failureCaseId)
-    return this.variants[idx >= 0 ? idx : 0] ?? null
-  }
-}
