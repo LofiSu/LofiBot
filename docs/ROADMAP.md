@@ -247,7 +247,7 @@ Doc hygiene, not false claims:
 **P0-2. Remove the stale opt-in documentation — resolved by #41 and #51.**
 `PLAN.md` and both READMEs were aligned in #41; `docs/install.md:62`,
 `docs/zh/install.md:63`, `docs/ARCHITECTURE_REVIEW.zh.md:7,17`, and
-`docs/CODE_REVIEW_METHOD.md:52` were fixed in #51. The only remaining matches
+the [historical review-guide change](https://github.com/LofiSu/LofiBot/pull/51/files) were fixed in #51. The only remaining matches
 are the two explicit negations in `PLAN.md:883,1056`.
 
 **P0-3. Put `docs/MODULES.md` on `main` and fix the runner claim — resolved by
