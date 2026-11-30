@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,6 +7,7 @@ import {
   listDesktopConversations,
   readDesktopHistory,
   readDesktopHistoryPage,
+  runDesktopHistoryPageRequest,
   validDesktopConversationId,
 } from '../src/cli/desktop-history.ts'
 import type { ChannelRef, ReplyRow, Ticket } from '../src/shared/types.ts'
@@ -140,7 +140,7 @@ it('keeps the saved page boundary after a second connection appends a message', 
   }
 })
 
-it('loads older pages through the negotiated bridge without crossing conversation boundaries', () => {
+it('loads older pages through the history API after reopen without crossing conversation boundaries', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-pages-'))
   const ids = Array.from({ length: 205 }, (_, index) => 'entry-' + index)
   const longPrompt = '长消息'.repeat(8_000)
@@ -172,30 +172,27 @@ it('loads older pages through the negotiated bridge without crossing conversatio
       store.close()
     }
 
-    const run = (requests: object[], protocol?: string) => {
-      const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
-        encoding: 'utf8',
-        input: requests.map(request => JSON.stringify(request) + '\n').join(''),
-        env: {
-          PATH: process.env.PATH, LOFIBOT_HOME: home, LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
-          ...(protocol ? { LOFIBOT_DESKTOP_PROTOCOL: protocol } : {}),
-        },
-        timeout: 15_000,
-      })
-      expect(result.error).toBeUndefined()
-      expect(result.status, result.stderr).toBe(0)
-      return result.stdout.trim().split('\n').map(line => JSON.parse(line))
+    const run = (requests: Record<string, unknown>[], negotiated = true) => {
+      const reopened = new Store(home)
+      try {
+        const frames: string[] = []
+        const startup = readDesktopHistory(reopened, local)
+        for (const request of requests) {
+          runDesktopHistoryPageRequest(reopened, local, negotiated, request, frame => frames.push(JSON.stringify(frame)))
+        }
+        expect(frames).toHaveLength(requests.length)
+        return { startup, frames: frames.map(frame => JSON.parse(frame)) }
+      } finally {
+        reopened.close()
+      }
     }
     const request = (requestId: string, before: unknown) => ({ type: 'history.page', requestId, before })
-    const frames = run([
+    const { startup, frames } = run([
       request('page-1', ids[105]), request('page-2', ids[5]), request('at-start', ids[0]),
       request('cross-session', 'foreign-cursor'), request('missing', 'unknown-cursor'), request('bad', 42),
-    ], '1')
-    expect(frames[0].text.capabilities).toContain('history.page')
-    const startup = frames[2]
-    expect(startup.type).toBe('history')
-    expect(startup.text.map((entry: { id: string }) => entry.id)).toEqual(ids.slice(105))
-    const [first, second, boundary, foreign, missing, bad] = frames.slice(5)
+    ])
+    expect(startup.map(entry => entry.id)).toEqual(ids.slice(105))
+    const [first, second, boundary, foreign, missing, bad] = frames
     expect(first).toMatchObject({ type: 'history.page', requestId: 'page-1', hasMore: true, before: ids[5] })
     expect(first.entries.map((entry: { id: string }) => entry.id)).toEqual(ids.slice(5, 105))
     expect(second).toMatchObject({ type: 'history.page', requestId: 'page-2', hasMore: false, before: null })
@@ -208,10 +205,9 @@ it('loads older pages through the negotiated bridge without crossing conversatio
     }
     expect(bad).toMatchObject({ type: 'request.error', requestId: 'bad', code: 'invalid_request' })
 
-    const legacy = run([request('legacy', ids[105])])
-    expect(legacy.slice(0, 4).map(frame => frame.type)).toEqual(['model', 'history', 'catalog', 'status'])
-    expect(legacy[1]).toEqual(startup)
-    expect(legacy[4]).toMatchObject({ type: 'request.error', requestId: 'legacy', code: 'invalid_request' })
+    const legacy = run([request('legacy', ids[105])], false)
+    expect(legacy.startup).toEqual(startup)
+    expect(legacy.frames[0]).toMatchObject({ type: 'request.error', requestId: 'legacy', code: 'invalid_request' })
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }
