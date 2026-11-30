@@ -644,7 +644,7 @@ export class Harness {
         const reportPending = trigger?.addressed === 'direct' && evidence !== undefined && !ticket.speculative
           ? () => this.workerReportPending(ticket.id, assignment.id)
           : undefined
-        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node, evidence !== undefined), evidence, [], undefined, reportPending)
+        return this.run(sessionId, 'worker', ticket.id, this.workerTask(ticket, node, evidence !== undefined), evidence, [], undefined, reportPending, undefined, assignment.id)
       },
     ).finally(() => {
       this.activeWorkers.delete(ticket.id)
@@ -735,6 +735,7 @@ export class Harness {
     const sessionId = workerSessionId(ticketId)
     return this.track(this.enqueue(sessionId, () => this.run(
       sessionId, 'worker', ticketId, lines.join('\n'), humanEvidence(this.opts.store, trigger),
+      [], undefined, undefined, undefined, ticket?.assignments.at(-1)?.id,
     )))
   }
 
@@ -847,6 +848,7 @@ export class Harness {
         session, role, role === 'worker' ? ticket.id : undefined, build(guidance),
         separateEvidence ? undefined : combinedEvidence || undefined, separateEvidence ? evidence : undefined,
         undefined, undefined, role === 'worker' ? onWorkerModelFailure : undefined,
+        role === 'worker' ? assignment.id : undefined,
       )
     }
 
@@ -1123,7 +1125,7 @@ export class Harness {
   private async run(
     sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
     pendingEvidence: string[] = [], journalPrompt?: string, reportPending?: () => boolean,
-    onModelFailure?: () => void,
+    onModelFailure?: () => void, admittedAssignmentId?: string,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     // A resident Router owns one stable creation time; a ticket turn must not
@@ -1148,9 +1150,7 @@ export class Harness {
         metrics: this.opts.metrics,
         redact: this.opts.redact,
         session: { id: sessionId, role, ticketId },
-        assignmentId: role === 'worker' && ticketId
-          ? this.opts.store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)?.id
-          : undefined,
+        assignmentId: admittedAssignmentId,
         prompt,
         evidenceText: evidenceText ?? null,
         journalPrompt,

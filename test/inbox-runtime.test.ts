@@ -171,6 +171,38 @@ it.each([
   }
 })
 
+it('rejects a queued worker report after its assignment is replaced', async () => {
+  const home = tempHome()
+  const model = new ScriptedModel(request => {
+    if (request.role === 'worker' && lastPrompt(request).startsWith('TASK')) {
+      const [current] = runtime.store.listDocs<Ticket>('ticket')
+      runtime.engine.report(current!.id, { kind: 'failed', text: 'Superseded before the queued turn reported', deliver: false })
+      runtime.engine.retryTicket(current!.id, 'owner retry while worker is queued')
+      return { toolCalls: [{
+        id: 'stale-report', name: 'report_to_router',
+        args: { kind: 'ready', text: 'Stale outcome', deliver: true },
+      }] }
+    }
+    return { text: 'ok' }
+  })
+  const runtime = Runtime.create({ home, model, jobDelayMs: 0 })
+  try {
+    runtime.start({ inbox: true })
+    const trigger = cliTrigger({ id: 'queued-replacement', text: 'Please check the deployment.' })
+    expect(runtime.acceptInboxTrigger(trigger)).toBe('accepted')
+    await runtime.drainInbox()
+    const ticket = runtime.store.listDocs<Ticket>('ticket')[0]
+    const originalId = ticket?.assignments[0]?.id
+    expect(ticket?.assignments[0]).toMatchObject({ id: originalId, state: 'ended' })
+    expect(ticket?.assignments.at(-1)).toMatchObject({ state: 'pending' })
+    expect(ticket?.assignments.at(-1)?.report).toBeUndefined()
+    expect(ticket?.ended).toBeUndefined()
+  } finally {
+    await runtime.finish()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 it('replays committed conversation handoff after a restart before delivery', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   const home = tempHome()
