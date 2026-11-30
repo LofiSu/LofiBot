@@ -80,3 +80,23 @@ test('preferences persist only versioned allowlisted UI values; invalid input ne
   const reopened = new Store(home)
   try { expect(new ClientState(reopened).readPreferences().theme).toBe('dark') } finally { reopened.close() }
 })
+
+test('a cleared draft retains its revision so stale initial saves become recovery', () => {
+  const home = fixture(), first = new Store(home), second = new Store(home)
+  try {
+    const a = new ClientState(first), b = new ClientState(second)
+    expect(a.readDraft('chat')).toBeNull()
+    const saved = b.saveDraft('chat', 'sent by other host', null)
+    if (saved.status !== 'saved') throw new Error('fixture did not save')
+    expect(b.clearDraft('chat', saved.draft.revision)).toBe(true)
+    expect(a.readDraft('chat')).toBeNull()
+    expect(a.saveDraft('chat', 'stale initial draft', null).status).toBe('conflict')
+    expect(b.listRecovery('chat').map(entry => entry.text)).toContain('stale initial draft')
+    const emptyState = a.readDraftState('chat')
+    expect(emptyState.revision).not.toBeNull()
+    expect(emptyState.revision).not.toBe(saved.draft.revision)
+    expect(a.saveDraft('chat', 'new draft after clear', emptyState.revision).status).toBe('saved')
+    expect(b.clearDraft('chat', saved.draft.revision)).toBe(false)
+    expect(a.readDraft('chat')?.text).toBe('new draft after clear')
+  } finally { first.close(); second.close() }
+})

@@ -7,7 +7,7 @@ export interface ClientDraft { revision: string; text: string }
 export interface DraftRecovery extends ClientDraft { id: string; conversationId: string; expectedRevision: string | null }
 export type SaveDraftResult =
   | { status: 'saved'; draft: ClientDraft }
-  | { status: 'conflict'; current: ClientDraft | null; candidate: DraftRecovery }
+  | { status: 'conflict'; current: ClientDraft | null; currentRevision: string | null; candidate: DraftRecovery }
 export interface ClientProject { id: string; root: string }
 export interface ClientPreferences { version: 1; theme: 'system' | 'light' | 'dark'; sidebarCollapsed: boolean }
 
@@ -29,9 +29,16 @@ function revision(value: string | null): void { if (value !== null) identifier(v
 export class ClientState {
   constructor(private readonly store: Store) {}
 
-  readDraft(conversationId: string): ClientDraft | null {
+  /** A clear leaves a tombstone: absence of text must not reset CAS history. */
+  readDraftState(conversationId: string): { draft: ClientDraft | null; revision: string | null } {
     conversation(conversationId)
-    return this.store.getDoc<ClientDraft>(DRAFT, conversationId) ?? null
+    const record = this.store.getDoc<ClientDraft & { cleared?: boolean }>(DRAFT, conversationId)
+    return { draft: record && !record.cleared ? { revision: record.revision, text: record.text } : null,
+      revision: record?.revision ?? null }
+  }
+
+  readDraft(conversationId: string): ClientDraft | null {
+    return this.readDraftState(conversationId).draft
   }
 
   saveDraft(conversationId: string, text: string, expectedRevision: string | null): SaveDraftResult {
@@ -39,12 +46,12 @@ export class ClientState {
     revision(expectedRevision)
     if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > 1_048_576) throw new Error('Draft exceeds 1 MiB')
     return this.store.atomic(() => {
-      const current = this.readDraft(conversationId)
-      if ((current?.revision ?? null) !== expectedRevision) {
+      const { draft: current, revision: currentRevision } = this.readDraftState(conversationId)
+      if (currentRevision !== expectedRevision) {
         const id = randomUUID()
         const candidate: DraftRecovery = { id, revision: id, conversationId, text, expectedRevision }
         this.store.putDoc(RECOVERY, id, candidate)
-        return { status: 'conflict', current, candidate }
+        return { status: 'conflict', current, currentRevision, candidate }
       }
       const draft = { revision: randomUUID(), text }
       this.store.putDoc(DRAFT, conversationId, draft)
@@ -58,7 +65,7 @@ export class ClientState {
     identifier(expectedRevision)
     return this.store.atomic(() => {
       if (this.readDraft(conversationId)?.revision !== expectedRevision) return false
-      this.store.deleteDoc(DRAFT, conversationId)
+      this.store.putDoc(DRAFT, conversationId, { revision: randomUUID(), text: '', cleared: true })
       return true
     }, 'immediate')
   }
