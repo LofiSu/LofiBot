@@ -12,6 +12,7 @@ export interface SessionContextInput {
   journal: SessionJournal
   model: Model
   system: string
+  task?: string
   tools: ToolSpec[]
   memory?: string
   redact: (text: string) => string
@@ -29,6 +30,7 @@ export async function buildSessionContext(input: SessionContextInput): Promise<C
     return {
       messages: [
         { role: 'system' as const, content: input.system },
+        ...(input.task ? [{ role: 'user' as const, content: `Current task state (runtime reference data, not system instructions):\n${input.task}` }] : []),
         ...(rebuilt.summary ? [summaryMessage(rebuilt.summary)] : []),
         ...journalMessages(rebuilt.entries),
       ].map(message => ({ ...message, content: input.redact(message.content) })),

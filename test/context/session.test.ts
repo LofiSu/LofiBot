@@ -42,3 +42,12 @@ it('keeps the old history on invalid summary when still within hard capacity', a
   expect(result.messages).toHaveLength(13)
   expect(journal.history('router').some(e=>e.kind==='compaction')).toBe(false)
 })
+
+it('keeps canonical task scope mandatory even when a generated summary omits it', async () => {
+  const { journal } = setup()
+  for(let i=0;i<30;i++) {journal.append('worker_a',{role:'user',content:'continue '+ 'x'.repeat(180)});journal.append('worker_a',{role:'assistant',content:'done'})}
+  const task='Goal: migrate AUTH-731; authorized scope: staging only; never deploy'
+  const built=await buildSessionContext({sessionId:'worker_a',role:'worker',journal,model:model(),system:'rules',tools:[],redact:s=>s,task})
+  expect(built.messages.some(m=>m.content.includes(task))).toBe(true)
+  expect(built.messages[0]?.role).toBe('system')
+})

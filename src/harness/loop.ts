@@ -1091,6 +1091,15 @@ export class Harness {
         session: { id: sessionId, role, ticketId, assignmentId: this.opts.tracing && ticketId ? this.opts.store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)?.id : undefined },
         prompt,
         evidenceText: evidenceText ?? null,
+        taskContext: () => {
+          const current = ticketId ? this.opts.store.getDoc<Ticket>('ticket', ticketId) : undefined
+          return current ? JSON.stringify({
+            ticketId: current.id, title: current.title, goal: current.brief,
+            authorizedScope: current.mandate?.scope, spillId: current.spillId,
+            humanGuidance: current.collab?.guidance?.map(note => note.text) ?? [],
+            assignmentState: current.assignments.at(-1)?.state, ended: current.ended,
+          }) : undefined
+        },
         prompts: this.opts.prompts,
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
@@ -1122,6 +1131,7 @@ export async function runTurn(input: {
   redact: (text: string) => string
   session: { id: string; role: Role; ticketId?: string; assignmentId?: string }
   prompt: string
+  taskContext?: () => string | undefined
   evidenceText?: string | null
   prompts?: PromptFiles
   localAgents?: readonly LocalAgentInfo[]
@@ -1151,6 +1161,7 @@ async function runTurnBody(input: {
   redact: (text: string) => string
   session: { id: string; role: Role; ticketId?: string; assignmentId?: string }
   prompt: string
+  taskContext?: () => string | undefined
   evidenceText?: string | null
   prompts?: PromptFiles
   localAgents?: readonly LocalAgentInfo[]
@@ -1212,7 +1223,7 @@ async function runTurnBody(input: {
       input.metrics.increment('model.call')
       const built = await buildSessionContext({
         sessionId: input.session.id, role: input.session.role, journal: input.journal,
-        model: input.model, system, tools, memory: memoryIndex, redact,
+        model: input.model, system, task: input.taskContext?.(), tools, memory: memoryIndex, redact,
         force: step === 0 && /^\/compact(?:\s|$)/.test(prompt),
         instructions: /^\/compact(?:\s|$)/.test(prompt) ? prompt.slice(8).trim() : undefined,
         onCompaction: (outcome, duration, tokens) => {
