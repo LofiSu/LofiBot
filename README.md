@@ -4,7 +4,16 @@
 
 English · [简体中文](README.zh-CN.md)
 
-LofiBot is a local TypeScript agent that turns messages and scheduled events into tasks. Its Router keeps the conversation moving while Workers run tasks in separate sessions. SQLite keeps task state across restarts.
+LofiBot is a local-first personal AI agent with persistent memory, scheduled tasks, and a native desktop client. A TypeScript runtime routes messages to background Workers, stores state in SQLite, and delivers replies through the desktop, CLI, and connected channels.
+
+## What it does
+
+- **Conversation and execution:** the Router handles incoming messages while Workers execute tasks in separate async ReAct sessions and report results through a persisted Outbox.
+- **Persistent memory:** scoped transcripts, editable notes, linked topic pages, and bounded startup context support recall across sessions. Automatic consolidation checks evidence and publishes versioned memory updates.
+- **Proactive tasks:** a resident daemon accepts scheduled routines and channel events; the Watchdog detects stalled assignments.
+- **Native desktop:** the Rust/Rune client provides saved conversations, streamed replies, task and approval views, project terminals, and per-conversation drafts.
+- **Tools and controls:** sandboxed execution, optional MCP servers, local specialist agents, and owner approval flows extend task execution.
+- **Local debugging:** opt-in OpenTelemetry traces send Harness model and tool spans to a local Phoenix collector.
 
 ## Quick start
 
@@ -21,6 +30,8 @@ pnpm lofibot init
 pnpm lofibot chat "Summarize the open tickets"
 pnpm lofibot tasks
 ```
+
+The package, executable, and source command are all named `lofibot`; configuration uses `LOFIBOT_*`.
 
 See [installation](docs/install.md) for other providers or to migrate an existing checkout. For Feishu and iMessage, run `pnpm lofibot channels check` before `pnpm lofibot serve --imessage --feishu`. See [channel setup](docs/REAL_CHANNELS.md) for details and GitHub.
 
@@ -70,3 +81,14 @@ The Router owns replies. Workers report their results to it, and the Outbox hand
 The agent reuses scoped notes across sessions and consolidates them automatically. Run `pnpm lofibot memory` to inspect indexes or `pnpm lofibot memory archive` to read historical snapshots. [Memory design](docs/ANTHROPIC_AGENT_MEMORY.md)
 
 [Architecture](docs/architecture.md) · [Module reference](docs/MODULES.md) · [Safety](docs/safety.md) · [MIT license](LICENSE)
+
+## Development
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+```
+
+`pnpm test` runs offline fixtures. Configured-model acceptance is explicit: `pnpm test:live` and `pnpm test:desktop-memory:live`. `pnpm demo` uses real channels and can create GitHub issues and comments; see [channel setup](docs/REAL_CHANNELS.md) before running it.
