@@ -1,7 +1,7 @@
 {
   "name": "lofibot",
   "version": "0.1.0",
-  "description": "LofiBot is a local TypeScript agent with an async runtime and a proactive task engine.",
+  "description": "Local-first personal AI agent with persistent memory, scheduled tasks, background Workers, and a native desktop client.",
   "license": "MIT",
   "author": "LofiSu <163713803+LofiSu@users.noreply.github.com>",
   "type": "module",

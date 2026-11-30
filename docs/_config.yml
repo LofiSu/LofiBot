@@ -7,9 +7,9 @@
 # so the public site is only the short pages.
 
 title: LofiBot
-description: "Local TypeScript agent with a Router, background Workers, and durable task state."
-tagline_en: "A local agent for messages, routines, and background work."
-tagline_zh: "处理消息、定时任务和后台工作的本地助手。"
+description: "LofiBot: a local-first personal AI agent with persistent memory, scheduled tasks, and a native desktop client."
+tagline_en: "A personal AI agent with persistent memory, proactive tasks, and a native desktop."
+tagline_zh: "拥有持久记忆、主动任务和原生桌面的个人 AI 助手。"
 lang: en
 repository_url: "https://github.com/LofiSu/LofiBot"
 url: "https://lofisu.github.io"
