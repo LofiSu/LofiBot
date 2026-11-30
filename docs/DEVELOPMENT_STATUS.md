@@ -204,22 +204,14 @@ live suite was run on `f6e5972`.
 3. Draft the optional `--rotate-token` operator flag only if the owner asks.
 4. Keep `.super-agent/state.json` truthful at every checkpoint.
 
-## 2026-12-01 — Unified client consolidation (active)
+## 2026-12-01 — Unified client consolidation
 
-Owner-approved goal: retain the dsh plugin and desktop app as two hosts of one shared Web UI, profile configuration resolver and authoritative lofibot.db. Implementation branch is `codex/unified-client`, isolated workspace `/Users/sulin/.codex/worktrees/unified-client/deepseek-super-agent`; current checkpoint `d885d5f`. No PR or integration completion is claimed.
+Branch `codex/unified-client` implements one shared Web UI/backend/profile/lofibot.db for dsh and desktop. Obsolete UI/Runtime owners, migration code, migration-only identities, task-created backups and old UI source copies are deleted. The latest main Phoenix tracing change is integrated.
 
-Removed independent read-only/Gateway dashboards and obsolete Rune views. Shared Bot registry, requests/streaming, drafts/CAS recovery, projects/preferences, migrations, protected native worker and Wry shell are implemented. Real isolated browser acceptance sent a MockModel turn and verified the shared task inspector. Initial independent security reviews requested changes; draft ABA, bounded admissions/streams, terminal cleanup, safe project validation and durable queued cancellation were subsequently fixed, with independent re-review still required.
+Before main synchronization, the complete offline gate passed 249 files / 2,427 tests, with 71 explicit skips. Typecheck/lint/build, 31 Rust tests, 42 package checks and relocated macOS discovery/UI smoke passed. Independent final code review approved the corrected implementation and main integration. Final integrated gate at `ec3b96a`: `TMPDIR=/private/tmp/lofibot-integrated-gate pnpm run test --maxWorkers=1` passed 252 files / 2,445 tests, 71 explicit skips (no failures). Typecheck and lint passed; real Rust worker/broker suites passed 26 tests; Rust unit suite passed 31 tests; package smoke passed 42/42 checks. Independent final review and main-integration review approved.
 
-Evidence: source archive SHA-256 `d434de22e3bc4026f4c5e341af5e81161a1fa90d1a002aaf5c5d3629d3b1c9eb`, full nested Git bundle verified. Installed dsh bots.db read-only snapshot passed integrity_check, SHA-256 `c81df37ba0d60bd7dab738c63b2e9a2999e3e6240c65028948a37aed28b0f72d`; live database/plugin were not modified. Latest package/UI build, typecheck and lint passed. Scoped evidence includes 42 dashboard-removal regressions, 56 cancellation/inbox tests, 28 native tests, 23 broker/routes tests, and 15 shared assets/plugin tests; these are separate runs, not a full-suite aggregate. Initial sandboxed full baseline failed from loopback EPERM and ENOSPC; later concurrent suites were stopped. Full coordinated offline gate remains required.
+Real isolated acceptance verified chat/task history, project registration, file preview, Git status, real PTY I/O/close and native close/reopen draft persistence. This did not replace installed apps/plugins or migrate original legacy profiles. Plugin-only native project capabilities require the protected helper; Linux Git inspection returns explicit 501. PR delivery remains subject to required CI and owner approval for any high-risk merge.
 
-Active contracts: client_backend owns explicit SSH adapters using shared local-agents.json and common remote backend; shared_frontend owns atomic preference patches/theme scoping; webview_desktop owns shared channel lifecycle extraction. Root owns final wiring, master state, migration/replacement, reviews and PR. No task overlaps another agent's files.
-
-Next: integrate those contracts, finish common serve/client lifecycle and profile migration commands, run source and relocated package dual-host acceptance, independent code/security/QA review, full offline gate and required GitHub CI. Actual installed plugin/app replacement and user-data migration follow reviewable verified candidates; existing data remains backed up. Goal remains active.
-
-
-## Unified client — direct cleanup scope update
-
-Owner cancelled legacy migration and task-created backups; migration code/tests, profile transition guard, backup directory and old UI source copies are deleted. Candidate `864b6da` includes unified lifecycle and clean-build fixes. Package smoke 34/34 and Rust 28/28 passed; final serial offline suite and awaitable dsh resource disposal remain in progress. No PR, merge or installed replacement is claimed.
 ## M1 Phoenix local tracing — 2026-12-01
 
 Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-queue redaction, bounded asynchronous export and collector fault isolation. Implementation is on isolated `codex/phoenix-tracing`, baseline `6993588`. Agent `phoenix_implementation` owns harness/runtime integration, regression tests and setup docs; `phoenix_security` performs independent read-only review. Main orchestrator owns real local Phoenix acceptance. Phoenix 22.1.0 installed in temporary isolated Python environment; Docker daemon unavailable. Tests, review, PR and integration remain in progress. Next: finish implementation and verify collector ingestion.

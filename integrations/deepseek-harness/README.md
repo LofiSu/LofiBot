@@ -4,7 +4,7 @@ This is a thin DeepSeek Harness plugin for the same LofiBot backend and shared W
 
 ## Build and install
 
-Use Node.js 22+ and a complete matching LofiBot checkout or installed main package. In the main package root:
+Use Node.js 22.15+ and a complete matching LofiBot checkout or installed main package. In the main package root:
 
 ```sh
 pnpm install --frozen-lockfile

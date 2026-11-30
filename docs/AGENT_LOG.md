@@ -771,17 +771,14 @@ with a new entry.
   new gateway/iMessage code.
 - Created the project-state documents and the master plan.
 
-## 2026-12-01 — Unified client consolidation (active)
+## 2026-12-01 — Unified client consolidation
 
-Owner-approved goal: retain the dsh plugin and desktop app as two hosts of one shared Web UI, profile configuration resolver and authoritative lofibot.db. Implementation branch is `codex/unified-client`, isolated workspace `/Users/sulin/.codex/worktrees/unified-client/deepseek-super-agent`; current checkpoint `d885d5f`. No PR or integration completion is claimed.
+Consolidated dsh/desktop around one Web UI, profile, backend and Store. Removed independent dashboards, Rune rendering, the old stdio Runtime owner and legacy integration source copies. Owner later cancelled legacy imports and task-created backups; removed the migration modules, tests, transition guard and artifacts.
 
-Removed independent read-only/Gateway dashboards and obsolete Rune views. Shared Bot registry, requests/streaming, drafts/CAS recovery, projects/preferences, migrations, protected native worker and Wry shell are implemented. Real isolated browser acceptance sent a MockModel turn and verified the shared task inspector. Initial independent security reviews requested changes; draft ABA, bounded admissions/streams, terminal cleanup, safe project validation and durable queued cancellation were subsequently fixed, with independent re-review still required.
+Independent reviews drove fixes for bounded history, cross-host pagination, durable cancellation, shared UI/SSH controller ownership, Unicode messages, default Bot edits, channel shutdown failures and host disposal. Real browser acceptance verified fixture project registration, files/Git and PTY command/close. A packaged native WebView attached to the same fixture backend; a draft entered before normal window close was present after reopening. Existing installed app/plugin and original legacy profiles were not replaced or migrated.
 
-Evidence: source archive SHA-256 `d434de22e3bc4026f4c5e341af5e81161a1fa90d1a002aaf5c5d3629d3b1c9eb`, full nested Git bundle verified. Installed dsh bots.db read-only snapshot passed integrity_check, SHA-256 `c81df37ba0d60bd7dab738c63b2e9a2999e3e6240c65028948a37aed28b0f72d`; live database/plugin were not modified. Latest package/UI build, typecheck and lint passed. Scoped evidence includes 42 dashboard-removal regressions, 56 cancellation/inbox tests, 28 native tests, 23 broker/routes tests, and 15 shared assets/plugin tests; these are separate runs, not a full-suite aggregate. Initial sandboxed full baseline failed from loopback EPERM and ENOSPC; later concurrent suites were stopped. Full coordinated offline gate remains required.
+The final branch includes `main` Phoenix tracing (`36663f6`) without dropping tracing, cancellation or shutdown changes. Final command evidence is in PR_REVIEW_LOG.
 
-Active contracts: client_backend owns explicit SSH adapters using shared local-agents.json and common remote backend; shared_frontend owns atomic preference patches/theme scoping; webview_desktop owns shared channel lifecycle extraction. Root owns final wiring, master state, migration/replacement, reviews and PR. No task overlaps another agent's files.
-
-Next: integrate those contracts, finish common serve/client lifecycle and profile migration commands, run source and relocated package dual-host acceptance, independent code/security/QA review, full offline gate and required GitHub CI. Actual installed plugin/app replacement and user-data migration follow reviewable verified candidates; existing data remains backed up. Goal remains active.
 ## M1 Phoenix local tracing — 2026-12-01
 
 Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-queue redaction, bounded asynchronous export and collector fault isolation. Implementation is on isolated `codex/phoenix-tracing`, baseline `6993588`. Agent `phoenix_implementation` owns harness/runtime integration, regression tests and setup docs; `phoenix_security` performs independent read-only review. Main orchestrator owns real local Phoenix acceptance. Phoenix 22.1.0 installed in temporary isolated Python environment; Docker daemon unavailable. Tests, review, PR and integration remain in progress. Next: finish implementation and verify collector ingestion.

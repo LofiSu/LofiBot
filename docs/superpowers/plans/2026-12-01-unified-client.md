@@ -23,9 +23,9 @@ Owner update: remove obsolete code directly. Legacy imports, transition guards a
 - [x] Real package smoke: 34 checks passed.
 - [x] Independent lifecycle review: fixed both findings; failure-injection regression passed.
 - [x] Independent UI integration: fixed cross-host history gaps and ordering.
-- [ ] Finish awaitable plugin resource disposal and its regression coverage.
-- [ ] Final full offline suite at committed candidate; prior concurrent run had Feishu timing failures, isolated 16 tests passed.
-- [ ] Final code/security review and real host/package acceptance.
+- [x] Awaitable plugin and desktop resource disposal, with native close acknowledgement and regression coverage.
+- [x] Latest-main integrated offline gate: 252 files / 2,445 tests passed, 71 explicit skips.
+- [x] Independent code/security approval; browser/native draft-close, real worker and package acceptance.
 - [ ] PR with required CI; no protected-main bypass. Any high-risk merge requires owner approval.
 
 Implementation branch: `codex/unified-client`. Detailed command evidence is retained in the task and `docs/PR_REVIEW_LOG.md`. Installed app/plugin replacement has not been performed.
