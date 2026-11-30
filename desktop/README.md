@@ -9,7 +9,7 @@ pnpm build
 cargo run --locked --manifest-path desktop/Cargo.toml
 ```
 
-Linux requires GTK3 and WebKitGTK 4.1 development packages. macOS supports 13.0+. `LOFIBOT_DESKTOP_CLI` may select an executable built CLI launcher. Otherwise the source build invokes Node with this checkout's `dist/cli/main.js`. All configuration, projects, drafts and business state belong to the shared Node backend; Rust writes no business JSON files.
+Linux requires GTK3 and WebKitGTK 4.1 development packages; PTY session cleanup also requires procfs and pidfd support (Linux 5.3+). macOS supports 13.0+. `LOFIBOT_DESKTOP_CLI` may select an executable built CLI launcher. Otherwise the source build invokes Node with this checkout's `dist/cli/main.js`. All configuration, projects, drafts and business state belong to the shared Node backend; Rust writes no business JSON files.
 
 `desktop/scripts/bundle-macos.sh` produces a portable app with Node, its license, compiled shared assets and production dependencies. It preserves the macOS 13.0 floor and verifies the staged native worker before publishing. The local signature is ad hoc; distribution still requires Developer ID signing and notarization.
 

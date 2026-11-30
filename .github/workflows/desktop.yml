@@ -12,6 +12,7 @@ jobs:
   host:
     name: WebView host and protected capabilities
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}

@@ -68,6 +68,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let proxy = event_loop.create_proxy();
     let window = tao::window::WindowBuilder::new()
         .with_title("LofiBot")
+        .with_inner_size(tao::dpi::LogicalSize::new(1200.0, 760.0))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(800.0, 600.0))
         .build(&event_loop)?;
     let navigation = connection.clone();
     let ipc_origin = connection.clone();
