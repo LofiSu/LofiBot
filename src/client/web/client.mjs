@@ -1,3 +1,4 @@
+import { createComposerDrafts, submitComposerOnEnter } from './drafts.mjs';
 import { createWorkspace } from './workspace.mjs';
 import { DshLofiAvatars } from './avatars.mjs';
 import { BotsRecording, BotsRecordingError, botsAudioBase64 } from './voice-recording.mjs';
@@ -474,27 +475,7 @@ export function createClientUI(React, { transport, host = {} }) {
     return timestamps.length ? new Date(Math.min(...timestamps)) : null;
   }
 
-  const composerDrafts = new Map();
-  const draftListeners = new Set();
-
-  function subscribeToDrafts(listener) {
-    draftListeners.add(listener);
-    return () => draftListeners.delete(listener);
-  }
-
-  function useComposerDraft(key) {
-    const current = React.useSyncExternalStore(subscribeToDrafts, () => composerDrafts.get(key));
-    function updateDraft(update) {
-      const value = typeof update === 'function' ? update(composerDrafts.get(key)?.value ?? '') : update;
-      if (value) composerDrafts.set(key, { value });
-      else composerDrafts.delete(key);
-      for (const listener of draftListeners) listener();
-    }
-    function clearSentDraft(sent) {
-      if (current?.value === sent && composerDrafts.get(key) === current) updateDraft('');
-    }
-    return [current?.value ?? '', updateDraft, clearSentDraft];
-  }
+  const { useComposerDraft, DraftRecovery } = createComposerDrafts(React, transport, host);
 
   function SendGlyph({ sending }) {
     return h('svg', { key: sending ? 'waiting' : 'send', className: 'bots-send-glyph', viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true },
@@ -507,7 +488,7 @@ export function createClientUI(React, { transport, host = {} }) {
   function Conversation({ bot, onCompleted, onSending, openVoiceSettings, autofocus }) {
     const [turns, setTurns] = React.useState([]);
     const [ready, setReady] = React.useState(false);
-    const [draft, setDraft, clearSentDraft] = useComposerDraft('bot:' + bot.id);
+    const [draft, setDraft, clearSentDraft, draftController] = useComposerDraft('bot:' + bot.id);
     const [sending, setSending] = React.useState(false);
     const [notice, setNotice] = React.useState('');
     const pendingTurn = React.useRef(null);
@@ -564,13 +545,16 @@ export function createClientUI(React, { transport, host = {} }) {
       event.preventDefault();
       const prompt = draft.trim();
       if (!ready || sending || !prompt) return;
-      if (pendingTurn.current?.prompt !== prompt) pendingTurn.current = { id: crypto.randomUUID(), prompt };
       followLatest.current = true;
       setAwayFromLatest(false);
       setSending(true);
       onSending?.(bot.id, 1);
       setNotice('');
       try {
+        const sentDraft = await draftController.prepareSend();
+        const savedPrompt = sentDraft.text.trim();
+        if (!savedPrompt) return;
+        if (pendingTurn.current?.prompt !== savedPrompt) pendingTurn.current = { id: crypto.randomUUID(), prompt: savedPrompt };
         const response = await request(endpoint, {
           method: 'POST',
           body: JSON.stringify(pendingTurn.current),
@@ -583,8 +567,8 @@ export function createClientUI(React, { transport, host = {} }) {
         }
         setTurns(current => [...current.filter(item => item.id !== turn.id), turn]);
         if (turn.status === 'completed') onCompleted?.(bot.id, (turn.reply || turn.prompt).slice(0, 180));
+        await clearSentDraft(sentDraft);
         pendingTurn.current = null;
-        clearSentDraft(draft);
       } catch {
         setNotice('未能确认发送结果。再次发送同一条消息可恢复结果。');
       } finally {
@@ -628,6 +612,7 @@ export function createClientUI(React, { transport, host = {} }) {
           h('div', { className: 'bots-mascot-progress', role: 'status' },
             h(BotAvatar, { bot, working: true, size: 26 }), h('span', { className: 'bots-working-label' }, '正在回复')))),
       notice && h('p', { role: 'alert' }, notice),
+      h(DraftRecovery, { controller: draftController }),
       h('form', { className: 'bots-composer', onSubmit: send, 'data-dragging-file': draggingFile || undefined,
         onDragOver: event => {
           if (!event.dataTransfer.types.includes('Files')) return;
@@ -649,11 +634,7 @@ export function createClientUI(React, { transport, host = {} }) {
         h('label', null, '消息', h('textarea', {
           ref: composerInput, required: true, maxLength: 2400, value: sending ? '' : draft, readOnly: sending, placeholder: '给 ' + bot.name + ' 发消息',
           onChange: event => setDraft(event.target.value),
-          onKeyDown: event => {
-            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent?.isComposing || event.nativeEvent?.keyCode === 229) return;
-            event.preventDefault();
-            if (ready && !sending && draft.trim()) event.currentTarget.form?.requestSubmit();
-          },
+          onKeyDown: event => submitComposerOnEnter(event, ready && !sending && draft.trim()),
         })),
         h('button', { type: 'submit', 'aria-label': sending ? '执行中' : '发送', 'data-sending': sending,
           disabled: !ready || sending || !draft.trim() },
@@ -884,7 +865,7 @@ export function createClientUI(React, { transport, host = {} }) {
   }
 
   function TeamDispatch({ team, members, onUpdated, onSending, openVoiceSettings, autofocus }) {
-    const [draft, setDraft, clearSentDraft] = useComposerDraft('team:' + team.id);
+    const [draft, setDraft, clearSentDraft, draftController] = useComposerDraft('team:' + team.id);
     const [running, setRunning] = React.useState(false);
     const [activeTask, setActiveTask] = React.useState(null);
     const activeId = activeTask?.id;
@@ -956,17 +937,22 @@ export function createClientUI(React, { transport, host = {} }) {
       };
     }, [endpoint, canRefresh, team.id, activeId]);
 
+    const preparingDraft = React.useRef(false);
     async function submit(event) {
       event.preventDefault();
-      if (busy) return;
-      const prompt = draft.trim();
-      if (!prompt) return;
-      if (pending.current?.prompt !== prompt) {
-        pending.current = { prompt, id: crypto.randomUUID() };
-      }
-      followLatest.current = true;
-      setAwayFromLatest(false);
-      await dispatch(pending.current, draft);
+      if (busy || preparingDraft.current || !draft.trim()) return;
+      preparingDraft.current = true;
+      try {
+        const sentDraft = await draftController.prepareSend();
+        const prompt = sentDraft.text.trim();
+        if (!prompt) return;
+        if (pending.current?.prompt !== prompt) pending.current = { prompt, id: crypto.randomUUID() };
+        followLatest.current = true;
+        setAwayFromLatest(false);
+        await dispatch(pending.current, sentDraft);
+      } catch (error) {
+        setNotice(error.message || '无法保存草稿。');
+      } finally { preparingDraft.current = false; }
     }
 
     async function dispatch(task, sentDraft) {
@@ -987,8 +973,8 @@ export function createClientUI(React, { transport, host = {} }) {
         onUpdated?.(data.results.some(item => item.body.status === 'completed'));
         setHistory(current => [entry, ...current.filter(item => item.id !== entry.id)].slice(0, 20));
         if (data.results.every(item => item.body.status === 'completed')) {
+          if (sentDraft !== undefined) await clearSentDraft(sentDraft);
           if (pending.current?.id === task.id) pending.current = null;
-          if (sentDraft !== undefined) clearSentDraft(sentDraft);
         }
       } catch {
         setNotice('无法确认派工结果。保留原任务文字重试可沿用本次请求。');
@@ -1082,14 +1068,11 @@ export function createClientUI(React, { transport, host = {} }) {
         busy && h('article', { key: 'team-working-status', className: 'bots-turn bots-turn-pending' },
           h(TeamWorkingStatus, { team, members, dispatch: activeId ? history.find(entry => entry.id === activeId) : recoveredDispatch }))),
       notice && h('p', { role: 'alert' }, notice),
+      h(DraftRecovery, { controller: draftController }),
       h('form', { className: 'bots-composer', onSubmit: submit },
         h('label', null, h('textarea', { name: 'task', ref: composerInput, 'aria-label': '团队任务', rows: 1, required: true, maxLength: 2400, disabled: busy,
           placeholder: '给 ' + team.name + ' 发消息', value: draft, onChange: event => setDraft(event.target.value),
-          onKeyDown: event => {
-            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent?.isComposing || event.nativeEvent?.keyCode === 229) return;
-            event.preventDefault();
-            if (!busy && event.currentTarget.value.trim()) event.currentTarget.form?.requestSubmit();
-          } })),
+          onKeyDown: event => submitComposerOnEnter(event, !busy && event.currentTarget.value.trim()) })),
         h(ComposerAttachment, { sending: busy, importAttachment }),
         h(ComposerVoice, { draft, sending: busy, setDraft, composerInput, openVoiceSettings }),
         cancellableId ? h('button', { type: 'button', className: 'bots-team-stop',

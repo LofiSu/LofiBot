@@ -1,3 +1,4 @@
+import { createTaskInspector } from './inspector.mjs';
 /** @typedef {{id:string,name:string,status:'ready'|'pending'}} WorkspaceProject
  * @typedef {{path:string,name:string,type:'file'|'directory'}} WorkspaceFile
  * @typedef {{dispose:()=>void}} Disposable
@@ -29,7 +30,7 @@
  */
 
 const encode = encodeURIComponent;
-const tabs = new Set(['bots', 'files', 'git', 'terminal']);
+const tabs = new Set(['bots', 'files', 'git', 'terminal', 'tasks']);
 /** @param {WorkspaceTransport} transport */
 export function createWorkspaceController(transport) {
   let snapshot = { tab: 'bots', projects: [], candidateId: '', projectId: '', files: [], filePath: '', nextCursor: null,
@@ -186,6 +187,7 @@ export function createWorkspaceController(transport) {
 /** One component tree is composed for dsh and WebView; hidden tabs keep session state. */
 export function createWorkspace(React, { transport, host = {}, BotWorkbench }) {
   const h = React.createElement;
+  const TaskInspector = createTaskInspector(React, transport);
   return function Workspace() {
     const ref = React.useRef(null);
     if (!ref.current) ref.current = createWorkspaceController(transport);
@@ -211,7 +213,7 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench }) {
         @media(max-width:620px){.client-workspace .workspace-split{grid-template-columns:1fr;grid-template-rows:35% 65%}}
       `),
       h('header', null,
-        h('nav', { role: 'tablist', 'aria-label': 'Workspace views' }, ...[['bots','Bots'],['files','Files'],['git','Git'],['terminal','Terminal']].map(([id,label]) =>
+        h('nav', { role: 'tablist', 'aria-label': 'Workspace views' }, ...[['bots','Bots'],['files','Files'],['git','Git'],['terminal','Terminal'],['tasks','Tasks']].map(([id,label]) =>
           h('button', { key:id, type:'button', role:'tab', id:'workspace-tab-'+id, 'aria-controls':'workspace-panel-'+id, 'aria-selected':state.tab===id, onClick:()=>controller.setTab(id) }, label))),
         h('label', null, 'Project ', h('select', { 'aria-label':'Project', value:state.candidateId, onChange:event=>controller.chooseProject(event.target.value) },
           h('option', { value:'' }, 'Choose a project'), ...state.projects.map(project=>h('option', { key:project.id, value:project.id }, project.name+(project.status==='ready'?'':' · requires validation'))))),
@@ -219,8 +221,8 @@ export function createWorkspace(React, { transport, host = {}, BotWorkbench }) {
         h('button', { type:'button', disabled:candidate?.status!=='ready', onClick:()=>run(()=>controller.openProject(candidate.id)) }, 'Open project'),
         h('button', { type:'button', onClick:()=>run(()=>controller.loadProjects()) }, 'Refresh projects')),
       state.error && h('p', { role:'alert', className:'workspace-notice' }, state.error),
-      ...['bots','files','git','terminal'].map(tab=>h('section', { key:tab, role:'tabpanel', id:'workspace-panel-'+tab, 'aria-labelledby':'workspace-tab-'+tab, hidden:state.tab!==tab },
-        tab==='bots' ? h(BotWorkbench) : tab==='files' ? h(React.Fragment, null,
+      ...['bots','files','git','terminal','tasks'].map(tab=>h('section', { key:tab, role:'tabpanel', id:'workspace-panel-'+tab, 'aria-labelledby':'workspace-tab-'+tab, hidden:state.tab!==tab },
+        tab==='bots' ? h(BotWorkbench) : tab==='tasks' ? h(TaskInspector) : tab==='files' ? h(React.Fragment, null,
           h('div', { className:'workspace-tools' }, h('strong', null, selected?.name ?? 'Open a project to browse files'),
             selected && h('button', { type:'button', onClick:()=>run(()=>controller.listFiles(state.filePath)) }, 'Refresh files'),
             state.filePath && h('button', { type:'button', onClick:()=>run(()=>controller.listFiles(parentPath)) }, 'Parent directory'), h('span', null, state.filePath || '/')),
