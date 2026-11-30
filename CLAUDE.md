@@ -24,6 +24,13 @@ Name features by what they do and by the M0–M11 module boundary
 (`docs/MODULES.md`). Do not reintroduce removed extension switches or
 directory-based milestone naming; `pnpm lint` enforces this.
 
+## Code review
+
+Use [layered-code-review](.claude/skills/layered-code-review/SKILL.md) and
+[the LofiBot review guide](docs/CODE_REVIEW_METHOD.md). Separate discovery
+from attempts to refute findings, bind reports to the head SHA, and prefer
+evidence-backed deletion over added abstractions.
+
 ## Engineering rules
 
 - Evidence first: never claim a test, PR, or check passed without the command
@@ -38,7 +45,7 @@ directory-based milestone naming; `pnpm lint` enforces this.
 
 ## 1. Single loop ownership
 
-The main Claude Code session is the only owner of the project-level
+The main coding session is the only owner of the project-level
 orchestration loop. The `autonomous-engineering` skill defines that loop.
 
 Stop hooks are safety guards, not schedulers.

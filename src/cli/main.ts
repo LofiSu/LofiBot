@@ -135,6 +135,16 @@ function resolveTicket(store: Store, raw: string | undefined): Ticket {
   throw new Error(`unknown ticket ${raw}; live tickets: ${hint}`)
 }
 
+function inspectTicket(home: string, ticketRef: string | undefined): { resolved: Ticket; native: boolean } {
+  const store = openInspectStore(home)
+  try {
+    const resolved = resolveTicket(store, ticketRef)
+    return { resolved, native: Boolean(store.workflows.ticketProgress(resolved.id)) }
+  } finally {
+    store.close()
+  }
+}
+
 /**
  * Offline engine for pause/intervene/collab. These commands only touch SQLite,
  * so they never construct a model (and never fall back to MockModel).
@@ -528,15 +538,7 @@ async function main(): Promise<void> {
   }
   if (cmd === 'retry') {
     const ticketRef = bare(3)[0]
-    const { resolved, native } = (() => {
-      const store = openInspectStore(home)
-      try {
-        const resolved = resolveTicket(store, ticketRef)
-        return { resolved, native: Boolean(store.workflows.ticketProgress(resolved.id)) }
-      } finally {
-        store.close()
-      }
-    })()
+    const { resolved, native } = inspectTicket(home, ticketRef)
     await withRuntime(async runtime => {
       const ticket = await runtime.withOwnerInboxClaim(() => runtime.retry(resolved.id, option('reason') ?? 'manual retry'))
       if (!ticket) {
@@ -906,15 +908,7 @@ async function main(): Promise<void> {
     }
     const note = option('note')
     const expectedActionId = parseApprovalActionId(process.argv.slice(3))
-    const { resolved, native } = (() => {
-      const store = openInspectStore(home)
-      try {
-        const resolved = resolveTicket(store, ticketRef)
-        return { resolved, native: Boolean(store.workflows.ticketProgress(resolved.id)) }
-      } finally {
-        store.close()
-      }
-    })()
+    const { resolved, native } = inspectTicket(home, ticketRef)
     await withRuntime(async runtime => {
       const decision = cmd === 'approve' ? 'approved' : cmd === 'deny' ? 'denied' : 'dismissed'
       const outcome = await runtime.decideApproval(
@@ -972,15 +966,7 @@ async function main(): Promise<void> {
   if (cmd === 'resume') {
     const ticketRef = bare(3, ['reason'])[0]
     const reason = option('reason')
-    const { resolved, native } = (() => {
-      const store = openInspectStore(home)
-      try {
-        const resolved = resolveTicket(store, ticketRef)
-        return { resolved, native: Boolean(store.workflows.ticketProgress(resolved.id)) }
-      } finally {
-        store.close()
-      }
-    })()
+    const { resolved, native } = inspectTicket(home, ticketRef)
     await withRuntime(async runtime => {
       const outcome = await runtime.withOwnerInboxClaim(() => runtime.resume(resolved.id, { reason }))
       if (!outcome.resumed) {

@@ -85,9 +85,6 @@ export async function assessWithMainAgent(
   }
 }
 
-/** @deprecated Use `assessWithMainAgent`; kept for callers that have not migrated. */
-export const assessWithRouter = assessWithMainAgent
-
 function parseAssessment(
   completion: Completion,
   live: Ticket | undefined,

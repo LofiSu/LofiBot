@@ -439,7 +439,7 @@ does not run a webhook or long-connection listener.
 `lofibot a2a [--limit N]` prints persisted A2A envelopes. Both are offline
 reads over SQLite.
 
-The independent read-only local Dashboard and `lofibot ui` command have been removed as part of the shared-client consolidation. See `docs/superpowers/specs/2026-12-01-unified-client-design.md` for the target architecture and migration boundaries.
+The independent local Dashboard and `lofibot ui` command have been removed. Both client hosts use the shared backend and Web UI in `src/client`; see `docs/superpowers/specs/2026-12-01-unified-client-design.md`.
 
 `lofibot backup --out <file.db>` and `lofibot restore <file.db> [--force]`
 call `src/cli/backup.ts` over `src/store/backup.ts`: backup is a WAL-safe
