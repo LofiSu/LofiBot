@@ -115,3 +115,14 @@ it('uses semantic-only hits without sending excluded source bodies for embedding
   expect(store.getDoc<{ embeddingId: string }>('ltm', no.id)?.embeddingId).toBe('stale')
   expect(() => readSpillFor(store, no.spillId, { ticketId: 'reader' })).toThrow(/not visible/)
 })
+
+it('never shares legacy or removed-source provenance across tickets even when current thread keys match', () => {
+  const { store, memory, session, ticket } = setup()
+  store.putDoc('ticket', 'legacy', { id: 'legacy', threadKeys: ['a'] })
+  ticket('removed', ['a'], { memoryThreadKeys: ['a', 'b'] })
+  const legacy = memory.put('legacy', 'deployment pipeline failed')
+  const removed = memory.put('removed', 'deployment pipeline failed')
+  const results = recallScopedContextMemory(store, memory, session, 'deployment')
+  expect(results).toEqual([])
+  for (const entry of [legacy, removed]) expect(() => readSpillFor(store, entry.spillId, { ticketId: 'reader' })).toThrow(/not visible/)
+})

@@ -525,7 +525,9 @@ export function recallScopedContextMemory(
       if (source.id === current.id) return true
       return shared && Array.isArray(source.threadKeys) && source.threadKeys.length > 0
         && source.threadKeys.every(key => threads.has(key))
-        && (!source.memoryThreadKeys || source.memoryThreadKeys.every(key => threads.has(key)))
+        && Array.isArray(source.memoryThreadKeys) && source.memoryThreadKeys.length > 0
+        && new Set(source.memoryThreadKeys).size === new Set(source.threadKeys).size
+        && source.memoryThreadKeys.every(key => source.threadKeys.includes(key) && threads.has(key))
     }).map(source => source.id)
     return memory.query({ ticketId: current.id, text: query.slice(0, 8_000), limit: 5, allowedTicketIds })
       .map(entry => JSON.stringify({
@@ -534,6 +536,30 @@ export function recallScopedContextMemory(
         evidenceRefs: (entry.refs ?? []).slice(0, 12).map(ref => ref.id),
       }))
   })
+}
+
+/** Resolve stable citations without widening the harness-owned Session scope. */
+export function readContextJournalEntry(
+  journal: SessionJournal, session: ToolSession, entryId: string, offset: number,
+  redact: (text: string) => string,
+) {
+  if ((session.role !== 'worker' && session.role !== 'router') || !session.sessionId
+    || !Number.isSafeInteger(offset) || offset < 0) throw new UserError('Journal entry is not available')
+  const entry = journal.history(session.sessionId).find(candidate => candidate.id === entryId)
+  if (!entry || entry.kind === 'compaction' || entry.compaction !== undefined) {
+    throw new UserError('Journal entry is not available in this session')
+  }
+  const body = entry.toolCalls?.length ? JSON.stringify({ content: entry.content, toolCalls: entry.toolCalls })
+    : entry.content ?? JSON.stringify(entry)
+  const text = redact(body)
+  const page = text.slice(offset, offset + 2_000)
+  const truncated = offset + page.length < text.length
+  return {
+    entryId: entry.id, role: entry.role ?? 'event', kind: entry.kind ?? 'message',
+    derived: false, verification: entry.role === 'assistant' ? 'unverified' : 'source-record',
+    offset, total: text.length, text: page, truncated,
+    ...(truncated ? { nextOffset: offset + page.length } : {}),
+  }
 }
 
 export class Runtime {
@@ -2045,6 +2071,7 @@ export class Runtime {
       store,
       memory,
       recallContext: (session, query) => recallScopedContextMemory(store, longTermMemory, session, query),
+      readContextEntry: (session, entryId, offset) => readContextJournalEntry(journal, session, entryId, offset, redact),
       scheduleFollowUp: (ticketId, dueAt, instruction) => runtime.scheduleFollowUp(ticketId, dueAt, instruction),
       ports: bindRolePorts(engine),
       env,
