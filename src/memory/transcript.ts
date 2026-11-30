@@ -2,7 +2,7 @@ import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
 import { verificationText } from './verification.ts'
 
-const MAX_ENTRIES = 12
+export const MAX_ENTRIES = 12
 const DEFAULT_ENTRIES = 6
 const MAX_CANDIDATES = 96
 const MAX_SEARCH_WINDOWS = 16

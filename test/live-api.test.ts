@@ -68,12 +68,14 @@ describe('resolveLiveApi', () => {
     expect(required.name).toBe('HttpOpenAI')
   })
 
-  it('runs the demo against a configured gateway without direct model settings', () => {
-    const demo = demoModel({
+  it('constructs live models from a gateway without direct model settings', () => {
+    const env = {
       LOFIBOT_GATEWAY_URL: 'http://127.0.0.1:9',
       LOFIBOT_GATEWAY_TOKEN: 'gateway-token',
       LOFIBOT_GATEWAY_MODEL: 'auto',
-    })
+    }
+    const demo = demoModel(env)
+    expect(requireLiveModelFromEnv(env)).toBeInstanceOf(HttpOpenAI)
     expect(demo.provider).toBe('gateway')
     expect(demo.model).toBeInstanceOf(HttpOpenAI)
   })
