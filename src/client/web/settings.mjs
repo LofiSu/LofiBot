@@ -50,8 +50,9 @@ export function createPreferencesController(transport, host = {}) {
       saving=(async()=>{
         update({saving:true});
         while(pending.size) {
-          const fresh=await request();const changes=new Map(pending);
-          const next={...normalized(fresh),...Object.fromEntries([...changes].map(([key,item])=>[key,item.value]))};
+          const changes=new Map(pending);
+          // The server merges this actual field patch under its Store writer lock.
+          const next={version:1,...Object.fromEntries([...changes].map(([key,item])=>[key,item.value]))};
           const saved=await request(next);writeEpoch++;
           for(const [key,item] of changes) if(pending.get(key)?.sequence===item.sequence) pending.delete(key);
           update({preferences:overlay(saved),loaded:true,error:''});

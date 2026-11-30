@@ -25,3 +25,11 @@ it('maps native inspector views deliberately and renders shared controls without
  expect(text).toContain('Completion sound');expect(text).toContain('Completion notifications');expect(text).toContain('Sidebar width');expect(calls).toBe(0);
  await shared.controller.dispose();
 });
+
+it('sends only changed preference fields so concurrent hosts cannot overwrite unrelated settings',async()=>{
+ const {createPreferencesController}=await load();let saved:any={version:1,theme:'system',sidebarCollapsed:false,audio:false,notifications:false};const writes:any[]=[];
+ const transport={async request(_path:string,init?:RequestInit){if(init?.method==='POST'){const patch=JSON.parse(String(init.body));writes.push(patch);saved={...saved,...patch};}return Response.json(saved);}};
+ const a=createPreferencesController(transport),b=createPreferencesController(transport);await Promise.all([a.load(),b.load()]);a.set({audio:true});b.set({notifications:true});
+ await Promise.all([a.flush(),b.flush()]);expect(saved).toMatchObject({audio:true,notifications:true});expect(writes).toEqual([{version:1,audio:true},{version:1,notifications:true}]);
+ await a.load();expect(a.getSnapshot().preferences.notifications).toBe(true);await a.release();await b.release();
+});
