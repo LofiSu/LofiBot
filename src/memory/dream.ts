@@ -1,3 +1,4 @@
+import { completeWithContext } from '../context/invocation.ts'
 import { dreamFocusInstruction } from './dream-focus.ts'
 import { SavedMemoryIndexOverflow } from './notes.ts'
 import { redactRecord } from '../env/sanitize.ts'
@@ -50,7 +51,7 @@ export async function dreamMemory(
   const evidence = new Map<number, 'user' | 'assistant' | 'verification'>()
   for (let step = 0; step < MAX_STEPS; step++) {
     draft.assertCurrentScope()
-    const result = await model.complete({
+    const result = await completeWithContext(model, {
       role: session.role, messages, tools: [dreamMemorySpec, transcriptSpec],
     })
     const calls = (result.toolCalls ?? []).map(call => ({

@@ -1,3 +1,4 @@
+import { completeWithContext } from '../context/invocation.ts'
 import { dreamFocusInstruction } from './dream-focus.ts'
 import { randomUUID } from 'node:crypto'
 import type { Model } from '../harness/model.ts'
@@ -262,7 +263,7 @@ export class AutoDream {
     const topics = work.wikiSnapshot.filter(note => note.path === '/memories/MEMORY.md'
       || note.path.startsWith('/memories/wiki/'))
     const supplied = selectWikiContext(topics, work.entries)
-    const response = await work.model.complete({
+    const response = await completeWithContext(work.model, {
       role: work.session.role,
       tools: [],
       signal,
