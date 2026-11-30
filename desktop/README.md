@@ -35,4 +35,4 @@ Each response is `{"version":1,"ok":true,"result":...}` or `{"version":1,"ok":fa
 
 ## Acceptance limits
 
-The worker protocol is implemented and tested, but shared frontend/backend wiring for project files, Git and terminal capabilities remains an integration task. The desktop window has no separate native views. This replacement does not by itself demonstrate feature parity, GUI/IME acceptance, migration acceptance or simultaneous-host acceptance. The relocated bundle smoke verifies portable discovery and shared assets, not visual rendering or model behavior.
+Project files, Git and terminals use the shared frontend/backend and protected worker. The desktop window has no separate native views. This replacement does not by itself demonstrate feature parity, GUI/IME acceptance or simultaneous-host acceptance. The relocated bundle smoke verifies portable discovery and shared assets, not visual rendering or model behavior.

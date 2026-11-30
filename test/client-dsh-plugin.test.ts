@@ -28,7 +28,7 @@ test('host broker uses the shared profile connector and exact compiled CLI, with
   const { ctx, invoke, cleanup, remove } = hostServer()
   let ready!: (value: unknown) => void
   const connect = vi.fn(() => new Promise(resolve => { ready = resolve }))
-  const loadRuntime = vi.fn(async () => ({ connectClient: connect, resolveClientProfileHome: () => '/same/owner-profile', entryPath: '/owned/package/dist/cli/main.js' }))
+  const loadRuntime = vi.fn(async () => ({ connectClient: connect, resolveClientHome: () => '/same/owner-profile', entryPath: '/owned/package/dist/cli/main.js' }))
   createDshServer({ loadRuntime }).apply(ctx)
   const a = invoke('connect', {}, signal(), owner), b = invoke('connect', {}, signal(), owner)
   await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(1))
@@ -161,20 +161,20 @@ test('installed server resolves the owning compiled package rather than host arg
   writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'lofibot', type: 'module' }))
   writeFileSync(path.join(root, 'dist/cli/main.js'), '// built executable entry')
   writeFileSync(path.join(root, 'dist/cli/client.js'), 'export const connectClient = async (home, options) => ({home,entryPath:options.entryPath});')
-  writeFileSync(path.join(root, 'dist/env/client-config.js'), 'export const resolveClientProfileHome = () => "/authoritative/profile";')
+  writeFileSync(path.join(root, 'dist/env/client-config.js'), 'export const resolveClientHome = () => "/authoritative/profile";')
   const installed = path.join(root, 'integrations/deepseek-harness/server.mjs')
   copyFileSync(path.join(base, 'server.mjs'), installed)
   const { loadClientRuntime } = await import(pathToFileURL(installed).href)
   const runtime = await loadClientRuntime()
   expect(runtime.entryPath).toBe(path.join(root, 'dist/cli/main.js'))
-  expect(await runtime.connectClient(runtime.resolveClientProfileHome(), { entryPath: runtime.entryPath })).toEqual({ home: '/authoritative/profile', entryPath: path.join(root, 'dist/cli/main.js') })
+  expect(await runtime.connectClient(runtime.resolveClientHome(), { entryPath: runtime.entryPath })).toEqual({ home: '/authoritative/profile', entryPath: path.join(root, 'dist/cli/main.js') })
 })
 
 test('unload or cancellation revokes a pending descriptor before it reaches the UI', async () => {
   const { createDshServer } = await server()
   const { ctx, invoke, cleanup } = hostServer()
   let ready!: (value: unknown) => void
-  createDshServer({ loadRuntime: async () => ({ resolveClientProfileHome: () => '/shared', entryPath: '/owned/dist/cli/main.js', connectClient: () => new Promise(resolve => { ready = resolve }) }) }).apply(ctx)
+  createDshServer({ loadRuntime: async () => ({ resolveClientHome: () => '/shared', entryPath: '/owned/dist/cli/main.js', connectClient: () => new Promise(resolve => { ready = resolve }) }) }).apply(ctx)
   const pending = invoke('connect', {}, signal(), owner)
   await vi.waitFor(() => expect(ready).toBeTypeOf('function'))
   cleanup[0]()

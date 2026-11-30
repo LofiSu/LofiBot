@@ -15,7 +15,7 @@
  * top-level handler, which prints the message and sets a non-zero exit code.
  */
 
-import { resolveClientProfileHome } from '../env/client-config.ts'
+import { resolveClientHome } from '../env/client-config.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -105,7 +105,7 @@ export function runBackupCli(
   }
 
   const explicitHome = flag(argv, 'home')
-  const home = resolveClientProfileHome({ env: explicitHome === undefined ? env : { ...env, LOFIBOT_HOME: explicitHome } })
+  const home = resolveClientHome({ env: explicitHome === undefined ? env : { ...env, LOFIBOT_HOME: explicitHome } })
   const out = flag(argv, 'out')
   const input = flag(argv, 'input')
 

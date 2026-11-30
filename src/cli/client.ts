@@ -65,6 +65,6 @@ export async function runClientCommand(home: string, args: string[]): Promise<vo
     const cleanup = () => { process.off('SIGINT', shutdown); process.off('SIGTERM', shutdown) }
     process.on('SIGINT', shutdown)
     process.on('SIGTERM', shutdown)
-    void backend.closed.then(() => { console.log('[serve] stopped'); cleanup(); resolve() })
+    void backend.closed.then(() => { console.log('[serve] stopped'); cleanup(); resolve() }, error => { cleanup(); reject(error) })
   })
 }

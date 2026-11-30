@@ -26,7 +26,9 @@ import { startClientServer } from './server.ts'
 export async function startClientBackend({ home, model, env = process.env, assetsDirectory }: { home: string; model?: Model; env?: NodeJS.ProcessEnv; assetsDirectory?: string | false }): Promise<{ connection: ClientConnection; close(): Promise<void>; closed: Promise<void> }> {
   const prepared = prepareClientChannels(home, process.argv, env)
   let signalClosed!: () => void
-  const closed = new Promise<void>(resolve => { signalClosed = resolve })
+  let rejectClosed!: (error: unknown) => void
+  const closed = new Promise<void>((resolve, reject) => { signalClosed = resolve; rejectClosed = reject })
+  void closed.catch(() => {})
   let publish!: (value: ClientConnection) => void
   let failed!: (error: unknown) => void
   const ready = new Promise<ClientConnection>((resolve, reject) => { publish = resolve; failed = reject })
@@ -37,6 +39,7 @@ export async function startClientBackend({ home, model, env = process.env, asset
   let runtime: Runtime | undefined
   let server: Awaited<ReturnType<typeof startClientServer>> | undefined
   let native: ReturnType<typeof createNativeClient> | undefined
+  let service: ReturnType<typeof createClientService> | undefined
   let execution: ReturnType<typeof createClientExecutors> | undefined
   let channels: Awaited<ReturnType<typeof startClientChannels>> | undefined
   let workspace: ReturnType<typeof createWorkspaceRoutes> | undefined
@@ -58,7 +61,7 @@ export async function startClientBackend({ home, model, env = process.env, asset
     ensureConversationProfiles(runtime.store)
     const builtWorker = [resolve(moduleDirectory, '../../desktop/target/debug/lofibot-desktop'), resolve(moduleDirectory, '../../../../MacOS/lofibot-desktop')].find(candidate => existsSync(candidate))
     native = createNativeClient({ store: runtime.store, executable: runtimeEnv.LOFIBOT_NATIVE_WORKER_BIN ?? builtWorker })
-    const service = createClientService({ runtime, home, workspaceRootForConversation: async conversationId => {
+    service = createClientService({ runtime, home, workspaceRootForConversation: async conversationId => {
       const project = state.projectForConversation(conversationId)
       if (!project) return undefined
       if (project.enabled !== true || project.validation !== 'validated') throw new Error('Conversation project requires validation.')
@@ -81,28 +84,31 @@ export async function startClientBackend({ home, model, env = process.env, asset
     runtime.log.info(`lofibot serve ready home=${home} pid=${process.pid} model=${runtime.model.name}`)
     publish(connection)
     let closing: Promise<void> | undefined
-    stop = () => closing ??= (async () => {
-      try {
-        await server!.close()
-        await service.close?.()
-        await channels?.close()
-        await execution?.close()
-        workspace?.close()
-        await native?.close()
-        try { await runtime!.finish() } finally { await gateway?.close() }
-      } finally { await lease.close(); signalClosed() }
-    })()
+    stop = () => closing ??= cleanup().then(signalClosed, error => { rejectClosed(error); throw error })
     return { connection, close: stop, closed }
   } catch (error) {
     failed(error)
-    try {
-      await server?.close()
-      await channels?.close()
-      await execution?.close()
-      workspace?.close()
-      await native?.close()
-      try { await runtime?.finish() } finally { await gateway?.close() }
-    } finally { await lease.close(); signalClosed() }
+    try { await cleanup() } catch { /* Preserve the startup failure after draining every resource. */ }
+    rejectClosed(error)
     throw error
+  }
+
+  async function cleanup(): Promise<void> {
+    let firstError: unknown
+    let failed = false
+    const attempt = async (operation: () => unknown) => {
+      try { await operation() } catch (error) { if (!failed) { failed = true; firstError = error } }
+    }
+    // A broken channel or transport must never skip Runtime/SQLite shutdown.
+    await attempt(() => server?.close())
+    await attempt(() => channels?.close())
+    await attempt(() => execution?.close())
+    await attempt(() => service?.close?.())
+    await attempt(() => workspace?.close())
+    await attempt(() => native?.close())
+    await attempt(() => runtime?.finish())
+    await attempt(() => gateway?.close())
+    await attempt(() => lease.close())
+    if (failed) throw firstError
   }
 }

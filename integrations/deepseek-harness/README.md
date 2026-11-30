@@ -24,7 +24,7 @@ When installed separately from the owning checkout, install the matching `lofibo
 
 The server requires authenticated `ctx.connection.rpc.handle` and Cordis lifecycle effects. It registers only private channel `/lofibot-client`, endpoint `connect`. This channel is not registered with Typert, MCP, commands or model tools. Only an authenticated owner Peer with interactive `answer` participation receives a connection descriptor. Requests cannot choose a home, executable, backend address or launch arguments.
 
-The server calls the shared `resolveClientProfileHome()` and `connectClient(home, {entryPath})`, with an explicitly resolved compiled CLI path. Default profile selection and explicit `LOFIBOT_HOME` therefore match desktop. Legacy-profile transition errors are preserved as unavailable status; selecting or migrating history is an owner operation, not an automatic plugin side effect.
+The server calls the shared `resolveClientHome()` and `connectClient(home, {entryPath})`, with an explicitly resolved compiled CLI path. Default profile selection and explicit `LOFIBOT_HOME` therefore match desktop.
 
 The client requires a local owning host connection, validates an exact HTTP `127.0.0.1` origin and bounded bearer token, then fetches the shared `/api/` and `/v1/` operations. Tokens stay in a plugin closure, never URLs, local storage, model tools or logs. Fetch omits cookies and rejects redirects. A 401 or safe read reconnect obtains a fresh descriptor after backend restart. Ambiguous failed mutations are never replayed automatically.
 
@@ -34,4 +34,4 @@ Unload removes slots/styles, speech subscriptions, polling and in-flight transpo
 
 Offline tests emulate the actual host RPC/ModuleLoader shape, execute the self-contained browser build, verify compiled CLI resolution, exercise backend credential refresh and reject untrusted peers/addresses/launch parameters. They do not mutate an installed Harness profile.
 
-Installation, disabling the former `@local/ds-super-agent-tab` and separate MCP runtime, migration of existing history, host restart and live speech/GUI acceptance remain integration/owner actions. Review migration and backup evidence before replacing an existing installation; running this plugin's tests does not establish those actions occurred.
+Install the built plugin and disable the former `@local/ds-super-agent-tab` and separate MCP runtime. Legacy data import and migration backups are intentionally omitted. Host restart and live speech/GUI acceptance remain installation checks.

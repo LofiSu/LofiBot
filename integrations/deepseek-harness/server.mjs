@@ -21,8 +21,8 @@ export async function loadClientRuntime() {
         import(pathToFileURL(path.join(root, 'dist', 'cli', 'client.js')).href),
         import(pathToFileURL(path.join(root, 'dist', 'env', 'client-config.js')).href),
       ]);
-      if (typeof connector.connectClient !== 'function' || typeof config.resolveClientProfileHome !== 'function') continue;
-      return { connectClient: connector.connectClient, resolveClientProfileHome: config.resolveClientProfileHome, entryPath };
+      if (typeof connector.connectClient !== 'function' || typeof config.resolveClientHome !== 'function') continue;
+      return { connectClient: connector.connectClient, resolveClientHome: config.resolveClientHome, entryPath };
     } catch { /* do not expose filesystem diagnostics or profile secrets */ }
   }
   throw new Error('Build or install the matching LofiBot main package before enabling its dsh adapter.');
@@ -51,8 +51,8 @@ export function createDshServer({ loadRuntime = loadClientRuntime } = {}) {
         if (endpoint !== 'connect' || !payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) return failure('lofibot/invalid-request', 'Invalid LofiBot connection request.');
         try {
           connecting ??= (async () => {
-            const { connectClient, resolveClientProfileHome, entryPath } = await loadRuntime();
-            return connectClient(resolveClientProfileHome(), { entryPath });
+            const { connectClient, resolveClientHome, entryPath } = await loadRuntime();
+            return connectClient(resolveClientHome(), { entryPath });
           })().finally(() => { connecting = undefined; });
           const connection = await connecting;
           if (disposed || signal?.aborted || peer?.signal?.aborted) return failure('lofibot/forbidden', 'LofiBot connection was closed.');

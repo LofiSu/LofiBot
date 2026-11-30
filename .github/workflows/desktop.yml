@@ -36,8 +36,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
-          test -s dist/client/web/desktop.mjs
-          test -s dist/client/web/workspace.mjs
+          test -s dist/client/assets/desktop.js
+          test -s dist/client/assets/client-assets.json
+          test -s integrations/deepseek-harness/dist/dsh.js
       - name: Test native host and protected capabilities
         run: cargo +stable test --locked --manifest-path desktop/Cargo.toml -- --test-threads=1
       - name: Smoke native worker

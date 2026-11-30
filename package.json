@@ -23,7 +23,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts && node scripts/build-client.mjs",
+    "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts && node scripts/build-client.mjs",
     "prepack": "pnpm build",
     "demo": "NODE_NO_WARNINGS=1 tsx src/cli/demos/run.ts",
     "demo:local": "NODE_NO_WARNINGS=1 tsx src/cli/demo.ts",
