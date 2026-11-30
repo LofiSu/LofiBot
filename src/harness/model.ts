@@ -12,6 +12,7 @@ import {
 import type { Role } from '../shared/types.ts'
 import type { Trigger } from '../shared/types.ts'
 import { resolveLiveApi, type LiveApi } from './providers.ts'
+import { readVisibleStream } from './visible-stream.ts'
 
 export interface ToolSpec {
   anthropicType?: 'memory_20250818'
@@ -53,8 +54,34 @@ export interface Completion {
   toolCalls?: ToolCall[]
 }
 
+export interface VisibleStreamRequest {
+  messages: { role: Exclude<ModelMessage['role'], 'tool'>; content: string }[]
+  signal?: AbortSignal
+  /** Receives protocol text only. The caller must redact and authorize it before display. */
+  onText: (text: string) => void
+}
+
 export interface Model extends SemanticModel {
   complete(request: CompletionRequest): Promise<Completion>
+  streamVisible?(request: VisibleStreamRequest): Promise<void>
+}
+
+function parseStreamFrame(data: string): Record<string, unknown> {
+  let frame: unknown
+  try {
+    frame = JSON.parse(data)
+  } catch {
+    throw new Error('Invalid visible stream event')
+  }
+  if (!isRecord(frame) || 'error' in frame || frame.type === 'error') {
+    throw new Error('Invalid visible stream event')
+  }
+  return frame
+}
+
+function streamSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([timeout, signal]) : timeout
 }
 
 /** System prompt for the opt-in Slow Path policy. One JSON object, no prose, no tools. */
@@ -305,6 +332,35 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     return parsePolicyContent(content)
   }
 
+  async streamVisible(request: VisibleStreamRequest): Promise<void> {
+    const signal = streamSignal(this.timeoutMs, request.signal)
+    const response = await fetch(`${this.base.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      signal,
+      redirect: 'error',
+      headers: {
+        Accept: 'text/event-stream',
+        Authorization: `Bearer ${this.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: this.model,
+        stream: true,
+        messages: request.messages.map(({ role, content }) => ({ role, content })),
+      }),
+    })
+    await readVisibleStream(response, signal, data => {
+      if (data === '[DONE]') return { done: true }
+      const { choices } = parseStreamFrame(data)
+      if (!Array.isArray(choices)) return
+      const choice: unknown = choices[0]
+      if (!isRecord(choice) || (choice.index !== undefined && choice.index !== 0)) return
+      const { delta, finish_reason: reason } = choice
+      if (typeof reason === 'string' && reason !== 'stop') throw new Error('Visible text generation did not finish')
+      if (isRecord(delta) && typeof delta.content === 'string') return { text: delta.content }
+    }, request.onText)
+  }
+
   async complete(request: CompletionRequest): Promise<Completion> {
     const url = `${this.base.replace(/\/$/, '')}/chat/completions`
     const timeout = AbortSignal.timeout(this.timeoutMs)
@@ -499,6 +555,52 @@ export class HttpAnthropic implements Model, SemanticPolicy {
     }, AbortSignal.timeout(this.policyTimeoutMs))
     if (!result.text || result.toolCalls?.length) throw new PolicyOutputError()
     return parsePolicyContent(result.text)
+  }
+
+  async streamVisible(request: VisibleStreamRequest): Promise<void> {
+    const signal = streamSignal(this.timeoutMs, request.signal)
+    const base = this.base.replace(/\/+$/, '')
+    const url = base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
+    const response = await fetch(url, {
+      method: 'POST',
+      signal,
+      redirect: 'error',
+      headers: {
+        Accept: 'text/event-stream',
+        'x-api-key': this.apiKey,
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: this.model,
+        stream: true,
+        max_tokens: 8192,
+        ...anthropicMessages(request.messages.map(({ role, content }) => ({ role, content }))),
+      }),
+    })
+    // Anthropic interleaves thinking, tool and text blocks by index.
+    const textBlocks = new Set<number>()
+    await readVisibleStream(response, signal, data => {
+      const { type, index, content_block: block, delta } = parseStreamFrame(data)
+      if (type === 'message_stop') return { done: true }
+      if (type === 'message_delta' && isRecord(delta) && typeof delta.stop_reason === 'string'
+        && delta.stop_reason !== 'end_turn' && delta.stop_reason !== 'stop_sequence') {
+        throw new Error('Visible text generation did not finish')
+      }
+      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return
+      if (type === 'content_block_stop') textBlocks.delete(index)
+      if (type === 'content_block_start') {
+        textBlocks.delete(index)
+        if (!isRecord(block) || block.type !== 'text') return
+        if (textBlocks.size >= 128) throw new Error('Visible stream has too many open blocks')
+        textBlocks.add(index)
+        if (typeof block.text === 'string') return { text: block.text }
+      }
+      if (type === 'content_block_delta' && textBlocks.has(index)
+        && isRecord(delta) && delta.type === 'text_delta' && typeof delta.text === 'string') {
+        return { text: delta.text }
+      }
+    }, request.onText)
   }
 
   async complete(request: CompletionRequest): Promise<Completion> {

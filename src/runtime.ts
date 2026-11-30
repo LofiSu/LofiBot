@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
 import path from 'node:path'
@@ -53,6 +53,8 @@ import {
   loadBrowserErrands,
   type BrowserErrandConfig,
 } from './env/browser-errands.ts'
+import { desktopPreviewScope, streamDesktopReply } from './harness/desktop-reply-preview.ts'
+import { sendResidentPreview, type DesktopPreviewLease } from './harness/resident-desktop-preview.ts'
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
@@ -747,10 +749,8 @@ export class Runtime {
       ...secretValues(baseEnv),
       ...mcpConfig.configs.flatMap(config => secretValues(config.env)),
     ])].sort((a, b) => b.length - a.length)
-    const redact = runtimeRedactor({
-      discovered: secrets,
-      explicit: [...browserSecrets, ...connectorSecrets, ...vaultSecrets],
-    })
+    const explicitSecrets = [...browserSecrets, ...connectorSecrets, ...vaultSecrets]
+    const redact = runtimeRedactor({ discovered: secrets, explicit: explicitSecrets })
     const log = new RedactingLogger(redact)
     if (mcpConfig.error) log.info(`[mcp] LOFIBOT_MCP_SERVERS ignored: ${mcpConfig.error}`)
     const model = opts.model ?? createModelFromEnv(baseEnv)
@@ -2025,6 +2025,33 @@ export class Runtime {
         if (!late.harness) throw new Error('harness is not ready')
         late.harness.scheduleJob(job)
       },
+      finalizeDesktopReply: async (ticketId, draft, thread) => {
+        const scope = desktopPreviewScope.getStore()
+        const finalModel = models.router ?? model
+        if (!scope || !store.isOpen || !finalModel.streamVisible || !draft.trim()
+          || (thread && thread !== scope.session && thread !== 'cli:' + scope.session)
+          || !scope.ownsTicket(ticketId)) return
+        const eligible = (): boolean => {
+          if (!store.isOpen) return false
+          const ticket = store.getDoc<Ticket>('ticket', ticketId)
+          return Boolean(ticket?.channels.length && ticket.channels.every(channel =>
+            channel.source === 'cli' && channel.thread === scope.session && channel.address?.desktop === '1')
+            && !ticket.speculative && !ticket.ended?.silent && ticket.ended?.outcome !== 'stopped'
+            && !ticket.collab?.paused && !pendingApproval(ticket))
+        }
+        if (!eligible()) return { held: true }
+        const previewId = randomUUID()
+        const expectedText = redact(draft)
+        const text = await streamDesktopReply({
+          session: scope.session, ticketId, previewId, model: finalModel, eligible, explicitSecrets,
+          discoveredSecrets: secrets, expectedText,
+          messages: [
+            { role: 'system', content: 'Return the provided user-facing draft verbatim. Do not add preamble, planning text, commentary, or revisions.' },
+            { role: 'user', content: expectedText },
+          ],
+        })
+        return { text: text ?? expectedText, previewId, eligible: () => eligible() && scope.ownsTicket(ticketId) }
+      },
       routerTurn: prompt => {
         if (!late.harness) throw new Error('harness is not ready')
         return late.harness.routerTurn(prompt)
@@ -3220,7 +3247,7 @@ export class Runtime {
   }
 
   /** Persist a trigger before acknowledging its delivery. This database is one owner boundary. */
-  acceptInboxTrigger(trigger: Trigger, namespace = trigger.source, rulesOnly = false, nativeWorkflowAdmission?: string): 'accepted' | 'duplicate' | 'conflict' {
+  acceptInboxTrigger(trigger: Trigger, namespace = trigger.source, rulesOnly = false, nativeWorkflowAdmission?: string, desktopPreview?: DesktopPreviewLease): 'accepted' | 'duplicate' | 'conflict' {
     const threads = trigger.threads
     if (!trigger.id || !namespace || threads.length === 0) throw new UserError('invalid inbox trigger identity or route')
     const safe = { ...trigger, text: this.redact(trigger.text), meta: {}, refs: undefined }
@@ -3229,7 +3256,7 @@ export class Runtime {
       source: namespace,
       sourceEventId: trigger.id,
       route: JSON.stringify(threads.map(threadKey)),
-      payload: JSON.stringify({ version: 1, trigger: safe, rulesOnly, nativeWorkflowAdmission }),
+      payload: JSON.stringify({ version: 1, trigger: safe, rulesOnly, nativeWorkflowAdmission, desktopPreview }),
       spool: safe.text.length > INLINE_LIMIT,
       readyAt: Date.now(),
     })
@@ -3269,12 +3296,16 @@ export class Runtime {
   }
 
   /** Persist foreground input and claim only its event when the owner inbox is idle. */
-  async submitInboxTrigger(trigger: Trigger, waitForClaimMs = 0, options: { requireNativeWorkflow?: boolean } = {}): Promise<'stored' | 'filtered' | 'queued' | 'failed'> {
+  async submitInboxTrigger(trigger: Trigger, waitForClaimMs = 0, options: {
+    requireNativeWorkflow?: boolean
+    desktopPreview?: DesktopPreviewLease
+    desktopPreviewWaitUntil?: () => number | undefined
+  } = {}): Promise<'stored' | 'filtered' | 'queued' | 'failed'> {
     const key = { source: trigger.source, sourceEventId: trigger.id }
     const admission = options.requireNativeWorkflow ? this.workflowDispatch?.admissionFingerprint : undefined
     if (options.requireNativeWorkflow && (!admission || trigger.source !== 'cli' || trigger.actor.source !== 'cli'
       || trigger.actor.id !== 'you' || !trigger.human)) return 'failed'
-    if (this.acceptInboxTrigger(trigger, key.source, true, admission) === 'conflict') return 'failed'
+    if (this.acceptInboxTrigger(trigger, key.source, true, admission, options.desktopPreview) === 'conflict') return 'failed'
     const deadline = Date.now() + waitForClaimMs
     do {
       await this.processInbox(key)
@@ -3286,7 +3317,7 @@ export class Runtime {
         const disposition = this.store.getDoc<Disposition>('disposition', id)
         return disposition?.filtered ? 'filtered' : disposition ? 'stored' : 'failed'
       }
-      const remaining = deadline - Date.now()
+      const remaining = Math.max(deadline, options.desktopPreviewWaitUntil?.() ?? deadline) - Date.now()
       if (remaining <= 0) return 'queued'
       await wait(Math.min(remaining, 250))
     } while (this.store.isOpen)
@@ -3368,7 +3399,55 @@ export class Runtime {
     while (this.inboxEnabled || target) {
       const run = this.store.claimInboxRun(OWNER_INBOX_ID, Date.now(), target ? 1 : 16, process.pid, target)
       if (!run) return
-      await this.store.withInboxRun(run.id, () => this.processInboxRun(run))
+      await this.store.withInboxRun(run.id, async () => {
+        const resident = await this.connectResidentPreview(run)
+        try {
+          if (resident) await desktopPreviewScope.run(resident, () => this.processInboxRun(run))
+          else await this.processInboxRun(run)
+        } finally {
+          resident?.close()
+        }
+      })
+    }
+  }
+
+  private async connectResidentPreview(run: InboxRun) {
+    // A batched run can merge multiple events into one evaluation. In that
+    // case the committed reply path remains the only unambiguous recipient.
+    if (desktopPreviewScope.getStore() || run.events.length !== 1) return
+    const [event] = run.events
+    if (!event || event.source !== 'cli') return
+    let payload: { version?: number; trigger?: Trigger; desktopPreview?: unknown }
+    try {
+      payload = JSON.parse(event.payload)
+    } catch {
+      return
+    }
+    const trigger = payload?.trigger
+    const channel = trigger?.channel
+    const session = channel?.thread
+    const workspaceRoot = channel?.address?.workspaceRoot
+    if (payload?.version !== 1 || !payload.desktopPreview || trigger?.source !== 'cli'
+      || trigger.id !== event.sourceEventId || trigger.actor?.source !== 'cli' || trigger.actor.id !== 'you'
+      || !trigger.human || channel?.source !== 'cli' || channel.address?.desktop !== '1'
+      || typeof session !== 'string' || !session.startsWith('desktop-')
+      || (workspaceRoot !== undefined && typeof workspaceRoot !== 'string') || trigger.threads?.length !== 1
+      || trigger.threads[0]?.source !== 'cli' || trigger.threads[0].id !== session) return
+
+    const sender = await sendResidentPreview(payload.desktopPreview, { session, triggerId: trigger.id, workspaceRoot })
+    if (!sender) return
+    return {
+      ...sender,
+      write: (text: string, previewId: string) => sender.write(JSON.stringify({ previewId, text }) + '\n'),
+      session,
+      ownsTicket: (id: string): boolean => {
+        if (!this.store.isOpen) return false
+        const identity = this.store.getDoc<{ id: string }>('inbox_trigger_identity', JSON.stringify(['cli', trigger.id]))
+        if (!identity) return false
+        const ticket = this.store.getDoc<Ticket>('ticket', id)
+        return ticket?.originTriggerId === identity.id
+          || ticket?.inputs.some(input => input.kind === 'trigger' && input.triggerId === identity.id) === true
+      },
     }
   }
 
