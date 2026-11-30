@@ -33,10 +33,14 @@ From your current LofiBot checkout, retain your normal model configuration and
 point `LOFIBOT_HOME` at the Agent state you want to debug:
 
 ```bash
-LOFIBOT_TRACE_ENABLED=1 pnpm lofibot chat "只回复 debug-ok，不调用外部工具"
+LOFIBOT_TRACE_ENABLED=1 pnpm lofibot chat "请列出当前任务及其状态"
 # Or enable tracing on the resident process that handles your real messages:
 LOFIBOT_TRACE_ENABLED=1 pnpm lofibot serve --imessage
 ```
+
+Intake assessment and policy classification are not traced. If intake ignores a
+prompt, no Harness turn runs and no model/tool trace is created. Check the CLI
+disposition or task/status panel first when a command produces no trace.
 
 Open <http://127.0.0.1:6006>, select project **lofibot**, and inspect a trace:
 
@@ -63,9 +67,11 @@ conversation and tool data; inspect them locally as intended.
 
 Capture is bounded: at most 256 visited values, depth 8, 64 children per
 container, 4,096 characters per string and 16,384 per JSON payload. Oversized
-JSON/text is omitted or represented by a valid JSON truncation envelope. The
-model receives the original request and tools retain their original results;
-these limits apply only to tracing.
+JSON/text is omitted or represented by a valid JSON truncation envelope.
+JavaScript enumerates the object's own key names; only the first 64 selected
+string properties have their descriptors read, with accessors omitted. The model
+receives the original request and tools retain their original results; these
+limits apply only to tracing.
 
 ## When traces do not appear
 
@@ -82,8 +88,8 @@ these limits apply only to tracing.
   or collector-health dependency is added to Agent execution. Normal runtime
   shutdown gives export up to 1.2 seconds; forced termination can lose traces.
 - Only local Harness `complete` requests and its tool calls are covered in
-  this first integration. Policy classification, visible preview streaming,
-  background memory work, remote agents and Outbox delivery are not traced.
+  this first integration. Intake assessment, policy classification, visible preview
+  streaming, background memory work, remote agents and Outbox delivery are not traced.
   Use the existing status panel for delivery state.
 
 Tracing is an execution viewer, not a breakpoint debugger or replay system.

@@ -29,14 +29,23 @@ function capture(value: unknown, redact: (text: string) => string): string {
       }
       return redact(item).replace(/\b(Bearer\s+)\S+/gi, '$1[redacted]').slice(0, 4096)
     }
-    if (item === null || typeof item === 'number' || typeof item === 'boolean') return item
+    if (typeof item === 'number' || typeof item === 'boolean') {
+      const text = String(item)
+      const filtered = redact(text)
+      return filtered === text ? item : filtered
+    }
+    if (item === null) return item
     if (typeof item !== 'object') return undefined
     if (ArrayBuffer.isView(item) || item instanceof ArrayBuffer) return '[binary omitted]'
     if (seen.has(item)) return '[circular]'
     seen.add(item)
     if (Array.isArray(item)) return item.slice(0, 64).map(child => visit(child, depth + 1))
     const out: Record<string, unknown> = Object.create(null)
-    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(item)).slice(0, 64)) {
+    // Enumerate key names, then read only the descriptors we will capture.
+    // Object.keys/getOwnPropertyDescriptors also read discarded descriptors.
+    for (const key of Object.getOwnPropertyNames(item).slice(0, 64)) {
+      const descriptor = Object.getOwnPropertyDescriptor(item, key)
+      if (!descriptor) continue
       const safeKey = redact(key).slice(0, 128)
       out[safeKey] = SENSITIVE_KEY.test(key) ? '[redacted]'
         : BINARY_KEY.test(key) ? '[binary omitted]'

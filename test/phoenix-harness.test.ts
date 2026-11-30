@@ -4,7 +4,7 @@ import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace'
 import { runTurn } from '../src/harness/loop.ts'
-import type { Model } from '../src/harness/model.ts'
+import { HttpOpenAI, HttpAnthropic, type Model } from '../src/harness/model.ts'
 import { SessionJournal } from '../src/harness/session.ts'
 import { ToolRegistry } from '../src/harness/tools.ts'
 import { createAgentTracing } from '../src/harness/tracing.ts'
@@ -13,7 +13,11 @@ import { Metrics } from '../src/metrics/metrics.ts'
 import type { RolePorts } from '../src/shared/ports.ts'
 import { Store } from '../src/store/sqlite.ts'
 
-it.each([false, true])('traces actual model/tool steps and omits next-round tool exceptions (failure=%s)', async failedTool => {
+it.each([
+  { failedTool: false, modelId: 'configured-provider-model' },
+  { failedTool: true, modelId: 'configured-provider-model' },
+  { failedTool: false, modelId: undefined },
+])('traces actual model/tool steps with model metadata (%j)', async ({ failedTool, modelId }) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-otel-'))
   const store = new Store(home)
   const exporter = new InMemorySpanExporter()
@@ -24,7 +28,7 @@ it.each([false, true])('traces actual model/tool steps and omits next-round tool
   if (failedTool) vi.spyOn(tools, 'invoke').mockRejectedValueOnce(new Error('private-exception-url-and-body'))
   let count = 0
   const model: Model = {
-    name: 'fixture', classify: () => ({ pass: true, strength: 'explicit', reason: 'fixture' }),
+    name: 'fixture', ...(modelId ? { modelId } : {}), classify: () => ({ pass: true, strength: 'explicit', reason: 'fixture' }),
     complete: async () => count++ === 0
       ? { toolCalls: [{ id: 'call1', name: 'memory', args: { command: 'create', path: '/memories/MEMORY.md', file_text: 'known-secret' } }] }
       : { text: 'done' },
@@ -36,7 +40,9 @@ it.each([false, true])('traces actual model/tool steps and omits next-round tool
     const root = spans.find(span => span.name === 'agent.turn')!
     expect(root).toBeDefined()
     expect(root.attributes['lofibot.assignment_id']).toBe('assignment1')
-    expect(spans.filter(span => span.name === 'model.complete')).toHaveLength(2)
+    const modelSpans = spans.filter(span => span.name === 'model.complete')
+    expect(modelSpans).toHaveLength(2)
+    for (const span of modelSpans) expect(span.attributes['llm.model_name']).toBe(modelId ?? model.name)
     expect(spans.filter(span => span.name === 'tool.invoke')).toHaveLength(1)
     for (const child of spans.filter(span => span !== root)) expect(child.parentSpanContext?.spanId).toBe(root.spanContext().spanId)
     const captured = JSON.stringify(spans.map(span => span.attributes))
@@ -46,4 +52,12 @@ it.each([false, true])('traces actual model/tool steps and omits next-round tool
     if (failedTool) expect(spans.find(span => span.name === 'tool.invoke')!.status.code).toBe(2)
     expect(count).toBe(2)
   } finally { await tracing.shutdown(); store.close(); fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+it.each([
+  { name: 'HttpOpenAI', model: new HttpOpenAI('http://127.0.0.1:1/v1', 'fixture-key', 'openai-provider-id') },
+  { name: 'HttpAnthropic', model: new HttpAnthropic('http://127.0.0.1:1', 'fixture-key', 'anthropic-provider-id') },
+])('exposes the configured provider model ID without changing adapter identity ($name)', ({ name, model }) => {
+  expect(model.name).toBe(name)
+  expect(model.modelId).toBe(name === 'HttpOpenAI' ? 'openai-provider-id' : 'anthropic-provider-id')
 })

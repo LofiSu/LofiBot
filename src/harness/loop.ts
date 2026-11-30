@@ -1202,7 +1202,7 @@ async function runTurnBody(input: {
       imageReads.clear()
       const request = { role: input.session.role, messages: outbound, tools }
       out = input.tracing
-        ? await input.tracing.run('model.complete', 'LLM', { 'llm.model_name': input.model.name }, request, () => input.model.complete(request))
+        ? await input.tracing.run('model.complete', 'LLM', { 'llm.model_name': input.model.modelId ?? input.model.name }, request, () => input.model.complete(request))
         : await input.model.complete(request)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

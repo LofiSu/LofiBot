@@ -127,3 +127,46 @@ it('does not load any OpenTelemetry SDK or exporter when tracing is disabled', (
   })
   expect(result.status, result.stderr).toBe(0)
 })
+
+it('redacts known numeric credentials while retaining benign numeric values', async () => {
+  const exporter = new InMemorySpanExporter()
+  const tracing = createAgentTracing({ LOFIBOT_TRACE_ENABLED: '1' }, text => text.replaceAll('8391', '[redacted]'), exporter)!
+  traces.push(tracing)
+  await tracing.run('tool.invoke', 'TOOL', {}, { otp: 8391, text: '8391', benign: 42, zero: 0, enabled: true }, async () => ({ value: 8391, ordinary: 3.14 }))
+  await tracing.flush()
+  const attributes = exporter.getFinishedSpans()[0]!.attributes
+  expect(JSON.parse(String(attributes['input.value']))).toEqual({ otp: '[redacted]', text: '[redacted]', benign: 42, zero: 0, enabled: true })
+  expect(JSON.parse(String(attributes['output.value']))).toEqual({ value: '[redacted]', ordinary: 3.14 })
+  expect(JSON.stringify(attributes)).not.toContain('8391')
+})
+
+it('reads at most 64 own property descriptors without invoking accessors', async () => {
+  const { exporter, tracing } = setup()
+  const target: Record<string, unknown> = {}
+  let getterCalls = 0
+  Object.defineProperty(target, 'getter', { enumerable: true, get() { getterCalls++; return 'private-getter-value' } })
+  for (let index = 0; index < 1000; index++) target[`field${index}`] = index
+  let descriptorReads = 0
+  const input = new Proxy(target, {
+    getOwnPropertyDescriptor(object, key) { descriptorReads++; return Reflect.getOwnPropertyDescriptor(object, key) },
+  })
+  await tracing.run('tool.invoke', 'TOOL', {}, input, async () => 'done')
+  await tracing.flush()
+  expect(descriptorReads).toBe(64)
+  expect(getterCalls).toBe(0)
+  const captured = JSON.parse(String(exporter.getFinishedSpans()[0]!.attributes['input.value']))
+  expect(Object.keys(captured)).toHaveLength(64)
+  expect(captured.getter).toBe('[accessor omitted]')
+  expect(captured).not.toHaveProperty('field63')
+})
+
+it('redacts known boolean credentials while retaining benign primitive types', async () => {
+  const exporter = new InMemorySpanExporter()
+  const tracing = createAgentTracing({ LOFIBOT_TRACE_ENABLED: '1' }, text => text.replaceAll('false', '[redacted]'), exporter)!
+  traces.push(tracing)
+  await tracing.run('tool.invoke', 'TOOL', {}, { flag: false, text: 'false', benign: true, ordinary: 42 }, async () => false)
+  await tracing.flush()
+  const attributes = exporter.getFinishedSpans()[0]!.attributes
+  expect(JSON.parse(String(attributes['input.value']))).toEqual({ flag: '[redacted]', text: '[redacted]', benign: true, ordinary: 42 })
+  expect(JSON.parse(String(attributes['output.value']))).toBe('[redacted]')
+})
