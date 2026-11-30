@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { createNativeClient, type NativeClient } from '../src/client/native.ts'
 import { ClientState } from '../src/client/state.ts'
 import { Store } from '../src/store/sqlite.ts'
@@ -31,7 +31,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
  process.stdout.write(JSON.stringify({version:1,ok:true,result})+'\\n');
 }
 `
-function fixture(source = stub, options: { requestTimeoutMs?: number; maxResponseBytes?: number } = {}) {
+function fixture(source = stub, options: { requestTimeoutMs?: number; maxResponseBytes?: number; terminalIdleMs?: number } = {}) {
   const home = realpathSync(mkdtempSync(path.join(tmpdir(), 'client-native-')))
   const root = path.join(home, 'project'); mkdirSync(root)
   const executable = path.join(home, 'worker.mjs')
@@ -86,7 +86,7 @@ test('pending imports never spawn workers until explicit validated promotion', a
   expect((await native.preview(project.id, 'file.txt')).text).toContain(root)
 })
 
-test('terminal tabs are independent, retain raw bytes and close only explicitly or on shutdown', async () => {
+test('terminal tabs are independent, retain raw bytes and close individually', async () => {
   const { native, project, root, store } = fixture()
   const first = await native.terminalOpen(project.id)
   const firstPid = Number(readFileSync(path.join(root, '.worker-pid')))
@@ -259,4 +259,70 @@ test.skipIf(!process.env.LOFIBOT_TEST_NATIVE_WORKER)('real worker linked project
     if (process.platform === 'darwin') expect((await native.gitStatus(project.id)).text).toContain('linked.txt')
     else await expect(native.gitStatus(project.id)).rejects.toMatchObject({ status: 501 })
   } finally { await native.close() }
+})
+
+
+test('terminal idle leases reap disconnected views while polling renews background sessions', async () => {
+  const { native, project, root } = fixture(stub, { terminalIdleMs: 60000 })
+  const active = await native.terminalOpen(project.id)
+  const activePid = Number(readFileSync(path.join(root, '.worker-pid')))
+  const background = await native.terminalOpen(project.id)
+  const backgroundPid = Number(readFileSync(path.join(root, '.worker-pid')))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    // Every attached tab polls independently, including background tabs.
+    await native.terminalPoll(active.sessionId)
+    await native.terminalPoll(background.sessionId)
+    await vi.advanceTimersByTimeAsync(40000)
+    await native.terminalPoll(active.sessionId)
+    await native.terminalPoll(background.sessionId)
+    await vi.advanceTimersByTimeAsync(25000)
+    expect(await native.terminalPoll(active.sessionId)).toMatchObject({ type: 'output' })
+    expect(await native.terminalPoll(background.sessionId)).toMatchObject({ type: 'output' })
+    expect(alive(activePid)).toBe(true)
+    expect(alive(backgroundPid)).toBe(true)
+    // Stop renewing: a killed host must not leave its sessions resident.
+    await vi.advanceTimersByTimeAsync(60001)
+    await expect(native.terminalPoll(active.sessionId)).rejects.toMatchObject({ status: 404 })
+    await expect(native.terminalPoll(background.sessionId)).rejects.toMatchObject({ status: 404 })
+    await native.close()
+    expect(alive(activePid)).toBe(false)
+    expect(alive(backgroundPid)).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
+})
+
+test('an open never polled expires and releases its worker without a frontend close', async () => {
+  const { native, project, root } = fixture(stub, { terminalIdleMs: 50 })
+  const { sessionId } = await native.terminalOpen(project.id)
+  const pid = Number(readFileSync(path.join(root, '.worker-pid')))
+  for (let attempt = 0; attempt < 100 && alive(pid); attempt++) await new Promise(resolve => setTimeout(resolve, 20))
+  expect(alive(pid)).toBe(false)
+  await expect(native.terminalPoll(sessionId)).rejects.toMatchObject({ status: 404 })
+  const next = await native.terminalOpen(project.id)
+  await native.terminalClose(next.sessionId)
+})
+
+
+test('valid input and resize renew leases while rejected input cannot keep a dead view alive', async () => {
+  const { native, project, root } = fixture(stub, { terminalIdleMs: 60000 })
+  const { sessionId } = await native.terminalOpen(project.id)
+  const pid = Number(readFileSync(path.join(root, '.worker-pid')))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await native.terminalInput(sessionId, [65])
+    await vi.advanceTimersByTimeAsync(40000)
+    await native.terminalInput(sessionId, [])
+    await vi.advanceTimersByTimeAsync(40000)
+    await native.terminalResize(sessionId, 30, 90)
+    await vi.advanceTimersByTimeAsync(40000)
+    expect(alive(pid)).toBe(true)
+    await expect(native.terminalInput(sessionId, [256])).rejects.toThrow('bytes')
+    await expect(native.terminalResize(sessionId, 0, 90)).rejects.toThrow('dimensions')
+    await vi.advanceTimersByTimeAsync(20001)
+    await expect(native.terminalPoll(sessionId)).rejects.toMatchObject({ status: 404 })
+    await native.close()
+    expect(alive(pid)).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
 })

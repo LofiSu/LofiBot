@@ -111,7 +111,7 @@ class Worker {
 
 export interface NativeFile { path: string; name: string; type: 'file' | 'directory' | 'unsupported' }
 interface Listing { projectId: string; root: string; path: string; worker: Worker; timer: NodeJS.Timeout }
-interface Terminal { projectId: string; root: string; worker: Worker }
+interface Terminal { projectId: string; root: string; worker: Worker; timer?: NodeJS.Timeout }
 function record(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new NativeClientError('Invalid native response.', 502)
   return input as Record<string, unknown>
@@ -136,11 +136,12 @@ function bytes(input: unknown, limit: number): number[] {
 }
 function decode(input: unknown): string { return Buffer.from(bytes(input, 2 * 1024 * 1024)).toString('utf8') }
 
-export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WORKER_BIN, store, requestTimeoutMs = 8_000, maxResponseBytes = 16 * 1024 * 1024 }: {
-  executable?: string; store: Store; requestTimeoutMs?: number; maxResponseBytes?: number
+export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WORKER_BIN, store, requestTimeoutMs = 8_000, maxResponseBytes = 16 * 1024 * 1024, terminalIdleMs = 60_000 }: {
+  executable?: string; store: Store; requestTimeoutMs?: number; maxResponseBytes?: number; terminalIdleMs?: number
 }) {
   if (executable !== undefined && (typeof executable !== 'string' || !path.isAbsolute(executable) || executable.includes('\0'))) throw new NativeClientError('Invalid native executable configuration.')
-  if (![requestTimeoutMs, maxResponseBytes].every(value => Number.isSafeInteger(value) && value > 0)) throw new NativeClientError('Invalid native transport limits.')
+  if (![requestTimeoutMs, maxResponseBytes, terminalIdleMs].every(value => Number.isSafeInteger(value) && value > 0)) throw new NativeClientError('Invalid native transport limits.')
+  if (terminalIdleMs > 300_000) throw new NativeClientError('Invalid terminal idle lease.')
   let closed = false
   const workers = new Set<Worker>()
   const listings = new Map<string, Listing>()
@@ -151,7 +152,7 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
     const approved = store.listDocs<Project>(PROJECT).filter(project => project.enabled === true && project.validation === 'validated' && typeof project.root === 'string' && project.root.length <= 4096 && !project.root.includes('\0') && path.isAbsolute(project.root) && project.root !== root).map(project => project.root).slice(0, 128)
     const worker = new Worker(executable, root, requestTimeoutMs, maxResponseBytes, () => {
       workers.delete(worker)
-      for (const [sessionId, entry] of terminals) if (entry.worker === worker) terminals.delete(sessionId)
+      for (const [sessionId, entry] of terminals) if (entry.worker === worker) { clearTimeout(entry.timer); terminals.delete(sessionId) }
       for (const [cursor, entry] of listings) if (entry.worker === worker) { clearTimeout(entry.timer); listings.delete(cursor) }
     }, approved)
     workers.add(worker)
@@ -175,10 +176,19 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
     if (!entry) throw new NativeClientError('Unknown terminal.', 404)
     try {
       if ((await project(entry.projectId)).root !== entry.root) throw new NativeClientError('Terminal project changed.', 409)
-    } catch (error) { terminals.delete(sessionId); await entry.worker.close(); throw error }
+    } catch (error) { await retireTerminal(sessionId, entry); throw error }
+    if (terminals.get(sessionId) !== entry) throw new NativeClientError('Unknown terminal.', 404)
+    renewTerminal(sessionId, entry)
     return entry
   }
+  function renewTerminal(sessionId: string, entry: Terminal): void {
+    clearTimeout(entry.timer)
+    // Views renew idle/background shells; lost opens and dead hosts cannot
+    // retain worker/PTY quota indefinitely.
+    entry.timer = setTimeout(() => { void retireTerminal(sessionId, entry).catch(() => {}) }, terminalIdleMs).unref()
+  }
   async function retireTerminal(sessionId: string, entry: Terminal): Promise<void> {
+    clearTimeout(entry.timer)
     terminals.delete(sessionId)
     await entry.worker.close()
   }
@@ -263,7 +273,9 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
       const worker = spawnWorker(selected.root)
       try { await worker.request({ op: 'terminal_open', rows, cols }) } catch (error) { await worker.close(); throw error }
       const sessionId = randomUUID()
-      terminals.set(sessionId, { projectId, root: selected.root, worker })
+      const entry: Terminal = { projectId, root: selected.root, worker }
+      terminals.set(sessionId, entry)
+      renewTerminal(sessionId, entry)
       return { sessionId }
     },
     async terminalInput(sessionId: string, input: unknown): Promise<void> {
@@ -297,13 +309,13 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
       id(sessionId)
       const entry = terminals.get(sessionId)
       if (!entry) throw new NativeClientError('Unknown terminal.', 404)
-      terminals.delete(sessionId)
       // Closing is always allowed, including when imported metadata was revoked.
-      await entry.worker.close()
+      await retireTerminal(sessionId, entry)
     },
     async close(): Promise<void> {
       closed = true
       for (const entry of listings.values()) clearTimeout(entry.timer)
+      for (const entry of terminals.values()) clearTimeout(entry.timer)
       listings.clear(); terminals.clear()
       await Promise.all([...workers].map(worker => worker.close()))
     },
