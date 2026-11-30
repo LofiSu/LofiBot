@@ -51,7 +51,6 @@ import { runImessageCommand } from './imessage.ts'
 import { preflightToolPermissions } from '../harness/tool-permissions.ts'
 import { resolveServeChannelConfigs, runChannelsCheck, startServeChannels } from './channels.ts'
 import { backupUsage, runBackupCli } from './backup.ts'
-import { runUi } from './ui.ts'
 import { runDesktopChat } from './desktop-chat.ts'
 import { runProfileCommand, runWireCommand } from './wiring.ts'
 import { runSetupCommand } from './setup.ts'
@@ -219,9 +218,6 @@ function help(): void {
   pnpm lofibot chat "fix the login timeout"
   pnpm lofibot gateway [--port 4319] [--host 127.0.0.1]  # local OpenAI-compatible model gateway
   pnpm lofibot setup [--write] [--url http://host:port/v1]  # discover local LLMs, write gateway.config.json
-  pnpm lofibot ui [--host 127.0.0.1] [--port <n>] [--token <token>]
-                            # read-only loopback dashboard over existing state; does not
-                            # create state; requires LOFIBOT_UI_TOKEN or --token (16+ chars)
   pnpm lofibot backup --out <file.db>  # WAL-safe snapshot of the SQLite store
   pnpm lofibot restore <file.db> [--force]
                             # replace the store from a snapshot; --force is required
@@ -1235,21 +1231,6 @@ async function main(): Promise<void> {
   }
   if (cmd === 'profile') {
     runProfileCommand(home)
-    return
-  }
-  if (cmd === 'ui') {
-    // Token enforcement (>=16 chars, --token or LOFIBOT_UI_TOKEN) and the
-    // loopback-only bind stay in runUi; this dispatch only forwards options.
-    const rawPort = option('port')
-    const port = rawPort === undefined ? undefined : Number(rawPort)
-    if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
-      throw new Error(`invalid ui port: ${rawPort}`)
-    }
-    await runUi(home, {
-      host: option('host'),
-      port,
-      token: option('token'),
-    })
     return
   }
   if (cmd === 'backup' || cmd === 'restore') {

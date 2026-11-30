@@ -108,24 +108,22 @@ function seededHomeWithSnapshot(): { home: string; snapshot: string } {
   return { home, snapshot }
 }
 
-describe('lofibot ui / backup / restore wiring', () => {
-  it('lists ui, backup, and restore in --help', () => {
+describe('lofibot backup / restore wiring', () => {
+  it('lists backup and restore without the removed dashboard in --help', () => {
     const result = runCli(tempDir('lofibot-wiring-help-'), ['--help'])
     expect(result.status, result.stderr).toBe(0)
-    expect(result.stdout).toContain('lofibot ui')
+    expect(result.stdout).not.toContain('lofibot ui')
     expect(result.stdout).toContain('lofibot backup --out <file.db>')
     expect(result.stdout).not.toContain('lofibot backup [--out')
     expect(result.stdout).toContain('lofibot restore <file.db> [--force]')
   })
 
-  it('fails closed without a valid ui token and never starts listening', () => {
+  it('rejects the removed ui command without creating business state', () => {
     const home = tempDir('lofibot-wiring-ui-')
-    for (const args of [['ui'], ['ui', '--token', 'too-short']]) {
-      const result = runCli(home, args, { LOFIBOT_UI_TOKEN: '' })
-      expect(result.status, result.stderr).not.toBe(0)
-      expect(result.stderr).toContain('requires a token of at least 16 characters')
-      expect(result.stdout).not.toContain('listening on')
-    }
+    const result = runCli(home, ['ui'])
+    expect(result.status, result.stderr).not.toBe(0)
+    expect(result.stdout).not.toContain('listening on')
+    expect(fs.existsSync(path.join(home, 'lofibot.db'))).toBe(false)
   })
 
   it('backs up to --out and restores with --force', () => {
