@@ -38,7 +38,19 @@ export async function runClientCommand(home: string, args: string[]): Promise<vo
     console.log(JSON.stringify(await connectClient(home)))
     return
   }
-  if (args.length !== 1 || args[0] !== '--daemon') throw new Error('Usage: lofibot client [--connect|--daemon]')
+  if (args.length === 1 && args[0] === '--stop') {
+    let connection: ClientConnection
+    try { connection = await discoverClientProfile(home) } catch (error) {
+      if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) return
+      throw error
+    }
+    const response = await fetch(connection.address + '/v1/control/shutdown', {
+      method: 'POST', headers: { authorization: 'Bearer ' + connection.token }, signal: AbortSignal.timeout(5_000),
+    })
+    if (response.status !== 202) throw new Error('The shared client backend did not accept shutdown.')
+    return
+  }
+  if (args.length !== 1 || args[0] !== '--daemon') throw new Error('Usage: lofibot client [--connect|--daemon|--stop]')
   const backend = await startClientBackend({ home })
   await new Promise<void>((resolve, reject) => {
     let stopping = false

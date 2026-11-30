@@ -8,7 +8,7 @@ export interface DraftRecovery extends ClientDraft { id: string; conversationId:
 export type SaveDraftResult =
   | { status: 'saved'; draft: ClientDraft }
   | { status: 'conflict'; current: ClientDraft | null; currentRevision: string | null; candidate: DraftRecovery }
-export interface ClientProject { id: string; root: string }
+export interface ClientProject { id: string; root: string; enabled?: boolean; validation?: 'pending' | 'validated' }
 export interface ClientPreferences { version: 1; theme: 'system' | 'light' | 'dark'; sidebarCollapsed: boolean }
 
 const DRAFT = 'client_draft_v1'
@@ -93,8 +93,8 @@ export class ClientState {
         !path.isAbsolute(root) || path.normalize(root) !== root) throw new Error('Expected validated canonical project root')
     return this.store.atomic(() => {
       const existing = this.listProjects().find(project => project.root === root)
-      if (existing) return existing
-      const project = { id: randomUUID(), root }
+      if (existing?.enabled === true && existing.validation === 'validated') return existing
+      const project: ClientProject = { ...(existing ?? {}), id: existing?.id ?? randomUUID(), root, enabled: true, validation: 'validated' }
       this.store.putDoc(PROJECT, project.id, project)
       return project
     }, 'immediate')

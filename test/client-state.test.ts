@@ -100,3 +100,14 @@ test('a cleared draft retains its revision so stale initial saves become recover
     expect(a.readDraft('chat')?.text).toBe('new draft after clear')
   } finally { first.close(); second.close() }
 })
+
+test('explicit validated registration promotes an imported pending project without changing its ID', () => {
+  const home = fixture(), store = new Store(home)
+  try {
+    store.putDoc('client_project_v1', 'imported', { id: 'imported', root: '/trusted/root', enabled: false, validation: 'pending' })
+    const state = new ClientState(store)
+    expect(state.listProjects()[0]).toMatchObject({ enabled: false })
+    expect(state.registerValidatedProjectRoot('/trusted/root')).toMatchObject({ id: 'imported', enabled: true, validation: 'validated' })
+    expect(state.listProjects()).toHaveLength(1)
+  } finally { store.close() }
+})

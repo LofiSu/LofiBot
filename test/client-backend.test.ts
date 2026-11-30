@@ -8,10 +8,10 @@ import { discoverClientProfile } from '../src/client/discovery.ts'
 
 test('backend owns one Runtime per profile and both hosts attach to its durable state', async () => {
   const home = mkdtempSync(join(tmpdir(), 'client-backend-'))
-  const backend = await startClientBackend({ home, model: new MockModel() })
+  const backend = await startClientBackend({ home, model: new MockModel(), assetsDirectory: false })
   try {
     expect(await discoverClientProfile(home)).toEqual(backend.connection)
-    await expect(startClientBackend({ home, model: new MockModel() })).rejects.toMatchObject({ code: 'EADDRINUSE' })
+    await expect(startClientBackend({ home, model: new MockModel(), assetsDirectory: false })).rejects.toMatchObject({ code: 'EADDRINUSE' })
     const request = async (type: string) => {
       const response = await fetch(backend.connection.address + '/v1/conversations/local/requests', {
         method: 'POST', headers: { authorization: `Bearer ${backend.connection.token}`, origin: 'dsh-app://app', 'content-type': 'application/json' },

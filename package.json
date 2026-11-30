@@ -22,7 +22,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts",
+    "build": "tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts && node scripts/build-client.mjs",
     "prepack": "pnpm build",
     "demo": "NODE_NO_WARNINGS=1 tsx src/cli/demos/run.ts",
     "demo:local": "NODE_NO_WARNINGS=1 tsx src/cli/demo.ts",
@@ -56,6 +56,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@xterm/xterm": "^6.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   }
