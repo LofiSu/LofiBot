@@ -113,15 +113,20 @@ it.each(['classify', 'redirect', 'rotate-key', 'oversized-success', 'oversized-e
       const requestsBeforeRestart = payloads.length
       expect(requestsBeforeRestart).toBeGreaterThan(0)
       rejectRequests = false
-      server = start('fixture-replacement-key')
       const db = new DatabaseSync(path.join(home, 'lofibot.db'), { readOnly: true })
       try {
+        // Serve claims due Inbox events at startup and then on a 60 s pulse.
+        // Restart after the retry is due so the startup drain claims it.
+        const retryAt = Number((db.prepare("SELECT ready_at AS readyAt FROM inbox_events WHERE source = 'benny-triage'")
+          .get() as { readyAt: number }).readyAt)
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, retryAt - Date.now() + 100)))
+        server = start('fixture-replacement-key')
         // A mismatch defers the claimed event without requesting another provider.
         const queued = db.prepare("SELECT ready_at AS readyAt FROM inbox_events WHERE source = 'benny-triage' AND run_id IS NULL")
         await vi.waitFor(() => {
           expect(payloads).toHaveLength(requestsBeforeRestart)
           expect(Number(queued.get()?.readyAt)).toBeGreaterThan(Date.now() + 8_000)
-        }, { timeout: 8_000 })
+        }, { timeout: 15_000 })
       } finally {
         db.close()
       }
@@ -167,4 +172,4 @@ it.each(['classify', 'redirect', 'rotate-key', 'oversized-success', 'oversized-e
     if (receiverPort !== undefined) await close(receiver)
     fs.rmSync(home, { recursive: true, force: true })
   }
-}, 22_000)
+}, 40_000)
