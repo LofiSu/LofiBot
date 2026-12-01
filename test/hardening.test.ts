@@ -401,7 +401,7 @@ describe('subscription removal (M5/T21)', () => {
 })
 
 describe('HttpOpenAI failure handling (M7)', () => {
-  it('does not reject a turn on malformed tool arguments', async () => {
+  it('rejects malformed tool arguments with a controlled protocol error', async () => {
     const server = createServer((_request, response) => {
       response.setHeader('content-type', 'application/json')
       response.end(JSON.stringify({
@@ -418,13 +418,14 @@ describe('HttpOpenAI failure handling (M7)', () => {
     const port = typeof address === 'object' && address ? address.port : 0
     try {
       const model = new HttpOpenAI(`http://127.0.0.1:${port}/v1`, 'test-key', 'test-model', 2_000)
-      const out = await model.complete({
+      await expect(model.complete({
         role: 'worker',
         messages: [{ role: 'user', content: 'probe' }],
         tools: [],
+      })).rejects.toMatchObject({
+        code: 'INVALID_TOOL_CALLS',
+        message: 'Model returned an invalid tool call batch.',
       })
-      expect(out.toolCalls).toEqual([])
-      expect(out.text).toContain('malformed')
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
