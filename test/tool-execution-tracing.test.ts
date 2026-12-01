@@ -5,6 +5,7 @@ import {afterEach,expect,it} from 'vitest'
 import {InMemorySpanExporter} from '@opentelemetry/sdk-trace'
 import {createAgentTracing} from '../src/harness/tracing.ts'
 import {ToolRegistry} from '../src/harness/tools.ts'
+import {ToolExecutor} from '../src/harness/tools/executor.ts'
 import {Store} from '../src/store/sqlite.ts'
 import {Metrics} from '../src/metrics/metrics.ts'
 import {SessionJournal} from '../src/harness/session.ts'
@@ -73,4 +74,26 @@ it('reports export failure when the exporter never calls back',async()=>{
  const statuses:unknown[]=[]
  const tracing=createAgentTracing({LOFIBOT_TRACE_ENABLED:'1'},String,{export(){},shutdown:async()=>{}},status=>statuses.push(status))!
  try {await tracing.run('fixture','CHAIN',{},undefined,async()=>1);await tracing.flush();expect(tracing.diagnostics?.().state).toBe('export_failed');expect(statuses).toContainEqual({state:'export_failed',reason:'EXPORT_FAILED'})}finally{await tracing.shutdown()}
+})
+
+it.each([false,true])('does not report success when configured receipt store closes (beforeDispatch=%s)',async(beforeDispatch)=>{
+ let open=!beforeDispatch,effects=0
+ const receipts:unknown[]=[]
+ const store={get isOpen(){return open},putDoc:(_kind:string,_id:string,value:unknown)=>receipts.push(value)} as unknown as Store
+ const execution=new ToolExecutor().execute({call:{id:'closed-store',name:'fixture',args:{}},store,
+  resolve:async()=>({name:'fixture',description:'fixture',parameters:{type:'object'}}),authorize:()=>{},
+  invoke:async()=>{effects++;open=false;return {sent:true}}})
+ await expect(execution).rejects.toMatchObject({code:beforeDispatch?'NOT_AVAILABLE':'OUTCOME_UNKNOWN'})
+ expect(effects).toBe(beforeDispatch?0:1)
+ expect(receipts).toHaveLength(beforeDispatch?0:1)
+})
+
+it('retains textual tool result payloads while filtering binary and secret content',async()=>{
+ const f=fixture()
+ const tools=new ToolRegistry({...f.tools['deps'],redact:(value:string)=>value.replaceAll('known-private','[redacted]'),env:{readFile:async()=> 'visible tool output known-private'} as unknown as EnvPort})
+ await tools.invoke({id:'read-result',name:'read_file',args:{path:'fixture.txt'}},{role:'worker',sessionId:'worker_fixture'})
+ await f.tracing.flush()
+ const output=String(f.exporter.getFinishedSpans()[0].attributes['output.value'])
+ expect(output).toContain('visible tool output')
+ expect(output).not.toContain('known-private')
 })

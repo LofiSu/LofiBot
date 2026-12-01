@@ -68,12 +68,13 @@ function toolManifest(input: unknown, redact: (text: string) => string): Record<
   if (!input || typeof input !== 'object') return {}
   const tools = Object.getOwnPropertyDescriptor(input,'tools')?.value
   if (!Array.isArray(tools)) return {}
-  const manifest: {name:string;schemaDigest:string}[] = []
+  // This digest describes the redacted preview, never an authorization version.
+  const manifest: {name:string;capturedSchemaDigest:string}[] = []
   let bytes = 2
   for (const tool of tools.slice(0,128)) {
     const name = tool && typeof tool === 'object' ? Object.getOwnPropertyDescriptor(tool,'name')?.value : undefined
     const schema = tool && typeof tool === 'object' ? Object.getOwnPropertyDescriptor(tool,'parameters')?.value : undefined
-    const entry = {name:typeof name === 'string' ? redact(name).slice(0,128) : '[unavailable]',schemaDigest:createHash('sha256').update(capture(schema,redact)).digest('hex')}
+    const entry = {name:typeof name === 'string' ? redact(name).slice(0,128) : '[unavailable]',capturedSchemaDigest:createHash('sha256').update(capture(schema,redact)).digest('hex')}
     const size = Buffer.byteLength(JSON.stringify(entry))+1
     if (bytes+size > 14_000) break
     manifest.push(entry)

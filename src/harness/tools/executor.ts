@@ -53,13 +53,14 @@ export class ToolExecutor {
       }
       spec = await input.resolve()
       input.authorize()
+      if (input.store && !input.store.isOpen) throw new ToolBoundaryError('NOT_AVAILABLE', 'execution receipt store is closed')
       validateToolInput(spec, call.args)
     } catch (error) {
       if (input.tracing) return input.tracing.run('tool.rejected','TOOL',attributes,input.call?.args,async()=>{throw error})
       throw error
     }
     attributes['tool.name'] = spec.name
-    const operation = async (): Promise<{outcome:string;data:T}> => {
+    const operation = async (): Promise<{outcome:string;result:T}> => {
       const call = input.call
       const receipt = { version:1,executionId,tool:spec.name,...input.scope,
         callId:call.id,argsDigest:createHash('sha256').update(JSON.stringify(call.args)).digest('hex'),
@@ -68,6 +69,7 @@ export class ToolExecutor {
       let data: T
       try { data = await input.invoke() }
       catch (error) {
+        if (input.store && !input.store.isOpen) throw new ToolBoundaryError('OUTCOME_UNKNOWN','execution receipt store closed during execution; verify before retry')
         const safe = controlledToolError(error)
         if (input.store?.isOpen) {
           try { input.store.putDoc('tool_execution',executionId,{...receipt,outcome:safe.code==='OUTCOME_UNKNOWN'?'unknown':'failed',errorCode:safe.code,durationMs:performance.now()-started,finishedAt:new Date().toISOString()}) }
@@ -78,6 +80,7 @@ export class ToolExecutor {
       const record = data && typeof data === 'object' ? data as Record<string,unknown> : undefined
       const outcome = typeof record?.code === 'number' && record.code !== 0 ? 'execution_failed'
         : record?.held === true || record?.status === 'pending' ? 'approval_wait' : 'succeeded'
+      if (input.store && !input.store.isOpen) throw new ToolBoundaryError('OUTCOME_UNKNOWN','execution returned after its receipt store closed; verify before retry')
       if (input.store?.isOpen) {
         try { input.store.putDoc('tool_execution',executionId,{...receipt,outcome,durationMs:performance.now()-started,finishedAt:new Date().toISOString()}) }
         catch {
@@ -87,12 +90,12 @@ export class ToolExecutor {
           throw new ToolBoundaryError('OUTCOME_UNKNOWN','execution returned but its durable outcome could not be saved; verify before retry')
         }
       }
-      return {outcome,data}
+      return {outcome,result:data}
     }
     const spanName = /^[A-Za-z0-9_-]{1,64}$/.test(spec.name) ? `tool.${spec.name}` : 'tool.external'
     const result = input.tracing
       ? await input.tracing.run(spanName,'TOOL',attributes,input.call.args,operation)
       : await operation()
-    return result.data
+    return result.result
   }
 }
