@@ -72,10 +72,12 @@ it('classifies local artifact processing failure as unknown without retrying the
  const s=source(undefined,{maxArtifactBytes:16})
  await expect(invoke(s,{bytes:32})).rejects.toMatchObject({code:'OUTCOME_UNKNOWN',status:'unknown',retryable:false})
 })
-it('recovers a lock left by a definitely missing process without discarding retained artifacts',async()=>{
- const root=path.join(home(),'workspace');fs.mkdirSync(root,{mode:0o700});fs.writeFileSync(path.join(root,'.artifact.lock'),JSON.stringify({pid:2147483647,token:'old-crashed-writer'}),{mode:0o600})
- const result=await invoke(source(root),{mode:'text'})
- expect(fs.readFileSync(result.paths[0],'utf8')).toBe('[redacted]');expect(fs.existsSync(path.join(root,'.artifact.lock'))).toBe(false)
+it('requires explicit host recovery for an existing stale lock without deleting it',async()=>{
+ const root=path.join(home(),'workspace');fs.mkdirSync(root,{mode:0o700});const lock=path.join(root,'.artifact.lock')
+ const value=JSON.stringify({pid:2147483647,token:'old-crashed-writer'});fs.writeFileSync(lock,value,{mode:0o600})
+ await expect(invoke(source(root),{mode:'text'})).rejects.toThrow(/ARTIFACT_BUSY.*explicit host recovery/)
+ expect(fs.readFileSync(lock,'utf8')).toBe(value)
+ expect(fs.readdirSync(root)).toEqual(['.artifact.lock'])
 })
 it('refuses a live writer lock rather than racing its quota accounting',async()=>{
  const root=path.join(home(),'workspace');fs.mkdirSync(root,{mode:0o700});fs.writeFileSync(path.join(root,'.artifact.lock'),JSON.stringify({pid:process.pid,token:'active-writer'}),{mode:0o600})
@@ -141,4 +143,32 @@ it('redacts untrusted MIME metadata before writing its sidecar or returning it',
  const manifest=path.join(path.dirname(result.paths[0]),`${result.artifacts[0].id}.meta.json`)
  expect(fs.readFileSync(manifest,'utf8')).not.toContain('TOKEN_ARTIFACT_SENTINEL')
  expect(JSON.stringify(result)).not.toContain('TOKEN_ARTIFACT_SENTINEL')
+})
+it('accepts a valid artifact at the default four MiB limit',async()=>{
+ const result=await invoke(source(),{bytes:4*1024*1024})
+ expect(result.artifacts[0].bytes).toBe(4*1024*1024)
+ expect(fs.statSync(result.paths[0]).size).toBe(4*1024*1024)
+})
+it('does not read beyond max bytes plus one if a file grows after its size check',async()=>{
+ const s=source(undefined,{maxArtifactBytes:16}),owner={sessionId:'growth-owner'}
+ const result=await s.invoke('mcp__fixture__artifact',{bytes:8},undefined,owner) as ArtifactResult
+ const target=fs.statSync(result.paths[0]),originalStat=fs.fstatSync,originalRead=fs.readFileSync,originalReadSync=fs.readSync
+ let targetStats=0,unboundedBytesRead=0,boundedBytesRead=0
+ const statSpy=vi.spyOn(fs,'fstatSync').mockImplementation(((fd:number,...args:unknown[])=>{
+  const stat=Reflect.apply(originalStat,fs,[fd,...args]) as fs.Stats
+  if(stat.ino===target.ino && stat.dev===target.dev && ++targetStats===2)fs.appendFileSync(result.paths[0],Buffer.alloc(1024*1024))
+  return stat
+ }) as typeof fs.fstatSync)
+ const readSpy=vi.spyOn(fs,'readFileSync').mockImplementation(((file:fs.PathOrFileDescriptor,...args:unknown[])=>{
+  const value=Reflect.apply(originalRead,fs,[file,...args]) as Buffer|string
+  if(typeof file==='number' && originalStat(file).ino===target.ino)unboundedBytesRead=Buffer.byteLength(value)
+  return value
+ }) as typeof fs.readFileSync)
+ const boundedSpy=vi.spyOn(fs,'readSync').mockImplementation(((fd:number,...args:unknown[])=>{
+  const count=Reflect.apply(originalReadSync,fs,[fd,...args]) as number
+  if(originalStat(fd).ino===target.ino)boundedBytesRead+=count
+  return count
+ }) as typeof fs.readSync)
+ try{expect(()=>s.readArtifact('fixture',result.artifacts[0].id,owner)).toThrow(/ARTIFACT_LIMIT/)}finally{statSpy.mockRestore();readSpy.mockRestore();boundedSpy.mockRestore()}
+ expect(targetStats).toBeGreaterThanOrEqual(2);expect(unboundedBytesRead+boundedBytesRead).toBeLessThanOrEqual(17)
 })

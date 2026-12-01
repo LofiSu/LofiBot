@@ -2,7 +2,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
-import { isLocalProcessAlive } from '../shared/process-alive.ts'
 
 export interface ArtifactOwner { sessionId: string; ticketId?: string }
 export interface McpArtifactLimits {
@@ -52,6 +51,8 @@ function detectedType(data: Buffer, text: boolean): { type?: string; extension: 
  * Private retained MCP artifacts. Synchronous batch writes serialize quota checks
  * in this process; a no-follow exclusive lock refuses competing process writers.
  * Payload bytes are bounded separately from <=4KiB metadata and artifact count.
+ * Existing locks, including stale ones, require explicit host recovery after
+ * quiescing writers. No process automatically unlinks another writer's lock.
  * Legacy returned paths remain an OS-trust compatibility surface, not an ACL.
  */
 export class McpArtifactStore {
@@ -128,28 +129,28 @@ export class McpArtifactStore {
     return data
   }
 
-  private acquireLock(root:string,lock:string):number {
-    for(let attempt=0;attempt<2;attempt++) {
-      try {
-        const fd=fs.openSync(lock,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|NO_FOLLOW,0o600)
-        try {
-          this.assertDescriptor(fd,root,lock)
-          fs.writeFileSync(fd,JSON.stringify({pid:process.pid,token:randomUUID()}))
-          return fd
-        } catch(error) {fs.closeSync(fd);try{fs.unlinkSync(lock)}catch{/* Preserve failure. */}throw error}
-      } catch(error) {
-        if((error as NodeJS.ErrnoException).code!=='EEXIST') throw error
-        // Recover only a definite dead writer. Malformed/unknown owner remains busy.
-        let stale=false
-        try {
-          const value=JSON.parse(this.readPrivate(root,lock,1024).toString('utf8')) as {pid?:unknown}
-          stale=typeof value.pid==='number' && Number.isSafeInteger(value.pid) && value.pid>0 && !isLocalProcessAlive(value.pid)
-        } catch {/* A lock without trustworthy process identity is not ours to remove. */}
-        if(!stale || attempt>0)break
-        try{fs.unlinkSync(lock)}catch{break}
+  private acquireLock(root: string, lock: string): number {
+    let fd: number
+    try {
+      fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NO_FOLLOW, 0o600)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        // Never reclaim by pathname: another recovery process may have replaced
+        // a stale lock with its active lock after we inspected the old one.
+        // Host recovery must quiesce writers and inspect/remove the lock explicitly.
+        throw new UserError('ARTIFACT_BUSY: artifact writer lock exists; explicit host recovery is required; retained files were not changed')
       }
+      throw error
     }
-    throw new UserError('ARTIFACT_BUSY: artifact writer is active or requires recovery; storage was not changed')
+    try {
+      this.assertDescriptor(fd, root, lock)
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token: randomUUID() }))
+      return fd
+    } catch (error) {
+      fs.closeSync(fd)
+      try { fs.unlinkSync(lock) } catch { /* Preserve failure. */ }
+      throw error
+    }
   }
 
   private decode(input: ArtifactInput): Buffer {
@@ -160,12 +161,25 @@ export class McpArtifactStore {
       return Buffer.from(safe,'utf8')
     }
     const encoded=input.base64??''
-    if(encoded.length>4*Math.ceil(this.limits.maxArtifactBytes/3) || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+    if(encoded.length>4*Math.ceil(this.limits.maxArtifactBytes/3) || !this.validBase64(encoded)) {
       throw new UserError('ARTIFACT_LIMIT: invalid or oversized base64 artifact')
     }
     const data=Buffer.from(encoded,'base64')
-    if(data.byteLength>this.limits.maxArtifactBytes) failLimit()
+    if(data.byteLength>this.limits.maxArtifactBytes || data.toString('base64') !== encoded) failLimit()
     return data
+  }
+
+  private validBase64(encoded: string): boolean {
+    if (encoded.length % 4 !== 0) return false
+    let padding = 0
+    for (let index = 0; index < encoded.length; index++) {
+      const code = encoded.charCodeAt(index)
+      if (code === 61) {
+        if (++padding > 2 || index < encoded.length - 2) return false
+      } else if (padding || !((code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+        || (code >= 48 && code <= 57) || code === 43 || code === 47)) return false
+    }
+    return true
   }
 
   private ensurePrivateDirectory(dir:string):void {
@@ -188,9 +202,24 @@ export class McpArtifactStore {
     created.push(file)
     try { this.assertDescriptor(fd,root,file);fs.fchmodSync(fd,0o600);fs.writeFileSync(fd,data) } finally { fs.closeSync(fd) }
   }
-  private readPrivate(root:string,file:string,maxBytes:number):Buffer {
-    const fd=fs.openSync(file,fs.constants.O_RDONLY|NO_FOLLOW)
-    try { this.assertDescriptor(fd,root,file);if(fs.fstatSync(fd).size>maxBytes)failLimit();return fs.readFileSync(fd) } finally { fs.closeSync(fd) }
+  private readPrivate(root: string, file: string, maxBytes: number): Buffer {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | NO_FOLLOW)
+    try {
+      this.assertDescriptor(fd, root, file)
+      if (fs.fstatSync(fd).size > maxBytes) failLimit()
+      const chunks: Buffer[] = []
+      let total = 0
+      for (;;) {
+        // A regular file can grow after fstat. Never use readFileSync(fd), which
+        // can allocate/read the newly grown size without honoring our cap.
+        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes - total + 1))
+        const count = fs.readSync(fd, chunk, 0, chunk.length, null)
+        if (count === 0) return Buffer.concat(chunks, total)
+        total += count
+        if (total > maxBytes) failLimit()
+        chunks.push(chunk.subarray(0, count))
+      }
+    } finally { fs.closeSync(fd) }
   }
   private usage(root:string,server:string):{serverBytes:number;totalBytes:number;serverCount:number} {
     let serverBytes=0,totalBytes=0,serverCount=0

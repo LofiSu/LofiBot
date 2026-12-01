@@ -209,7 +209,8 @@ export class McpToolSource implements McpToolSourceLike {
     } catch (error) {
       this.deps.metrics.increment('mcp.call_error')
       const code = error instanceof UserError && /^ARTIFACT_(PATH|LIMIT|BUSY|DENIED):/.exec(error.message)?.[0].slice(0,-1)
-      throw new McpOutcomeUnknownError(`mcp tool result could not be stored${code ? ` (${code})` : ''}; outcome unknown, do not repeat the external operation`)
+      const recovery = code === 'ARTIFACT_BUSY' ? '; explicit host recovery is required after quiescing artifact writers' : ''
+      throw new McpOutcomeUnknownError(`mcp tool result could not be stored${code ? ` (${code})` : ''}${recovery}; outcome unknown, do not repeat the external operation`)
     }
   }
 
