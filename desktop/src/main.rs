@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod native_worker;
 mod file_browser;
 mod git_browser;
 mod inspection_preview;
@@ -108,6 +109,7 @@ struct InterruptedSend {
 }
 
 struct Chat {
+    search: TextEdit,
     draft: TextEdit,
     drafts: Option<drafts::Drafts>,
     draft_revision: u64,
@@ -172,6 +174,7 @@ struct Chat {
 impl Default for Chat {
     fn default() -> Self {
         Self {
+            search: TextEdit::new(""),
             draft: TextEdit::new(""),
             drafts: None,
             draft_revision: 0,
@@ -1291,7 +1294,7 @@ impl Chat {
         {
             return width;
         }
-        self.pane_widths.get(&project).copied().unwrap_or_default().get(pane)
+        self.pane_widths.get(&project).or_else(|| self.pane_widths.get(&0)).copied().unwrap_or_default().get(pane)
     }
 
     fn persist_pane_width(&mut self, project: u64, pane: settings::Pane, width: f32) {
@@ -1492,6 +1495,22 @@ fn terminal_ime(chat: &mut Chat, ime: &rune::Ime, tx: &mut Tx) -> bool {
 }
 
 fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--native-worker") {
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            if args.len() < 2 || (args.len() - 2) % 2 != 0 || args.len() > 258 {
+                return Err("Expected --native-worker ROOT [--approved-root PRIMARY]".into());
+            }
+            let mut approved = Vec::new();
+            for pair in args[2..].chunks_exact(2) {
+                if pair[0] != "--approved-root" { return Err("Unknown worker startup argument".into()); }
+                approved.push(std::path::PathBuf::from(&pair[1]));
+            }
+            native_worker::run(std::path::Path::new(&args[1]), &approved).map_err(Into::into)
+        })();
+        if let Err(error) = result { eprintln!("LofiBot worker: {error}"); std::process::exit(1); }
+        return;
+    }
     App::new(AppSpec {
         min_size: Some((920.0, 460.0)),
         scenes: &[("example", Chat::fixture)],

@@ -91,13 +91,13 @@ impl Panel {
 
     pub(crate) fn select_project(&mut self, project: Option<u64>, root: Option<&std::path::Path>) {
         self.project = project;
-        let layout = project.and_then(|id| self.layouts.get(&id)).copied().unwrap_or_default();
+        let layout = project.and_then(|id| self.layouts.get(&id)).or_else(|| self.layouts.get(&0)).copied().unwrap_or_default();
         self.open = layout.open;
         self.layout_unavailable = false;
         if self.open {
             self.claim_layout();
         }
-        let layout = project.and_then(|id| self.layouts.get(&id)).copied().unwrap_or_default();
+        let layout = project.and_then(|id| self.layouts.get(&id)).or_else(|| self.layouts.get(&0)).copied().unwrap_or_default();
         self.open = layout.open;
         self.height = layout.height.filter(|height| (130.0..=520.0).contains(height));
         let running = self.tabs.iter().filter(|tab| tab.project == project && *tab.terminal.status() == TerminalStatus::Running).count();

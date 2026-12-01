@@ -14,7 +14,6 @@ pub(crate) enum BotState {
 }
 
 impl BotState {
-    const ALL: [Self; 4] = [Self::Idle, Self::Working, Self::Waiting, Self::Done];
 
     fn index(self) -> usize {
         match self {
@@ -90,9 +89,9 @@ fn avatar(image: Option<&Image>, label: &str, size: f32) -> El {
     let frame = el()
         .w(size)
         .h(size)
-        .radius(size * 0.22)
-        .clip_rounded(size * 0.22)
-        .fill(tone("#272735"))
+        .radius(size * 0.5)
+        .clip_rounded(size * 0.5)
+        .fill(tone("#eeeeee"))
         .role("img")
         .label(label);
     match image {
@@ -124,8 +123,8 @@ fn control(
         .px(12.0)
         .center()
         .radius(18.0)
-        .fill(if active { tone("#2c51bd") } else { tone("#202020") })
-        .hover(tone("#343434"))
+        .fill(if active { tone("#dedede") } else { tone("#f1f1f1") })
+        .hover(tone("#e5e5e5"))
         .child(text(title).font(type_::LABEL).color(theme.text))
         .on_press(action)
 }
@@ -135,7 +134,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
     if !chat.fixture {
         roster = roster.child(text("Projects").font(type_::LABEL).color(theme.text_secondary));
         roster = roster.child(el().key("open-project").role("button").label("Open folder")
-            .focusable(true).padding(9.0).radius(8.0).fill(tone("#202020"))
+            .focusable(true).padding(9.0).radius(8.0).fill(tone("#f1f1f1"))
             .child(text("Open folder").font(type_::LABEL).color(theme.text))
             .on_press_tx(Chat::choose_project));
         roster = roster.child(control("project-all", "All conversations", theme,
@@ -145,7 +144,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             let name = project.root.file_name().unwrap_or(project.root.as_os_str()).to_string_lossy().into_owned();
             roster = roster.child(el().key(format!("project-{id}")).role("button").label(name.clone())
                 .focusable(true).padding(9.0).radius(8.0)
-                .fill(tone(if chat.selected_project == Some(id) { "#2c51bd" } else { "#202020" }))
+                .fill(tone(if chat.selected_project == Some(id) { "#dedede" } else { "#f1f1f1" }))
                 .child(text(name).font(type_::LABEL).color(theme.text))
                 .on_press(move |chat: &mut Chat| chat.select_project(Some(id))));
         }
@@ -159,44 +158,32 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         if chat.selected_project.is_some() && project.map(|project| project.id) != chat.selected_project {
             continue;
         }
+        if !session.title.to_lowercase().contains(&chat.search.text.to_lowercase()) { continue; }
         let id = session.id.clone();
         let active = id == chat.conversation;
         roster = roster.child(el().key(format!("conversation-{id}"))
-            .w_full().padding(9.0).radius(8.0)
-            .fill(if active { tone("#242424") } else { tone("#111111") })
+            .w_full().padding(14.0).radius(18.0)
+            .fill(if active { tone("#e5e5e5") } else { tone("#f5f5f5") })
             .focusable(!chat.busy).role("button").label(session.title.clone())
-            .child(text(session.title.clone()).font(type_::LABEL).color(theme.text).w_full())
+            .child(row().center_y().gap(12.0).child(main_avatar(chat, 38.0))
+                .child(text(session.title.clone()).font(type_::BODY).color(theme.text).w_full()))
             .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
     }
     if !chat.fixture && !chat.busy {
         roster = roster.child(control("new-conversation", "New conversation", theme, false, Chat::new_conversation));
-    }
-    roster = roster.child(text("Bot states").font(type_::LABEL).color(theme.text_secondary));
-
-    for state in BotState::ALL {
-        roster = roster.child(
-            row().key(format!("status-{}", state.index()))
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .padding(9.0)
-                .radius(9.0)
-                .fill(if state == chat.state { tone("#242424") } else { tone("#121212") })
-                .child(state_avatar(chat, state, 32.0))
-                .child(col().gap(2.0)
-                    .child(text(state.name()).font(type_::BODY).color(theme.text))
-                    .child(text(state.label()).font(type_::LABEL).color(theme.text_secondary))),
-        );
     }
     col().key("desktop-sidebar")
         .w(chat.pane_width(crate::settings::Pane::Sidebar))
         .h_full()
         .padding(14.0)
         .gap(14.0)
-        .fill(tone("#111111"))
+        .fill(tone("#f5f5f5"))
         .child(col().w_full().center_y().gap(8.0).py(18.0)
-            .child(main_avatar(chat, 56.0))
+            .child(main_avatar(chat, 72.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text)))
+        .child(text_input(&chat.search, type_::BODY).key("session-search").label("Search conversations")
+            .placeholder("搜索会话", theme.text_secondary).color(theme.text).h(38.0).px(12.0)
+            .radius(19.0).fill(tone("#ffffff")).on_edit(|chat: &mut Chat| &mut chat.search))
         .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
         .child(control("sidebar-inspector", "Workspace details", theme, false, Chat::toggle_inspector))
 }
@@ -205,7 +192,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     let waiting = chat.busy || chat.approvals.pending.is_some();
     let transcript = session_view::read_only(
         chat,
-        session_view::palette::pal(true),
+        session_view::palette::pal(false),
         &chat.timeline.transcript.session,
         Some(&chat.timeline.transcript),
     );
@@ -224,7 +211,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .placeholder("Message LofiBot", theme.text_secondary)
         .color(theme.text)
         .grow(1.0).shrink().min_w(0.0)
-        .h(40.0).px(9.0)
+        .h(64.0).px(12.0)
         .on_edit(|state: &mut Chat| &mut state.draft)
         .on_input_change(|state: &mut Chat, _| state.save_draft())
         .on_submit(|state: &mut Chat, _| state.send());
@@ -236,11 +223,11 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     let terminal = crate::terminal_panel::view(chat, theme);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let terminal: Option<El> = None;
-    col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
+    col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0).fill(tone("#ffffff"))
         .child(row().w_full().h(48.0).center()
             .child(row().key("conversation-profile").role("button").label("LofiBot details")
                 .focusable(true).center_y().gap(7.0).px(12.0).h(38.0)
-                .radius(19.0).fill(tone("#202020"))
+                .radius(19.0).fill(tone("#f1f1f1"))
                 .child(main_avatar(chat, 22.0))
                 .child(text("LofiBot").font(type_::BODY).color(theme.text))
                 .on_press(Chat::toggle_inspector))
@@ -265,8 +252,8 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .children(chat.draft_error.or(chat.draft_save_failed.then_some("Could not save the draft."))
                 .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
             .children(recovered_drafts(chat, theme))
-            .child(row().w_full().h(46.0).center_y().gap(5.0).px(5.0)
-                .radius(19.0).fill(tone("#202020")).border(1.0, tone("#343434"))
+            .child(row().w_full().h(78.0).center_y().gap(8.0).px(12.0)
+                .radius(30.0).fill(tone("#ffffff")).border(1.0, tone("#e5e5e5"))
                 .child(input)
                 .children(chat.can_cancel_active_task().then(||
                     control("stop-task", "Stop task", theme, false, Chat::cancel_active_task)))
@@ -323,7 +310,7 @@ fn approval_panel(chat: &Chat, theme: Theme) -> El {
     }
     for approval in &chat.approvals.entries {
         let mut card = col().key(format!("approval-{}", approval.approval_id))
-            .w_full().gap(6.0).padding(9.0).radius(9.0).fill(tone("#202020"))
+            .w_full().gap(6.0).padding(9.0).radius(9.0).fill(tone("#f1f1f1"))
             .child(text(approval.task_title.clone()).font(type_::BODY).color(theme.text).w_full())
             .child(text(approval.requested_at.clone()).font(type_::LABEL).color(theme.text_secondary).w_full())
             .child(text(approval.question.clone()).font(type_::BODY).color(theme.text).w_full());
@@ -376,7 +363,7 @@ fn approval_panel(chat: &Chat, theme: Theme) -> El {
             ContinuationState::Failed => "Approval processing failed",
         };
         panel = panel.child(col().key(format!("continued-{}-{}", item.task_id, item.approval_id))
-            .w_full().gap(6.0).padding(9.0).radius(9.0).fill(tone("#202020"))
+            .w_full().gap(6.0).padding(9.0).radius(9.0).fill(tone("#f1f1f1"))
             .child(text(format!("{decision} · {}", item.task_id)).font(type_::BODY).color(theme.text).w_full())
             .child(text(status).font(type_::LABEL).color(theme.text_secondary).w_full()));
     }
@@ -434,7 +421,7 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
             .child(caption(path.to_string_lossy().into_owned()));
         match result {
             Ok(InspectionPreview::Code(_)) => {
-                let palette = session_view::palette::pal(true);
+                let palette = session_view::palette::pal(false);
                 preview = preview.grow(1.0).min_h(0.0).child(
                     inspection_preview::view(chat, palette, project_id, path, None)
                         .grow(1.0).min_h(0.0),
@@ -468,7 +455,7 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
         let folder = entry.kind == EntryKind::Directory;
         let label = if folder { format!("{name}/") } else { name };
         panel = panel.child(el().key(key).role("button").label(label.clone()).focusable(!files.loading)
-            .w_full().padding(6.0).radius(6.0).hover(tone("#343434"))
+            .w_full().padding(6.0).radius(6.0).hover(tone("#e5e5e5"))
             .child(text(label).font(type_::LABEL).color(theme.text).w_full().wrap())
             .on_press(move |chat: &mut Chat| {
                 if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
@@ -552,7 +539,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
         return panel.child(match &preview.contents {
             Ok(InspectionPreview::Code(_) | InspectionPreview::Diff(_)) => {
                 inspection_preview::view(
-                    chat, session_view::palette::pal(true), project_id, path, Some(preview.side),
+                    chat, session_view::palette::pal(false), project_id, path, Some(preview.side),
                 ).grow(1.0).min_h(0.0)
             }
             Ok(InspectionPreview::Raw(Preview::Text(contents))) if contents.is_empty() => {
@@ -621,7 +608,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
         let path = change.path.clone();
         panel = panel.child(el().key(format!("git-file-{project_id}-{path:?}"))
             .role("button").label(label.clone()).focusable(true).w_full().padding(6.0).radius(6.0)
-            .hover(tone("#343434")).child(text(label).font(type_::LABEL).color(theme.text).w_full().wrap())
+            .hover(tone("#e5e5e5")).child(text(label).font(type_::LABEL).color(theme.text).w_full().wrap())
             .on_press(move |chat: &mut Chat| {
                 if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                     git.show(path.clone(), side);
@@ -667,7 +654,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     let body = match chat.inspector_tab {
         InspectorTab::Details => col().w_full().gap(9.0)
             .child(text("Current status").font(type_::LABEL).color(theme.text_secondary))
-            .child(row().center_y().gap(10.0).padding(10.0).fill(tone("#202020")).radius(9.0)
+            .child(row().center_y().gap(10.0).padding(10.0).fill(tone("#f1f1f1")).radius(9.0)
                 .child(state_avatar(chat, chat.state, 31.0))
                 .child(text(chat.state.label()).font(type_::BODY).color(theme.text)))
             .child(text(chat.model.as_deref().unwrap_or("No active model"))
@@ -731,11 +718,11 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     } else {
         body.key(scroll_key).scroll(ScrollSpec::default())
     };
-    col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
+    col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone("#f5f5f5"))
         .child(row().w_full().child(el().grow(1.0))
             .child(control("close-details", "Close", theme, false, |chat| chat.set_inspector(false))))
-        .child(col().w_full().center_y().gap(10.0)
-            .child(main_avatar(chat, 56.0))
+        .child(col().w_full().center().gap(16.0).py(20.0)
+            .child(main_avatar(chat, 80.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
         .child(tabs)
         .child(project_tabs)
@@ -749,7 +736,7 @@ fn resize_divider(chat: &Chat, pane: crate::settings::Pane) -> El {
         Pane::Inspector => ("resize-inspector", "Resize workspace details", -1.0),
     };
     let project = chat.selected_project.unwrap_or_default();
-    el().key(key).label(title).w(6.0).h_full().fill(tone("#222222")).hover(tone("#343434"))
+    el().key(key).label(title).w(6.0).h_full().fill(tone("#222222")).hover(tone("#e5e5e5"))
         .on_drag(move |chat: &mut Chat, drag, _| {
             if chat.selected_project.unwrap_or_default() != project {
                 return;
@@ -775,10 +762,10 @@ fn resize_divider(chat: &Chat, pane: crate::settings::Pane) -> El {
 }
 
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
-    let theme = tok::theme(true);
+    let theme = tok::theme(false);
     let workspace = row().w_full().h_full()
         .pt(cx.titlebar_inset())
-        .fill(tone("#131313"))
+        .fill(tone("#ffffff"))
         .child(sidebar(chat, theme))
         .child(resize_divider(chat, crate::settings::Pane::Sidebar))
         .child(conversation(chat, theme));
@@ -787,7 +774,7 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     } else {
         workspace
     };
-    workspace.children(session_view::overlays(chat, session_view::palette::pal(true), cx))
+    workspace.children(session_view::overlays(chat, session_view::palette::pal(false), cx))
 }
 
 #[cfg(test)]
