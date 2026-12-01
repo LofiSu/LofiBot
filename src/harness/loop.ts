@@ -1,6 +1,7 @@
 import { controlledToolError } from './tools/executor.ts'
 import { randomUUID } from 'node:crypto'
-import { jobDeliveryCancelled } from './jobs.ts'
+import { ChildJobRunner, cancelOwnedJob, jobDeliveryCancelled, type JobExecution, type ChildToolExecutor } from './jobs.ts'
+import type { EnvPort } from '../shared/ports.ts'
 import { buildContext, ContextBudgetError } from '../context/builder.ts'
 import { completeWithContext } from '../context/invocation.ts'
 import { buildSessionContext } from '../context/session.ts'
@@ -62,6 +63,8 @@ export interface HarnessOptions {
   redact: (text: string) => string
   log: (line: string) => void
   jobDelayMs: number
+  env?: EnvPort
+  childToolExecutor?: ChildToolExecutor
   teams?: TeamRegistry
   /** Unseen human guidance for a Router/Worker turn. Marks it injected for that audience. */
   takeGuidance?: (ticketId: string, audience: 'worker' | 'router') => string[]
@@ -199,10 +202,12 @@ export class Harness {
   /** Tickets whose Worker turn promise has not settled yet. */
   private readonly activeWorkers = new Set<string>()
   private readonly queueLimit: number
+  private readonly childJobs?: ChildJobRunner
   private draining = false
 
   constructor(private readonly opts: HarnessOptions) {
     this.queueLimit = normalizeQueueLimit(opts.queueLimit)
+    if (opts.env) this.childJobs = new ChildJobRunner({store:opts.store,env:opts.env,model:opts.models?.worker ?? opts.model,journal:opts.journal,redact:opts.redact,log:opts.log,tracing:opts.tracing,toolExecutor:opts.childToolExecutor})
     const byRole = Object.entries(opts.models ?? {})
       .filter(([, model]) => model != null)
       .map(([role, model]) => `${role}=${model.name}`)
@@ -584,6 +589,7 @@ export class Harness {
    * pump to that turn's `finally` and never overlap two Worker turns.
    */
   release(ticketId: string): void {
+    this.childJobs?.cancelTicket(ticketId)
     if (this.activeWorkers.has(ticketId)) return
     this.pump()
   }
@@ -695,6 +701,9 @@ export class Harness {
     if (ticket.collab?.paused) {
       this.opts.log(`[collab] resume refused ticketId=${ticket.id} still-paused`)
       return Promise.resolve()
+    }
+    for (const job of this.opts.store.listJobs().filter(row => row.ticketId === ticket.id)) {
+      if (this.opts.store.getDoc('job_completion',job.id)) this.scheduleJob(job)
     }
     const assignment = ticket.assignments.at(-1)
     if (!assignment) throw new Error(`ticket ${ticket.id} has no assignment`)
@@ -858,67 +867,72 @@ export class Harness {
     return this.track(work)
   }
 
+  cancelJob(jobId: string, owner: {sessionId:string;ticketId?:string}): ReturnType<typeof cancelOwnedJob> {
+    return this.childJobs ? this.childJobs.cancel(jobId,owner) : cancelOwnedJob(this.opts.store,jobId,owner)
+  }
+
+  stopChildJobs(): void { this.childJobs?.stop() }
+
   scheduleJob(job: { id: string; sessionId: string; ticketId: string }): void {
     if (this.scheduledJobIds.has(job.id)) return
     this.scheduledJobIds.add(job.id)
-    const done = new Promise<void>((resolve, reject) => {
-      setTimeout(() => {
-        try {
-          if (!this.opts.store.isOpen) {
-            resolve()
-            return
-          }
-          // stop_job marks the row stopped. The timer must not resurrect it.
-          const store = this.opts.store
-          const row = store.getJob(job.id)
-          const pending = store.getDoc<{ prompt: string }>('job_completion', job.id)
-          if (!row || row.status === 'stopped' || jobDeliveryCancelled(store, job.id) || (row.status !== 'running' && !pending)) {
-            if (row?.status === 'stopped' || jobDeliveryCancelled(store, job.id)) store.deleteDoc('job_completion', job.id)
-            this.opts.log(`[job] async job skipped jobId=${job.id} status=${row?.status ?? 'missing'}`)
-            resolve()
-            return
-          }
-          const ticket = store.getDoc<Ticket>('ticket', job.ticketId)
-          if (!ticket || ticket.ended) {
-            store.atomic(() => {
-              store.completeJob(job.id, 'stopped')
-              store.deleteDoc('job_completion', job.id)
-            })
-            this.opts.log(`[job] async job skipped jobId=${job.id} ticket=${ticket ? 'ended' : 'missing'}`)
-            resolve()
-            return
-          }
-          const prompt = pending?.prompt ?? store.atomic(() => {
-            const teams = this.opts.teams
-            const teamId = teams?.teamIdForJob(job.id)
-            let message = `JOB_DONE\njobId=${job.id}\nticketId=${job.ticketId}`
-            if (teamId && teams) {
-              teams.reportFromMember(job.id, 'member done', 'succeeded')
-              this.opts.log(`[team] member done teamId=${teamId} jobId=${job.id}`)
-              message = `TEAM_MEMBER_DONE\nteamId=${teamId}\njobId=${job.id}\nticketId=${job.ticketId}\naggregate=${teams.aggregateReport(teamId)}`
-            } else {
-              store.completeJob(job.id, 'succeeded')
-              this.opts.log(`[job] async job finished jobId=${job.id} status=succeeded`)
-            }
-            store.putDoc('job_completion', job.id, { prompt: message })
-            return message
-          })
-          this.opts.log(`[job] completion trigger session=${job.sessionId} jobId=${job.id}`)
-          const turn = this.enqueue(job.sessionId, () => store.withJobApprovalContinuation(job, async () => {
-            if (!store.isOpen || jobDeliveryCancelled(store, job.id) || store.getJob(job.id)?.status === 'stopped'
-              || !store.getDoc('job_completion', job.id)) return
-            await this.run(job.sessionId, 'worker', job.ticketId, prompt)
-            if (store.isOpen) store.deleteDoc('job_completion', job.id)
-          }))
-          this.track(turn)
-          turn.then(() => resolve(), reject)
-        } catch (error) {
-          reject(error instanceof Error ? error : new Error(String(error)))
+    const store=this.opts.store
+    const done=new Promise<void>(resolve=>setTimeout(resolve,this.opts.jobDelayMs)).then(async()=>{
+      if(!store.isOpen)return
+      const row=store.getJob(job.id)
+      const pending=store.getDoc<{prompt:string}>('job_completion',job.id)
+      if(!row||row.status==='stopped'||jobDeliveryCancelled(store,job.id)){
+        if(row)store.deleteDoc('job_completion',job.id)
+        this.opts.log(`[job] async job skipped jobId=${job.id} status=${row?.status??'missing'}`)
+        return
+      }
+      const ticket=store.getDoc<Ticket>('ticket',job.ticketId)
+      if(!ticket||ticket.ended){
+        this.cancelJob(job.id,{sessionId:job.sessionId,ticketId:job.ticketId})
+        this.opts.log(`[job] async job skipped jobId=${job.id} ticket=${ticket?'ended':'missing'}`)
+        return
+      }
+      let prompt=pending?.prompt
+      if(prompt&&!store.getDoc('job_execution',job.id))prompt='LEGACY_RESULT_UNVERIFIED\nHistorical timer result has no real execution evidence; do not claim this work ran.\n'+prompt
+      if(!prompt){
+        const receipt=store.getDoc<JobExecution>('job_execution',job.id)
+        const resumableResult=receipt?.version===1&&receipt.delivery==='pending'&&['succeeded','failed'].includes(receipt.state)
+        if(row.status!=='running'&&!resumableResult)return
+        if(!resumableResult){
+          if(!this.childJobs){store.completeJob(job.id,'failed');return}
+          await this.childJobs.run(row)
         }
-      }, this.opts.jobDelayMs)
-    })
-    const release = () => { this.scheduledJobIds.delete(job.id) }
-    void done.then(release, release)
+        if(!store.isOpen)return
+        const execution=store.getDoc<JobExecution>('job_execution',job.id)
+        if(!execution||execution.delivery==='cancelled'||jobDeliveryCancelled(store,job.id))return
+        const actual=store.getJob(job.id)!
+        const teamId=this.opts.teams?.teamIdForJob(job.id)
+        if(teamId){
+          this.opts.teams!.reportFromMember(job.id,execution.summary??execution.errorCode??actual.status,actual.status)
+          this.opts.log(`[team] member done teamId=${teamId} jobId=${job.id} status=${actual.status}`)
+        }
+        prompt=[teamId?'TEAM_MEMBER_DONE':'JOB_DONE',`jobId=${job.id}`,`ticketId=${job.ticketId}`,
+          ...(teamId?[`teamId=${teamId}`]:[]),`status=${execution.state}`,`summary=${execution.summary??''}`,
+          `artifactIds=${execution.artifacts.map(a=>a.id).join(',')}`,'Use read_job_result for the owned result. Do not claim successful execution unless status is succeeded.'].join('\n')
+        store.putDoc('job_completion',job.id,{prompt})
+        this.opts.log(`[job] async job finished jobId=${job.id} status=${actual.status}`)
+      }
+      this.opts.log(`[job] completion trigger session=${job.sessionId} jobId=${job.id}`)
+      const completion=prompt
+      const turn=this.enqueue(job.sessionId,()=>store.withJobApprovalContinuation(job,async()=>{
+        if(!store.isOpen||jobDeliveryCancelled(store,job.id)||store.getJob(job.id)?.status==='stopped'||!store.getDoc('job_completion',job.id))return
+        const current=store.getDoc<Ticket>('ticket',job.ticketId)
+        if(!current||current.ended||current.collab?.paused||current.collab?.approvals?.some(approval=>approval.status==='pending'))return
+        await this.run(job.sessionId,'worker',job.ticketId,completion,undefined,[],undefined,job.id)
+        if(store.isOpen){
+          store.deleteDoc('job_completion',job.id)
+          const execution=store.getDoc<JobExecution>('job_execution',job.id)
+          if(execution?.version===1&&!jobDeliveryCancelled(store,job.id))store.putDoc('job_execution',job.id,{...execution,delivery:'delivered'})
+        }
+      }))
+      this.track(turn)
+      await turn
+    }).finally(()=>{this.scheduledJobIds.delete(job.id)})
     this.pendingJobs.push(done)
   }
 
@@ -1070,7 +1084,7 @@ export class Harness {
 
   private async run(
     sessionId: string, role: Role, ticketId: string | undefined, prompt: string, evidenceText?: string,
-    pendingEvidence: string[] = [], onModelFailure?: () => void,
+    pendingEvidence: string[] = [], onModelFailure?: () => void, continuationJobId?: string,
   ): Promise<void> {
     if (!this.opts.store.isOpen) return
     // A resident Router owns one stable creation time; a ticket turn must not
@@ -1110,7 +1124,8 @@ export class Harness {
         prompts: this.opts.prompts,
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
-        pause: () => this.pauseReason(ticketId, prompt, role === 'worker'),
+        pause: () => continuationJobId && jobDeliveryCancelled(this.opts.store,continuationJobId)
+          ? 'job continuation cancelled' : this.pauseReason(ticketId, prompt, role === 'worker'),
         onModelFailure,
       })
     } finally {

@@ -1,9 +1,12 @@
+import { createChildJob, parseChildJobInput } from './jobs.ts'
 import type { JobRow } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 
 export interface TeamMemberSpec {
   name: string
   role?: string
+  task?: string
+  inputs?: string[]
 }
 
 export interface TeamMember {
@@ -74,7 +77,7 @@ export class TeamRegistry {
     if (input.members.length > MAX_TEAM_MEMBERS) {
       throw new Error(`spawnTeam supports at most ${MAX_TEAM_MEMBERS} members`)
     }
-    const specs: { name: string; role: string }[] = []
+    const specs: { name: string; role: string; task?: string; inputs?: string[] }[] = []
     const names = new Set<string>()
     for (const raw of input.members as unknown[]) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -85,16 +88,15 @@ export class TeamRegistry {
       if (names.has(name)) throw new Error(`spawnTeam duplicate member: ${name}`)
       names.add(name)
       const role = spec.role === undefined ? 'member' : labelOf(spec.role, `role for ${name}`)
-      specs.push({ name, role })
+      const task = spec.task === undefined ? undefined : parseChildJobInput({...spec,name})
+      specs.push({ name, role, ...(task ? {task:task.task,inputs:task.inputs} : {}) })
     }
+    const created = this.store.atomic(() => {
     const id = `team_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
     const members: TeamMember[] = specs.map(spec => {
-      const job = this.store.createJob({
-        sessionId: input.parentSessionId,
-        ticketId: input.ticketId,
-        name: `team:${spec.name}`,
-      })
-      this.jobToTeam.set(job.id, id)
+      const job = spec.task === undefined ? this.store.createJob({
+        sessionId: input.parentSessionId, ticketId: input.ticketId, name: `team:${spec.name}`,
+      }) : createChildJob(this.store, {sessionId:input.parentSessionId,ticketId:input.ticketId}, {name:spec.name,task:spec.task,inputs:spec.inputs})
       return {
         jobId: job.id,
         name: spec.name,
@@ -109,9 +111,11 @@ export class TeamRegistry {
       members,
       createdAt: new Date().toISOString(),
     }
-    this.teams.set(id, team)
     this.persist(team)
     return team
+    })
+    this.hydrate(created)
+    return created
   }
 
   getTeam(teamId: string): TeamRecord | undefined {
@@ -122,7 +126,7 @@ export class TeamRegistry {
   }
 
   describeTopology(teamId: string): string {
-    const team = this.cached(teamId)
+    const team = this.getTeam(teamId)
     return team ? describeTopologyOf(team) : ''
   }
 
@@ -169,13 +173,13 @@ export class TeamRegistry {
   }
 
   aggregateReport(teamId: string): string {
-    const team = this.cached(teamId)
+    const team = this.getTeam(teamId)
     return team ? aggregateReportOf(team) : ''
   }
 
   /** Every team the store has recorded, in creation order. */
   listTeams(): TeamRecord[] {
-    return this.store.listDocs<TeamRecord>('team')
+    return this.store.listDocs<TeamRecord>('team').map(team => { this.synchronize(team); return team })
   }
 
   /** Teams spawned under one ticket, in creation order. */
@@ -203,16 +207,13 @@ export class TeamRegistry {
   }
 
   private synchronize(team: TeamRecord): void {
-    let changed = false
     for (const member of team.members) {
       const status = this.store.getJob(member.jobId)?.status
-      if (status && status !== member.status) { member.status = status; changed = true }
+      if (status && status !== member.status) member.status = status
     }
     if (!team.completedAt && team.members.every(member => member.status !== 'running')) {
       team.completedAt = new Date().toISOString()
-      changed = true
     }
-    if (changed) this.persist(team)
   }
 
   /** Persist the team row so a restart (or an offline CLI) can still read it. */

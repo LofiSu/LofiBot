@@ -2,7 +2,7 @@ import type { AgentTracing } from './tracing.ts'
 import { ToolCatalog, type CatalogTool } from './tools/catalog.ts'
 import { builtinInputSchema } from './tools/input-schema.ts'
 import { ToolExecutor } from './tools/executor.ts'
-import { cancelOwnedJob } from './jobs.ts'
+import { assertChildJobOwner, cancelOwnedJob, createChildJob, parseChildJobInput, readOwnedJobResult } from './jobs.ts'
 import { desktopPreviewScope } from './desktop-reply-preview.ts'
 import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
 import type { MemoryImage } from '../memory/image.ts'
@@ -80,6 +80,8 @@ export interface ToolDeps {
   metrics: Metrics
   redact: (text: string) => string
   log: (line: string) => void
+  cancelJob?: (jobId: string, owner: { sessionId: string; ticketId?: string }) => ReturnType<typeof cancelOwnedJob>
+  childJobsEnabled?: boolean
   scheduleJob: (job: { id: string; sessionId: string; ticketId: string }) => void
   routerTurn: (prompt: string) => Promise<void>
   finalizeDesktopReply?: (ticketId: string, draft: string, thread: string | undefined) =>
@@ -147,6 +149,9 @@ export class ToolRegistry {
         env: deps.env,
         log,
         scheduleJob: deps.scheduleJob,
+        childJobsEnabled: deps.childJobsEnabled,
+        cancelJob: deps.cancelJob,
+        redact: deps.redact,
         routerTurn: deps.routerTurn,
         teams: deps.teams,
         publishFeaturePr: deps.publishFeaturePr,
@@ -199,6 +204,7 @@ export class ToolRegistry {
     this.deps.assertCurrentToolPermissions?.()
     const definitions: CatalogTool[] = this.tools.map(tool => {
       let reason: string | undefined
+      if (['start_job','spawn_team'].includes(tool.name) && this.deps.childJobsEnabled !== true) reason = 'CHILD_EXECUTOR_UNCONFIGURED'
       if (tool.name === 'create_worker') reason = 'REPLACED_BY_DISPATCH_WORK'
       if (['spawn_team','team_status','complete_team'].includes(tool.name) && !this.deps.teams) reason = 'TEAM_EXECUTOR_UNCONFIGURED'
       if (tool.name === 'publish_feature_pr' && !this.deps.publishFeaturePr) reason = 'PUBLISHER_UNCONFIGURED'
@@ -580,6 +586,9 @@ interface WorkerToolDeps {
   store: Store
   env: EnvPort
   log: (line: string) => void
+  redact: (text: string) => string
+  cancelJob?: (jobId: string, owner: { sessionId: string; ticketId?: string }) => ReturnType<typeof cancelOwnedJob>
+  childJobsEnabled?: boolean
   scheduleJob: (job: { id: string; sessionId: string; ticketId: string }) => void
   routerTurn: (prompt: string) => Promise<void>
   teams?: TeamRegistry
@@ -942,12 +951,14 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
     },
     {
       name: 'start_job',
-      description: 'Start an async job and return immediately.',
-      parameters: schema({ name: { type: 'string' } }),
+      description: 'Start a bounded local-text child task with independent read_file/write_file workspace. No shell, network, memory or delegation. Read its actual result with read_job_result.',
+      parameters: { type: 'object', required: ['name','task'], additionalProperties: false, properties: {name:{type:'string',minLength:1,maxLength:80},task:{type:'string',minLength:1,maxLength:8000},inputs:{type:'array',maxItems:16,items:{type:'string'}}} },
       roles: ['worker'],
       run: guard('worker', 'start_job', async (args, ctx) => {
-        const ticketId = ctx.ticketId ?? String(args.ticketId ?? '')
-        const job = store.createJob({ sessionId: ctx.sessionId, ticketId, name: String(args.name ?? 'job') })
+        const input = parseChildJobInput(args)
+        if (!deps.childJobsEnabled) throw new UserError('child job executor is not configured')
+        const job = createChildJob(store, ctx, {...input, task:deps.redact(input.task)})
+        const ticketId = job.ticketId
         log(`[job] async job started jobId=${job.id} status=started`)
         deps.scheduleJob({ id: job.id, sessionId: ctx.sessionId, ticketId })
         return { status: 'started', jobId: job.id }
@@ -955,16 +966,14 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
     },
     {
       name: 'spawn_team',
-      description: 'Spawn a Worker-internal team. Members are opaque to the Router.',
-      parameters: schema({
-        members: { type: 'string', description: `JSON array of {name,role?} or comma-separated names (max ${MAX_TEAM_MEMBERS})` },
-      }),
+      description: 'Run a bounded team of local-text child tasks. Each member needs name and task; role is descriptive, never a permission. No shell/network or parent actions.',
+      parameters: {type:'object',required:['members'],additionalProperties:false,properties:{members:{type:'array',minItems:1,maxItems:MAX_TEAM_MEMBERS,items:{type:'object',required:['name','task'],additionalProperties:false,properties:{name:{type:'string'},task:{type:'string'},role:{type:'string'},inputs:{type:'array',maxItems:16,items:{type:'string'}}}}}}},
       roles: ['worker'],
       run: guard('worker', 'spawn_team', async (args, ctx) => {
         if (!deps.teams) throw new UserError('team registry not configured')
-        const ticketId = ctx.ticketId ?? ''
-        if (!ticketId) throw new UserError('spawn_team needs a ticket')
         const members = parseTeamMembers(args.members)
+        if (!deps.childJobsEnabled) throw new UserError('child job executor is not configured')
+        const ticketId = assertChildJobOwner(store,ctx).id
         const team = deps.teams.spawnTeam({ parentSessionId: ctx.sessionId, ticketId, members })
         for (const m of team.members) {
           deps.scheduleJob({ id: m.jobId, sessionId: ctx.sessionId, ticketId })
@@ -1015,11 +1024,18 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
     },
 
     {
+      name: 'read_job_result',
+      description: 'Read the actual outcome, summary and bounded text artifacts from a child job owned by this parent worker. Outputs are proposals; apply them explicitly using write_file.',
+      parameters: {type:'object',required:['jobId'],additionalProperties:false,properties:{jobId:{type:'string'}}},
+      roles: ['worker'],
+      run: guard('worker','read_job_result',async(args,ctx)=>readOwnedJobResult(store,String(args.jobId ?? ''),ctx)),
+    },
+    {
       name: 'stop_job',
       description: 'Stop a running job.',
       parameters: schema({ jobId: { type: 'string' } }),
       roles: ['worker'],
-      run: guard('worker', 'stop_job', async (args, ctx) => cancelOwnedJob(store, String(args.jobId ?? ''), ctx)),
+      run: guard('worker', 'stop_job', async (args, ctx) => (deps.cancelJob ?? ((id, owner) => cancelOwnedJob(store,id,owner)))(String(args.jobId ?? ''), ctx)),
     },
     {
       name: 'publish_feature_pr',
@@ -1442,33 +1458,15 @@ function watchdogTools(
 }
 
 /** Parse model-supplied team members and fail with a clear error, never a raw TypeError. */
-function parseTeamMembers(raw: unknown): { name: string; role?: string }[] {
-  const isMember = (item: unknown): boolean => (
-    item !== null && typeof item === 'object' && !Array.isArray(item)
-  )
-  if (Array.isArray(raw)) {
-    if (!raw.every(isMember)) throw new UserError('spawn_team members must be an array of {name, role?} objects')
-    return raw as { name: string; role?: string }[]
-  }
-  if (typeof raw !== 'string') {
-    throw new UserError('spawn_team members must be a JSON array or comma-separated names')
-  }
-  const trimmed = raw.trim()
-  if (!trimmed) throw new UserError('spawn_team members must not be empty')
-  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      throw new UserError('spawn_team members is not valid JSON')
-    }
-    if (!Array.isArray(parsed)) throw new UserError('spawn_team members must be a JSON array')
-    if (!parsed.every(isMember)) {
-      throw new UserError('spawn_team members must be a JSON array of {name, role?} objects')
-    }
-    return parsed as { name: string; role?: string }[]
-  }
-  return trimmed.split(',').map(name => ({ name: name.trim() })).filter(member => member.name)
+function parseTeamMembers(raw: unknown): { name: string; task: string; role?: string; inputs?: string[] }[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_TEAM_MEMBERS) throw new UserError('spawn_team members must be a nonempty array of task objects')
+  return raw.map(value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new UserError('spawn_team members must be task objects')
+    const member = value as Record<string, unknown>
+    const input = parseChildJobInput(member)
+    if (member.role !== undefined && typeof member.role !== 'string') throw new UserError('spawn_team role must be a string')
+    return { ...input, ...(member.role === undefined ? {} : {role:member.role as string}) }
+  })
 }
 
 /** A worker session may only inspect or settle teams it spawned for its own ticket. */

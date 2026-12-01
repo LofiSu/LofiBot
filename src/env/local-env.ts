@@ -286,7 +286,23 @@ export class LocalEnv implements EnvPort {
     }
     try {
       this.assertFdContained(fd, cwd, full)
-      return this.redact(fs.readFileSync(fd, 'utf8'))
+      const limit = opts?.maxReadBytes
+      if (limit === undefined) return this.redact(fs.readFileSync(fd, 'utf8'))
+      if (!Number.isSafeInteger(limit) || limit < 0) throw new UserError('invalid read byte limit')
+      if (fs.fstatSync(fd).size > limit) throw new UserError('file exceeds read byte limit')
+      // A file can grow after fstat. Read at most limit+1 bytes from the same
+      // validated descriptor, rather than trusting its earlier size.
+      const chunks: Buffer[] = []
+      let total = 0
+      while (total <= limit) {
+        const chunk = Buffer.alloc(Math.min(64 * 1024, limit - total + 1))
+        const bytes = fs.readSync(fd, chunk, 0, chunk.length, null)
+        if (bytes === 0) break
+        total += bytes
+        if (total > limit) throw new UserError('file exceeds read byte limit')
+        chunks.push(chunk.subarray(0, bytes))
+      }
+      return this.redact(Buffer.concat(chunks, total).toString('utf8'))
     } finally {
       fs.closeSync(fd)
     }

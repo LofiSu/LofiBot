@@ -55,7 +55,7 @@ describe('T14 Team harness integration', () => {
     const team = runtime.teams.spawnTeam({
       parentSessionId: sessionId,
       ticketId: ticket.id,
-      members: [{ name: 'research' }, { name: 'coder', role: 'implementer' }],
+      members: [{ name: 'research', task: 'Research the supplied text.' }, { name: 'coder', role: 'implementer', task: 'Draft a local text fix.' }],
     })
     for (const member of team.members) {
       runtime.harness.scheduleJob({ id: member.jobId, sessionId, ticketId: ticket.id })
@@ -69,7 +69,7 @@ describe('T14 Team harness integration', () => {
     const done = runtime.teams.getTeam(team.id)!
     expect(done.completedAt).toBeTruthy()
     expect(done.members.every(member => member.status === 'succeeded')).toBe(true)
-    expect(done.members.every(member => member.report === 'member done')).toBe(true)
+    expect(done.members.every(member => member.report === 'ok')).toBe(true)
 
     const aggregate = runtime.teams.aggregateReport(team.id)
     expect(aggregate).toContain('research')
@@ -86,7 +86,7 @@ describe('T14 Team harness integration', () => {
     expect(persisted[0]!.members.every(member => member.status === 'succeeded')).toBe(true)
   })
 
-  it('complete_team path finishes a team without waiting for member jobs', async () => {
+  it('complete_team leaves unfinished member jobs running', async () => {
     runtime = Runtime.create({
       home: tempHome(),
       model: scriptedModel,
@@ -101,13 +101,13 @@ describe('T14 Team harness integration', () => {
       members: [{ name: 'alpha' }, { name: 'beta' }],
     })
     const done = runtime.teams.completeTeam(team.id)!
-    expect(done.completedAt).toBeTruthy()
-    expect(done.members.every(member => member.status === 'succeeded')).toBe(true)
-    expect(runtime.store.listJobs().every(job => job.status === 'succeeded')).toBe(true)
-    expect(runtime.store.listDocs<TeamRecord>('team')[0]!.completedAt).toBeTruthy()
+    expect(done.completedAt).toBeUndefined()
+    expect(done.members.every(member => member.status === 'running')).toBe(true)
+    expect(runtime.store.listJobs().every(job => job.status === 'running')).toBe(true)
+    expect(runtime.store.listDocs<TeamRecord>('team')[0]!.completedAt).toBeUndefined()
   })
 
-  it('complete_team after scheduling member jobs suppresses late member turns', async () => {
+  it('complete_team does not replace actual scheduled member work with manufactured success', async () => {
     runtime = Runtime.create({
       home: tempHome(),
       model: scriptedModel,
@@ -123,19 +123,19 @@ describe('T14 Team harness integration', () => {
     const team = runtime.teams.spawnTeam({
       parentSessionId: sessionId,
       ticketId: ticket.id,
-      members: [{ name: 'alpha' }, { name: 'beta' }],
+      members: [{ name: 'alpha', task: 'Analyze alpha.' }, { name: 'beta', task: 'Analyze beta.' }],
     })
     for (const member of team.members) {
       runtime.harness.scheduleJob({ id: member.jobId, sessionId, ticketId: ticket.id })
     }
-    runtime.teams.completeTeam(team.id)
+    expect(runtime.teams.completeTeam(team.id)?.completedAt).toBeUndefined()
     await runtime.jobsSettled()
 
     const bodies = runtime.store.listMessages().map(message => message.body).join('\n')
-    expect(bodies).not.toContain('TEAM_MEMBER_DONE')
+    expect(bodies).toContain('TEAM_MEMBER_DONE')
     expect(runtime.store.listJobs().every(job => job.status === 'succeeded')).toBe(true)
     const done = runtime.teams.getTeam(team.id)!
-    expect(done.members.every(member => member.report === undefined)).toBe(true)
+    expect(done.members.every(member => member.report === 'ok')).toBe(true)
   })
 
   it('spawn_team rejects malformed member payloads with clear errors', async () => {
@@ -160,7 +160,7 @@ describe('T14 Team harness integration', () => {
     await expect(tools.invoke(
       { id: 'p1', name: 'spawn_team', args: { members: '{"name":"a"}' } },
       ctx,
-    )).rejects.toThrow(/JSON array/)
+    )).rejects.toThrow(/array/)
     await expect(tools.invoke(
       { id: 'p2', name: 'spawn_team', args: { members: '[null]' } },
       ctx,
@@ -168,7 +168,7 @@ describe('T14 Team harness integration', () => {
     await expect(tools.invoke(
       { id: 'p3', name: 'spawn_team', args: { members: '[not-json' } },
       ctx,
-    )).rejects.toThrow(/valid JSON/)
+    )).rejects.toThrow(/array/)
     expect(runtime.store.listJobs()).toHaveLength(0)
   })
 

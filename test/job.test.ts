@@ -17,8 +17,9 @@ describe('async job', () => {
     // Deterministic protocol: assert the job machinery, not a live model's tool choice.
     const model = new ScriptedModel(request => {
       if (request.role !== 'worker') return { text: 'router-ok' }
+      if (request.messages[0]?.content.includes('bounded local-text child')) return {text:'probe verified'}
       const started = request.messages.some(message => message.role === 'tool' && message.name === 'start_job')
-      if (!started) return { toolCalls: [{ id: 'job_1', name: 'start_job', args: { name: 'probe' } }] }
+      if (!started) return { toolCalls: [{ id: 'job_1', name: 'start_job', args: { name: 'probe', task: 'Inspect this local text task and return a summary.' } }] }
       return { text: 'worker-done' }
     })
     runtime = freshRuntime({ model })

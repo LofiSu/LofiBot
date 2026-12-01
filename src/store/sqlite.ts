@@ -1325,6 +1325,10 @@ export class Store {
       JOIN jobs j ON j.id = linked.job_id
       WHERE current.run_id = ? AND (j.status = 'running' OR EXISTS (
         SELECT 1 FROM documents WHERE kind = 'job_completion' AND id = j.id
+      ) OR EXISTS (
+        SELECT 1 FROM documents WHERE kind = 'job_execution' AND id = j.id
+          AND json_extract(payload, '$.version') = 1 AND json_extract(payload, '$.delivery') = 'pending'
+          AND json_extract(payload, '$.state') IN ('succeeded','failed')
       ))
       ORDER BY j.id
     `).all(runId) as Array<{ id: string }>

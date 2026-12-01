@@ -165,3 +165,10 @@ describe('T14 TeamRegistry', () => {
     store.close()
   })
 })
+it('projects actual member state without writing through a read-only inspector',()=>{
+ const home=tempHome(),store=new Store(home),teams=new TeamRegistry(store)
+ const team=teams.spawnTeam({parentSessionId:'worker_readonly',ticketId:'readonly',members:[{name:'member'}]})
+ store.completeJob(team.members[0]!.jobId,'stopped');store.close()
+ const readonly=Store.openReadOnly(home)
+ try{expect(new TeamRegistry(readonly).getTeam(team.id)?.members[0]?.status).toBe('stopped')}finally{readonly.close()}
+})

@@ -2081,6 +2081,11 @@ export class Runtime {
       metrics,
       redact,
       log: line => log.info(line),
+      childJobsEnabled: Boolean(env.discardIsolated),
+      cancelJob: (jobId, owner) => {
+        if (!late.harness) throw new Error('harness is not ready')
+        return late.harness.cancelJob(jobId, owner)
+      },
       scheduleJob: job => {
         if (!late.harness) throw new Error('harness is not ready')
         late.harness.scheduleJob(job)
@@ -2157,6 +2162,7 @@ export class Runtime {
       redact,
       log: line => log.info(line),
       jobDelayMs: opts.jobDelayMs ?? 40,
+      env,
       prompts: promptFiles,
       ...(localAgents ? { localAgents: localAgents.list() } : {}),
       ...(skills.size ? { skills: skills.list() } : {}),
@@ -4042,6 +4048,7 @@ export class Runtime {
       // process group, so they would outlive this process. Kill them before
       // draining: shutdown must not block on a slow child, and no child may
       // survive finish().
+      this.harness.stopChildJobs()
       this.localAgents?.killAll()
       this.browserErrands?.killAll()
       await this.inboxDrain
