@@ -2,6 +2,7 @@ import { compactSession } from '../context/compaction.ts'
 import { resolveContextBudget } from '../context/budget.ts'
 import { SessionJournal } from '../harness/session.ts'
 import { randomUUID } from 'node:crypto'
+import { runToolsCommand } from './tools.ts'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -212,6 +213,8 @@ function help(): void {
   pnpm demo:feishu          real Feishu message API smoke (needs app creds)
   pnpm lofibot init
   pnpm lofibot tasks
+  pnpm lofibot tools [--role worker|router|watchdog] [--session <id>] [--json] [--discover]
+                            # read-only configuration preview; --discover starts MCP servers, never invokes tools
   pnpm lofibot panel            # Panel · Execution (tickets, mandate, executor, outbox)
   pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
   pnpm lofibot receipt <ticketId> [--json] # read-only execution evidence from local state
@@ -620,6 +623,10 @@ async function main(): Promise<void> {
   }
   rejectLegacyConfig(process.env)
   const home = defaultHome()
+  if (cmd === 'tools') {
+    await runToolsCommand(home, process.argv.slice(3))
+    return
+  }
   if (cmd === 'demo') {
     // Legacy local fixture flow. `pnpm demo` is the real-channel acceptance runner.
     await runDemo(home)
