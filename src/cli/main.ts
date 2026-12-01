@@ -1,3 +1,4 @@
+import { option } from './args.ts'
 import { compactSession } from '../context/compaction.ts'
 import { resolveContextBudget } from '../context/budget.ts'
 import { SessionJournal } from '../harness/session.ts'
@@ -62,11 +63,6 @@ import { readPackageVersion } from './version.ts'
 import { runEvolutionCommand } from './evolution.ts'
 import { parseApprovalActionId } from './approval-args.ts'
 
-function option(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`)
-  if (index < 0) return undefined
-  return process.argv[index + 1]
-}
 
 /** Positional arguments after `start`, skipping flags (and the value of a value-flag). */
 function bare(start: number, valueFlags: readonly string[] = []): string[] {

@@ -1,3 +1,4 @@
+import { option } from '../args.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { rejectLegacyConfig } from '../../env/legacy-config.ts'
@@ -26,11 +27,6 @@ const SCENARIOS: Scenario[] = [
   { id: 'watchdog', run: runWatchdogDemo },
 ]
 
-function option(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`)
-  if (index < 0) return undefined
-  return process.argv[index + 1]
-}
 
 function flag(name: string): boolean {
   return process.argv.includes(`--${name}`)

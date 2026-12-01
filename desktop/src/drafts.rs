@@ -330,7 +330,6 @@ fn write_record(path: &Path, draft: &Draft) -> io::Result<()> {
     let root = path.parent().ok_or_else(|| io::Error::other("Invalid draft path"))?;
     fs::create_dir_all(root)?;
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    fs::create_dir_all(root)?;
     let temp = root.join(format!(
         ".draft-{}-{}", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
