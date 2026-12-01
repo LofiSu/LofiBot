@@ -3,7 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
+import { ErrorCode, McpError, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { MetricName } from '../metrics/metrics.ts'
 import { UserError } from '../shared/errors.ts'
 import type { McpServerConfig } from './mcp-config.ts'
@@ -31,9 +31,14 @@ const NAME_PREFIX = 'mcp__'
 const LIST_TIMEOUT_MS = 10_000
 const SPILL_LIMIT = 64 * 1024
 const PREVIEW_LIMIT = 500
-/** Keeps the SDK's 60s default request timeout from firing before our own race. */
-const SDK_TIMEOUT_MARGIN_MS = 1_000
 const TIMED_OUT = Symbol('timed-out')
+
+/** A request may have committed external effects despite transport failure. */
+export class McpOutcomeUnknownError extends UserError {
+  readonly code = 'OUTCOME_UNKNOWN'
+  readonly status = 'unknown'
+  readonly retryable = false
+}
 
 const MIME_EXT: Record<string, string> = {
   'image/png': 'png',
@@ -179,25 +184,33 @@ export class McpToolSource implements McpToolSourceLike {
     if (!tool) throw new UserError(`mcp tool ${name} is not configured`)
 
     const timeoutMs = connection.config.timeoutMs
-    let result: CallToolResult | typeof TIMED_OUT
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(), timeoutMs)
+    let result: CallToolResult
     try {
-      // The SDK's own per-request timeout defaults to 60s. Our race owns the
-      // error path, so the SDK cap sits just above it instead of cutting off a
-      // configured 120s image-generation call.
-      result = await withTimeout(
-        connection.client.callTool({ name: tool, arguments: args }, undefined, {
-          timeout: timeoutMs + SDK_TIMEOUT_MARGIN_MS,
-          maxTotalTimeout: timeoutMs + SDK_TIMEOUT_MARGIN_MS,
-        }),
-        timeoutMs,
-      )
+      // Abort at the same deadline observed by the caller. The SDK propagates
+      // cancellation, but a server or its remote service can ignore it.
+      result = await connection.client.callTool({ name: tool, arguments: args }, undefined, {
+        signal: controller.signal,
+        timeout: timeoutMs,
+        maxTotalTimeout: timeoutMs,
+      })
     } catch (error) {
+      if (controller.signal.aborted || (error instanceof McpError && error.code === ErrorCode.RequestTimeout)) {
+        this.deps.metrics.increment('mcp.call_timeout')
+        throw new McpOutcomeUnknownError(`mcp tool ${name} timed out after ${timeoutMs}ms; outcome unknown, do not retry without verification`)
+      }
       this.deps.metrics.increment('mcp.call_error')
-      throw new UserError(`mcp tool ${name} failed: ${this.deps.redact(errorMessage(error))}`)
-    }
-    if (result === TIMED_OUT) {
-      this.deps.metrics.increment('mcp.call_timeout')
-      throw new UserError(`mcp tool ${name} timed out after ${timeoutMs}ms`)
+      if (error instanceof McpError && error.code !== ErrorCode.ConnectionClosed) {
+        // An explicit JSON-RPC error response is different from losing the
+        // transport. Preserve its redacted explanation for existing callers.
+        throw new UserError(`mcp tool ${name} failed: ${this.deps.redact(errorMessage(error))}`)
+      }
+      // No tool result was received, so even a closed connection cannot prove
+      // the requested external operation failed. Do not expose transport bodies.
+      throw new McpOutcomeUnknownError(`mcp tool ${name} did not return a result; outcome unknown, do not retry without verification`)
+    } finally {
+      clearTimeout(deadline)
     }
     const blocks = (result.content ?? []) as McpBlock[]
     if (result.isError === true) {
