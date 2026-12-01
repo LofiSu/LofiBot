@@ -1035,6 +1035,12 @@ export class Runtime {
     // Bound late because the host and the tool ports both reach the Harness.
     const late: { harness?: Harness; runtime?: Runtime; remoteResultWait?: RemoteMeshResultWait } = {}
     const remoteResultTimeoutMs = remoteResultTimeoutMsFromEnv(baseEnv, opts.remoteResultTimeoutMs)
+    const armRemoteResultWait = (ticketId: string, assignmentId: string): void => {
+      if (remoteResultTimeoutMs > 0) {
+        log.info(`[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${assignmentId}`)
+      }
+      late.remoteResultWait?.arm(ticketId, assignmentId)
+    }
     late.remoteResultWait = new RemoteMeshResultWait(remoteResultTimeoutMs, (ticketId, assignmentId) => {
       log.info(
         `[mesh] remote result timeout ticketId=${ticketId} assignmentId=${assignmentId} timeoutMs=${remoteResultTimeoutMs}`,
@@ -1092,12 +1098,7 @@ export class Runtime {
           // wait would otherwise hold the sticky slot forever with no recovery.
           // Transfer the wait to the replacement.
           if (latest) {
-            if (remoteResultTimeoutMs > 0) {
-              log.info(
-                `[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${latest.id}`,
-              )
-            }
-            late.remoteResultWait?.arm(ticketId, latest.id)
+            armRemoteResultWait(ticketId, latest.id)
           }
           return
         }
@@ -1313,17 +1314,11 @@ export class Runtime {
      * the worker that still holds that historical Assignment must be told to
      * stop even though the Ticket no longer reserves any remote slot.
      */
-    const endedRemoteAssignments = (snapshot: Ticket | undefined): Assignment[] => {
-      const latest = snapshot?.assignments.at(-1)
-      const superseded = supersededRemoteAssignments(snapshot)
-      const latestEndedRemote = latest !== undefined
-        && latest.state === 'ended'
-        && latest.node !== undefined
-        && placement.isRemote(latest.node)
-        ? [latest]
-        : []
-      return [...superseded, ...latestEndedRemote]
-    }
+    const endedRemoteAssignments = (snapshot: Ticket | undefined): Assignment[] =>
+      snapshot?.assignments.filter(item =>
+        item.state === 'ended'
+        && item.node !== undefined
+        && placement.isRemote(item.node)) ?? []
     /**
      * Fail-soft, voided cancel for one ended remote Assignment. Targets the
      * node recorded on that Assignment and leaves keep-vs-release untouched;
@@ -1648,12 +1643,7 @@ export class Runtime {
             // Transfer the wait to the replacement, matching the stale-timeout
             // and late dispatch keep-slot paths.
             if (latest) {
-              if (remoteResultTimeoutMs > 0) {
-                log.info(
-                  `[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${latest.id}`,
-                )
-              }
-              late.remoteResultWait?.arm(ticketId, latest.id)
+              armRemoteResultWait(ticketId, latest.id)
             }
             // Still tell every ended remote worker Assignment to stop, but keep
             // the sticky reservation so the live replacement does not lose its
@@ -1768,12 +1758,7 @@ export class Runtime {
               // The replacement's own wait may already be armed; arming is
               // keyed per ticketId and resetting it to the live replacement
               // is the same transfer the other late keep-slot paths make.
-              if (remoteResultTimeoutMs > 0) {
-                log.info(
-                  `[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${currentLatest.id}`,
-                )
-              }
-              late.remoteResultWait?.arm(ticketId, currentLatest.id)
+              armRemoteResultWait(ticketId, currentLatest.id)
               // Keep the sticky with the live replacement, but do not drop the
               // record merely because the sticky was kept: a lost predecessor
               // cancel must stay resendable by a later same-node dispatch.
@@ -2250,12 +2235,7 @@ export class Runtime {
               // forever with no recovery timer. Transfer the wait onto the
               // replacement, like the stale-timeout keep-slot path.
               if (latest) {
-                if (remoteResultTimeoutMs > 0) {
-                  log.info(
-                    `[mesh] remote result wait armed ticketId=${ticket.id} assignmentId=${latest.id}`,
-                  )
-                }
-                late.remoteResultWait?.arm(ticket.id, latest.id)
+                armRemoteResultWait(ticket.id, latest.id)
               }
               return
             }
@@ -2323,24 +2303,14 @@ export class Runtime {
             // the wait, matching the stale-timeout and late-failed-dispatch
             // keep-slot paths.
             if (latest) {
-              if (remoteResultTimeoutMs > 0) {
-                log.info(
-                  `[mesh] remote result wait armed ticketId=${ticket.id} assignmentId=${latest.id}`,
-                )
-              }
-              late.remoteResultWait?.arm(ticket.id, latest.id)
+              armRemoteResultWait(ticket.id, latest.id)
             }
             return
           }
           placement.release(ticket.id)
           return
         }
-        if (remoteResultTimeoutMs > 0) {
-          log.info(
-            `[mesh] remote result wait armed ticketId=${ticket.id} assignmentId=${assignment.id}`,
-          )
-        }
-        late.remoteResultWait?.arm(ticket.id, assignment.id)
+        armRemoteResultWait(ticket.id, assignment.id)
       },
       queueLimit: meshQueue,
       releaseNode: ticketId => releaseSlot(ticketId),
