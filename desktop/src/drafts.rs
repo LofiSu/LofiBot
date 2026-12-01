@@ -30,6 +30,7 @@ enum Command {
         generation: String,
     },
     Flush,
+    Checkpoint(Sender<io::Result<()>>),
     Finish(Sender<io::Result<()>>),
 }
 pub(crate) enum Event {
@@ -137,6 +138,14 @@ impl Drafts {
     pub(crate) fn next(&self) -> Option<Event> {
         self.events.try_recv().ok()
     }
+    /// Flushes queued saves without ending the worker; callers poll the receipt.
+    pub(crate) fn checkpoint(&self) -> io::Result<Receiver<io::Result<()>>> {
+        let (done, wait) = mpsc::channel();
+        self.commands
+            .send(Command::Checkpoint(done))
+            .map_err(|_| io::Error::other("Draft worker stopped"))?;
+        Ok(wait)
+    }
     pub(crate) fn finish(self) -> io::Result<()> {
         let (done, wait) = mpsc::channel();
         self.commands
@@ -193,6 +202,7 @@ fn worker(commands: Receiver<Command>, request: Request, emit: impl Fn(Event)) {
             Some(at) => commands.recv_timeout(at.saturating_duration_since(Instant::now())),
             None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
+        let mut checkpoint = None;
         let finish = match command {
             Ok(Command::Load {
                 conversation,
@@ -265,6 +275,10 @@ fn worker(commands: Receiver<Command>, request: Request, emit: impl Fn(Event)) {
                 None
             }
             Ok(Command::Flush) | Err(RecvTimeoutError::Timeout) => None,
+            Ok(Command::Checkpoint(done)) => {
+                checkpoint = Some(done);
+                None
+            }
             Ok(Command::Finish(done)) => Some(Some(done)),
             Err(RecvTimeoutError::Disconnected) => Some(None),
         };
@@ -332,6 +346,15 @@ fn worker(commands: Receiver<Command>, request: Request, emit: impl Fn(Event)) {
         if failed != save_failed {
             emit(Event::SaveFailed(failed));
             save_failed = failed;
+        }
+        if let Some(done) = checkpoint {
+            let result = failure.as_ref().map_or(Ok(()), |error| {
+                Err(io::Error::new(
+                    error.kind(),
+                    "Draft checkpoint failed; retry after reconnecting",
+                ))
+            });
+            let _ = done.send(result);
         }
         if let Some(done) = finish {
             if let Some(done) = done {
@@ -489,6 +512,53 @@ mod tests {
         let s = state.lock().unwrap();
         assert_eq!(s.draft.as_ref().unwrap()["text"], "other window");
         assert_eq!(s.recovery[0]["text"], "typed before load applied");
+    }
+    #[test]
+    fn a_failed_checkpoint_keeps_pending_text_and_the_worker_can_retry() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (base, state) = backend();
+        let failing = Arc::new(AtomicBool::new(true));
+        let flag = failing.clone();
+        let request: Request = Arc::new(move |method, route, body| {
+            if method == "POST" && flag.load(Ordering::SeqCst) {
+                return Err(io::Error::other("injected offline backend"));
+            }
+            base(method, route, body)
+        });
+        let drafts = draft_worker(request);
+        drafts.save("local".into(), Draft::new("unsaved exact text".into()));
+        assert!(
+            drafts
+                .checkpoint()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .is_err()
+        );
+        assert!(state.lock().unwrap().draft.is_none());
+        failing.store(false, Ordering::SeqCst);
+        drafts
+            .checkpoint()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            state.lock().unwrap().draft.as_ref().unwrap()["text"],
+            "unsaved exact text"
+        );
+        drafts.save("local".into(), Draft::new("still editable".into()));
+        drafts
+            .checkpoint()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            state.lock().unwrap().draft.as_ref().unwrap()["text"],
+            "still editable"
+        );
+        drafts.finish().unwrap();
     }
     #[test]
     fn recovery_acknowledgement_filters_delayed_inventory() {

@@ -211,12 +211,21 @@ pub(crate) fn claim_terminal_layout(home: &Path, project: u64) -> io::Result<fs:
 }
 
 /// Read the shared preferences; no native preference file is loaded or created.
-pub(crate) fn load(_home: &Path) -> WorkspaceSettings {
-    match crate::bridge::shared_request("GET", "/api/workspace/preferences", None) {
-        Ok(value) => from_preferences(&value),
-        Err(_) => from_preferences(&Value::Null),
+pub(crate) fn try_load(_home: &Path) -> io::Result<WorkspaceSettings> {
+    let value = crate::bridge::shared_request("GET", "/api/workspace/preferences", None)?;
+    if value["version"] != 1
+        || !value["sidebarCollapsed"].is_boolean()
+        || !matches!(value["theme"].as_str(), Some("system" | "light" | "dark"))
+    {
+        return Err(io::Error::other("Invalid shared preference response"));
     }
+    Ok(from_preferences(&value))
 }
+
+pub(crate) fn load(home: &Path) -> WorkspaceSettings {
+    try_load(home).unwrap_or_else(|_| from_preferences(&Value::Null))
+}
+
 fn from_preferences(value: &Value) -> WorkspaceSettings {
     let mut widths = PaneWidths::default();
     if let Some(width) = value["sidebarWidth"].as_f64() {
