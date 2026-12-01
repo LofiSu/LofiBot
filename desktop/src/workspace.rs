@@ -817,11 +817,10 @@ mod tests {
         };
         type_into_composer(&mut ui);
         assert_eq!(ui.state.draft.text, "saved draft", "Profile startup cannot accept unsavable text");
-        ui.state.fixture = true;
-        ui.state.draft_loading = true;
+        ui.update(|chat, _| { chat.fixture = true; chat.draft_loading = true; });
         type_into_composer(&mut ui);
         assert_eq!(ui.state.draft.text, "saved draft", "Pending restore cannot overwrite new input");
-        ui.state.draft_loading = false;
+        ui.update(|chat, _| chat.draft_loading = false);
         type_into_composer(&mut ui);
         assert!(ui.state.draft.text.contains("中文"), "Ready composer accepts Chinese input");
     }
