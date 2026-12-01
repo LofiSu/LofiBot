@@ -14,6 +14,7 @@ import {
   seedWorkspaceCheckout,
 } from './git-workspace.ts'
 import { enforceRequiredSandbox } from './sandbox-probe.ts'
+import { BoundedOutput } from './bounded-output.ts'
 import { readIsolationFromEnv, sandboxEnabledFromEnv, wrapBashCommand, type SandboxPolicy } from './seccomp.ts'
 
 function unsharePidRequiredFromEnv(env: NodeJS.ProcessEnv): boolean {
@@ -24,7 +25,7 @@ function unsharePidRequiredFromEnv(env: NodeJS.ProcessEnv): boolean {
 
 export interface LocalEnvOptions {
   timeoutMs?: number
-  /** Cap for one command's stdout/stderr. Excess is truncated, not buffered forever. */
+  /** UTF-8 byte cap per returned stream, including truncation/timeout diagnostics. */
   maxOutputBytes?: number
   /** Parent environment. Only allowlisted names are copied into the child. */
   env?: NodeJS.ProcessEnv
@@ -198,16 +199,10 @@ export class LocalEnv implements EnvPort {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: this.shellEnv(cwd, isolated),
       })
-      let stdout = ''
-      let stderr = ''
+      const stdout = new BoundedOutput(this.maxOutputBytes)
+      const stderr = new BoundedOutput(this.maxOutputBytes)
       let timedOut = false
       let settled = false
-      const append = (current: string, chunk: Buffer): string => {
-        if (current.length >= this.maxOutputBytes) return current
-        const next = current + String(chunk)
-        if (next.length <= this.maxOutputBytes) return next
-        return `${next.slice(0, this.maxOutputBytes)}\n[truncated]`
-      }
       const killGroup = (): void => {
         if (!child.pid) return
         try {
@@ -231,25 +226,21 @@ export class LocalEnv implements EnvPort {
         clearTimeout(timer)
         fn()
       }
-      child.stdout.on('data', chunk => { stdout = append(stdout, chunk) })
-      child.stderr.on('data', chunk => { stderr = append(stderr, chunk) })
+      child.stdout.on('data', chunk => { stdout.append(chunk) })
+      child.stderr.on('data', chunk => { stderr.append(chunk) })
       child.on('error', error => {
         killGroup()
         finish(() => reject(error))
       })
       child.on('close', code => finish(() => resolve({
         code: timedOut ? 124 : (code ?? 1),
-        stdout,
-        stderr: timedOut
-          ? `${stderr}\n[timeout] killed process group after ${this.timeoutMs}ms`
-          : stderr,
+        stdout: stdout.finish(text => this.redact(text)),
+        stderr: stderr.finish(text => this.redact(text), timedOut
+          ? `\n[timeout] killed process group after ${this.timeoutMs}ms`
+          : ''),
       })))
     })
-    return {
-      code: result.code,
-      stdout: this.redact(result.stdout),
-      stderr: this.redact(result.stderr),
-    }
+    return result
   }
 
   private redact(text: string): string {
