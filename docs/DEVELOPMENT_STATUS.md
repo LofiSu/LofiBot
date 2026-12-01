@@ -215,3 +215,7 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ## 2026-12-01 simplification checkpoint
 
 Isolated branch `codex/layered-review-cleanup`, base `36663f6`; earlier checkpoint tables remain historical. Owner chose removal of unconnected dispatch/RSI instead of integrating #177/#187. Pinned review method adopted; unused entries and equivalent repetitions pruned. Final full offline gate: 218 files / 2,224 tests passed, 68 skipped; typecheck/lint/build passed; package smoke 34/34. Independent code/security APPROVE at `d823e81`; rebased onto latest docs-only main `a91f643` with identical source/tests/scripts. PR creation/CI/integration are next. See [audit](CODE_SIMPLIFICATION_REVIEW.md).
+
+## M1 clear local Trace viewer — 2026-12-01
+
+`codex/trace-viewer` source at `0e22aad` passed typecheck/lint/build and full serial offline gate: 221 files / 2,241 tests, 68 skipped. Real stock trace displayed all 756 steps, full 846-character original instruction, meaningful tools/model, error selection and missing-capture warnings. Viewer runs on loopback 8768; production Agent unchanged. See TRACE_VIEWER_REVIEW.md. Next: ordinary PR and exact-head CI.

@@ -149,3 +149,7 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ## 2026-12-01 simplification audit
 
 Read-only agents `audit_dead_code` and `audit_duplication` completed discovery; `review_simplification` and `security_simplification` approved the initial source diff. Both reviewers approved expanded dispatch removal at `d823e81`; no findings retained. All writes, state and integration remain with the main orchestrator.
+
+## M1 clear local Trace viewer — 2026-12-01
+
+Trace viewer backend worker delivered `57e0545` plus original-request correction `d2ccb34`; UI worker delivered `fe05be5` (integrated as `b9c4cb5`). Independent security review and code rereview approved; root performed browser QA, full offline gate and integration with main. Workers did not merge, restart production or alter collector records.
