@@ -442,7 +442,7 @@ reads over SQLite.
 The read-only local UI is a self-contained module: `src/ui/server.ts`
 (`buildSnapshot`, `startUiServer`, required token auth, loopback bind,
 Host/method guards, SSE), `src/ui/render.ts` (server-rendered HTML and escaping),
-and `src/cli/ui.ts` (`runUi`, `registerUi`). It reads visible tickets, threads,
+and `src/cli/ui.ts` (`runUi`). It reads visible tickets, threads,
 outbox metadata for visible tickets (never message bodies), health, metrics, and
 whitelisted lifecycle-event fields without a Session, model, or daemon.
 `lofibot ui` is wired through `main.ts` and stays fail-closed: it needs

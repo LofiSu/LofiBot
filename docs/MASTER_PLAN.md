@@ -605,3 +605,7 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ## M1/M10 Personal Agent live acceptance — 2026-12-01
 
 Phoenix foundation merged in #273 (`36663f6`). The next M1/M10 objective is real public-data Personal Agent acceptance with cross-process lifecycle traces. Stock and X cases are custom adaptations of published benchmarks. First measured baseline is PARTIAL/FAIL, not a product-readiness claim; see `docs/research/2026-12-01-personal-agent-live-results.md`. Prioritize calendar correctness, bounded-turn continuation, final report delivery and scheduled recovery latency before claiming daily always-on reliability.
+
+## 2026-12-01 layered simplification
+
+Owner priority: concise/lightweight code; explicitly remove disconnected dispatch/RSI despite open #177/#187. Adopt the pinned layered-code-review skill, remove proven unused entry points, consolidate equivalent repeated logic, and verify without weakening tests. Audit and deferred items: [CODE_SIMPLIFICATION_REVIEW.md](CODE_SIMPLIFICATION_REVIEW.md). Current branch: `codex/layered-review-cleanup`, base `36663f6`. No implementation is marked integrated until normal PR/CI/owner gates complete.

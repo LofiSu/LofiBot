@@ -782,3 +782,7 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ## M1/M10 Personal Agent live acceptance — 2026-12-01
 
 Collected lifecycle worker evidence: 14 suites/159 tests, typecheck/lint/build passed. Independent review reproduced two handled-outcome defects; parent added RED→GREEN regressions and fixed maintenance errors and cross-dispatcher Outbox attribution (`e11060f`). Finite runner/source/observation worker passed 7 offline tests. Root ran five real-model public cases, independently verified stock source arithmetic, PID/timer ledger and 756-span tree, and preserved PARTIAL/FAIL verdicts. Empty polling spans and macOS lexical temporary paths were corrected after observing real evidence. Full gate pending.
+
+## 2026-12-01 layered simplification
+
+Two fresh read-only auditors traced unused symbols and duplication on `36663f6`. Main reviewer challenged the results and applied the scoped cleanup in an isolated worktree; code/security review approved the first diff. Owner then explicitly chose deletion of the unconnected six-module dispatch subsystem. Its 414-line test file (37 cases) is retired with the feature; no surviving behavior assertion is weakened. Final gate: 218 files / 2,224 tests passed, 68 skipped; type/lint/build passed; package smoke 34/34. Independent code/security approved the expanded diff at `d823e81`.

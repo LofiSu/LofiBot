@@ -149,3 +149,7 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ## M1/M10 Personal Agent live acceptance — 2026-12-01
 
 `phoenix_implementation` delivered lifecycle source/tests (`9433fc1`); `personal_live_cases` delivered bounded public-read scripts/docs/tests (`ff86ac8`, integrated as `222ec95`). `phoenix_code_review` independently approved lifecycle/corrective and final runner diffs; `phoenix_security` approved lifecycle and fixed public-source registry. Root owns all live execution, grading and project state. Workers did not merge or alter production.
+
+## 2026-12-01 simplification audit
+
+Read-only agents `audit_dead_code` and `audit_duplication` completed discovery; `review_simplification` and `security_simplification` approved the initial source diff. Both reviewers approved expanded dispatch removal at `d823e81`; no findings retained. All writes, state and integration remain with the main orchestrator.

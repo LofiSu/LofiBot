@@ -24,7 +24,7 @@ that make a personal agent worth talking to and worth delegating work to.
 | **Approvals** | Dedicated approvals layer | Safety policy | Approval before send, publish, delete, spend | Worker `request_approval` → hold → Router asks → **CLI** `approve` / `deny` / **`dismiss`** (dismiss closes card, no consent) with `actionId` on exact action text → audited RESUME | **Parity on state machine + structured action id**; still **CLI-only** — channel reply cannot approve |
 | **Observability** | Layer inspection, logs | Workspace files are visible | Bot editor | Lifecycle bus, read-only token-gated UI, metrics, health, session journals, offline CLI inspection, execution receipts (#182) | **Ahead** |
 | **Safety / sandbox** | Rules layer, approvals | Safety and security policy last | Approval gates | Default-on fail-closed OS sandbox for bash, env allowlist, secret redaction sentinel, spill ACL, opt-in strict read isolation; fill-only vault (#173) with no read-back | **Ahead for its scope**; specialist CLIs and host reads remain trust boundaries |
-| **Self-improvement** | Editable persona, skills, memory, policy | Agent rewrites its workspace files | Instructions editor | #168 deliver-gate controlled evolution v1; deterministic eval suite — **no full RSI loop on `main`**; [#183](https://github.com/LofiSu/LofiBot/pull/183) open (proposal ingest only) | **Behind on productized RSI**; ahead on repeatable offline verification |
+| **Self-improvement** | Editable persona, skills, memory, policy | Agent rewrites its workspace files | Instructions editor | #168 deliver-gate controlled evolution v1; deterministic eval suite — **no full RSI loop on `main`**; proposal-only dispatch scaffold removed by owner direction (2026-12-01) | **Behind on productized RSI**; ahead on repeatable offline verification |
 
 Legend: **Ahead** means a concrete capability the others do not document;
 **Parity** means the same job with a different design; **Partial** means the
@@ -72,7 +72,7 @@ implementation.
    not principals. Instinct's tier model is the reference if lofibot ever
    supports staff or family.
 6. **Connectors.** Owner-gated Google Workspace (#174) and browser errands (#172) are on `main` but default off with no real-account/browser acceptance. **Email, payment capture, SMS/phone, and a standalone conversational desktop** remain gaps — the difference between "can operate a repo" and "can run errands" on live accounts.
-7. **Self-improvement as a product.** #168 is controlled evolution v1, not a loop that maintains this gap list, scores recent conversations, and lands improvements. [#183](https://github.com/LofiSu/LofiBot/pull/183) adds proposal ingest infrastructure but is **not on `main`**. This document is the inventory; the product RSI closure is still open.
+7. **Self-improvement as a product.** #168 is controlled evolution v1, not a loop that maintains this gap list, scores recent conversations, and lands improvements. The owner chose to remove the disconnected proposal-ingest scaffold on 2026-12-01 rather than integrate #177/#187. This document is the inventory; the product RSI closure is still open.
 
 ## Next sequence
 
@@ -88,9 +88,9 @@ implementation.
 | ~~P2~~ | ~~Browser errand adapter (owner-gated)~~ — shipped in #172 | ✅ local/remote HTTP command path, default off; not leased cloud browser; live browser open |
 | P2 | Real-channel / real-connector acceptance | Recorded operator runs: Feishu send, Google, iMessage, browser errand, vault fill — not assumed from CI |
 | P2 | Email and payment **capture** connectors | Adapter contract, approval gate, offline fakes; distinct from fill-only vault |
-| P2 | Review #183 and #187 | Verify the scheduler through the CLI before closing #177 |
+| P2 | Keep unused dispatch scaffolding removed | Revisit only for a concrete owner task; no pending dispatcher integration |
 | P2 | Principal tiers | Trigger trust tiers, prompt `principal` layer, tests that a group member cannot become the owner |
-| P3 | Full reflection / RSI loop on `main` | Scheduled review → bounded lesson updates with owner approval; beyond #168 v1 and open #183 ingest |
+| P3 | Full reflection / RSI loop on `main` | Scheduled review → bounded lesson updates with owner approval; beyond #168 v1; no separate dispatch scaffold |
 
 ## Rules for closing the gap
 

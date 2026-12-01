@@ -833,3 +833,7 @@ Regression tests failed before the corresponding implementation fixes. Revised l
 ## M1/M10 Personal Agent live acceptance — 2026-12-01
 
 Lifecycle `9433fc1` received security APPROVE and code review found two P2s. Corrective `e11060f` received code APPROVE (14 focused tests); security reviewed the maintenance correction without new exposure. Final code review APPROVE covers empty-poll suppression, canonical evidence paths, task-first prompt ordering and finite child cleanup (14 tests). These approvals cover engineering behavior, not business acceptance: stock calendar/delivery and X scheduling remain failed or partial. Full local and remote gates required before integration.
+
+## 2026-12-01 layered simplification (pre-PR)
+
+Base `36663f6`; branch `codex/layered-review-cleanup`. Independent code and security review approved initial equivalent consolidation/unused-entry removal; security source-diff SHA-256 `36669626607a345652361537012ce75d33e5c3a8b52c379fdc60384721b7ac20`. Independent code and security rereview APPROVE exact expanded commit `d823e81`, 0 Important / 0 Nit. Final full suite 2,224 passed / 68 skipped, type/lint/build passed, package 34/34. Rebased code `8e5a262` differs only by upstream docs/package description; source/test/script diff empty. PR/hosted CI/integration pending.
