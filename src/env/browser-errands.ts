@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { UserError } from '../shared/errors.ts'
-import { ENV_ALLOWLIST, redactKnownSecrets, secretValues } from './sanitize.ts'
+import { ownerAllowedEnv, redactKnownSecrets, secretValues } from './sanitize.ts'
 
 /**
  * Owner-gated browser errands.
@@ -676,7 +676,7 @@ class CommandBrowserDriver implements BrowserDriver {
     const timeoutMs = Math.min(MAX_BROWSER_TIMEOUT_MS, this.config.timeoutMs)
     const controller = new AbortController()
     this.active.add(controller)
-    const env = driverEnv(this.env, this.config.env)
+    const env = ownerAllowedEnv(this.env, this.config.env)
     const secrets = driverSecretValues(this.env, this.config.env)
     const result = await spawnDriver({
       command: this.config.command,
@@ -972,17 +972,8 @@ function parseEnvelope(raw: string, secrets: readonly string[] = []): Record<str
   return result as Record<string, unknown>
 }
 
-function driverEnv(parent: NodeJS.ProcessEnv, extra: readonly string[]): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {}
-  for (const name of [...ENV_ALLOWLIST, ...extra]) {
-    const value = parent[name]
-    if (typeof value === 'string') env[name] = value
-  }
-  return env
-}
-
 function driverSecretValues(parent: NodeJS.ProcessEnv, extra: readonly string[]): string[] {
-  const env = driverEnv(parent, extra)
+  const env = ownerAllowedEnv(parent, extra)
   const explicitlyConfigured = extra
     .map(name => parent[name])
     .filter((value): value is string => typeof value === 'string' && value.length > 0)

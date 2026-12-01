@@ -8,6 +8,7 @@
  * sleep abortably. It never closes the Runtime; the caller owns it.
  */
 
+import { abortableSleep } from './abortable-sleep.ts'
 import {
   FeishuOutboxAdapter,
   feishuConfigFromEnv,
@@ -147,24 +148,6 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** Sleep that resolves immediately when aborted; clears its timer on abort. */
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.resolve()
-  return new Promise(resolve => {
-    let settled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const done = (): void => {
-      if (settled) return
-      settled = true
-      if (timer) clearTimeout(timer)
-      signal?.removeEventListener('abort', done)
-      resolve()
-    }
-    timer = setTimeout(done, ms)
-    signal?.addEventListener('abort', done, { once: true })
-  })
-}
-
 function storedCursor(runtime: Runtime, chatId: string): number | undefined {
   const doc = runtime.store.getDoc<FeishuCursorDoc>(CURSOR_KIND, CURSOR_ID)
   if (!doc || doc.chatId !== chatId) return undefined
@@ -295,7 +278,7 @@ export async function runFeishuLoop(options: FeishuLoopOptions): Promise<FeishuL
       const delay = failures === 0
         ? intervalMs
         : Math.min(intervalMs * 2 ** Math.min(failures, 8), maxBackoffMs)
-      await sleep(delay, options.signal)
+      await abortableSleep(delay, options.signal)
     }
   } finally {
     outbox.stop()

@@ -400,12 +400,7 @@ export function normalizeFeishuChatMode(mode: unknown): 'p2p' | 'group' | undefi
   return undefined
 }
 
-/** Chat-information API `chat_mode` recognizes only its documented modes. */
-export function normalizeFeishuChatModeForDirect(mode: unknown): 'p2p' | 'group' | undefined {
-  if (mode === 'p2p') return 'p2p'
-  if (mode === 'group' || mode === 'topic') return 'group'
-  return undefined
-}
+export { normalizeFeishuChatMode as normalizeFeishuChatModeForDirect }
 
 function mentionsBot(message: FeishuMessage, config?: FeishuConfig): boolean {
   const text = flattenFeishuMessage(message)
@@ -534,7 +529,7 @@ export class FeishuSource {
       return { type: undefined, mode: undefined, failed: publicDetail }
     }
     if (signal?.aborted) return { type: undefined, mode: undefined }
-    const type = normalizeFeishuChatModeForDirect(mode)
+    const type = normalizeFeishuChatMode(mode)
     if (type) this.chatTypeCache.set(chatId, type)
     else {
       const category = mode === undefined ? 'unverified category=missing_mode' : 'unverified category=unrecognized_mode'
