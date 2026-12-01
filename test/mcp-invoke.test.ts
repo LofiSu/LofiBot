@@ -63,9 +63,9 @@ describe('McpToolSource.invoke', () => {
     await mcp.close()
   })
 
-  it('surfaces a tool error without closing the source', async () => {
+  it('classifies thrown SDK errors as unknown without closing the source', async () => {
     const mcp = await source()
-    await expect(mcp.invoke('mcp__fake__fail', {})).rejects.toThrow(/boom/)
+    await expect(mcp.invoke('mcp__fake__fail', {})).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN', status: 'unknown', retryable: false })
     await expect(mcp.invoke('mcp__fake__echo', { text: 'still alive' })).resolves.toContain('still alive')
     await mcp.close()
   })

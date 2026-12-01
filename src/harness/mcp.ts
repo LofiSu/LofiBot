@@ -201,14 +201,11 @@ export class McpToolSource implements McpToolSourceLike {
         throw new McpOutcomeUnknownError(`mcp tool ${name} timed out after ${timeoutMs}ms; outcome unknown, do not retry without verification`)
       }
       this.deps.metrics.increment('mcp.call_error')
-      if (error instanceof McpError && error.code !== ErrorCode.ConnectionClosed) {
-        // An explicit JSON-RPC error response is different from losing the
-        // transport. Preserve its redacted explanation for existing callers.
-        throw new UserError(`mcp tool ${name} failed: ${this.deps.redact(errorMessage(error))}`)
-      }
-      // No tool result was received, so even a closed connection cannot prove
-      // the requested external operation failed. Do not expose transport bodies.
-      throw new McpOutcomeUnknownError(`mcp tool ${name} did not return a result; outcome unknown, do not retry without verification`)
+      // callTool can also throw locally while validating a successful remote
+      // result against outputSchema. McpError is not proof of a remote failure.
+      // Only an explicitly returned isError result below is an acknowledged
+      // tool failure; no thrown SDK error can justify retrying the operation.
+      throw new McpOutcomeUnknownError(`mcp tool ${name} did not return a validated result; outcome unknown, do not retry without verification`)
     } finally {
       clearTimeout(deadline)
     }
