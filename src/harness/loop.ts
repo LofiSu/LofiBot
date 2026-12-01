@@ -1,3 +1,5 @@
+import { controlledToolError } from './tools/executor.ts'
+import { randomUUID } from 'node:crypto'
 import { buildContext, ContextBudgetError } from '../context/builder.ts'
 import { completeWithContext } from '../context/invocation.ts'
 import { buildSessionContext } from '../context/session.ts'
@@ -1141,20 +1143,23 @@ interface TurnInput {
   /** Return a reason to stop this turn before the next model call or tool call. */
   pause?: () => string | undefined
   onModelFailure?: () => void
+  turnId?: string
 }
 
 export async function runTurn(input: TurnInput): Promise<void> {
-  return withSessionRole(input.session.role, () => input.tracing
+  const turnId = input.turnId ?? randomUUID()
+  const run = () => runTurnBody({...input,turnId})
+  await withSessionRole(input.session.role, () => input.tracing
     ? input.tracing.run('agent.turn', 'CHAIN', {
-      'session.id': input.session.id,
+      'session.id': input.session.id,'lofibot.turn_id':turnId,
       'lofibot.role': input.session.role,
       ...(input.session.ticketId ? { 'lofibot.ticket_id': input.session.ticketId } : {}),
       ...(input.session.assignmentId ? { 'lofibot.assignment_id': input.session.assignmentId } : {}),
-    }, undefined, () => runTurnBody(input))
-    : runTurnBody(input))
+    }, undefined, run)
+    : run())
 }
 
-async function runTurnBody(input: TurnInput): Promise<void> {
+async function runTurnBody(input: TurnInput): Promise<{outcome:string;steps:number}> {
   const label = input.session.role === 'router'
     ? 'MainSession'
     : input.session.role === 'worker' ? 'ExecutorSession' : 'WatchdogSession'
@@ -1166,7 +1171,7 @@ async function runTurnBody(input: TurnInput): Promise<void> {
       `[collab] turn paused session=${input.session.id} role=${input.session.role} ticketId=${input.session.ticketId ?? '-'} reason=${pausedAtStart}`,
     )
     input.journal.append(input.session.id, { kind: 'paused', content: `paused ${pausedAtStart}` })
-    return
+    return {outcome:pausedAtStart.startsWith('approval=')?'approval_wait':'paused',steps:0}
   }
   const prompt = redact(input.prompt)
   const memoryStarted = performance.now()
@@ -1198,7 +1203,7 @@ async function runTurnBody(input: TurnInput): Promise<void> {
         `[collab] turn paused session=${input.session.id} role=${input.session.role} ticketId=${input.session.ticketId ?? '-'} step=${step} reason=${paused}`,
       )
       input.journal.append(input.session.id, { kind: 'paused', content: `paused ${paused}` })
-      return
+      return {outcome:paused.startsWith('approval=')?'approval_wait':'paused',steps:step}
     }
     input.log(`[harness] async-react step=${step} session=${input.session.id} role=${input.session.role}`)
     const started = performance.now()
@@ -1242,7 +1247,7 @@ async function runTurnBody(input: TurnInput): Promise<void> {
       imageReads.clear()
       const request = { role: input.session.role, messages: outbound, tools }
       out = input.tracing
-        ? await input.tracing.run('model.complete', 'LLM', { 'llm.model_name': input.model.modelId ?? input.model.name }, request, () => completeWithContext(input.model, request))
+        ? await input.tracing.run('model.complete', 'LLM', { 'llm.model_name': input.model.modelId ?? input.model.name,'lofibot.turn_id':input.turnId!,'lofibot.step':String(step) }, request, () => completeWithContext(input.model, request))
         : await completeWithContext(input.model, request)
     } catch (error) {
       if (error instanceof ContextBudgetError) input.metrics.increment('context.overflow')
@@ -1252,7 +1257,7 @@ async function runTurnBody(input: TurnInput): Promise<void> {
       input.journal.append(input.session.id, { kind: 'error', content: `model error: ${message}`,
         ...(error instanceof ToolCallProtocolError ? { code: error.code } : {}) })
       input.onModelFailure?.()
-      return
+      return {outcome:'model_failed',steps:step+1}
     }
     input.metrics.observeModelLatency(performance.now() - started)
     const text = redact(out.text ?? '')
@@ -1269,7 +1274,7 @@ async function runTurnBody(input: TurnInput): Promise<void> {
       input.log(`[harness] model protocol error session=${input.session.id} code=${error.code}`)
       input.journal.append(input.session.id, { kind: 'error', code: error.code, content: error.message })
       input.onModelFailure?.()
-      return
+      return {outcome:'model_failed',steps:step+1}
     }
     const calls = validated.map(toolCall => ({
       ...toolCall,
@@ -1277,7 +1282,7 @@ async function runTurnBody(input: TurnInput): Promise<void> {
     }))
     messages.push({ role: 'assistant', content: text, toolCalls: calls })
     input.journal.append(input.session.id, { role: 'assistant', kind: 'message', content: text, toolCalls: calls })
-    if (calls.length === 0) break
+    if (calls.length === 0) return {outcome:'completed',steps:step+1}
     for (let index = 0; index < calls.length; index += 1) {
       const toolCall = calls[index]!
       const pausedBeforeTool = input.pause?.()
@@ -1307,25 +1312,24 @@ async function runTurnBody(input: TurnInput): Promise<void> {
           kind: 'paused',
           content: `paused before tool ${toolCall.name}: ${pausedBeforeTool}`,
         })
-        return
+        return {outcome:approval?'approval_wait':'paused',steps:step+1}
       }
       let content: string
       let verification: VerificationRecord | undefined
       let readImage: (() => MemoryImage | undefined) | undefined
       try {
         const invoke = () => input.tools.invoke(toolCall, {
+          tracing:input.tracing,turnId:input.turnId,step,
           sessionId: input.session.id,
           role: input.session.role,
           ticketId: input.session.ticketId,
           captureVerification: record => { verification = record },
         }, input.model instanceof HttpAnthropic && imageReads.size < 4 ? read => { readImage = read } : undefined)
-        const result = input.tracing
-          ? await input.tracing.run('tool.invoke', 'TOOL', { 'tool.name': toolCall.name, 'lofibot.tool_call_id': toolCall.id }, toolCall.args, invoke)
-          : await invoke()
+        const result = await invoke()
         content = redact(JSON.stringify(result))
       } catch (error) {
         readImage = undefined
-        content = redact(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+        content = redact(JSON.stringify({ error: error instanceof Error ? error.message : String(error), ...controlledToolError(error) }))
       }
       const message: ModelMessage = { role: 'tool', name: toolCall.name, toolCallId: toolCall.id, content }
       messages.push(message)
@@ -1340,6 +1344,7 @@ async function runTurnBody(input: TurnInput): Promise<void> {
       if (verification) input.journal.append(input.session.id, { ...verification })
     }
   }
+  return {outcome:'budget_exhausted',steps:maxSteps}
 }
 
 /** A resident Router keeps a compact timeline; long bodies stay in the spill. */

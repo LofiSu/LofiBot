@@ -1,6 +1,6 @@
 import type { ToolSpec } from '../model.ts'
 import type { Role } from '../../shared/types.ts'
-import { UserError } from '../../shared/errors.ts'
+import { ToolBoundaryError } from './errors.ts'
 
 export type ToolAvailability = 'available' | 'unconfigured' | 'restricted' | 'disabled'
 export interface CatalogTool extends ToolSpec {
@@ -15,7 +15,7 @@ export class ToolCatalog {
  private readonly definitions = new Map<string, CatalogTool>()
  constructor(definitions: CatalogTool[]) {
   for (const tool of definitions) {
-   if (this.definitions.has(tool.name)) throw new UserError('TOOL_NAME_CONFLICT: duplicate tool definition')
+   if (this.definitions.has(tool.name)) throw new ToolBoundaryError('TOOL_NAME_CONFLICT', 'duplicate tool definition')
    this.definitions.set(tool.name, tool)
   }
  }
@@ -25,7 +25,7 @@ export class ToolCatalog {
  }
  resolve(name: string, role?: Role): CatalogTool {
   const tool=this.definitions.get(name)
-  if (!tool || tool.availability !== 'available') throw new UserError(`NOT_AVAILABLE: tool${tool?.source === 'builtin' ? ` ${tool.name}` : ''} is not available to ${role ?? 'this session'}`)
+  if (!tool || tool.availability !== 'available') throw new ToolBoundaryError('NOT_AVAILABLE', `tool${tool?.source === 'builtin' ? ` ${tool.name}` : ''} is not available to ${role ?? 'this session'}`)
   return tool
  }
 }

@@ -2064,7 +2064,11 @@ export class Runtime {
         baseEnv.LOFIBOT_AUTO_DREAM_REVIEW === '1', baseEnv.LOFIBOT_AUTO_DREAM_FOCUS,
       )
       : undefined
+    const tracing = createAgentTracing(baseEnv, redact, undefined, status => {
+      if (baseEnv.LOFIBOT_TRACE_ENABLED === '1') log.info(`[tracing] state=${status.state}${status.reason ? ` reason=${status.reason}` : ''}`)
+    })
     const tools = new ToolRegistry({
+      tracing,
       restrictedToolPermissions: restrictedTools,
       assertCurrentToolPermissions,
       store,
@@ -2135,7 +2139,6 @@ export class Runtime {
       publishFeaturePr,
       ...(browserErrands ? { browserErrands } : {}),
     })
-    const tracing = createAgentTracing(baseEnv, redact)
     const harness = new Harness({
       tracing,
       model,

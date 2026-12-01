@@ -1,3 +1,4 @@
+import type { AgentTracing } from './tracing.ts'
 import { ToolCatalog, type CatalogTool } from './tools/catalog.ts'
 import { builtinInputSchema } from './tools/input-schema.ts'
 import { ToolExecutor } from './tools/executor.ts'
@@ -40,6 +41,9 @@ import { assertRestrictedToolCall, restrictedToolVisible } from './tool-permissi
 import { MAX_TEAM_MEMBERS, type TeamRegistry } from './team.ts'
 
 export interface ToolSession {
+  tracing?: AgentTracing
+  turnId?: string
+  step?: number
   sessionId: string
   role: Role
   ticketId?: string
@@ -61,6 +65,7 @@ export type ToolContext = {
 }[Role]
 
 export interface ToolDeps {
+  tracing?: AgentTracing
   memory?: SessionMemory
   /** Runtime derives the scope; model arguments never supply source ticket grants. */
   recallContext?: (session: ToolSession, query: string) => readonly string[]
@@ -225,7 +230,10 @@ export class ToolRegistry {
   }
 
   async invoke(call: ToolCall, session: ToolSession, captureImage?: (read: () => MemoryImage | undefined) => void): Promise<unknown> {
-    return this.executor.execute({ call,
+    const trustedName = this.tools.find(tool => tool.name === call?.name)?.name
+      ?? ([memorySpec.name,transcriptSpec.name].includes(call?.name) ? call.name : undefined)
+    return this.executor.execute({ call, tracing:session.tracing ?? this.deps.tracing, store:this.deps.store,
+      scope:{sessionId:session.sessionId,role:session.role,ticketId:session.ticketId,turnId:session.turnId,step:session.step},trustedName,
       authorize: () => {
         this.deps.assertCurrentToolPermissions?.()
         // Envelope validation must precede argument-dependent restricted checks.
