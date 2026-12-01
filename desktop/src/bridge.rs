@@ -473,14 +473,18 @@ struct Bridge {
 }
 
 fn shared_cli() -> Command {
-    std::env::var_os("LOFIBOT_DESKTOP_CLI").map_or_else(
+    let mut command = std::env::var_os("LOFIBOT_DESKTOP_CLI").map_or_else(
         || {
             let mut command = Command::new("node");
             command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../dist/cli/main.js"));
             command
         },
         Command::new,
-    )
+    );
+    if !cfg!(test) {
+        if let Ok(executable) = std::env::current_exe() { command.env("LOFIBOT_NATIVE_WORKER_BIN", executable); }
+    }
+    command
 }
 
 // The CLI's single resolver owns profile selection. Native adapters never infer
@@ -491,10 +495,15 @@ pub(crate) fn agent_home() -> io::Result<PathBuf> {
         .map(PathBuf::from).ok_or_else(|| io::Error::other("Invalid shared profile response"))
 }
 
+#[cfg(test)]
 pub(crate) fn shared_request(method: &str, path: &str, body: Option<serde_json::Value>) -> io::Result<serde_json::Value> {
     shared_request_with_home(None, method, path, body)
 }
 pub(crate) fn shared_request_in(home: &Path, method: &str, path: &str, body: Option<serde_json::Value>) -> io::Result<serde_json::Value> {
+    #[cfg(test)]
+    if std::env::var("LOFIBOT_NATIVE_ACCEPTANCE").as_deref() != Ok("1") {
+        return crate::test_backend::request(home, method, path, body);
+    }
     shared_request_with_home(Some(home), method, path, body)
 }
 fn shared_request_with_home(home: Option<&Path>, method: &str, path: &str, body: Option<serde_json::Value>) -> io::Result<serde_json::Value> {

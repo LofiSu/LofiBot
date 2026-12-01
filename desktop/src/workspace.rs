@@ -206,7 +206,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         "Select a conversation in this project or start a new one.".into()
     };
     let input = text_input(&chat.draft, type_::BODY)
-        .key("composer").disabled(chat.close_checkpoint.is_some())
+        .key("composer").disabled(chat.close_checkpoint.is_some() || chat.draft_loading || (!chat.fixture && chat.drafts.is_none()))
         .label("Message")
         .placeholder("Message LofiBot", theme.text_secondary)
         .color(theme.text)
@@ -736,7 +736,7 @@ fn resize_divider(chat: &Chat, pane: crate::settings::Pane) -> El {
         Pane::Inspector => ("resize-inspector", "Resize workspace details", -1.0),
     };
     let project = chat.selected_project.unwrap_or_default();
-    el().key(key).label(title).w(6.0).h_full().fill(tone("#222222")).hover(tone("#e5e5e5"))
+    el().key(key).label(title).w(6.0).h_full().fill(tone("#e6e6e6")).hover(tone("#e5e5e5"))
         .on_drag(move |chat: &mut Chat, drag, _| {
             if chat.selected_project.unwrap_or_default() != project {
                 return;
@@ -801,6 +801,29 @@ mod tests {
             assert!(x >= left && x + w <= left + width, "{key} does not fit horizontally");
             assert!(y >= top && y + h <= top + height, "{key} does not fit vertically");
         }
+    }
+
+    #[test]
+    fn composer_cannot_accept_input_until_shared_draft_restore_finishes() {
+        let mut chat = Chat::default();
+        chat.draft = rune::TextEdit::new("saved draft");
+        let mut ui = rune::Runtime::new(chat, view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+        let type_into_composer = |ui: &mut rune::Runtime<Chat>| {
+            ui.frame(0.0);
+            let (x, y) = ui.find("composer").unwrap();
+            ui.pointer_down(x, y); ui.pointer_up(x, y);
+            ui.key(rune::KeyEvent { key: rune::Key::Text("中文".into()), mods: rune::Mods::default() });
+            ui.frame(0.016);
+        };
+        type_into_composer(&mut ui);
+        assert_eq!(ui.state.draft.text, "saved draft", "Profile startup cannot accept unsavable text");
+        ui.state.fixture = true;
+        ui.state.draft_loading = true;
+        type_into_composer(&mut ui);
+        assert_eq!(ui.state.draft.text, "saved draft", "Pending restore cannot overwrite new input");
+        ui.state.draft_loading = false;
+        type_into_composer(&mut ui);
+        assert!(ui.state.draft.text.contains("中文"), "Ready composer accepts Chinese input");
     }
 
     #[test]

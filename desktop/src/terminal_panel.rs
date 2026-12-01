@@ -113,7 +113,8 @@ impl Panel {
         }
         match crate::settings::claim_terminal_layout(home, project) {
             Ok(lock) => {
-                let layout = crate::settings::load(home).terminals.remove(&project).unwrap_or_default();
+                let mut layouts = crate::settings::load(home).terminals;
+                let layout = layouts.remove(&project).or_else(|| layouts.remove(&0)).unwrap_or_default();
                 self.layouts.insert(project, layout);
                 self.height = layout.height.filter(|height| (130.0..=520.0).contains(height));
                 self.reopen = layout.shells.min(MAX_TABS);
@@ -698,7 +699,7 @@ mod tests {
 
         waiting.claim_layout();
         assert!(!waiting.layout_unavailable);
-        assert_eq!(waiting.reopen, 2);
+        assert_eq!(waiting.reopen, 0, "Shared preferences never replay terminal sessions");
         assert!(waiting.tabs.is_empty());
         drop(waiting);
 
@@ -711,7 +712,7 @@ mod tests {
         })].into_iter().collect());
         restarted.select_project(Some(4), Some(&root));
         assert!(!restarted.open, "Project selection must apply the visibility read under the claim");
-        assert_eq!(restarted.reopen, 2);
+        assert_eq!(restarted.reopen, 0, "Restarting never replays terminal sessions");
         drop(restarted);
         std::fs::remove_dir_all(home).unwrap();
     }

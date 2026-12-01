@@ -114,6 +114,7 @@ struct Chat {
     profile_events: Option<Receiver<std::io::Result<(std::path::PathBuf, settings::WorkspaceSettings)>>>,
     draft: TextEdit,
     drafts: Option<drafts::Drafts>,
+    draft_loading: bool,
     draft_revision: u64,
     draft_generation: Option<String>,
     draft_error: Option<&'static str>,
@@ -182,6 +183,7 @@ impl Default for Chat {
             draft: TextEdit::new(""),
             drafts: None,
             draft_revision: 0,
+            draft_loading: false,
             draft_generation: None,
             draft_error: None,
             draft_recovery: drafts::RecoveryInventory::default(),
@@ -282,6 +284,7 @@ impl Chat {
             .map(|project| project.id) == self.selected_project
     }
 
+    #[cfg(test)]
     fn restore_desktop_profile(&mut self, home: std::path::PathBuf, explicit_conversation: bool, waker: Waker) {
         self.restore_workspace_settings(&home, explicit_conversation);
         self.open_profile_writers(home, waker);
@@ -306,10 +309,9 @@ impl Chat {
         self.draft_generation = None;
         self.draft_error = None;
         self.draft_recovery.entries.clear();
-        if let Some(drafts) = &self.drafts
-            && !drafts.load(self.conversation.clone(), self.draft_revision)
-        {
-            self.draft_error = Some("Could not restore the draft.");
+        if let Some(drafts) = &self.drafts {
+            self.draft_loading = drafts.load(self.conversation.clone(), self.draft_revision);
+            if !self.draft_loading { self.draft_error = Some("Could not restore the draft."); }
         }
     }
 
@@ -344,6 +346,7 @@ impl Chat {
         while let Some(event) = self.drafts.as_ref().and_then(drafts::Drafts::next) {
             match event {
                 drafts::Event::Loaded { conversation, revision, result, recovery } if conversation == self.conversation => {
+                    if revision == self.draft_revision { self.draft_loading = false; }
                     if let Some(snapshots) = recovery {
                         self.draft_recovery.replace(snapshots);
                         changed = true;
@@ -392,6 +395,7 @@ impl Chat {
     }
 
     fn can_send(&self) -> bool {
+        if self.draft_loading || self.close_checkpoint.is_some() || self.profile_events.is_some() { return false; }
         !self.checking_model
             && self.connection_error.is_none()
             && !self.reconnecting
@@ -1277,6 +1281,7 @@ impl Chat {
         }
     }
 
+    #[cfg(test)]
     fn restore_workspace_settings(&mut self, home: &std::path::Path, explicit_conversation: bool) {
         match settings::try_load(home) {
             Ok(stored) => self.apply_workspace_settings(home, stored, explicit_conversation),
@@ -1405,7 +1410,7 @@ impl Chat {
     }
 
     fn request_close(&mut self) -> rune::CloseResponse {
-        if self.fixture || self.drafts.is_none() { return rune::CloseResponse::Close; }
+        if self.fixture || self.drafts.is_none() || self.draft_loading { return rune::CloseResponse::Close; }
         if self.close_checkpoint.is_some() { return rune::CloseResponse::Defer; }
         self.save_draft();
         match self.drafts.as_ref().unwrap().checkpoint() {
