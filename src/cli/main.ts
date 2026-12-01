@@ -3,6 +3,8 @@ import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
+import { resolveBennySlackConfig, startBennySlackListener } from '../channels/benny-slack.ts'
+import { BennyReports } from '../core/workflow-benny-report.ts'
 import { createGithubWebhookOutboxAdapter, resolveGithubWebhookConfig, startGithubWebhook } from '../channels/github-webhook.ts'
 import { Outbox } from '../channels/outbox-adapter.ts'
 import { cliTrigger } from '../channels/cli.ts'
@@ -470,6 +472,8 @@ async function serve(home: string): Promise<void> {
   }
   const configs = resolveServeChannelConfigs(process.argv, process.env, restricted)
   const githubConfig = resolveGithubWebhookConfig()
+  const bennyConfig = resolveBennySlackConfig()
+  if (restricted && bennyConfig) throw new Error('restricted tool permissions do not support Benny Slack intake')
 
   const runtime = Runtime.create({
     home,
@@ -484,6 +488,7 @@ async function serve(home: string): Promise<void> {
   let githubAdapter: Awaited<ReturnType<typeof createGithubWebhookOutboxAdapter>> | undefined
   let github: ReturnType<typeof startGithubWebhook> | undefined
   let githubOutbox: Outbox | undefined
+  let benny: Awaited<ReturnType<typeof startBennySlackListener>> | undefined
   let stopping = false
   const shutdown = (signal: NodeJS.Signals): void => {
     if (stopping) {
@@ -497,7 +502,7 @@ async function serve(home: string): Promise<void> {
     void (async () => {
       // The loops own their outbox and cursor writes; let both finish before
       // the iMessage API closes and Runtime.finish() closes SQLite.
-      await github?.close()
+      await Promise.all([github?.close(), benny?.close()])
       githubOutbox?.stop()
       await githubOutbox?.flush()
       if (channels) {
@@ -538,8 +543,21 @@ async function serve(home: string): Promise<void> {
     // Only the long-lived serving process ticks owner routines, the
     // owner-gated idle wake, and connector polling. One-shot commands
     // (approve, retry, chat, resume, emit) must not fire them.
+    if (bennyConfig) {
+      benny = await startBennySlackListener(bennyConfig, new BennyReports(runtime.store, scope => {
+        const binding = bennyConfig.channels.get(scope.origin.channel)
+        return !stopping && scope.origin.workspace === bennyConfig.workspace
+          && binding?.owner === scope.owner && binding.project === scope.project
+      }), id => runtime.log.info(`[benny] report=${id}`))
+      if (stopping) {
+        await benny.close()
+        return
+      }
+      runtime.log.info(`[benny] Slack intake listening on 127.0.0.1:${benny.port}`)
+    }
     runtime.start({ assessPending: canAssess, routines: true, proactive: true, connectors: true, inbox: true })
   } catch (error) {
+    await benny?.close().catch(() => undefined)
     channels?.abort()
     channels?.close()
     await runtime.finish().catch(() => undefined)
