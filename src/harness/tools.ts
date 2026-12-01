@@ -957,7 +957,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
       run: guard('worker', 'start_job', async (args, ctx) => {
         const input = parseChildJobInput(args)
         if (!deps.childJobsEnabled) throw new UserError('child job executor is not configured')
-        const job = createChildJob(store, ctx, {...input, task:deps.redact(input.task)})
+        const job = createChildJob(store, ctx, {...input, name:deps.redact(input.name), task:deps.redact(input.task)})
         const ticketId = job.ticketId
         log(`[job] async job started jobId=${job.id} status=started`)
         deps.scheduleJob({ id: job.id, sessionId: ctx.sessionId, ticketId })
@@ -974,7 +974,9 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
         const members = parseTeamMembers(args.members)
         if (!deps.childJobsEnabled) throw new UserError('child job executor is not configured')
         const ticketId = assertChildJobOwner(store,ctx).id
-        const team = deps.teams.spawnTeam({ parentSessionId: ctx.sessionId, ticketId, members })
+        const safeMembers = members.map(member => ({...member, name:deps.redact(member.name), task:deps.redact(member.task),
+          ...(member.role === undefined ? {} : {role:deps.redact(member.role)})}))
+        const team = deps.teams.spawnTeam({ parentSessionId: ctx.sessionId, ticketId, members:safeMembers })
         for (const m of team.members) {
           deps.scheduleJob({ id: m.jobId, sessionId: ctx.sessionId, ticketId })
         }

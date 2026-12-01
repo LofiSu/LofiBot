@@ -876,6 +876,7 @@ export class Harness {
   scheduleJob(job: { id: string; sessionId: string; ticketId: string }): void {
     if (this.scheduledJobIds.has(job.id)) return
     this.scheduledJobIds.add(job.id)
+    this.childJobs?.register(job.id)
     const store=this.opts.store
     const done=new Promise<void>(resolve=>setTimeout(resolve,this.opts.jobDelayMs)).then(async()=>{
       if(!store.isOpen)return
@@ -904,7 +905,7 @@ export class Harness {
         }
         if(!store.isOpen)return
         const execution=store.getDoc<JobExecution>('job_execution',job.id)
-        if(!execution||execution.delivery==='cancelled'||jobDeliveryCancelled(store,job.id))return
+        if(!execution||execution.delivery==='cancelled'||!['succeeded','failed'].includes(execution.state)||jobDeliveryCancelled(store,job.id))return
         const actual=store.getJob(job.id)!
         const teamId=this.opts.teams?.teamIdForJob(job.id)
         if(teamId){
@@ -932,7 +933,7 @@ export class Harness {
       }))
       this.track(turn)
       await turn
-    }).finally(()=>{this.scheduledJobIds.delete(job.id)})
+    }).finally(()=>{this.scheduledJobIds.delete(job.id);this.childJobs?.unregister(job.id)})
     this.pendingJobs.push(done)
   }
 

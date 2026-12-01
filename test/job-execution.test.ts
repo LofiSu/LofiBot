@@ -164,3 +164,13 @@ it('delivers a durable successful result after restart without reexecuting the c
  expect(childCalls).toBe(0);expect(parentCalls).toBe(1)
  expect(f.runtime.store.getDoc('job_execution',job.id)).toMatchObject({state:'succeeded',delivery:'delivered'})
 })
+it('redacts direct team task and labels before durable execution records are created',async()=>{
+ const secret='sk-direct-team-fixture-1234567890'
+ const runtime=Runtime.create({home:tempHome(),env:{LOFIBOT_API_KEY:secret,LOFIBOT_AUTO_DREAM:'0'},model:{name:'team-secret-fixture',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete:async()=>({text:'done'})},jobDelayMs:0});runtimes.push(runtime)
+ const ticketId='team-secret-ticket',sessionId=workerSessionId(ticketId),now=new Date().toISOString()
+ runtime.store.putDoc('ticket',ticketId,{id:ticketId,title:'fixture',brief:'fixture',mandate:{strength:'explicit',policyVersion:'policy-v1',scope:'fixture',actor:'you',basis:'addressed'},threadKeys:['cli:local'],channels:[{source:'cli',thread:'local'}],inputs:[],assignments:[{id:'assignment',state:'running',speculative:false,startedAt:now}],speculative:false,originTriggerId:'fixture',createdAt:now})
+ const result=await runtime['tools'].invoke({id:'team',name:'spawn_team',args:{members:[{name:secret,task:secret,role:secret}]}},{role:'worker',sessionId,ticketId}) as{members:{jobId:string}[]}
+ expect(JSON.stringify(runtime.store.getDoc('job_execution',result.members[0]!.jobId))).not.toContain(secret)
+ expect(JSON.stringify(runtime.store.listJobs())).not.toContain(secret)
+ expect(JSON.stringify(runtime.store.listDocs('team'))).not.toContain(secret)
+})

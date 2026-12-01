@@ -13,6 +13,7 @@ import type { JobRow } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import type { AgentTracing } from './tracing.ts'
 import type { TeamRecord } from './team.ts'
+import { isLocalProcessAlive } from '../shared/process-alive.ts'
 
 /** Keep the persisted team projection consistent for offline/raw Store readers. */
 function reconcileJobTeams(store: Store, jobId: string): void {
@@ -71,6 +72,7 @@ export interface JobExecution {
   processId?: number
   startedAt?: string
   finishedAt?: string
+  cleanupState?: 'pending' | 'complete'
 }
 const MAX_INPUT_BYTES = 64 * 1024
 const MAX_ARTIFACT_BYTES = 128 * 1024
@@ -153,16 +155,21 @@ export interface ChildToolExecutor {
 /** No parent tools, shell, MCP, credentials, memory, or source-repo checkout are exposed. */
 export class ChildJobRunner {
   private readonly active = new Map<string, AbortController>()
+  private readonly scheduled = new Set<string>()
   private serial: Promise<void> = Promise.resolve()
   private stopping = false
   constructor(private readonly deps: {store:Store; env:EnvPort; model:Model; journal:SessionJournal; redact:(text:string)=>string; log:(line:string)=>void;tracing?:AgentTracing;toolExecutor?:ChildToolExecutor}) {}
 
+  register(jobId: string): void { this.scheduled.add(jobId) }
+  unregister(jobId: string): void { this.scheduled.delete(jobId) }
+
   run(job: JobRow): Promise<void> {
+    this.register(job.id)
     const queued = this.serial.then(() => this.deps.tracing
       ? this.deps.tracing.run('agent.child_job','CHAIN',{'lofibot.job_id':job.id,'lofibot.ticket_id':job.ticketId,'lofibot.parent_session_id':job.sessionId},undefined,()=>this.execute(job))
       : this.execute(job))
     this.serial = queued.catch(() => {})
-    return queued
+    return queued.finally(()=>{this.scheduled.delete(job.id)})
   }
 
   cancel(jobId: string, owner: {sessionId:string;ticketId?:string}): ReturnType<typeof cancelOwnedJob> {
@@ -181,9 +188,11 @@ export class ChildJobRunner {
   stop(): void {
     this.stopping = true
     if (!this.deps.store.isOpen) {for (const controller of this.active.values()) controller.abort(); return}
-    for (const job of this.deps.store.listJobs()) {
-      const record=this.deps.store.getDoc<JobExecution>('job_execution',job.id)
-      if (record?.version === 1 && (record.state === 'queued' || record.state === 'running')) this.cancel(job.id,{sessionId:job.sessionId,ticketId:job.ticketId})
+    for (const jobId of this.scheduled) {
+      const job=this.deps.store.getJob(jobId), record=this.deps.store.getDoc<JobExecution>('job_execution',jobId)
+      if (job && record?.version === 1 && (record.state === 'queued' || this.active.has(jobId))) {
+        this.cancel(jobId,{sessionId:job.sessionId,ticketId:job.ticketId})
+      }
     }
   }
 
@@ -209,11 +218,39 @@ export class ChildJobRunner {
       reconcileJobTeams(store,job.id)
       return
     }
-    if (record.state === 'running') {
-      // No local controller owns this lease: it is a recovered attempt, never a replay.
-      store.putDoc('job_execution',job.id,{...record,state:'unknown',delivery:'cancelled',errorCode:'INTERRUPTED_EXECUTION',finishedAt:new Date().toISOString()})
-      store.completeJob(job.id,'failed')
-      reconcileJobTeams(store,job.id)
+    if (record.state === 'running' || (record.state === 'unknown' && record.cleanupState === 'pending')) {
+      // A missing local controller is not proof the owner has gone. Only a
+      // definite ESRCH permits recovery; EPERM, missing PID and PID reuse defer.
+      if (isLocalProcessAlive(record.processId ?? 0)) {
+        this.deps.log(`[job] recovery deferred jobId=${job.id} reason=owner-process-active-or-unknown`)
+        return
+      }
+      const recovered: JobExecution={...record,state:'unknown',delivery:'cancelled',cleanupState:'pending',errorCode:'INTERRUPTED_EXECUTION',finishedAt:record.finishedAt??new Date().toISOString()}
+      const claimed=store.atomic(()=>{
+        const current=store.getDoc<JobExecution>('job_execution',job.id)
+        if(!current||current.leaseId!==record!.leaseId||current.processId!==record!.processId
+          ||current.state!==record!.state||current.cleanupState!==record!.cleanupState)return false
+        store.putDoc('job_execution',job.id,recovered)
+        store.completeJob(job.id,'failed')
+        const session=store.listSessions().find(row=>row.id===record!.executorSessionId)
+        if(session?.ticketId===job.ticketId)store.upsertSession({...session,status:'idle',heartbeat:new Date().toISOString()})
+        reconcileJobTeams(store,job.id)
+        return true
+      })
+      if(!claimed)return
+      try {
+        if (!env.discardIsolated) return
+        env.discardIsolated(record.executorSessionId)
+        store.atomic(()=>{
+          const current=store.getDoc<JobExecution>('job_execution',job.id)
+          if(current?.leaseId===recovered.leaseId&&current.state==='unknown'&&current.cleanupState==='pending') {
+            store.putDoc('job_execution',job.id,{...current,cleanupState:'complete'})
+          }
+        })
+      } catch {
+        // Retain an explicit cleanup obligation, never advertise a false success.
+        this.deps.log(`[job] recovery cleanup pending jobId=${job.id}`)
+      }
       return
     }
     if (record.state !== 'queued' || jobDeliveryCancelled(store,job.id) || this.stopping) return

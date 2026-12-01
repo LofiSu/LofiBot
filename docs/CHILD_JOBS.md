@@ -52,8 +52,12 @@ cannot run tools after revocation. A resumed parent may receive a retained
 pending completion. A failed or stopped member remains failed/stopped in Team
 aggregation; `complete_team` cannot manufacture success for running members.
 
-Recovery never replays an interrupted running child attempt. It becomes
-`unknown` with `INTERRUPTED_EXECUTION`; a successful durable receipt can deliver
+Recovery never replays an interrupted running child attempt. A live or unknown
+owner process is left untouched; only a definite missing process permits an
+atomic lease-bound transition to `unknown` with `INTERRUPTED_EXECUTION`. Its
+session is settled idle and its private scratch workspace is removed. Cleanup
+failures retain `cleanupState: pending` for a later verified retry; no successful
+cleanup is claimed until removal returns. A successful durable receipt can deliver
 its pending result without reexecuting the child. Historical timer-only running
 rows have no task or executor evidence and become failed with
 `LEGACY_EXECUTION_UNAVAILABLE`. Existing historical terminal rows are retained;
