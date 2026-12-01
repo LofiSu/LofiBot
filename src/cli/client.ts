@@ -1,4 +1,5 @@
 import { runClientBridge } from './client-bridge.ts'
+import { runNativeRequest } from './native-client.ts'
 import { spawn } from 'node:child_process'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -35,6 +36,8 @@ export async function connectClient(home: string, { entryPath = process.argv[1],
 }
 
 export async function runClientCommand(home: string, args: string[]): Promise<void> {
+  if (args.length === 1 && args[0] === '--profile-home') { console.log(JSON.stringify({ home })); return }
+  if (args.length === 1 && args[0] === '--native-request') { await runNativeRequest({ home }); return }
   if (args.length === 1 && args[0] === '--bridge') { await runClientBridge({ home }); return }
   if (args.length === 0 || (args.length === 1 && args[0] === '--connect')) {
     console.log(JSON.stringify(await connectClient(home)))

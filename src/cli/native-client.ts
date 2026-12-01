@@ -1,0 +1,152 @@
+import { randomUUID } from 'node:crypto'
+import type { Readable, Writable } from 'node:stream'
+import { validateClientConnection, type ClientConnection } from '../client/discovery.ts'
+import { validDesktopConversationId } from './desktop-history.ts'
+import { validateClientRequest } from '../client/protocol.ts'
+
+const LIMIT = 262_144
+const RESPONSE_LIMIT = 1_048_576
+const STREAM_LIMIT = 16 * RESPONSE_LIMIT
+const unavailable = () => new Error('The shared backend is unavailable. Reconnect and retry.')
+type Options = { home: string; connect?: (home: string) => Promise<ClientConnection>; input?: Readable; output?: Writable; conversation?: string; project?: string }
+async function connector(home: string): Promise<ClientConnection> {
+  const { connectClient } = await import('./client.ts')
+  return connectClient(home)
+}
+async function write(output: Writable, value: unknown): Promise<void> {
+  const line = JSON.stringify(value) + '\n'
+  if (Buffer.byteLength(line) > RESPONSE_LIMIT) throw unavailable()
+  await new Promise<void>((resolve, reject) => output.write(line, error => error ? reject(unavailable()) : resolve()))
+}
+async function boundedJson(response: Response): Promise<unknown> {
+  if (!response.ok || !response.body) throw unavailable()
+  const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let count = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read(); if (done) break
+      count += value.length
+      if (count > RESPONSE_LIMIT) throw unavailable()
+      chunks.push(value)
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+  } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+}
+/** One bounded authenticated request for existing native state adapters. It owns no state. */
+export async function runNativeRequest({ home, connect = connector, input = process.stdin, output = process.stdout }: Options): Promise<void> {
+  const timer = AbortSignal.timeout(15_000)
+  try {
+    const chunks: Buffer[] = []; let size = 0
+    const abort = () => input.destroy(unavailable())
+    timer.addEventListener('abort', abort, { once: true })
+    try {
+      for await (const chunk of input) { const bytes = Buffer.from(chunk as Uint8Array); size += bytes.length; if (size > LIMIT) throw unavailable(); chunks.push(bytes) }
+    } finally { timer.removeEventListener('abort', abort) }
+    const request: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (!request || typeof request !== 'object' || Array.isArray(request)) throw unavailable()
+    const r = request as Record<string, unknown>
+    if (Object.keys(r).some(key => !['method', 'path', 'body'].includes(key)) || !['GET', 'POST'].includes(String(r.method))
+      || typeof r.path !== 'string' || !/^\/api\/(?:workspace|bots)(?:[/?]|$)/.test(r.path)
+      || /[\r\n#\\]/.test(r.path) || r.path.length > 4096 || (r.method === 'GET' && r.body !== undefined)) throw unavailable()
+    const connection = validateClientConnection(await connect(home))
+    const url = new URL(r.path, connection.address)
+    if (url.origin !== connection.address || !/^\/api\/(?:workspace|bots)(?:[/?]|$)/.test(url.pathname)) throw unavailable()
+    const response = await fetch(url, { method: String(r.method), redirect: 'error', headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' }, ...(r.body !== undefined ? { body: JSON.stringify(r.body) } : {}), signal: timer })
+    const result = await boundedJson(response)
+    await write(output, { ok: true, result })
+  } catch { await write(output, { ok: false, error: 'Shared backend request failed.' }) }
+}
+
+/** Compatibility wire adapter for the existing Rune client. The resident backend
+ * owns Runtime, work claiming, configuration and persistence. EOF only detaches. */
+export async function runNativeBridge({ home, connect = connector, input = process.stdin, output = process.stdout, conversation = process.env.LOFIBOT_DESKTOP_CONVERSATION ?? 'local', project = process.env.LOFIBOT_DESKTOP_PROJECT_ROOT }: Options): Promise<void> {
+  const lifetime = new AbortController()
+  const inFlight = new Set<Promise<void>>()
+  let writing = Promise.resolve()
+  const emit = (value: unknown) => { const next = writing.then(() => write(output, value)); writing = next.catch(() => {}); return next }
+  const disconnect = () => lifetime.abort()
+  input.once('close', disconnect)
+  output.once('close', disconnect)
+  try {
+    if (!validDesktopConversationId(conversation)) throw unavailable()
+    const connection = validateClientConnection(await connect(home))
+    const request = async (type: string, payload: Record<string, unknown>, receive: (frame: Record<string, unknown>) => Promise<void>): Promise<void> => {
+      const command = validateClientRequest(conversation, { version: 1, type, ...payload })
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(120_000)])
+      const response = await fetch(connection.address + '/v1/conversations/' + conversation + '/requests', { method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' }, body: JSON.stringify(command), signal })
+      if (!response.ok || !response.body) throw unavailable()
+      const reader = response.body.getReader(); const decoder = new TextDecoder('utf-8', { fatal: true }); let pending = ''; let bytes = 0
+      try {
+        while (true) {
+          const item = await reader.read(); if (item.done) break
+          bytes += item.value.length; if (bytes > STREAM_LIMIT) throw unavailable()
+          pending += decoder.decode(item.value, { stream: true })
+          for (let split = pending.indexOf('\n'); split >= 0; split = pending.indexOf('\n')) {
+            const line = pending.slice(0, split); pending = pending.slice(split + 1)
+            if (Buffer.byteLength(line) > RESPONSE_LIMIT) throw unavailable()
+            const frame = JSON.parse(line) as Record<string, unknown>
+            if (frame.version !== 1 || frame.conversationId !== conversation || frame.requestId !== command.requestId || typeof frame.type !== 'string') throw unavailable()
+            await receive(frame)
+          }
+          if (Buffer.byteLength(pending) > RESPONSE_LIMIT) throw unavailable()
+        }
+        pending += decoder.decode()
+        if (pending.trim()) throw unavailable()
+      } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+    }
+    if (project) {
+      const call = async (path: string, body: unknown) => boundedJson(await fetch(connection.address + path, { method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) }))
+      const registered = await call('/api/workspace/projects/register', { root: project }) as { project?: { id?: string } }
+      const id = registered.project?.id
+      if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) throw unavailable()
+      await call('/api/workspace/projects/' + id + '/open', { conversationId: conversation })
+    }
+    await emit({ type: 'hello', text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'history.page', 'chat.receipt', 'approvals', 'tasks.catalog', 'task.cancel', ...(project ? ['project.workspace'] : [])] } })
+    await emit({ type: 'model', text: 'Shared backend' })
+    for (const type of ['history.list', 'catalog.list']) {
+      await request(type, { requestId: randomUUID() }, async frame => { if (frame.type === 'request.error') throw unavailable(); await emit(frame) })
+    }
+    await emit({ type: 'status', text: 'Ready' })
+    const dispatch = async (raw: Record<string, unknown>) => {
+      const chat = raw.type === undefined && typeof raw.text === 'string'
+      const type = chat ? 'chat.send' : String(raw.type)
+      const { type: _type, ...payload } = raw
+      try {
+        await request(type, payload, async frame => {
+          if (chat && ['reply', 'receipt', 'stopped'].includes(String(frame.type))) {
+            await request('catalog.list', { requestId: randomUUID() }, async catalog => {
+              if (catalog.type === 'catalog') await emit(catalog)
+            })
+          }
+          if (frame.type === 'preview' && typeof frame.previewId === 'string') await emit({ type: 'previewframe', text: { previewId: frame.previewId, text: frame.text } })
+          else if (frame.type === 'delta' && typeof frame.previewId === 'string') await emit({ type: 'replycommit', text: { previewId: frame.previewId, text: frame.text } })
+          else if (chat && frame.type === 'request.error') await emit({ type: 'error', text: 'Shared backend request failed. Retry the same message.' })
+          else await emit(frame)
+        })
+      } catch {
+        if (!lifetime.signal.aborted) await emit(chat ? { type: 'error', text: 'Shared backend request failed. Reconnect and retry.' } : { type: 'request.error', requestId: raw.requestId, message: 'Shared backend request failed.' })
+      }
+    }
+    let pending = ''; const decoder = new TextDecoder('utf-8', { fatal: true })
+    for await (const chunk of input) {
+      pending += decoder.decode(Buffer.from(chunk as Uint8Array), { stream: true })
+      for (let split = pending.indexOf('\n'); split >= 0; split = pending.indexOf('\n')) {
+        const line = pending.slice(0, split); pending = pending.slice(split + 1)
+        if (Buffer.byteLength(line) > LIMIT) throw unavailable()
+        const raw: unknown = JSON.parse(line)
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw unavailable()
+        if ((raw as Record<string, unknown>).shutdown === true) { lifetime.abort(); return }
+        if (inFlight.size >= 16) throw unavailable()
+        const work = dispatch(raw as Record<string, unknown>).catch(() => { lifetime.abort() }); inFlight.add(work); void work.then(() => inFlight.delete(work))
+      }
+      if (Buffer.byteLength(pending) > LIMIT) throw unavailable()
+    }
+    pending += decoder.decode()
+    if (pending.trim()) throw unavailable()
+  } catch {
+    if (!lifetime.signal.aborted) await emit({ type: 'error', text: 'Cannot connect to the shared backend. Build the CLI and retry.' })
+  } finally {
+    lifetime.abort()
+    await Promise.allSettled([...inFlight]); await writing
+    input.off('close', disconnect); output.off('close', disconnect)
+  }
+}

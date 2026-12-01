@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -472,17 +472,70 @@ struct Bridge {
     output: Option<BufReader<ChildStdout>>,
 }
 
+fn shared_cli() -> Command {
+    std::env::var_os("LOFIBOT_DESKTOP_CLI").map_or_else(
+        || {
+            let mut command = Command::new("node");
+            command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../dist/cli/main.js"));
+            command
+        },
+        Command::new,
+    )
+}
+
+// The CLI's single resolver owns profile selection. Native adapters never infer
+// a profile relative to their checkout or write a second configuration file.
 pub(crate) fn agent_home() -> io::Result<PathBuf> {
-    let overridden_cli = std::env::var_os("LOFIBOT_DESKTOP_CLI").is_some();
-    let cwd = if overridden_cli {
-        std::env::current_dir()?
-    } else {
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
-    };
-    Ok(match std::env::var_os("LOFIBOT_HOME") {
-        Some(home) => cwd.join(home),
-        None => cwd.join(".lofibot"),
-    })
+    let value = shared_cli_json(&["client", "--profile-home"], None)?;
+    value.get("home").and_then(serde_json::Value::as_str)
+        .map(PathBuf::from).ok_or_else(|| io::Error::other("Invalid shared profile response"))
+}
+
+pub(crate) fn shared_request(method: &str, path: &str, body: Option<serde_json::Value>) -> io::Result<serde_json::Value> {
+    let mut request = serde_json::json!({"method": method, "path": path});
+    if let Some(body) = body { request["body"] = body; }
+    let response = shared_cli_json(&["client", "--native-request"], Some(request))?;
+    if response.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(io::Error::other("Shared backend request failed"));
+    }
+    response.get("result").cloned().ok_or_else(|| io::Error::other("Invalid shared backend response"))
+}
+
+fn shared_cli_json(args: &[&str], body: Option<serde_json::Value>) -> io::Result<serde_json::Value> {
+    use std::io::Read;
+    let mut child = shared_cli().args(args).stdin(Stdio::piped())
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let output = child.stdout.take().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let payload = body.map(|value| serde_json::to_vec(&value)).transpose()?;
+    let input = child.stdin.take();
+    std::thread::spawn(move || {
+        let result = (|| {
+            if let (Some(mut input), Some(payload)) = (input, payload) { input.write_all(&payload)?; }
+            let mut bytes = Vec::new();
+            output.take(1_048_577).read_to_end(&mut bytes)?;
+            Ok::<_, io::Error>(bytes)
+        })();
+        let _ = sender.send(result);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() { return Err(io::Error::other("Shared backend command failed")); }
+                break;
+            }
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+            result => {
+                let _ = child.kill(); let _ = child.wait();
+                return Err(result.err().unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Shared backend command timed out")));
+            }
+        }
+    }
+    let bytes = receiver.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Shared backend response timed out"))??;
+    if bytes.len() > 1_048_576 { return Err(io::Error::other("Shared backend response exceeds limit")); }
+    serde_json::from_slice(&bytes).map_err(|_| io::Error::other("Invalid shared backend response"))
 }
 
 impl Bridge {
@@ -673,11 +726,14 @@ impl Bridge {
 
     fn read_event<T: DeserializeOwned>(&mut self) -> io::Result<T> {
         let mut line = String::new();
-        if self.output.as_mut().expect("bridge stdout").read_line(&mut line)? == 0 {
+        if self.output.as_mut().expect("bridge stdout").take(1_048_577).read_line(&mut line)? == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "Agent bridge exited",
             ));
+        }
+        if line.len() > 1_048_576 || !line.ends_with('\n') {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid shared backend frame"));
         }
         Ok(serde_json::from_str(&line)?)
     }
@@ -1124,12 +1180,15 @@ mod tests {
             Ok("1")
         );
         assert!(std::env::var_os("LOFIBOT_HOME").is_some());
+        assert_eq!(agent_home().unwrap(), PathBuf::from(std::env::var_os("LOFIBOT_HOME").unwrap()));
+        let preferences = shared_request("GET", "/api/workspace/preferences", None).unwrap();
+        assert_eq!(preferences["version"], 1);
         let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "smoke".into(), None);
         let next = || events.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
         assert!(matches!(next(), Event::Hello(hello) if hello.supports("approvals") && hello.supports("history.page") && hello.supports("tasks.catalog")));
         assert!(matches!(next(), Event::History(entries) if entries.is_empty()));
         assert!(matches!(next(), Event::Catalog(entries) if entries.iter().any(|entry| entry.id == "smoke")));
-        assert!(matches!(next(), Event::Model(label) if label == "Offline fixture"));
+        assert!(matches!(next(), Event::Model(label) if label == "Shared backend"));
 
         requests.send(Request::Approval(ApprovalRequest::List { request_id: "smoke-list".into() })).unwrap();
         assert!(matches!(next(), Event::Approval(ApprovalResponse::Snapshot { request_id, approvals, .. })

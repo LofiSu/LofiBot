@@ -46,6 +46,7 @@ import { startEmbeddedGateway } from '../gateway/embedded.ts'
 import { defaultHome, runDemo } from './demo.ts'
 import { runGatewayCommand } from './gateway.ts'
 import { runClientCommand } from './client.ts'
+import { runNativeBridge } from './native-client.ts'
 import { runImessageCommand } from './imessage.ts'
 import { preflightToolPermissions } from '../harness/tool-permissions.ts'
 import { runChannelsCheck } from './channels.ts'
@@ -483,6 +484,10 @@ async function main(): Promise<void> {
     // Legacy local fixture flow. `pnpm demo` is the real-channel acceptance runner.
     await runDemo()
     console.log('demo:local ok (fixture baseline; use pnpm demo for real channels)')
+    return
+  }
+  if (cmd === 'desktop-bridge') {
+    await runNativeBridge({ home })
     return
   }
   if (cmd === 'client') {
