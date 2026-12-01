@@ -1,3 +1,6 @@
+import { ToolCatalog, type CatalogTool } from './tools/catalog.ts'
+import { builtinInputSchema } from './tools/input-schema.ts'
+import { ToolExecutor } from './tools/executor.ts'
 import { desktopPreviewScope } from './desktop-reply-preview.ts'
 import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
 import type { MemoryImage } from '../memory/image.ts'
@@ -120,6 +123,7 @@ function guard<R extends Role>(role: R, name: string, run: ToolRun<R>): ToolDef[
 export class ToolRegistry {
   private readonly tools: ToolDef[]
   private readonly redact: (text: string) => string
+  private readonly executor = new ToolExecutor()
 
   constructor(private readonly deps: ToolDeps) {
     this.redact = deps.redact
@@ -142,53 +146,66 @@ export class ToolRegistry {
       ...(deps.skills ? skillTools(deps.skills) : []),
       ...(deps.browserErrands ? browserErrandTools(deps.browserErrands, store) : []),
       ...(deps.scheduleFollowUp ? [scheduleFollowUpTool(deps.scheduleFollowUp)] : []),
-    ]
+    ].map(tool => ({ ...tool, parameters: builtinInputSchema(tool) }))
   }
 
   memoryIndex(session: ToolSession): string | undefined {
     return this.memoryFor(session.role, session.sessionId)?.index(session)
   }
 
-  async specsFor(role: Role, sessionId?: string): Promise<ToolSpec[]> {
+  async catalogFor(role: Role, sessionId?: string): Promise<ToolCatalog> {
     this.deps.assertCurrentToolPermissions?.()
-    const visible = (name: string) => !this.deps.restrictedToolPermissions || restrictedToolVisible(name)
-    const specs = this.tools
-      .filter(tool => tool.roles.includes(role) && visible(tool.name))
-      .map(({ name, description, parameters }) => ({
-        name,
-        description: this.deps.restrictedToolPermissions && name === 'request_approval'
-          ? 'Ask an owner question with clarification: true, or request an exact deferred publish with publish and resume_publish: true.'
-          : description,
-        parameters,
-      }))
+    const definitions: CatalogTool[] = this.tools.filter(tool => tool.roles.includes(role)).map(tool => {
+      let reason: string | undefined
+      if (tool.name === 'create_worker') reason = 'REPLACED_BY_DISPATCH_WORK'
+      if (['spawn_team','team_status','complete_team'].includes(tool.name) && !this.deps.teams) reason = 'TEAM_EXECUTOR_UNCONFIGURED'
+      if (tool.name === 'publish_feature_pr' && !this.deps.publishFeaturePr) reason = 'PUBLISHER_UNCONFIGURED'
+      if (tool.name === 'dispatch_work' && !this.deps.launchWork) reason = 'WORK_LAUNCHER_UNCONFIGURED'
+      if (tool.name === 'nudge_worker' && !this.deps.nudge) reason = 'NUDGE_UNCONFIGURED'
+      const restricted = this.deps.restrictedToolPermissions && !restrictedToolVisible(tool.name)
+      return { ...tool, source: 'builtin', module: ['bash','read_file','write_file'].includes(tool.name) ? 'M9' : 'M1',
+        availability: restricted ? 'restricted' : reason ? 'unconfigured' : 'available',
+        ...(reason ? {reason} : {}),
+        description: this.deps.restrictedToolPermissions && tool.name === 'request_approval'
+          ? 'Ask an owner question with clarification: true, or request an exact deferred publish with publish and resume_publish: true.' : tool.description,
+      }
+    })
     if (this.memoryFor(role, sessionId)) {
-      const memory = this.deps.restrictedToolPermissions
-        ? {
-          name: memorySpec.name,
-          description: 'Read persistent notes available to this session.',
-          parameters: {
-            type: 'object' as const,
-            required: ['command'],
-            additionalProperties: false,
-            properties: {
-              command: { type: 'string', enum: ['view'] },
-              path: { type: 'string' },
-              view_range: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 2 },
-            },
-          },
-        }
-        : memorySpec
-      specs.push(memory, transcriptSpec)
+      const memory = this.deps.restrictedToolPermissions ? { ...memorySpec, anthropicType: undefined,
+        description: 'Read persistent notes available to this session.',
+        parameters: { type: 'object' as const, required: ['command'], additionalProperties: false,
+          properties: { command: {type:'string',enum:['view']},path:{type:'string'},view_range:{type:'array',items:{type:'integer'},minItems:2,maxItems:2} } },
+      } : memorySpec
+      for (const spec of [memory, transcriptSpec]) definitions.push({ ...spec, roles:[role],source:'memory',module:'M6',availability:'available' })
     }
-    // MCP tools are external capabilities for Workers. The Router decides and
-    // the Watchdog fails stuck work; neither may reach a third-party server.
-    if (!this.deps.restrictedToolPermissions && role === 'worker' && this.deps.mcp) specs.push(...await this.deps.mcp.specs())
-    return specs
+    if (!this.deps.restrictedToolPermissions && role === 'worker' && this.deps.mcp) {
+      for (const spec of await this.deps.mcp.specs()) definitions.push({ ...spec,roles:['worker'],source:'mcp',module:'M1',availability:'available' })
+    }
+    return new ToolCatalog(definitions)
+  }
+
+  async specsFor(role: Role, sessionId?: string): Promise<ToolSpec[]> {
+    return (await this.catalogFor(role, sessionId)).specs()
   }
 
   async invoke(call: ToolCall, session: ToolSession, captureImage?: (read: () => MemoryImage | undefined) => void): Promise<unknown> {
-    this.deps.assertCurrentToolPermissions?.()
-    if (this.deps.restrictedToolPermissions) assertRestrictedToolCall(call, session.deferredApprovalId)
+    return this.executor.execute({ call,
+      authorize: () => {
+        this.deps.assertCurrentToolPermissions?.()
+        // Envelope validation must precede argument-dependent restricted checks.
+      },
+      resolve: async () => {
+        if (this.deps.restrictedToolPermissions) assertRestrictedToolCall(call, session.deferredApprovalId)
+        const catalog = await this.catalogFor(session.role, session.sessionId)
+        const deferred = call.name === 'publish_feature_pr' && session.deferredApprovalId
+          && call.args.approvalId === session.deferredApprovalId && this.deps.publishFeaturePr
+        return deferred ? this.tools.find(tool => tool.name === call.name)! : catalog.resolve(call.name, session.role)
+      },
+      invoke: () => this.dispatch(call, session, captureImage),
+    })
+  }
+
+  private async dispatch(call: ToolCall, session: ToolSession, captureImage?: (read: () => MemoryImage | undefined) => void): Promise<unknown> {
     if (call.name === memorySpec.name || call.name === transcriptSpec.name) {
       const memory = this.memoryFor(session.role, session.sessionId)
       if (!memory) throw new UserError(`tool ${call.name} is not available to ${session.role} in this session`)
