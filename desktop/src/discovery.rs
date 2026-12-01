@@ -19,8 +19,12 @@ impl Connection {
         let parsed: Self = serde_json::from_slice(bytes).map_err(|_| invalid())?;
         let url = Url::parse(&parsed.address).map_err(|_| invalid())?;
         if parsed.version != 1
-            || parsed.token.is_empty()
-            || parsed.token.len() > 4096
+            || parsed.token.len() < 32
+            || parsed.token.len() > 256
+            || !parsed
+                .token
+                .bytes()
+                .all(|byte| (0x21..=0x7e).contains(&byte))
             || url.scheme() != "http"
             || url.host_str() != Some("127.0.0.1")
             || url.port().is_none()
@@ -33,6 +37,12 @@ impl Connection {
             return Err(invalid());
         }
         Ok(parsed)
+    }
+    pub(crate) fn port(&self) -> u16 {
+        Url::parse(&self.address).unwrap().port().unwrap()
+    }
+    pub(crate) fn bearer(&self) -> &str {
+        &self.token
     }
     pub(crate) fn bootstrap_url(&self) -> Url {
         let mut url = Url::parse(&self.address).unwrap();
@@ -104,7 +114,7 @@ mod tests {
     use super::*;
     fn response(address: &str) -> Vec<u8> {
         serde_json::to_vec(
-            &serde_json::json!({"version":1,"address":address,"token":"fixture &/#"}),
+            &serde_json::json!({"version":1,"address":address,"token":"fixture-token-0123456789abcdef0123456789"}),
         )
         .unwrap()
     }
@@ -122,7 +132,7 @@ mod tests {
         }
         assert_eq!(
             connection.bootstrap_url().fragment(),
-            Some("token=fixture%20%26%2F%23")
+            Some("token=fixture-token-0123456789abcdef0123456789")
         );
     }
     #[test]
@@ -138,6 +148,17 @@ mod tests {
                 Connection::parse(&response(url)).err().unwrap().to_string(),
                 "Invalid local client discovery response"
             );
+        }
+        for token in [
+            "short",
+            "fixture-token-0123456789abcdef0123456789\r\nInjected: true",
+            "fixture token 0123456789abcdef0123456789",
+        ] {
+            let bytes = serde_json::to_vec(
+                &serde_json::json!({"version":1,"address":"http://127.0.0.1:3210","token":token}),
+            )
+            .unwrap();
+            assert!(Connection::parse(&bytes).is_err());
         }
         assert!(Connection::parse(b"{}").is_err());
         assert!(Connection::parse(b"{}\n{}").is_err());
