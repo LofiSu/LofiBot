@@ -1,5 +1,6 @@
 import { controlledToolError } from './tools/executor.ts'
 import { randomUUID } from 'node:crypto'
+import { jobDeliveryCancelled } from './jobs.ts'
 import { buildContext, ContextBudgetError } from '../context/builder.ts'
 import { completeWithContext } from '../context/invocation.ts'
 import { buildSessionContext } from '../context/session.ts'
@@ -871,7 +872,8 @@ export class Harness {
           const store = this.opts.store
           const row = store.getJob(job.id)
           const pending = store.getDoc<{ prompt: string }>('job_completion', job.id)
-          if (!row || (row.status !== 'running' && !pending)) {
+          if (!row || row.status === 'stopped' || jobDeliveryCancelled(store, job.id) || (row.status !== 'running' && !pending)) {
+            if (row?.status === 'stopped' || jobDeliveryCancelled(store, job.id)) store.deleteDoc('job_completion', job.id)
             this.opts.log(`[job] async job skipped jobId=${job.id} status=${row?.status ?? 'missing'}`)
             resolve()
             return
@@ -903,6 +905,8 @@ export class Harness {
           })
           this.opts.log(`[job] completion trigger session=${job.sessionId} jobId=${job.id}`)
           const turn = this.enqueue(job.sessionId, () => store.withJobApprovalContinuation(job, async () => {
+            if (!store.isOpen || jobDeliveryCancelled(store, job.id) || store.getJob(job.id)?.status === 'stopped'
+              || !store.getDoc('job_completion', job.id)) return
             await this.run(job.sessionId, 'worker', job.ticketId, prompt)
             if (store.isOpen) store.deleteDoc('job_completion', job.id)
           }))

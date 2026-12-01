@@ -116,7 +116,9 @@ export class TeamRegistry {
 
   getTeam(teamId: string): TeamRecord | undefined {
     const team = this.cached(teamId)
-    return team ? { ...team, members: team.members.map(m => ({ ...m })) } : undefined
+    if (!team) return undefined
+    this.synchronize(team)
+    return { ...team, members: team.members.map(m => ({ ...m })) }
   }
 
   describeTopology(teamId: string): string {
@@ -146,9 +148,9 @@ export class TeamRegistry {
     if (team.completedAt) return this.getTeam(teamId)
     const member = team.members.find(m => m.jobId === jobId)
     if (!member) return undefined
-    member.status = status
-    member.report = report
     this.store.completeJob(jobId, status)
+    member.status = this.store.getJob(jobId)?.status ?? status
+    if (member.status === status) member.report = report
     if (!team.completedAt && team.members.every(m => m.status !== 'running')) {
       team.completedAt = new Date().toISOString()
     }
@@ -159,14 +161,8 @@ export class TeamRegistry {
   completeTeam(teamId: string): TeamRecord | undefined {
     const team = this.cached(teamId)
     if (!team) return undefined
-    for (const member of team.members) {
-      if (member.status === 'running') {
-        member.status = 'succeeded'
-        this.store.completeJob(member.jobId, 'succeeded')
-        this.jobToTeam.delete(member.jobId)
-      }
-    }
-    // Idempotent: retrying complete_team must not move the recorded finish time.
+    this.synchronize(team)
+    if (team.members.some(member => member.status === 'running')) return this.getTeam(teamId)
     if (!team.completedAt) team.completedAt = new Date().toISOString()
     this.persist(team)
     return this.getTeam(teamId)
@@ -204,6 +200,19 @@ export class TeamRegistry {
     if (inMemory) return inMemory
     const stored = this.store.getDoc<TeamRecord>('team', teamId)
     return stored ? this.hydrate(stored) : undefined
+  }
+
+  private synchronize(team: TeamRecord): void {
+    let changed = false
+    for (const member of team.members) {
+      const status = this.store.getJob(member.jobId)?.status
+      if (status && status !== member.status) { member.status = status; changed = true }
+    }
+    if (!team.completedAt && team.members.every(member => member.status !== 'running')) {
+      team.completedAt = new Date().toISOString()
+      changed = true
+    }
+    if (changed) this.persist(team)
   }
 
   /** Persist the team row so a restart (or an offline CLI) can still read it. */

@@ -2,6 +2,7 @@ import type { AgentTracing } from './tracing.ts'
 import { ToolCatalog, type CatalogTool } from './tools/catalog.ts'
 import { builtinInputSchema } from './tools/input-schema.ts'
 import { ToolExecutor } from './tools/executor.ts'
+import { cancelOwnedJob } from './jobs.ts'
 import { desktopPreviewScope } from './desktop-reply-preview.ts'
 import { memoryVerification, type VerificationRecord } from '../memory/verification.ts'
 import type { MemoryImage } from '../memory/image.ts'
@@ -1018,11 +1019,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
       description: 'Stop a running job.',
       parameters: schema({ jobId: { type: 'string' } }),
       roles: ['worker'],
-      run: guard('worker', 'stop_job', async args => {
-        const jobId = String(args.jobId ?? '')
-        if (jobId) store.completeJob(jobId, 'stopped')
-        return { status: 'stopped', jobId }
-      }),
+      run: guard('worker', 'stop_job', async (args, ctx) => cancelOwnedJob(store, String(args.jobId ?? ''), ctx)),
     },
     {
       name: 'publish_feature_pr',
