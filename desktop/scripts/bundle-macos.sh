@@ -7,7 +7,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 desktop_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-# Keep the supported desktop deployment floor.
+# Match the deployment floor of the bundled Ghostty terminal library.
 macos_minimum=13.0
 node_bin=$(node -p "process.execPath")
 node_arches=$(xcrun lipo -archs "$node_bin")
@@ -86,14 +86,12 @@ cat > "$backend/launch-cli" <<'CLI'
 #!/bin/sh
 set -eu
 backend=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-# Node owns the default profile. Only normalize an explicit override before cd /.
-if [ -n "${LOFIBOT_HOME:-}" ]; then
-    case "$LOFIBOT_HOME" in
-        /*) ;;
-        *) LOFIBOT_HOME="$(pwd)/$LOFIBOT_HOME" ;;
-    esac
-    export LOFIBOT_HOME
-fi
+: "${LOFIBOT_HOME:=$HOME/Library/Application Support/LofiBot/Agent}"
+case "$LOFIBOT_HOME" in
+    /*) ;;
+    *) LOFIBOT_HOME="$(pwd)/$LOFIBOT_HOME" ;;
+esac
+export LOFIBOT_HOME
 # The bundled backend can sit inside a source checkout during local development.
 cd /
 exec "$backend/bin/node" "$backend/dist/cli/main.js" "$@"
@@ -104,16 +102,13 @@ cat > "$bundle/MacOS/launch" <<'LAUNCH'
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 : "${LOFIBOT_DESKTOP_CLI:=$here/../Resources/backend/launch-cli}"
-# Both hosts resolve the same backend profile.
-# Node owns the default profile. Only normalize an explicit override before cd /.
-if [ -n "${LOFIBOT_HOME:-}" ]; then
-    case "$LOFIBOT_HOME" in
-        /*) ;;
-        *) LOFIBOT_HOME="$(pwd)/$LOFIBOT_HOME" ;;
-    esac
-    export LOFIBOT_HOME
-fi
-export LOFIBOT_DESKTOP_CLI
+# Rust resolves the project catalog before starting the backend.
+: "${LOFIBOT_HOME:=$HOME/Library/Application Support/LofiBot/Agent}"
+case "$LOFIBOT_HOME" in
+    /*) ;;
+    *) LOFIBOT_HOME="$(pwd)/$LOFIBOT_HOME" ;;
+esac
+export LOFIBOT_DESKTOP_CLI LOFIBOT_HOME
 exec "$here/lofibot-desktop" "$@"
 LAUNCH
 chmod +x "$bundle/MacOS/launch"
@@ -139,8 +134,8 @@ codesign --force --sign - "$built_app"
 codesign --verify --deep --strict "$built_app"
 "$backend/launch-cli" --version
 # Verify the staged executable before replacing a previously usable bundle.
-printf '%s\n' '{"op":"files","path":""}' | "$bundle/MacOS/launch" --native-worker "$staging" > "$staging/worker.json"
-grep -qF '"ok":true' "$staging/worker.json"
+"$bundle/MacOS/launch" --scene example --tree "$staging/window.json"
+grep -qF 'Conversations' "$staging/window.json"
 lock="$desktop_dir/target/.lofibot-bundle-publish"
 if ! mkdir "$lock"; then
     echo "Another build is publishing the macOS bundle." >&2

@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
-mod discovery;
-mod transport;
-mod native_worker;
 mod file_browser;
 mod git_browser;
 mod inspection_preview;

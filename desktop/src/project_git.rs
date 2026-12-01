@@ -201,48 +201,7 @@ impl ProjectGit {
     }
 }
 
-/// Identify a checkout without executing Git or consulting any Git configuration.
-/// Inspection remains separately confined to the platform sandbox.
-pub(crate) fn validate_project(root: &Path, approved: &[PathBuf]) -> io::Result<()> {
-    if !root.is_absolute() || fs::canonicalize(root)? != root {
-        return Err(invalid("Expected a canonical project root"));
-    }
-    if let Some(metadata) = worktree_metadata(root, approved)? {
-        validate_head(&crate::project_files::ProjectFiles::open(&metadata.private)?)?;
-        validate_object_directories(&crate::project_files::ProjectFiles::open(&metadata.common)?)
-    } else {
-        validate_primary(root)
-    }
-}
-
-fn validate_primary(root: &Path) -> io::Result<()> {
-    if !root.is_absolute() || fs::canonicalize(root)? != root {
-        return Err(invalid("Expected a canonical primary checkout"));
-    }
-    // Every component is opened O_NOFOLLOW; no config/include is evaluated.
-    let files = crate::project_files::ProjectFiles::open(&root.join(".git"))?;
-    validate_head(&files)?;
-    validate_object_directories(&files)
-}
-fn validate_object_directories(files: &crate::project_files::ProjectFiles) -> io::Result<()> {
-    files.directory(Path::new("objects"))?;
-    files.directory(Path::new("refs"))?;
-    Ok(())
-}
-fn validate_head(files: &crate::project_files::ProjectFiles) -> io::Result<()> {
-    let head = files.read_git_link(&[OsStr::new("HEAD")])?;
-    let value = head.strip_suffix(b"\n").unwrap_or(&head);
-    let valid = if let Some(reference) = value.strip_prefix(b"ref: refs/") {
-        !reference.is_empty() && reference.split(|byte| *byte == b'/').all(|part|
-            !part.is_empty() && part != b"." && part != b".."
-            && part.iter().all(|byte| *byte > 32 && *byte != 127 && !b"~^:?*[\\".contains(byte)))
-    } else {
-        matches!(value.len(), 40 | 64) && value.iter().all(u8::is_ascii_hexdigit)
-    };
-    if !valid { return Err(invalid("Invalid Git HEAD")); }
-    Ok(())
-}
-
+#[cfg(target_os = "macos")]
 fn worktree_metadata(root: &Path, approved: &[PathBuf]) -> io::Result<Option<WorktreeMetadata>> {
     use crate::project_files::ProjectFiles;
 
@@ -260,7 +219,6 @@ fn worktree_metadata(root: &Path, approved: &[PathBuf]) -> io::Result<Option<Wor
         if target != common.join("worktrees").join(name) {
             continue;
         }
-        validate_primary(owner)?;
         let files = ProjectFiles::open(owner)?;
         let read = |leaf| files.read_git_link(&[OsStr::new(".git"), OsStr::new("worktrees"), name, OsStr::new(leaf)]);
         let backlink = read("gitdir")?;
@@ -272,6 +230,10 @@ fn worktree_metadata(root: &Path, approved: &[PathBuf]) -> io::Result<Option<Wor
     Err(io::Error::new(io::ErrorKind::PermissionDenied, "Open the primary Git checkout in LofiBot before inspecting this linked worktree"))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn worktree_metadata(_: &Path, _: &[PathBuf]) -> io::Result<Option<WorktreeMetadata>> {
+    Ok(None)
+}
 
 fn resolve_git(cancelled: &AtomicBool) -> io::Result<PathBuf> {
     if !cfg!(target_os = "macos") {
@@ -414,28 +376,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
-    }
-
-    #[test]
-    fn validates_roots_without_loading_config_or_running_helpers() {
-        let fixture = Fixture::new();
-        fs::write(fixture.0.join(".git/config"), "this is intentionally invalid Git config\n").unwrap();
-        validate_project(&fixture.0, &[]).unwrap();
-        let nested = fixture.0.join("nested");
-        fs::create_dir(&nested).unwrap();
-        assert!(validate_project(&nested, &[]).is_err());
-        fs::write(fixture.0.join(".git/HEAD"), b"ref: refs/heads/../outside\n").unwrap();
-        assert!(validate_project(&fixture.0, &[]).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn validation_refuses_symlinked_metadata() {
-        let fixture = Fixture::new();
-        let external = Fixture::new();
-        fs::remove_file(fixture.0.join(".git/HEAD")).unwrap();
-        std::os::unix::fs::symlink(external.0.join(".git/HEAD"), fixture.0.join(".git/HEAD")).unwrap();
-        assert!(validate_project(&fixture.0, &[]).is_err());
     }
 
     #[cfg(target_os = "macos")]
