@@ -381,6 +381,138 @@ mod tests {
         )
         .into_bytes()
     }
+    /// Explicit acceptance against the built Node service, not an HTTP fixture.
+    /// Provide a new empty disposable LOFIBOT_HOME and LOFIBOT_DESKTOP_CLI launcher.
+    #[test]
+    #[ignore = "requires an explicit disposable profile and built shared backend"]
+    fn real_shared_backend_bot_history_drafts_and_snapshots() {
+        assert_eq!(
+            std::env::var("LOFIBOT_NATIVE_ACCEPTANCE").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(
+            std::env::var("LOFIBOT_ALLOW_MOCK_FIXTURE").as_deref(),
+            Ok("1")
+        );
+        let home = std::path::PathBuf::from(
+            std::env::var_os("LOFIBOT_HOME").expect("disposable profile required"),
+        );
+        let cli = std::env::var_os("LOFIBOT_DESKTOP_CLI").expect("built CLI launcher required");
+        assert!(home.is_absolute() && home.starts_with(std::env::temp_dir()));
+        assert!(
+            std::fs::read_dir(&home).unwrap().next().is_none(),
+            "acceptance profile must initially be empty"
+        );
+        struct StopBackend(std::ffi::OsString);
+        impl Drop for StopBackend {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new(&self.0)
+                    .args(["client", "--stop"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
+        let _stop = StopBackend(cli);
+        let client = Transport::connect().expect("real shared backend discovery");
+        let initial = client.request("GET", "/api/bots", None).unwrap();
+        assert!(
+            initial["bots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|bot| bot["conversationId"] == "local" && bot["name"] == "LofiBot")
+        );
+        assert!(
+            initial["devices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|device| device["id"] == "local" && device["status"] == "ready")
+        );
+        let bot = client.request("POST", "/api/bots", Some(json!({
+            "name":"Rune transport acceptance", "purpose":"Help the owner organize and review local tasks.",
+            "device":"local", "engine":"ds-agent"
+        }))).unwrap();
+        let id = bot["id"].as_str().expect("Bot ID");
+        let conversation = bot["conversationId"]
+            .as_str()
+            .expect("shared conversation ID");
+        assert!(valid_conversation(conversation));
+        assert_eq!(bot["executionEnabled"], true);
+        assert_eq!(bot["validation"], "validated");
+        let listed = client.request("GET", "/api/bots", None).unwrap();
+        assert!(
+            listed["bots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value["id"] == id && value["conversationId"] == conversation)
+        );
+        let history = client
+            .request("GET", &format!("/api/bots/{id}/turns"), None)
+            .unwrap();
+        assert_eq!(history["turns"], json!([]));
+        assert_eq!(history["hasMore"], false);
+        assert!(history["before"].is_null());
+        let draft_path = format!("/api/workspace/drafts/bot:{id}");
+        let empty = client.request("GET", &draft_path, None).unwrap();
+        assert!(empty["draft"].is_null() && empty["revision"].is_null());
+        let saved = client
+            .request(
+                "POST",
+                &draft_path,
+                Some(json!({"text":"原生客户端草稿", "expectedRevision":null})),
+            )
+            .unwrap();
+        assert_eq!(saved["status"], "saved");
+        let revision = saved["draft"]["revision"].as_str().unwrap();
+        let read = client.request("GET", &draft_path, None).unwrap();
+        assert_eq!(read["revision"], revision);
+        assert_eq!(read["draft"]["text"], "原生客户端草稿");
+        let conflict = client
+            .request(
+                "POST",
+                &draft_path,
+                Some(json!({"text":"stale edit", "expectedRevision":null})),
+            )
+            .unwrap();
+        assert_eq!(conflict["status"], "conflict");
+        assert_eq!(conflict["currentRevision"], revision);
+        assert_eq!(conflict["current"]["text"], "原生客户端草稿");
+        assert_eq!(conflict["candidate"]["text"], "stale edit");
+        for (kind, frame_type, field) in [
+            ("tasks.list", "tasks.snapshot", "tasks"),
+            ("approvals.list", "approvals.snapshot", "approvals"),
+        ] {
+            let mut frames = Vec::new();
+            client
+                .stream(
+                    conversation,
+                    json!({"version":1,"requestId":kind,"type":kind}),
+                    |frame| frames.push(frame),
+                )
+                .unwrap();
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0]["type"], frame_type);
+            assert_eq!(frames[0]["conversationId"], conversation);
+            assert!(frames[0][field].as_array().unwrap().is_empty());
+            if kind == "approvals.list" {
+                assert!(frames[0]["continuations"].is_array());
+            }
+        }
+        assert!(home.join("lofibot.db").is_file());
+        assert!(!home.join("bots.db").exists());
+        drop(_stop);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while home.join(".client.sock").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !home.join(".client.sock").exists(),
+            "disposable backend did not stop"
+        );
+    }
     #[test]
     fn chunk_delimiter_cannot_extend_the_absolute_deadline() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
