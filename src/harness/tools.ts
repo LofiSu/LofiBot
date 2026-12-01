@@ -42,6 +42,7 @@ import { assertRestrictedToolCall, restrictedToolVisible } from './tool-permissi
 import { MAX_TEAM_MEMBERS, type TeamRegistry } from './team.ts'
 
 export interface ToolSession {
+  mcpCatalogVersion?: string
   tracing?: AgentTracing
   turnId?: string
   step?: number
@@ -200,7 +201,7 @@ export class ToolRegistry {
     })
   }
 
-  async catalogFor(role: Role, sessionId?: string): Promise<ToolCatalog> {
+  async catalogFor(role: Role, sessionId?: string, mcpSpecs?: ToolSpec[]): Promise<ToolCatalog> {
     this.deps.assertCurrentToolPermissions?.()
     const definitions: CatalogTool[] = this.tools.map(tool => {
       let reason: string | undefined
@@ -227,13 +228,21 @@ export class ToolRegistry {
       for (const spec of [memory, transcriptSpec]) definitions.push({ ...spec, roles:[role],source:'memory',module:'M6',availability:'available' })
     }
     if (!this.deps.restrictedToolPermissions && role === 'worker' && this.deps.mcp) {
-      for (const spec of await this.deps.mcp.specs()) definitions.push({ ...spec,roles:['worker'],source:'mcp',module:'M1',availability:'available' })
+      for (const spec of mcpSpecs ?? await this.deps.mcp.specs()) definitions.push({ ...spec,roles:['worker'],source:'mcp',module:'M1',availability:'available' })
     }
     return new ToolCatalog(definitions)
   }
 
   async specsFor(role: Role, sessionId?: string): Promise<ToolSpec[]> {
     return (await this.catalogFor(role, sessionId)).specs()
+  }
+
+  async snapshotFor(role: Role, sessionId?: string): Promise<{tools:ToolSpec[];mcpCatalogVersion?:string}> {
+    this.deps.assertCurrentToolPermissions?.()
+    const snapshot = role === 'worker' && !this.deps.restrictedToolPermissions
+      ? await this.deps.mcp?.snapshot?.() : undefined
+    return {tools:(await this.catalogFor(role,sessionId,snapshot?.tools)).specs(),
+      ...(snapshot?{mcpCatalogVersion:snapshot.version}:{})}
   }
 
   async invoke(call: ToolCall, session: ToolSession, captureImage?: (read: () => MemoryImage | undefined) => void): Promise<unknown> {
@@ -279,7 +288,7 @@ export class ToolRegistry {
       if (session.role !== 'worker' || !this.deps.mcp) {
         throw new UserError(`tool ${call.name} is not available to ${session.role}`)
       }
-      return redactUnknown(await this.deps.mcp.invoke(call.name, call.args, undefined, {sessionId:session.sessionId,...(session.ticketId?{ticketId:session.ticketId}:{})}), this.redact)
+      return redactUnknown(await this.deps.mcp.invoke(call.name, call.args, session.mcpCatalogVersion, {sessionId:session.sessionId,...(session.ticketId?{ticketId:session.ticketId}:{})}), this.redact)
     }
     const tool = this.tools.find(item => item.name === call.name)
     if (!tool || !tool.roles.includes(session.role)) {

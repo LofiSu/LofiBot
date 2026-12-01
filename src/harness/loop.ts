@@ -1212,7 +1212,10 @@ async function runTurnBody(input: TurnInput): Promise<{outcome:string;steps:numb
     ...(input.evidenceText === undefined ? {}
       : { evidenceText: input.evidenceText === null ? null : redact(input.evidenceText) }),
   })
-  const tools = await input.tools.specsFor(input.session.role, input.session.id)
+  const snapshot = input.tools.snapshotFor
+    ? await input.tools.snapshotFor(input.session.role,input.session.id)
+    : {tools:await input.tools.specsFor(input.session.role,input.session.id)}
+  const {tools} = snapshot
   const maxSteps = input.maxSteps ?? 10
   const imageReads = new Map<string, () => MemoryImage | undefined>()
   const turnCallIds = new Set<string>()
@@ -1339,7 +1342,7 @@ async function runTurnBody(input: TurnInput): Promise<{outcome:string;steps:numb
       let readImage: (() => MemoryImage | undefined) | undefined
       try {
         const invoke = () => input.tools.invoke(toolCall, {
-          tracing:input.tracing,turnId:input.turnId,step,
+          tracing:input.tracing,turnId:input.turnId,step,mcpCatalogVersion:snapshot.mcpCatalogVersion,
           sessionId: input.session.id,
           role: input.session.role,
           ticketId: input.session.ticketId,
