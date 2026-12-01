@@ -1,6 +1,7 @@
 import type { Runtime } from '../runtime.ts'
 import { chatTurn } from './turn.ts'
-import { listDesktopConversations, readDesktopHistory, runDesktopHistoryPageRequest } from '../cli/desktop-history.ts'
+import { ensureConversationProfiles, listClientConversations } from './conversations.ts'
+import { readDesktopHistory, runDesktopHistoryPageRequest } from '../cli/desktop-history.ts'
 import { runDesktopCancelRequest, runDesktopTasksRequest } from '../cli/desktop-tasks.ts'
 import { runDesktopApprovalRequest } from '../cli/desktop-approvals.ts'
 import { ClientOverloadError, validateClientRequest, type ClientService } from './protocol.ts'
@@ -30,7 +31,7 @@ export function createClientService({ runtime, home, maxPendingTurns = 64, maxCo
       const frame = (value: object) => emit({ ...value, version: 1, conversationId, requestId: request.requestId } as Parameters<typeof emit>[0])
       switch (request.type) {
         case 'history.list': frame({ type: 'history', text: readDesktopHistory(runtime.store, session) }); return
-        case 'catalog.list': frame({ type: 'catalog', text: listDesktopConversations(runtime.store, conversationId) }); return
+        case 'catalog.list': frame({ type: 'catalog', text: listClientConversations(runtime.store, conversationId) }); return
         case 'history.page': runDesktopHistoryPageRequest(runtime.store, session, true, request, frame); return
         case 'tasks.list': runDesktopTasksRequest(runtime.store, request, frame); return
         case 'task.cancel': runDesktopCancelRequest(runtime, session, request, frame); return
@@ -47,7 +48,7 @@ export function createClientService({ runtime, home, maxPendingTurns = 64, maxCo
             const preview = new AbortController()
             try { await chatTurn(runtime, session, request.text.trim(), (type, text, previewId, replyId) => {
             frame({ type, text: type === 'receipt' ? { state: text, history: readDesktopHistory(runtime.store, session) } : text, ...(previewId ? { previewId } : {}), ...(replyId ? { replyId } : {}) })
-          }, await workspaceRootForConversation?.(conversationId), preview.signal, request.requestId) } finally { preview.abort() }
+          }, await workspaceRootForConversation?.(conversationId), preview.signal, request.requestId) } finally { preview.abort(); ensureConversationProfiles(runtime.store, conversationId) }
           })
           turns.set(conversationId, turn)
           try { await turn } finally {

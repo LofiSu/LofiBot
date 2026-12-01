@@ -1,4 +1,5 @@
 import { createClientRoutes } from '../src/client/routes.ts'
+import { createClientService } from '../src/client/service.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -59,4 +60,40 @@ test('bootstrapped conversations support partial profile updates', async () => {
     expect(registry.list().find(profile => profile.id === bot.id)).toMatchObject({ name: 'Renamed again', toolScope: 'conversation' })
     expect((await update({ purpose: '' }))?.status).toBe(400)
   } finally { await runtime.finish(); rmSync(home, { recursive: true, force: true }) }
+})
+
+test('new named Bots and empty native conversations are immediately visible in both host catalogs', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'client-shared-catalog-'))
+  const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
+  const registry = new ClientBotRegistry(runtime.store, [{ id: 'local', status: 'ready', engines: ['ds-agent'] }])
+  const service = createClientService({ runtime, home })
+  const routes = createClientRoutes({ registry })
+  try {
+    ensureConversationProfiles(runtime.store)
+    // A dsh-created Bot has no trigger/history yet; native must still see it.
+    const bot = registry.create({ name: 'DSH New Bot', purpose: 'Owner tasks', device: 'local', engine: 'ds-agent' })
+    const frames: Array<Record<string, unknown>> = []
+    await service.dispatch('native-empty', { version: 1, type: 'catalog.list', requestId: 'catalog' }, frame => frames.push(frame))
+    expect(frames).toContainEqual(expect.objectContaining({ type: 'catalog', text: expect.arrayContaining([
+      expect.objectContaining({ id: bot.conversationId, title: 'DSH New Bot' }),
+      expect.objectContaining({ id: 'native-empty' }),
+    ]) }))
+    const response = await routes(new Request('http://127.0.0.1/api/bots'))
+    const inventory = await response!.json() as { bots: Array<{ id: string; conversationId: string }> }
+    const nativeBot = inventory.bots.find(row => row.conversationId === 'native-empty')
+    expect(nativeBot).toBeDefined()
+    const count = inventory.bots.length
+    await service.dispatch('native-empty', { version: 1, type: 'catalog.list', requestId: 'catalog-again' }, () => {})
+    expect(registry.list()).toHaveLength(count)
+    await service.dispatch('native-empty', { version: 1, type: 'chat.send', requestId: randomUUID(), text: 'Native message visible in dsh' }, () => {})
+    expect(registry.history(nativeBot!.id).filter(turn => turn.prompt === 'Native message visible in dsh')).toHaveLength(1)
+    const history: Array<Record<string, unknown>> = []
+    await service.dispatch('native-empty', { version: 1, type: 'history.list', requestId: 'history' }, frame => history.push(frame))
+    expect(JSON.stringify(history)).toContain('Native message visible in dsh')
+    // Named Bot identity/name remains stable when history later exists.
+    await service.dispatch(bot.conversationId, { version: 1, type: 'chat.send', requestId: randomUUID(), text: 'Named Bot message' }, () => {})
+    const updated: Array<Record<string, unknown>> = []
+    await service.dispatch(bot.conversationId, { version: 1, type: 'catalog.list', requestId: 'after' }, frame => updated.push(frame))
+    expect(updated[0]!.text).toEqual(expect.arrayContaining([expect.objectContaining({ id: bot.conversationId, title: 'DSH New Bot' })]))
+  } finally { await service.close?.(); await runtime.finish(); rmSync(home, { recursive: true, force: true }) }
 })
