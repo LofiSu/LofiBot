@@ -12,6 +12,7 @@ const required: Record<string, string[]> = {
  browser_fill: ['fields'], browser_extract: [], nudge_worker: ['ticketId'], mark_task_failed: ['ticketId'], schedule_follow_up: ['due_at','instruction'],
 }
 export function builtinInputSchema(spec: ToolSpec): ToolSpec['parameters'] {
+ if (['start_job','spawn_team','read_job_result'].includes(spec.name)) return spec.parameters
  const fields = required[spec.name]
  if (!fields) throw new Error(`Missing builtin input contract: ${spec.name}`)
  const properties: Record<string, unknown> = { ...spec.parameters.properties }

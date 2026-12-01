@@ -38,7 +38,7 @@ describe('real bounded child jobs',()=>{
  })
  it('rejects taskless and speculative jobs before a row is created',async()=>{
   const f=fixture(async()=>({text:'unused'}))
-  await expect(f.tools.invoke({id:'empty',name:'start_job',args:{name:'empty'}},f.ctx)).rejects.toThrow(/task/)
+  await expect(f.tools.invoke({id:'empty',name:'start_job',args:{name:'empty'}},f.ctx)).rejects.toMatchObject({code:'INVALID_ARGUMENTS'})
   const ticket=f.runtime.store.getDoc<Record<string,unknown>>('ticket',f.ticketId)!
   f.runtime.store.putDoc('ticket',f.ticketId,{...ticket,speculative:true})
   await expect(f.tools.invoke({id:'spec',name:'start_job',args:{name:'spec',task:'work'}},f.ctx)).rejects.toThrow(/speculative/)

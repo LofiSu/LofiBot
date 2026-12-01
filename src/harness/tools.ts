@@ -279,7 +279,7 @@ export class ToolRegistry {
       if (session.role !== 'worker' || !this.deps.mcp) {
         throw new UserError(`tool ${call.name} is not available to ${session.role}`)
       }
-      return redactUnknown(await this.deps.mcp.invoke(call.name, call.args), this.redact)
+      return redactUnknown(await this.deps.mcp.invoke(call.name, call.args, undefined, {sessionId:session.sessionId,...(session.ticketId?{ticketId:session.ticketId}:{})}), this.redact)
     }
     const tool = this.tools.find(item => item.name === call.name)
     if (!tool || !tool.roles.includes(session.role)) {
@@ -1003,7 +1003,7 @@ function executorTools(ports: RolePortFor<'worker'>, deps: WorkerToolDeps): Tool
     },
     {
       name: 'complete_team',
-      description: 'Finish a Worker-internal team, marking any running members as done.',
+      description: 'Finish aggregation only after all team members have real terminal outcomes. Running work is never marked successful by this call.',
       parameters: schema({ teamId: { type: 'string' } }),
       roles: ['worker'],
       run: guard('worker', 'complete_team', async (args, ctx) => {

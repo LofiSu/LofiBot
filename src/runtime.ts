@@ -79,6 +79,7 @@ import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/
 import { SkillRegistry } from './env/skills.ts'
 import { persistToolPermissions, preflightToolPermissions, storedRestrictedToolPermissions } from './harness/tool-permissions.ts'
 import { ToolRegistry, type ToolSession } from './harness/tools.ts'
+import { ToolExecutor } from './harness/tools/executor.ts'
 import {
   loadConnectorConfig,
   normalizeConnectorConfig,
@@ -2145,6 +2146,7 @@ export class Runtime {
       ...(browserErrands ? { browserErrands } : {}),
     })
     const harness = new Harness({
+      childToolExecutor: new ToolExecutor(),
       tracing,
       model,
       models,

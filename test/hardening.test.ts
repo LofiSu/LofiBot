@@ -333,8 +333,9 @@ describe('control plane (M1/M2/H4/M6/M8)', () => {
   it('runs an async job to completion without a live model', async () => {
     const model = new ScriptedModel(request => {
       if (request.role !== 'worker') return { text: 'router-ok' }
+      if (request.messages.some(message => message.role === 'system' && message.content.includes('bounded local-text child'))) return {text:'Probe investigation completed.'}
       const started = request.messages.some(message => message.role === 'tool' && message.name === 'start_job')
-      if (!started) return { toolCalls: [{ id: 'job_1', name: 'start_job', args: { name: 'probe' } }] }
+      if (!started) return { toolCalls: [{ id: 'job_1', name: 'start_job', args: { name: 'probe', task: 'Investigate the local probe and report a summary.' } }] }
       return { text: 'worker-done' }
     })
     const runtime = makeRuntime({ model, jobDelayMs: 10 })

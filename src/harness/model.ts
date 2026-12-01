@@ -230,12 +230,13 @@ export class MockModel implements Model, SemanticPolicy {
   }
 
   private worker(messages: ModelMessage[], blob: string): Completion {
+    if (messages.some(message => message.role === 'system' && message.content.includes('bounded local-text child'))) return {text:'Completed the requested local-text investigation.'}
     if (blob.includes('JOB_DONE')) return { text: `job consumed ${field(blob, 'jobId')}` }
     const spill = field(blob, 'spillId') || (/spillId=(\S+)/.exec(blob)?.[1] ?? '')
     if (spill && !used(messages, 'read_object')) return call('read_object', { id: spill })
     if (!used(messages, 'bash')) return call('bash', { command: 'echo worker-ok' })
     if (!used(messages, 'write_file')) return call('write_file', { path: 'notes.txt', body: 'worker-ok\n' })
-    if (!used(messages, 'start_job')) return call('start_job', { name: 'investigate' })
+    if (!used(messages, 'start_job') && !blob.includes('mode=speculative')) return call('start_job', { name: 'investigate', task: 'Review the provided task and return a concise investigation summary.' })
     const reports = count(messages, 'report_to_router')
     const speculative = blob.includes('mode=speculative')
     const ticketId = field(blob, 'ticketId')

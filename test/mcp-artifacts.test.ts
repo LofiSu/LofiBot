@@ -4,6 +4,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { McpToolSource, type McpToolSourceDeps } from '../src/harness/mcp.ts'
+import { ToolRegistry } from '../src/harness/tools.ts'
+import { Store } from '../src/store/sqlite.ts'
+import { Metrics } from '../src/metrics/metrics.ts'
+import type { RolePorts, EnvPort } from '../src/shared/ports.ts'
 const homes:string[]=[]
 const sources:McpToolSource[]=[]
 afterEach(async()=>{vi.restoreAllMocks();await Promise.all(sources.splice(0).map(s=>s.close()));for(const home of homes.splice(0))fs.rmSync(home,{recursive:true,force:true})})
@@ -171,4 +175,15 @@ it('does not read beyond max bytes plus one if a file grows after its size check
  }) as typeof fs.readSync)
  try{expect(()=>s.readArtifact('fixture',result.artifacts[0].id,owner)).toThrow(/ARTIFACT_LIMIT/)}finally{statSpy.mockRestore();readSpy.mockRestore();boundedSpy.mockRestore()}
  expect(targetStats).toBeGreaterThanOrEqual(2);expect(unboundedBytesRead+boundedBytesRead).toBeLessThanOrEqual(17)
+})
+
+it('propagates real registry caller ownership into MCP artifacts',async()=>{
+ const s=source(),dir=home(),store=new Store(dir)
+ const tools=new ToolRegistry({store,metrics:new Metrics(dir),mcp:s,ports:{} as RolePorts,env:{} as EnvPort,redact:x=>x,log:()=>{},scheduleJob:()=>{},routerTurn:async()=>{}})
+ const owner={sessionId:'worker-owner',ticketId:'ticket-owner'}
+ try{
+  const result=await tools.invoke({id:'registry-artifact',name:'mcp__fixture__artifact',args:{mode:'text'}},{...owner,role:'worker'}) as ArtifactResult
+  expect(s.readArtifact('fixture',result.artifacts[0].id,owner).toString()).toBe('[redacted]')
+  expect(()=>s.readArtifact('fixture',result.artifacts[0].id,{...owner,sessionId:'foreign'})).toThrow(/ARTIFACT_DENIED/)
+ }finally{store.close()}
 })
