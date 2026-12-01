@@ -784,3 +784,9 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 Original user specification drove audit before implementation. Worktrees were isolated and file ownership disjoint. Cursor regression71passed; invocation regression106passed; scoped context/metrics63passed; previously failing desktop/runtime/routine acceptance133passed; Phoenix/context75passed. Independent review reproduced split-anchor loss, dangling tool replay, image-call-ID reuse, synthetic-evidence promotion, legacy provenance grants, unbounded repeated evidence, phantom JSONL checkpoints and MCP startup during manual compaction. All were fixed with focused regressions. Final full gate on1494e40 remains running; no production/live model result or merge claimed.
 
 Context release gate1494e40: full offline suite2320passed/68skipped (229passedfiles/6skipped); typecheck, lint639tracked, build and format passed. Independent code+security APPROVE1494e40. Next action: publish PR and observe required CI; high-risk merge remains owner-gated.
+
+## 2026-12-01 layered simplification
+
+Two fresh read-only auditors traced unused symbols and duplication on `36663f6`. Main reviewer challenged the results and applied the scoped cleanup in an isolated worktree; code/security review approved the first diff. Owner then explicitly chose deletion of the unconnected six-module dispatch subsystem. Its 414-line test file (37 cases) is retired with the feature; no surviving behavior assertion is weakened. Final gate: 218 files / 2,224 tests passed, 68 skipped; type/lint/build passed; package smoke 34/34. Independent code/security approved the expanded diff at `d823e81`.
+
+- Remote-runtime cleanup `712c122`: runtime-only 17 additions / 47 deletions; existing baseline 64 focused tests passed, final full suite 2,224 passed / 68 skipped. No surviving behavior or tests removed.

@@ -504,11 +504,6 @@ export function loadEvolutionDataset(datasetRoot: string): LoadedEvolutionDatase
   return { ...search, finaltest }
 }
 
-/** @deprecated use loadSearchDatasetOnly */
-export function loadSearchDataset(datasetRoot: string) {
-  return loadSearchDatasetOnly(datasetRoot)
-}
-
 export function defaultBaselineStrategy(): DeliverGateStrategyV1 {
   return {
     schemaVersion: EVOLUTION_SCHEMA_VERSION,

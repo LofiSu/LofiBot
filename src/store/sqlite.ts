@@ -1185,15 +1185,6 @@ export class Store {
     return changed
   }
 
-  /** After UNKNOWN-OUTCOME approval: return rows to pending for idempotent drain. */
-  requeueUnknownOutcomeOutbox(ticketId: string): number {
-    this.assertWritable()
-    const result = this.db.prepare(
-      `UPDATE outbox SET status = 'pending', next_attempt_at = NULL WHERE status = 'unknown_outcome' AND ticket_id = ?`,
-    ).run(ticketId)
-    return Number(result.changes ?? 0)
-  }
-
   /** Release only the named uncertain rows after an effect-scoped decision. */
   requeueUnknownOutcomeOutboxIds(ticketId: string, ids: readonly string[]): number {
     this.assertWritable()
@@ -1218,14 +1209,6 @@ export class Store {
        WHERE status = 'unknown_outcome' AND ticket_id = ? AND id IN (${placeholders})`,
     ).run(ticketId, ...ids)
     return Number(result.changes ?? 0)
-  }
-
-  /**
-   * @deprecated Uncertain sends use `unknown_outcome`; operator must approve before requeue.
-   */
-  requeueSending(): number {
-    this.assertWritable()
-    return this.markSendingOutboxUnknownOutcome()
   }
 
   addSubscription(threadKey: string, ticketId: string, at: string): void {

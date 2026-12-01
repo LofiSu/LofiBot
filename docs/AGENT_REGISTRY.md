@@ -153,3 +153,9 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 - context_qa: isolated deterministic long-horizon test6fb73f5; integrated. Parent extended verification-every-step coverage;500steps/37compactions/max6985tokens.
 - context_review / context_security: independent read-only reviews; blocking findings fixed. Both approved df5f0ca; final canonical task pin1494e40 independently APPROVED by both reviewers.
 - Parent owns loop/compaction/integration/docs/state and merge authority; no subagent merged a PR or edited master state.
+
+## 2026-12-01 simplification audit
+
+Read-only agents `audit_dead_code` and `audit_duplication` completed discovery; `review_simplification` and `security_simplification` approved the initial source diff. Both reviewers approved expanded dispatch removal at `d823e81`; no findings retained. All writes, state and integration remain with the main orchestrator.
+
+- Remote-runtime cleanup: `audit_duplication` checked equivalents; `review_simplification` and `security_simplification` independently approved the source diff; no retained findings. Main session owns implementation and integration.

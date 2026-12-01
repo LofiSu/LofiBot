@@ -4,7 +4,16 @@
 
 English · [简体中文](README.zh-CN.md)
 
-LofiBot is a local TypeScript agent that turns messages and scheduled events into tasks. Its Router keeps the conversation moving while Workers run tasks in separate sessions. SQLite keeps task state across restarts.
+LofiBot is a personal AI agent that runs locally. It remembers context across sessions, handles scheduled work, and includes a native desktop client. Its TypeScript runtime routes messages to background Workers, keeps state in SQLite, and delivers replies through the desktop app, CLI, and connected channels.
+
+## What it does
+
+- **Conversation and execution:** the Router receives messages and assigns work. Workers run tasks in separate async ReAct sessions and report back to the Router, which delivers visible replies through a persistent Outbox.
+- **Memory across sessions:** LofiBot stores scoped transcripts, editable notes, linked topic pages, and a limited startup context. Its consolidation process checks source evidence before publishing a new memory version.
+- **Scheduled work:** a resident daemon handles routines and channel events. The Watchdog detects assignments that stop making progress.
+- **Native desktop:** the Rust/Rune client keeps conversations and drafts, streams replies, shows tasks and approvals, and includes project terminals.
+- **Tools and controls:** tasks can use sandboxed tools, optional MCP servers, local specialist agents, and owner approval flows.
+- **Local debugging:** optional OpenTelemetry traces record Harness model and tool calls in a local Phoenix collector.
 
 ## Quick start
 
@@ -22,11 +31,13 @@ pnpm lofibot chat "Summarize the open tickets"
 pnpm lofibot tasks
 ```
 
+The package, executable, and source command are named `lofibot`. Configuration variables use the `LOFIBOT_*` prefix.
+
 See [installation](docs/install.md) for other providers or to migrate an existing checkout. For Feishu and iMessage, run `pnpm lofibot channels check` before `pnpm lofibot serve --imessage --feishu`. See [channel setup](docs/REAL_CHANNELS.md) for details and GitHub.
 
-For a native chat window, see the [Rune desktop client](desktop/README.md). It connects to the same Agent runtime and can render an offline preview without opening a window.
+For a native chat window, see the [Rune desktop client](desktop/README.md). It uses the same Agent runtime and can also render an offline preview without opening a window.
 
-For local model/tool traces, see [Phoenix debugging](docs/PHOENIX.md). It is opt-in and keeps the collector independent of Agent execution.
+For local model and tool traces, see [Phoenix debugging](docs/PHOENIX.md). Tracing is optional, and Agent execution does not depend on the collector.
 
 ## Architecture
 
@@ -65,8 +76,19 @@ flowchart TD
   class Store,Watchdog support
 ```
 
-The Router owns replies. Workers report their results to it, and the Outbox handles delivery. Scheduled triggers and channel messages share the same ingress path.
+Workers report results to the Router, which owns replies and sends them through the Outbox. Scheduled triggers and channel messages enter through the same path.
 
-The agent reuses scoped notes across sessions and consolidates them automatically. Run `pnpm lofibot memory` to inspect indexes or `pnpm lofibot memory archive` to read historical snapshots. [Memory design](docs/ANTHROPIC_AGENT_MEMORY.md)
+LofiBot reuses authorized notes across sessions and consolidates them automatically. Run `pnpm lofibot memory` to inspect indexes or `pnpm lofibot memory archive` to read historical snapshots. [Memory design](docs/ANTHROPIC_AGENT_MEMORY.md)
 
 [Architecture](docs/architecture.md) · [Module reference](docs/MODULES.md) · [Safety](docs/safety.md) · [MIT license](LICENSE)
+
+## Development
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+```
+
+`pnpm test` runs offline fixtures. Configured-model acceptance is explicit: `pnpm test:live` and `pnpm test:desktop-memory:live`. `pnpm demo` uses real channels and can create GitHub issues and comments; see [channel setup](docs/REAL_CHANNELS.md) before running it.

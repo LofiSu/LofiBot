@@ -4,7 +4,16 @@
 
 [English](README.md) · 简体中文
 
-LofiBot 是一个本地运行的 TypeScript 智能助手，把消息和定时事件转成任务。Router 保持对话畅通，Worker 在独立会话中执行任务。任务状态保存在 SQLite 中，重启后可继续使用。
+LofiBot 是一个在本地运行的个人 AI 助手。它能跨会话记住上下文、处理定时任务，并提供原生桌面客户端。TypeScript 运行时把消息交给后台 Worker，用 SQLite 保存状态，再通过桌面端、CLI 和已连接的信道回复用户。
+
+## 主要能力
+
+- **对话与执行：** Router 接收消息并分派任务。Worker 在独立的 async ReAct 会话中执行任务，再把结果交回 Router；Router 通过持久化 Outbox 投递需要展示的回复。
+- **跨会话记忆：** LofiBot 按作用域保存会话记录、可编辑笔记、互链主题页和有限的启动上下文。自动整理记忆时，它会先核对来源，再发布新版本。
+- **定时任务：** 常驻进程处理定时例程和信道事件，Watchdog 检查长时间没有进展的任务。
+- **原生桌面端：** Rust/Rune 客户端保存会话和草稿，显示流式回复、任务与审批，并提供项目终端。
+- **工具与控制：** 任务可以使用沙箱工具、可选 MCP 服务和本地专业 Agent；敏感操作可以交给所有者审批。
+- **本地调试：** 可以选择启用 OpenTelemetry，把 Harness 中的模型与工具调用记录到本地 Phoenix。
 
 ## 快速开始
 
@@ -22,9 +31,11 @@ pnpm lofibot chat "总结当前未关闭的任务"
 pnpm lofibot tasks
 ```
 
+包名、可执行命令和源码运行命令都是 `lofibot`。配置变量以 `LOFIBOT_*` 开头。
+
 更换模型服务商或迁移已有安装，请看[安装指南](docs/zh/install.md)。同时启用飞书和 iMessage 时，先运行 `pnpm lofibot channels check`，再运行 `pnpm lofibot serve --imessage --feishu`。详细配置和 GitHub 接入见[信道文档](docs/REAL_CHANNELS.md)。
 
-要在原生窗口中和 Agent 聊天，请参阅 [Rune 桌面客户端](desktop/README.md)。它接入现有 Agent runtime，也支持离线生成界面截图。
+要在原生窗口中和 Agent 聊天，请参阅 [Rune 桌面客户端](desktop/README.md)。它使用同一套 Agent 运行时，也可以离线生成界面预览。
 
 ## 架构
 
@@ -63,12 +74,23 @@ flowchart TD
   class Store,Watchdog support
 ```
 
-Router 负责回复，Worker 向它回报执行结果，由 Outbox 负责投递。定时事件和信道消息共用同一条入口链路。
+Worker 把执行结果交给 Router，Router 负责生成回复，再由 Outbox 投递。定时事件和信道消息从同一个入口进入系统。
 
-Agent 在授权范围内跨会话复用笔记并自动整理。运行 `pnpm lofibot memory` 查看索引，运行 `pnpm lofibot memory archive` 查看历史快照。[记忆架构详解](docs/ANTHROPIC_AGENT_MEMORY.md)
+LofiBot 会在授权范围内跨会话复用笔记，并自动整理记忆。运行 `pnpm lofibot memory` 查看索引，运行 `pnpm lofibot memory archive` 查看历史快照。[记忆架构详解](docs/ANTHROPIC_AGENT_MEMORY.md)
 
 [架构说明](docs/zh/architecture.md) · [模块参考](docs/MODULES.md) · [安全说明](docs/zh/safety.md) · [MIT 许可证](LICENSE)
 
 ### 可视化调试
 
-参见 [Phoenix 本地调试](docs/PHOENIX.md)：查看每轮模型输入输出、工具调用和耗时，默认脱敏，调试服务不可用不影响 Agent 执行。
+参见 [Phoenix 本地调试](docs/PHOENIX.md)：它可以显示每轮模型输入输出、工具调用和耗时，记录前默认脱敏。即使调试服务不可用，Agent 仍会继续执行。
+
+## 开发验证
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+```
+
+`pnpm test` 使用离线 fixture。配置模型后的验收需显式运行 `pnpm test:live` 或 `pnpm test:desktop-memory:live`。`pnpm demo` 使用真实信道，可能创建 GitHub issue 和评论，运行前请阅读[信道文档](docs/REAL_CHANNELS.md)。

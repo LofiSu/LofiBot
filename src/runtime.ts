@@ -1110,6 +1110,12 @@ export class Runtime {
     // Bound late because the host and the tool ports both reach the Harness.
     const late: { harness?: Harness; runtime?: Runtime; remoteResultWait?: RemoteMeshResultWait } = {}
     const remoteResultTimeoutMs = remoteResultTimeoutMsFromEnv(baseEnv, opts.remoteResultTimeoutMs)
+    const armRemoteResultWait = (ticketId: string, assignmentId: string): void => {
+      if (remoteResultTimeoutMs > 0) {
+        log.info(`[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${assignmentId}`)
+      }
+      late.remoteResultWait?.arm(ticketId, assignmentId)
+    }
     late.remoteResultWait = new RemoteMeshResultWait(remoteResultTimeoutMs, (ticketId, assignmentId) => {
       log.info(
         `[mesh] remote result timeout ticketId=${ticketId} assignmentId=${assignmentId} timeoutMs=${remoteResultTimeoutMs}`,
@@ -1167,12 +1173,7 @@ export class Runtime {
           // wait would otherwise hold the sticky slot forever with no recovery.
           // Transfer the wait to the replacement.
           if (latest) {
-            if (remoteResultTimeoutMs > 0) {
-              log.info(
-                `[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${latest.id}`,
-              )
-            }
-            late.remoteResultWait?.arm(ticketId, latest.id)
+            armRemoteResultWait(ticketId, latest.id)
           }
           return
         }
@@ -1388,17 +1389,11 @@ export class Runtime {
      * the worker that still holds that historical Assignment must be told to
      * stop even though the Ticket no longer reserves any remote slot.
      */
-    const endedRemoteAssignments = (snapshot: Ticket | undefined): Assignment[] => {
-      const latest = snapshot?.assignments.at(-1)
-      const superseded = supersededRemoteAssignments(snapshot)
-      const latestEndedRemote = latest !== undefined
-        && latest.state === 'ended'
-        && latest.node !== undefined
-        && placement.isRemote(latest.node)
-        ? [latest]
-        : []
-      return [...superseded, ...latestEndedRemote]
-    }
+    const endedRemoteAssignments = (snapshot: Ticket | undefined): Assignment[] =>
+      snapshot?.assignments.filter(item =>
+        item.state === 'ended'
+        && item.node !== undefined
+        && placement.isRemote(item.node)) ?? []
     /**
      * Fail-soft, voided cancel for one ended remote Assignment. Targets the
      * node recorded on that Assignment and leaves keep-vs-release untouched;
@@ -1723,12 +1718,7 @@ export class Runtime {
             // Transfer the wait to the replacement, matching the stale-timeout
             // and late dispatch keep-slot paths.
             if (latest) {
-              if (remoteResultTimeoutMs > 0) {
-                log.info(
-                  `[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${latest.id}`,
-                )
-              }
-              late.remoteResultWait?.arm(ticketId, latest.id)
+              armRemoteResultWait(ticketId, latest.id)
             }
             // Still tell every ended remote worker Assignment to stop, but keep
             // the sticky reservation so the live replacement does not lose its
@@ -1843,12 +1833,7 @@ export class Runtime {
               // The replacement's own wait may already be armed; arming is
               // keyed per ticketId and resetting it to the live replacement
               // is the same transfer the other late keep-slot paths make.
-              if (remoteResultTimeoutMs > 0) {
-                log.info(
-                  `[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${currentLatest.id}`,
-                )
-              }
-              late.remoteResultWait?.arm(ticketId, currentLatest.id)
+              armRemoteResultWait(ticketId, currentLatest.id)
               // Keep the sticky with the live replacement, but do not drop the
               // record merely because the sticky was kept: a lost predecessor
               // cancel must stay resendable by a later same-node dispatch.
@@ -2327,12 +2312,7 @@ export class Runtime {
               // forever with no recovery timer. Transfer the wait onto the
               // replacement, like the stale-timeout keep-slot path.
               if (latest) {
-                if (remoteResultTimeoutMs > 0) {
-                  log.info(
-                    `[mesh] remote result wait armed ticketId=${ticket.id} assignmentId=${latest.id}`,
-                  )
-                }
-                late.remoteResultWait?.arm(ticket.id, latest.id)
+                armRemoteResultWait(ticket.id, latest.id)
               }
               return
             }
@@ -2400,24 +2380,14 @@ export class Runtime {
             // the wait, matching the stale-timeout and late-failed-dispatch
             // keep-slot paths.
             if (latest) {
-              if (remoteResultTimeoutMs > 0) {
-                log.info(
-                  `[mesh] remote result wait armed ticketId=${ticket.id} assignmentId=${latest.id}`,
-                )
-              }
-              late.remoteResultWait?.arm(ticket.id, latest.id)
+              armRemoteResultWait(ticket.id, latest.id)
             }
             return
           }
           placement.release(ticket.id)
           return
         }
-        if (remoteResultTimeoutMs > 0) {
-          log.info(
-            `[mesh] remote result wait armed ticketId=${ticket.id} assignmentId=${assignment.id}`,
-          )
-        }
-        late.remoteResultWait?.arm(ticket.id, assignment.id)
+        armRemoteResultWait(ticket.id, assignment.id)
       },
       queueLimit: meshQueue,
       releaseNode: ticketId => releaseSlot(ticketId),
@@ -3010,70 +2980,18 @@ export class Runtime {
     this.persistRecoveryBoundary(boundary)
   }
 
-  /**
-   * The ended remote Assignment a still-open later Assignment superseded, if
-   * any. `releaseSlot` targets this same predecessor, so it is what a leftover
-   * restart cancel must authenticate.
-   */
-  private leftoverRemotePredecessor(ticket: Ticket): Assignment | undefined {
-    const latest = ticket.assignments.at(-1)
-    if (!latest || latest.state === 'ended') return undefined
-    return ticket.assignments
-      .slice(0, -1)
-      .reverse()
-      .find(item => item.state === 'ended' && item.node !== undefined && this.placement.isRemote(item.node))
-  }
-
-  /**
-   * The older ended remote Assignment a Ticket carries when `latest` itself is
-   * already ended. This is the crash window after an in-process report/timeout
-   * (or a successful report ending the Ticket) queued the 30903c9 cancel for
-   * every older ended remote and died before the HTTP send: `latest` was the
-   * ended row, so once the process is gone neither recovery nor
-   * `leftoverRemotePredecessor` sees a later open Assignment to justify a
-   * cancel. The persisted older ended remote row is the recoverable signal.
-   *
-   * The Ticket may still be open (failed/timeout report) or already terminal
-   * (successful report); paused and approval-held Tickets are filtered by the
-   * caller like the rest of recovery.
-   */
-  private endedLatestRemotePredecessor(ticket: Ticket): Assignment | undefined {
-    const latest = ticket.assignments.at(-1)
-    if (!latest || latest.state !== 'ended') return undefined
-    return ticket.assignments
-      .slice(0, -1)
-      .reverse()
-      .find(item => item.state === 'ended' && item.node !== undefined && this.placement.isRemote(item.node))
-  }
-
-  /**
-   * The ended remote `latest` row itself, when it is the only remote row a
-   * Ticket carries. A Ticket whose sole Assignment is the ended remote latest
-   * (a failed/timeout report that ended A1 while the Ticket stayed open, or a
-   * successful report that ended A1 and the Ticket) has no superseded
-   * predecessor, so `leftoverRemotePredecessor` and
-   * `endedLatestRemotePredecessor` both return undefined and the crash window
-   * before the queued `releaseSlot` sent A1's cancel would be lost. The ended
-   * latest is itself a sufficient restore/authenticate signal: `releaseSlot`
-   * already sends the cancel for an ended `latest` when it superseded nothing.
-   */
-  private endedLatestRemoteAssignment(ticket: Ticket): Assignment | undefined {
-    const latest = ticket.assignments.at(-1)
-    if (!latest || latest.state !== 'ended') return undefined
-    if (latest.node === undefined || !this.placement.isRemote(latest.node)) return undefined
-    return latest
-  }
-
-  /**
-   * The remote Assignment a leftover restart cancel must authenticate: the
-   * older superseded ended predecessor when one exists, otherwise the ended
-   * remote `latest` itself. A non-undefined value is the signal to queue
-   * `releaseSlot`, which sends `latest` plus every superseded ended remote row.
-   */
+  /** Prefer the superseded remote predecessor; otherwise recover the ended latest. */
   private leftoverRemoteCancelTarget(ticket: Ticket): Assignment | undefined {
-    return this.leftoverRemotePredecessor(ticket)
-      ?? this.endedLatestRemotePredecessor(ticket)
-      ?? this.endedLatestRemoteAssignment(ticket)
+    const latest = ticket.assignments.at(-1)
+    if (!latest) return undefined
+    const predecessor = ticket.assignments
+      .slice(0, -1)
+      .reverse()
+      .find(item => item.state === 'ended' && item.node !== undefined && this.placement.isRemote(item.node))
+    if (predecessor) return predecessor
+    return latest.state === 'ended' && latest.node !== undefined && this.placement.isRemote(latest.node)
+      ? latest
+      : undefined
   }
 
   /**
@@ -3713,10 +3631,6 @@ export class Runtime {
     if (this.residentIngressInFlight >= limit) return false
     this.residentIngressInFlight += 1
     return true
-  }
-
-  residentIngressBegin(): void {
-    this.residentIngressInFlight += 1
   }
 
   residentIngressEnd(): void {

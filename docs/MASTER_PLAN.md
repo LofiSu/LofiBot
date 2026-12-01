@@ -607,3 +607,9 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 Owner-authorized context lifecycle work is implemented on codex/context-engineering, based on main 36663f6 plus current context commits. See CONTEXT_ENGINEERING_IMPLEMENTATION.md for audit, decisions, interfaces, test contracts and limitations. Context Builder/Budget/Compaction remain M1 services; Memory/Dreaming stay M6. Final frozen offline gate and PR integration remain outstanding at this checkpoint. Branch summaries and real-model quality evaluation are explicitly separate.
 
 Context release gate1494e40: full offline suite2320passed/68skipped (229passedfiles/6skipped); typecheck, lint639tracked, build and format passed. Independent code+security APPROVE1494e40. Next action: publish PR and observe required CI; high-risk merge remains owner-gated.
+
+## 2026-12-01 layered simplification
+
+Owner priority: concise/lightweight code; explicitly remove disconnected dispatch/RSI despite open #177/#187. Adopt the pinned layered-code-review skill, remove proven unused entry points, consolidate equivalent repeated logic, and verify without weakening tests. Audit and deferred items: [CODE_SIMPLIFICATION_REVIEW.md](CODE_SIMPLIFICATION_REVIEW.md). Current branch: `codex/layered-review-cleanup`, base `36663f6`. No implementation is marked integrated until normal PR/CI/owner gates complete.
+
+- Remote-runtime simplification (base `49aad78`, code `712c122`): two equivalent consolidations, source −30 lines; local full gate and independent reviews passed; PR/CI next.
