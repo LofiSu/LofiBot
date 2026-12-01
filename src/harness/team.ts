@@ -148,13 +148,13 @@ export class TeamRegistry {
     if (!teamId) return undefined
     const team = this.cached(teamId)
     if (!team) return undefined
-    // complete_team already settled this team; a late timer must not rewrite it.
-    if (team.completedAt) return this.getTeam(teamId)
+    // Terminal job facts are immutable. A recovered execution may still fill
+    // its missing report, but a late report cannot overwrite a recorded result.
     const member = team.members.find(m => m.jobId === jobId)
     if (!member) return undefined
     this.store.completeJob(jobId, status)
     member.status = this.store.getJob(jobId)?.status ?? status
-    if (member.status === status) member.report = report
+    if (member.status === status && member.report === undefined) member.report = report
     if (!team.completedAt && team.members.every(m => m.status !== 'running')) {
       team.completedAt = new Date().toISOString()
     }

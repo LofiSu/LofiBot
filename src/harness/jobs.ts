@@ -12,6 +12,19 @@ import { UserError } from '../shared/errors.ts'
 import type { JobRow } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import type { AgentTracing } from './tracing.ts'
+import type { TeamRecord } from './team.ts'
+
+/** Keep the persisted team projection consistent for offline/raw Store readers. */
+function reconcileJobTeams(store: Store, jobId: string): void {
+  const job=store.getJob(jobId)
+  if(!job)return
+  for(const team of store.listDocs<TeamRecord>('team')) {
+    if(!team.members.some(member=>member.jobId===jobId))continue
+    const members=team.members.map(member=>({...member,status:store.getJob(member.jobId)?.status??member.status}))
+    const finished=members.every(member=>member.status!=='running')
+    store.putDoc('team',team.id,{...team,members,...(finished&&!team.completedAt?{completedAt:new Date().toISOString()}: {})})
+  }
+}
 
 /** Delivery cancellation is distinct from the immutable execution result. */
 export function jobDeliveryCancelled(store: Store, jobId: string): boolean {
@@ -34,6 +47,7 @@ export function cancelOwnedJob(store: Store, jobId: string, owner: { sessionId: 
     const record=store.getDoc<JobExecution>('job_execution',jobId)
     if(record?.version===1)store.putDoc('job_execution',jobId,{...record,delivery:'cancelled',
       ...(['queued','running'].includes(record.state)?{state:'cancelled',finishedAt:new Date().toISOString(),errorCode:'CANCELLED'}:{})})
+    reconcileJobTeams(store,jobId)
     return { jobId, status: store.getJob(jobId)!.status, completion: 'cancelled', alreadyTerminal }
   })
 }
@@ -184,6 +198,7 @@ export class ChildJobRunner {
         store.putDoc('job_execution',job.id,{version:1,jobId:job.id,ownerSessionId:job.sessionId,ticketId:job.ticketId,
           executorSessionId:'',leaseId:'',task:'',inputs:[],state:'failed',delivery:'cancelled',artifacts:[],errorCode:'LEGACY_EXECUTION_UNAVAILABLE'})
       }
+      reconcileJobTeams(store,job.id)
       return
     }
     if (record.version !== 1) throw new UserError('unsupported job execution version')
@@ -191,12 +206,14 @@ export class ChildJobRunner {
       || !/^child_[0-9a-f-]{36}$/.test(record.executorSessionId) || !/^[0-9a-f-]{36}$/.test(record.leaseId)) {
       store.putDoc('job_execution',job.id,{...record,state:'failed',delivery:'cancelled',errorCode:'INVALID_EXECUTION_BINDING'})
       store.completeJob(job.id,'failed')
+      reconcileJobTeams(store,job.id)
       return
     }
     if (record.state === 'running') {
       // No local controller owns this lease: it is a recovered attempt, never a replay.
       store.putDoc('job_execution',job.id,{...record,state:'unknown',delivery:'cancelled',errorCode:'INTERRUPTED_EXECUTION',finishedAt:new Date().toISOString()})
       store.completeJob(job.id,'failed')
+      reconcileJobTeams(store,job.id)
       return
     }
     if (record.state !== 'queued' || jobDeliveryCancelled(store,job.id) || this.stopping) return
@@ -241,7 +258,7 @@ export class ChildJobRunner {
           ? this.deps.tracing.run('model.complete','LLM',{'llm.model_name':model.modelId??model.name,'session.id':record.executorSessionId,'lofibot.ticket_id':job.ticketId,'lofibot.turn_id':record.leaseId,'lofibot.step':String(step)},request,invokeModel)
           : invokeModel(),controller.signal)
         assertAuthorized()
-        const calls=this.validateCalls(completion.toolCalls,ids).map(call=>({...call,args:redactRecord(call.args,redact)}))
+        const calls=this.validateCalls(completion.toolCalls?.map(call=>({...call,id:redact(call.id),args:redactRecord(call.args,redact)})),ids)
         const text=redact(completion.text??'')
         messages.push({role:'assistant',content:text,toolCalls:calls})
         journal.append(record.executorSessionId,{role:'assistant',kind:'message',content:text,toolCalls:calls})
@@ -305,6 +322,7 @@ export class ChildJobRunner {
             store.putDoc('job_execution',job.id,{...record,state:outcome,summary,artifacts:outcome==='succeeded'?record!.artifacts:[],errorCode,
               delivery:outcome==='cancelled'?'cancelled':current.delivery,finishedAt:new Date().toISOString()})
             store.completeJob(job.id,outcome==='succeeded'?'succeeded':outcome==='cancelled'?'stopped':'failed')
+            reconcileJobTeams(store,job.id)
           })
           store.upsertSession({id:record.executorSessionId,role:'worker',ticketId:job.ticketId,status:'idle',heartbeat:new Date().toISOString(),createdAt:record.startedAt!})
         }
@@ -320,6 +338,10 @@ export class ChildJobRunner {
     for(const call of raw){
       if(!call||typeof call.id!=='string'||!call.id||typeof call.name!=='string'||!call.args||typeof call.args!=='object'||Array.isArray(call.args)
         ||ids.has(call.id)||batch.has(call.id))throw new ChildFailure('INVALID_CHILD_CALLS')
+      if(!['read_file','write_file'].includes(call.name))throw new ChildFailure('CHILD_TOOL_DENIED')
+      if(Object.keys(call.args).some(key=>!['path',...(call.name==='write_file'?['body']:[])].includes(key)))throw new ChildFailure('INVALID_CHILD_ARGUMENTS')
+      relativeTextPath(call.args.path)
+      if(call.name==='write_file'&&typeof call.args.body!=='string')throw new ChildFailure('INVALID_CHILD_ARGUMENTS')
       batch.add(call.id)
     }
     for(const id of batch)ids.add(id)

@@ -58,6 +58,7 @@ describe('job ownership and continuation cancellation',()=>{
   const unfinished=f.runtime.teams.completeTeam(team.id)!
   expect(unfinished.completedAt).toBeUndefined();expect(unfinished.members[0].status).toBe('running')
   await f.tools.invoke({id:'stop',name:'stop_job',args:{jobId:team.members[0].jobId}},f.ctx)
+  expect(f.runtime.store.getDoc<{members:{status:string}[]}>('team',team.id)?.members[0]?.status).toBe('stopped')
   const stopped=f.runtime.teams.getTeam(team.id)!
   expect(stopped.members[0].status).toBe('stopped')
   expect(f.runtime.teams.completeTeam(team.id)?.members[0].status).toBe('stopped')

@@ -125,7 +125,7 @@ it('recovers an interrupted execution as unknown without replaying the model',as
 it('redacts child tool arguments before writing the durable journal',async()=>{
  const secret='sk-fixture-known-secret-1234567890'
  const home=tempHome(),now=new Date().toISOString()
- const runtime=Runtime.create({home,env:{LOFIBOT_API_KEY:secret,LOFIBOT_AUTO_DREAM:'0'},model:{name:'secret-child-fixture',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete:async request=>!child(request)?{text:'parent'}:request.messages.some(m=>m.role==='tool')?{text:'saved'}:{toolCalls:[{id:'write',name:'write_file',args:{path:'result.txt',body:secret}}]}}});runtimes.push(runtime)
+ const runtime=Runtime.create({home,env:{LOFIBOT_API_KEY:secret,LOFIBOT_AUTO_DREAM:'0'},model:{name:'secret-child-fixture',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete:async request=>!child(request)?{text:'parent'}:request.messages.some(m=>m.role==='tool')?{text:'saved'}:{toolCalls:[{id:secret,name:'write_file',args:{path:'result.txt',body:secret}}]}}});runtimes.push(runtime)
  const ticketId='secret-ticket',sessionId=workerSessionId(ticketId),ctx={role:'worker' as const,sessionId,ticketId}
  runtime.store.putDoc('ticket',ticketId,{id:ticketId,title:'secret fixture',brief:'fixture',mandate:{strength:'explicit',policyVersion:'policy-v1',scope:'fixture',actor:'you',basis:'addressed'},channels:[{source:'cli',thread:'local'}],threadKeys:['cli:local'],inputs:[],assignments:[{id:'assignment',state:'running',speculative:false,startedAt:now}],speculative:false,originTriggerId:'fixture',createdAt:now})
  await runtime['tools'].invoke({id:'start',name:'start_job',args:{name:'secret',task:'save note'}},ctx);await runtime.jobsSettled()
