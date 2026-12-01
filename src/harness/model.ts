@@ -1,6 +1,7 @@
 import { resolveContextBudget } from '../context/budget.ts'
 import { prepareCompletion } from '../context/invocation.ts'
 import type { ContextBudgetConfig, TokenEstimator } from '../context/types.ts'
+import { parseToolArguments, ToolCallProtocolError, validateToolCalls } from './tool-calls.ts'
 import type { MemoryImage } from '../memory/image.ts'
 import path from 'node:path'
 import { readGatewayToken } from '../gateway/token.ts'
@@ -406,23 +407,12 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       }>
     }
     const message = json.choices?.[0]?.message
-    const toolCalls: ToolCall[] = []
-    let malformed = false
-    for (const toolCall of message?.tool_calls ?? []) {
-      try {
-        toolCalls.push({
-          id: toolCall.id,
-          name: toolCall.function.name,
-          args: JSON.parse(toolCall.function.arguments || '{}') as Record<string, unknown>,
-        })
-      } catch {
-        // One bad argument string must not reject the turn (or leave the assignment running).
-        malformed = true
-      }
-    }
-    if (malformed && toolCalls.length === 0) {
-      return { text: '[model] malformed tool arguments ignored', toolCalls: [] }
-    }
+    const rawCalls: unknown = message?.tool_calls
+    if (rawCalls !== undefined && !Array.isArray(rawCalls)) throw new ToolCallProtocolError('INVALID_TOOL_CALLS')
+    const toolCalls = validateToolCalls(rawCalls?.map((call: unknown) => {
+      if (!isRecord(call) || !isRecord(call.function)) throw new ToolCallProtocolError('INVALID_TOOL_CALLS')
+      return { id: call.id, name: call.function.name, args: parseToolArguments(call.function.arguments) }
+    }))
     // Reasoning models may return content:null with reasoning_content filled.
     const text = (message?.content
       ?? message?.reasoning_content
@@ -639,17 +629,13 @@ export class HttpAnthropic implements Model, SemanticPolicy {
     }
 
     const text: string[] = []
-    const toolCalls: ToolCall[] = []
+    const rawCalls: unknown[] = []
     for (const block of payload.content as unknown[]) {
       if (!isRecord(block)) continue
       if (block.type === 'text' && typeof block.text === 'string') text.push(block.text)
-      if (block.type === 'tool_use' && typeof block.id === 'string' && block.id
-        && typeof block.name === 'string' && block.name && isRecord(block.input)
-        && !toolCalls.some(call => call.id === block.id)) {
-        toolCalls.push({ id: block.id, name: block.name, args: block.input })
-      }
+      if (block.type === 'tool_use') rawCalls.push({ id: block.id, name: block.name, args: block.input })
     }
-    return { text: text.join('\n'), toolCalls }
+    return { text: text.join('\n'), toolCalls: validateToolCalls(rawCalls) }
   }
 }
 

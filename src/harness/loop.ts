@@ -1,6 +1,7 @@
 import { buildContext, ContextBudgetError } from '../context/builder.ts'
 import { completeWithContext } from '../context/invocation.ts'
 import { buildSessionContext } from '../context/session.ts'
+import { ToolCallProtocolError, validateToolCalls } from './tool-calls.ts'
 import type { AgentTracing } from './tracing.ts'
 import type { MemoryImage } from '../memory/image.ts'
 import { withSessionRole } from '../core/session-role.ts'
@@ -1189,6 +1190,7 @@ async function runTurnBody(input: TurnInput): Promise<void> {
   const tools = await input.tools.specsFor(input.session.role, input.session.id)
   const maxSteps = input.maxSteps ?? 10
   const imageReads = new Map<string, () => MemoryImage | undefined>()
+  const turnCallIds = new Set<string>()
   for (let step = 0; step < maxSteps; step += 1) {
     const paused = input.pause?.()
     if (paused) {
@@ -1247,13 +1249,29 @@ async function runTurnBody(input: TurnInput): Promise<void> {
       const message = error instanceof Error ? error.message : String(error)
       input.log(`[harness] model error session=${input.session.id} role=${input.session.role} error=${message}`)
       input.metrics.increment('model.error')
-      input.journal.append(input.session.id, { kind: 'error', content: `model error: ${message}` })
+      input.journal.append(input.session.id, { kind: 'error', content: `model error: ${message}`,
+        ...(error instanceof ToolCallProtocolError ? { code: error.code } : {}) })
       input.onModelFailure?.()
       return
     }
     input.metrics.observeModelLatency(performance.now() - started)
     const text = redact(out.text ?? '')
-    const calls = (out.toolCalls ?? []).map(toolCall => ({
+    let validated: ReturnType<typeof validateToolCalls>
+    try {
+      validated = validateToolCalls(out.toolCalls)
+      // Reject the whole response, including new IDs, before recording calls or
+      // executing a valid prefix. The ID scope is this turn, never all history.
+      if (validated.some(call => turnCallIds.has(call.id))) throw new ToolCallProtocolError('DUPLICATE_TOOL_CALL')
+      for (const call of validated) turnCallIds.add(call.id)
+    } catch (error) {
+      if (!(error instanceof ToolCallProtocolError)) throw error
+      input.metrics.increment('model.error')
+      input.log(`[harness] model protocol error session=${input.session.id} code=${error.code}`)
+      input.journal.append(input.session.id, { kind: 'error', code: error.code, content: error.message })
+      input.onModelFailure?.()
+      return
+    }
+    const calls = validated.map(toolCall => ({
       ...toolCall,
       args: redactRecord(toolCall.args, redact),
     }))
