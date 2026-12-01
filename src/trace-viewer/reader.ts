@@ -73,10 +73,10 @@ function normalize(row: SpanRow): TraceSpan {
 function request(value: unknown, depth = 0): string {
   if (depth > 4) return ''
   const parsed = parse(value)
-  if (typeof parsed === 'string') return parsed.slice(0, 1_200)
+  if (typeof parsed === 'string') return parsed
   const data = object(parsed)
-  if (typeof data.text === 'string') return data.text.slice(0, 1_200)
-  if (typeof data.case === 'string') return data.case === 'stocks' ? '股票收盘报告' : data.case === 'x' ? 'X 运营与内容草稿' : data.case
+  if (typeof data.text === 'string') return data.text
+  if (data.trigger) return request(data.trigger, depth + 1)
   if (data.payload) return request(data.payload, depth + 1)
   if (Array.isArray(data.messages)) {
     const user = data.messages.find(item => object(item).role === 'user')
@@ -106,13 +106,18 @@ export class TraceReader {
     const roots = db.prepare(`SELECT span_id,parent_id,name,span_kind,start_time,end_time,substr(json(attributes),1,${MAX_ATTRIBUTES}) AS attributes,status_code FROM spans WHERE trace_rowid=? AND parent_id IS NULL ORDER BY start_time,id LIMIT 1`).all(row.id) as unknown as SpanRow[]
     const root = roots[0] ? normalize(roots[0]) : undefined
     const modelRows = db.prepare("SELECT DISTINCT coalesce(json_extract(attributes,'$.llm.model_name'),json_extract(attributes,'$.\"llm.model_name\"')) AS model FROM spans WHERE trace_rowid=? LIMIT 30").all(row.id) as { model: unknown }[]
-    let prompt = root ? request(root.input) : ''
+    const initialInbox = db.prepare(`SELECT span_id,parent_id,name,span_kind,start_time,end_time,substr(json(attributes),1,${MAX_ATTRIBUTES}) AS attributes,status_code
+      FROM spans WHERE trace_rowid=? AND name='inbox.accept' ORDER BY start_time,id LIMIT 1`).get(row.id) as unknown as SpanRow | undefined
+    let prompt = initialInbox ? request(normalize(initialInbox).input) : ''
+    if (!prompt && root) prompt = request(root.input)
     if (!prompt) {
       const first = this.rows(db, row.id, 30).map(normalize)
-      prompt = first.map(span => request(span.input)).find(Boolean) ?? ''
+      prompt = first.filter(span => span.category === 'model').map(span => request(span.input)).find(Boolean) ?? ''
     }
+    const caseName = root ? text(object(parse(root.input)).case) : undefined
+    const friendlyName = caseName === 'stocks' ? '股票收盘报告' : caseName === 'x' ? 'X 运营与内容草稿' : caseName
     const title = /^(?:TASK|TICKET_CREATED)(?:\r?\n|$)/.test(prompt) ? /(?:^|\n)title=([^\r\n]+)/.exec(prompt)?.[1] : undefined
-    return { id: row.trace_id, project: row.project, name: (title ?? prompt).slice(0, 90) || root?.label || '未命名执行', request: prompt,
+    return { id: row.trace_id, project: row.project, name: (friendlyName ?? title ?? prompt).slice(0, 90) || root?.label || '未命名执行', request: prompt,
       startedAt: iso(row.start_time), durationMs: duration(iso(row.start_time), iso(row.end_time)),
       executionStatus: root?.status === 'ERROR' ? 'failed' : root && !root.endTime ? 'running' : root?.status === 'OK' ? 'finished' : 'unknown',
       spanCount: stats.count, errorCount: stats.errors ?? 0, models: modelRows.flatMap(item => text(item.model) ? [String(item.model)] : []), deliveryCount: stats.deliveries ?? 0 }

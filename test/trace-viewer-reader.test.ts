@@ -51,3 +51,23 @@ it('uses an internal task title for the list while preserving the whole request'
   expect(result?.name).toBe('收盘后更新报告')
   expect(result?.request).toBe(original)
 })
+
+it.each([false, true])('keeps the case title separate from the full original inbox task (serialized=%s)', serialized => {
+  const f = fixture()
+  const original = '完整任务原文：' + '逐项核对来源、数据日期和交付。'.repeat(120)
+  const payload = { trigger: { text: original } }
+  f.put('initial-input', 'root', 'inbox.accept', { input: { value: JSON.stringify({ payload: serialized ? JSON.stringify(payload) : payload }) } })
+  f.put('model-input', 'root', 'model.complete', { input: { value: JSON.stringify({ messages: [{ role: 'user', content: '只是一段模型预览' }] }) } })
+  f.db.close()
+  const reader = new TraceReader(f.file)
+  expect(reader.list().traces[0]?.name).toBe('股票收盘报告')
+  expect(reader.list().traces[0]?.request).toBe(original)
+  expect(reader.detail('a'.repeat(32))?.trace.request).toBe(original)
+})
+
+it('does not present a synthesized case label as original task text', () => {
+  const f = fixture(); f.db.close()
+  const trace = new TraceReader(f.file).list().traces[0]
+  expect(trace?.name).toBe('股票收盘报告')
+  expect(trace?.request).toBe('')
+})
