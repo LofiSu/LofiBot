@@ -7,7 +7,8 @@ import { tempHome } from './fixtures.ts'
 const runtimes:Runtime[]=[]
 afterEach(async()=>{for(const r of runtimes.splice(0)){await r.finish();fs.rmSync(r.home,{recursive:true,force:true})}})
 async function fixture(processId:number|undefined){
- const r=Runtime.create({home:tempHome(),env:{LOFIBOT_AUTO_DREAM:'0'},model:{name:'cleanup-fixture',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete:async()=>({text:'never executed'})}});runtimes.push(r)
+ const runtimeComplete=vi.fn(async()=>({text:'never executed'}))
+ const r=Runtime.create({home:tempHome(),env:{LOFIBOT_AUTO_DREAM:'0'},jobDelayMs:0,model:{name:'cleanup-fixture',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete:runtimeComplete}});runtimes.push(r)
  const ticketId='cleanup-ticket',sessionId=workerSessionId(ticketId),child='child_11111111-1111-4111-8111-111111111111',now=new Date().toISOString()
  r.store.putDoc('ticket',ticketId,{id:ticketId,ended:undefined,speculative:false,channels:[],assignments:[]})
  const job=r.store.createJob({sessionId,ticketId,name:'recover'})
@@ -16,7 +17,7 @@ async function fixture(processId:number|undefined){
  r.store.putDoc('job_execution',job.id,{version:1,jobId:job.id,ownerSessionId:sessionId,ticketId,executorSessionId:child,leaseId:'22222222-2222-4222-8222-222222222222',task:'interrupted',inputs:[],state:'running',delivery:'pending',artifacts:[],processId})
  const complete=vi.fn(async()=>({text:'must not replay'}))
  const runner=new ChildJobRunner({store:r.store,env:r['tools']['deps'].env,model:{name:'unused',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete},journal:r.harness['opts'].journal,redact:x=>x,log:()=>{}})
- return{r,job,child,runner,complete}
+ return{r,job,child,runner,complete,runtimeComplete}
 }
 describe('stale child execution cleanup',()=>{
  it('cleans private scratch and settles the session only after its owner is definitely gone',async()=>{
@@ -80,5 +81,48 @@ it('does not clean or overwrite a lease replaced while owner liveness was checke
   expect(f.r.store.getDoc('job_execution',f.job.id)).toMatchObject({state:'running',leaseId:replacement,processId:process.pid})
   expect(await f.r['tools']['deps'].env.readFile(f.child,'private.txt',{isolated:true})).toBe('private proposed content')
   expect(f.complete).not.toHaveBeenCalled()
+ }finally{kill.mockRestore()}
+})
+it('retries failed cleanup through the actual Harness even after the ticket ended',async()=>{
+ const originalKill=process.kill
+ const kill=vi.spyOn(process,'kill').mockImplementation((pid,signal)=>{
+  if(pid===999999&&signal===0)throw Object.assign(new Error('gone'),{code:'ESRCH'})
+  return originalKill(pid,signal)
+ })
+ try{
+  const f=await fixture(999999),env=f.r['tools']['deps'].env,discard=env.discardIsolated!
+  env.discardIsolated=()=>{throw new Error('transient cleanup failure')}
+  f.r.harness.scheduleJob(f.job);await f.r.jobsSettled()
+  expect(f.r.store.getJob(f.job.id)?.status).toBe('failed')
+  expect(f.r.store.getDoc('job_execution',f.job.id)).toMatchObject({state:'unknown',delivery:'cancelled',cleanupState:'pending'})
+  f.r.store.putDoc('ticket',f.job.ticketId,{id:f.job.ticketId,ended:{outcome:'stopped'},assignments:[],channels:[]})
+  env.discardIsolated=discard
+  f.r.harness.scheduleJob(f.job);await f.r.jobsSettled()
+  expect(f.r.store.getDoc('job_execution',f.job.id)).toMatchObject({state:'unknown',cleanupState:'complete'})
+  await expect(env.readFile(f.child,'private.txt',{isolated:true})).rejects.toThrow()
+  expect(f.runtimeComplete).not.toHaveBeenCalled()
+  expect(f.r.store.getDoc('job_completion',f.job.id)).toBeUndefined()
+  expect(f.r.store.listMessages().some(message=>message.body.includes('JOB_DONE'))).toBe(false)
+ }finally{kill.mockRestore()}
+})
+it('finds a persisted pending cleanup on Runtime.start without an inbox job link or model call',async()=>{
+ const originalKill=process.kill
+ const kill=vi.spyOn(process,'kill').mockImplementation((pid,signal)=>{
+  if(pid===999999&&signal===0)throw Object.assign(new Error('gone'),{code:'ESRCH'})
+  return originalKill(pid,signal)
+ })
+ try{
+  const f=await fixture(999999),env=f.r['tools']['deps'].env
+  env.discardIsolated=()=>{throw new Error('cleanup unavailable before restart')}
+  f.r.harness.scheduleJob(f.job);await f.r.jobsSettled()
+  expect(f.r.store.getDoc('job_execution',f.job.id)).toMatchObject({cleanupState:'pending'})
+  await f.r.finish();runtimes.splice(runtimes.indexOf(f.r),1)
+  const complete=vi.fn(async()=>({text:'must not execute recovery task'}))
+  const restored=Runtime.create({home:f.r.home,env:{LOFIBOT_AUTO_DREAM:'0'},jobDelayMs:0,model:{name:'MockModel',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete}});runtimes.push(restored)
+  restored.start({assessPending:false});await restored.jobsSettled()
+  expect(restored.store.getDoc('job_execution',f.job.id)).toMatchObject({state:'unknown',delivery:'cancelled',cleanupState:'complete'})
+  await expect(restored['tools']['deps'].env.readFile(f.child,'private.txt',{isolated:true})).rejects.toThrow()
+  expect(complete).not.toHaveBeenCalled()
+  expect(restored.store.getDoc('job_completion',f.job.id)).toBeUndefined()
  }finally{kill.mockRestore()}
 })

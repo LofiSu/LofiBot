@@ -133,6 +133,10 @@ it('finds only the unfinished jobs linked to a retried inbox run across reopen',
       return store.createJob(spec)
     })
     const undelivered = store.withInboxRun(interrupted.id, () => store.createJob(spec))
+    const cleanup = store.withInboxRun(interrupted.id, () => store.createJob(spec))
+    store.completeJob(cleanup.id, 'stopped')
+    store.putDoc('job_execution', cleanup.id, {version:1,state:'cancelled',delivery:'cancelled',cleanupState:'pending'})
+    store.putDoc('job_execution', completed.id, {version:1,state:'succeeded',delivery:'delivered',cleanupState:'complete'})
     store.atomic(() => {
       store.completeJob(undelivered.id)
       store.putDoc('job_completion', undelivered.id, { prompt: 'JOB_DONE' })
@@ -144,8 +148,10 @@ it('finds only the unfinished jobs linked to a retried inbox run across reopen',
     const replacement = store.claimInboxRun('owner', 101, 1)!
     expect(store.recoverableInboxJobs(replacement.id)).toEqual([
       pending, expect.objectContaining({ id: undelivered.id, status: 'succeeded' }),
+      expect.objectContaining({ id: cleanup.id, status: 'stopped' }),
     ])
-    expect(store.listJobs()).toHaveLength(4)
+    expect(store.pendingJobCleanups()).toEqual([expect.objectContaining({id:cleanup.id,status:'stopped'})])
+    expect(store.listJobs()).toHaveLength(5)
   } finally {
     store.close()
     rmSync(home, { recursive: true, force: true })

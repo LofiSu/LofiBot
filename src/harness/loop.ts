@@ -1,6 +1,6 @@
 import { controlledToolError } from './tools/executor.ts'
 import { randomUUID } from 'node:crypto'
-import { ChildJobRunner, cancelOwnedJob, jobDeliveryCancelled, type JobExecution, type ChildToolExecutor } from './jobs.ts'
+import { ChildJobRunner, cancelOwnedJob, jobDeliveryCancelled, jobCleanupPending, type JobExecution, type ChildToolExecutor } from './jobs.ts'
 import type { EnvPort } from '../shared/ports.ts'
 import { buildContext, ContextBudgetError } from '../context/builder.ts'
 import { completeWithContext } from '../context/invocation.ts'
@@ -882,6 +882,12 @@ export class Harness {
       if(!store.isOpen)return
       const row=store.getJob(job.id)
       const pending=store.getDoc<{prompt:string}>('job_completion',job.id)
+      // Cleanup is independent of execution and notification eligibility. An
+      // ended ticket, cancelled delivery or terminal row must not strand it.
+      if(row&&jobCleanupPending(store.getDoc<JobExecution>('job_execution',job.id))){
+        await this.childJobs?.run(row)
+        return
+      }
       if(!row||row.status==='stopped'||jobDeliveryCancelled(store,job.id)){
         if(row)store.deleteDoc('job_completion',job.id)
         this.opts.log(`[job] async job skipped jobId=${job.id} status=${row?.status??'missing'}`)
@@ -894,7 +900,7 @@ export class Harness {
         return
       }
       let prompt=pending?.prompt
-      if(prompt&&!store.getDoc('job_execution',job.id))prompt='LEGACY_RESULT_UNVERIFIED\nHistorical timer result has no real execution evidence; do not claim this work ran.\n'+prompt
+      const legacyCompletion=!!prompt&&!store.getDoc('job_execution',job.id)
       if(!prompt){
         const receipt=store.getDoc<JobExecution>('job_execution',job.id)
         const resumableResult=receipt?.version===1&&receipt.delivery==='pending'&&['succeeded','failed'].includes(receipt.state)
@@ -924,6 +930,7 @@ export class Harness {
         if(!store.isOpen||jobDeliveryCancelled(store,job.id)||store.getJob(job.id)?.status==='stopped'||!store.getDoc('job_completion',job.id))return
         const current=store.getDoc<Ticket>('ticket',job.ticketId)
         if(!current||current.ended||current.collab?.paused||current.collab?.approvals?.some(approval=>approval.status==='pending'))return
+        if(legacyCompletion)this.opts.journal.append(job.sessionId,{role:'user',kind:'message',content:'LEGACY_RESULT_UNVERIFIED\nHistorical timer result has no real execution evidence; do not claim this work ran.'})
         await this.run(job.sessionId,'worker',job.ticketId,completion,undefined,[],undefined,job.id)
         if(store.isOpen){
           store.deleteDoc('job_completion',job.id)

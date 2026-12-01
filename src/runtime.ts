@@ -2798,6 +2798,9 @@ export class Runtime {
     if (runId === undefined) return
     try {
       this.armResidentRouters()
+      // Cleanup has no model dependency and must not disappear behind a
+      // terminal job row, ended ticket, missing Inbox link or MockModel gate.
+      for (const job of this.store.pendingJobCleanups()) this.harness.scheduleJob(job)
       this.recoverInterrupted()
       this.store.withInboxRun(runId, () => this.workflowDispatch?.recover())
       this.cleanupDirectConversationThreads()

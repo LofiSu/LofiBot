@@ -56,7 +56,9 @@ Recovery never replays an interrupted running child attempt. A live or unknown
 owner process is left untouched; only a definite missing process permits an
 atomic lease-bound transition to `unknown` with `INTERRUPTED_EXECUTION`. Its
 session is settled idle and its private scratch workspace is removed. Cleanup
-failures retain `cleanupState: pending` for a later verified retry; no successful
+failures retain `cleanupState: pending` for a later verified retry. Harness scheduling
+and Runtime startup discover these obligations even after the parent ticket ends
+or delivery is cancelled; cleanup retries never invoke the model or notify the parent. No successful
 cleanup is claimed until removal returns. A successful durable receipt can deliver
 its pending result without reexecuting the child. Historical timer-only running
 rows have no task or executor evidence and become failed with

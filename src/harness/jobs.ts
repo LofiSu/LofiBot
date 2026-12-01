@@ -15,6 +15,12 @@ import type { AgentTracing } from './tracing.ts'
 import type { TeamRecord } from './team.ts'
 import { isLocalProcessAlive } from '../shared/process-alive.ts'
 
+/** Cleanup can remain after execution/delivery has already terminated. */
+export function jobCleanupPending(record: JobExecution | undefined): boolean {
+  return record?.version === 1 && record.cleanupState === 'pending'
+    && ['unknown','failed','cancelled'].includes(record.state)
+}
+
 /** Keep the persisted team projection consistent for offline/raw Store readers. */
 function reconcileJobTeams(store: Store, jobId: string): void {
   const job=store.getJob(jobId)
@@ -218,20 +224,22 @@ export class ChildJobRunner {
       reconcileJobTeams(store,job.id)
       return
     }
-    if (record.state === 'running' || (record.state === 'unknown' && record.cleanupState === 'pending')) {
+    if (record.state === 'running' || jobCleanupPending(record)) {
       // A missing local controller is not proof the owner has gone. Only a
       // definite ESRCH permits recovery; EPERM, missing PID and PID reuse defer.
       if (isLocalProcessAlive(record.processId ?? 0)) {
         this.deps.log(`[job] recovery deferred jobId=${job.id} reason=owner-process-active-or-unknown`)
         return
       }
-      const recovered: JobExecution={...record,state:'unknown',delivery:'cancelled',cleanupState:'pending',errorCode:'INTERRUPTED_EXECUTION',finishedAt:record.finishedAt??new Date().toISOString()}
+      const recovered: JobExecution={...record,state:record.state==='running'?'unknown':record.state,
+        delivery:record.state==='running'?'cancelled':record.delivery,cleanupState:'pending',
+        errorCode:record.state==='running'?'INTERRUPTED_EXECUTION':record.errorCode,finishedAt:record.finishedAt??new Date().toISOString()}
       const claimed=store.atomic(()=>{
         const current=store.getDoc<JobExecution>('job_execution',job.id)
         if(!current||current.leaseId!==record!.leaseId||current.processId!==record!.processId
           ||current.state!==record!.state||current.cleanupState!==record!.cleanupState)return false
         store.putDoc('job_execution',job.id,recovered)
-        store.completeJob(job.id,'failed')
+        store.completeJob(job.id,recovered.state==='cancelled'?'stopped':'failed')
         const session=store.listSessions().find(row=>row.id===record!.executorSessionId)
         if(session?.ticketId===job.ticketId)store.upsertSession({...session,status:'idle',heartbeat:new Date().toISOString()})
         reconcileJobTeams(store,job.id)
@@ -243,7 +251,7 @@ export class ChildJobRunner {
         env.discardIsolated(record.executorSessionId)
         store.atomic(()=>{
           const current=store.getDoc<JobExecution>('job_execution',job.id)
-          if(current?.leaseId===recovered.leaseId&&current.state==='unknown'&&current.cleanupState==='pending') {
+          if(current?.leaseId===recovered.leaseId&&current.state===recovered.state&&current.cleanupState==='pending') {
             store.putDoc('job_execution',job.id,{...current,cleanupState:'complete'})
           }
         })
