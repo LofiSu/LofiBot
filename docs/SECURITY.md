@@ -30,7 +30,7 @@ requires a token; `lofibot ui` is wired in `src/cli/main.ts` (PR #136).
 | A2A per-peer secrets | caller-supplied `resolveSecret` callback; no adapter storage | network peer (no default listener) | Secrets/signatures are excluded from errors and results, and secrets shorter than 32 bytes are refused (`a2a-auth.ts:4-13,38-42,66-75,268-278`). |
 | A2A envelopes | in-memory history plus SQLite `documents` kind `a2a` | untrusted wire ingress | 64 KiB UTF-8 body cap (`src/channels/a2a.ts:24,119-126`); identity/timestamps are re-assigned by `send` (`a2a.ts:64-79`). |
 | Memory spills and grants | SQLite `spills` + `spill_grants` | process / SQLite file | Grants are ticket/session scoped; a spill id alone is not a capability (`src/memory/acl.ts:22-41`). Reads are paged to 200 bytes (`acl.ts:4-5`). |
-| Lifecycle/UI read model | in-memory `LifecycleBus` plus durable SQLite `lifecycle_events` (schema v3) | process / SQLite file / loopback UI | Bounded keep-newest ring; restart replay hydrates from the durable log (`src/core/lifecycle.ts:8-27,78-84,119-121`; `src/store/schema.ts:97,138-148`; `src/store/sqlite.ts:128-163`). The UI reads through `buildSnapshot`, which whitelists event fields per kind and drops events for invisible tickets (`src/ui/server.ts`). |
+| Lifecycle/UI read model | in-memory `LifecycleBus` plus durable SQLite `lifecycle_events` (schema v3) | process / SQLite file / loopback UI | Bounded keep-newest ring; restart replay hydrates from the durable log (`src/core/lifecycle.ts:8-27,78-84,119-121`; `src/store/schema.ts:97,138-148`; `src/store/sqlite.ts:128-163`). The former independent UI has been removed; lifecycle persistence remains available to the shared client protocol. |
 | Worker filesystem | per-worker directory under `<stateDir>/workspaces` | process → child shell | Path escapes are rejected (`src/env/local-env.ts:224-231`); writes are bounded by the sandbox policy (`src/env/seccomp.ts:86-110,112-131`). |
 | Outbound channel credentials | Feishu env (`FEISHU_APP_ID`, `FEISHU_APP_SECRET`); GitHub uses the host `gh` login | process → external channel | Feishu refuses a half-configured app (`src/channels/feishu.ts:12-20,38-52`); GitHub writes use the machine login (`docs/safety.md:38`). Replies are queued durably in SQLite `outbox` (`src/store/sqlite.ts:192-212`; `src/channels/outbox-adapter.ts:30-72`). |
 
@@ -155,51 +155,14 @@ listener or a reverse proxy for every non-loopback endpoint; sign responses or
 bind them to the request nonce if the caller acts on delivery status; keep
 replay tests and the deployment checks.
 
-## 4. Local UI (implemented; loopback + required token)
+## 4. Shared client consolidation
 
-`src/ui/server.ts` and `src/cli/ui.ts` implement a read-only dashboard over
-persisted state (PR #129, merge `123ee40`), wired as `lofibot ui` in
-`src/cli/main.ts` (PR #136). It is covered by `test/cli-ui.test.ts` and
-`test/cli-command-wiring.test.ts`, loads no remote code, and constructs no model
-or daemon.
-
-- **Bind and Host.** The listener always binds `127.0.0.1` and refuses any
-  non-loopback `--host`. Requests must carry `Host: 127.0.0.1`, `localhost`, or
-  `[::1]` with an optional numeric port; anything else is 403 before routing.
-  This blocks DNS-rebinding probes; it is not authentication.
-- **Required token.** Startup fails closed without a token of at least 16
-  characters (`LOFIBOT_UI_TOKEN`, `--token`, or the explicit API value). The
-  token is compared as fixed-length SHA-256 digests with `timingSafeEqual`.
-  There is no token-less mode and no remote bind.
-- **Bootstrap cookie.** `GET /?token=...` validates the token, then 303-redirects
-  to `/` with `Set-Cookie: ds_ui_token=...; HttpOnly; SameSite=Strict; Path=/`
-  and `Referrer-Policy: no-referrer`. Every non-health route accepts either the
-  cookie or `Authorization: Bearer`. The token stays in browser history for
-  that one navigation; prefer the env var or a bearer client and rotate after
-  suspected exposure.
-- **Routes and methods.** `GET /health` is the only unauthenticated response and
-  returns no state. Auth is checked before routing, so unknown paths cannot be
-  probed without a token. All routes are `GET`; any other method is 405.
-- **Read model.** `buildSnapshot()` hides speculative tickets from `tickets`,
-  `outbox`, `events`, and thread subscriptions, and omits outbox text entirely.
-  Lifecycle events are rebuilt from a per-kind whitelist; unknown kinds, events
-  for invisible tickets, and speculative `ticket.created` records are dropped.
-  Metrics are re-read from `metrics.json` on every frame (the UI never calls
-  `flush()`), so another process's counters appear without a restart.
-- **Headers and streaming.** Responses set `Cache-Control: no-store`,
-  `X-Content-Type-Options: nosniff`, and a restrictive CSP with no remote
-  origins; state responses set `Referrer-Policy: no-referrer`. SSE pauses on
-  `res.write() === false`, resumes on `drain`, and destroys a client that stays
-  blocked for more than five interval ticks, so frames are never buffered
-  without bound.
-- **Timeouts.** `headersTimeout` 10 s, `requestTimeout` 30 s, and
-  `keepAliveTimeout` 5 s.
-
-Residual exposure: any same-uid local process can read the state directory and
-the environment that holds the token, and can connect to loopback (it still
-needs the token). Plain HTTP is used on loopback, so there is no transport
-confidentiality or per-user authorization. `/health` reveals only liveness.
-The UI is not a substitute for OS file permissions or full-disk encryption.
+The independent read-only Dashboard, its cookie bootstrap, `LOFIBOT_UI_TOKEN`,
+and `lofibot ui` command have been removed. Their former protections are not
+claims about the replacement client protocol. Both retained product hosts will
+use the shared client/backend contract; see the unified-client design and
+implementation plan for authentication, native-capability and migration gates.
+Until those gates pass, the consolidation is incomplete.
 
 ## 5. Worker/host isolation and credentials
 
@@ -304,7 +267,6 @@ is enabled.
 | Medium | Gateway | `/health` and dashboard are unauthenticated; non-loopback binding only warns | Loopback default and explicit warning (`src/cli/gateway.ts:13-27,39-40`; `src/gateway/server.ts:550-560`) | Bind loopback, firewall the port, never expose it directly | Operator |
 | Medium | Gateway (plain HTTP loopback) | Bearer token and payloads cross plain HTTP if bound beyond loopback | Loopback default; no TLS in the server (`src/gateway/server.ts:616-627`) | TLS reverse proxy for any non-loopback bind | Operator |
 | Medium | Worker | Read isolation is off by default, so a worker can read host files and the state DB | Write/network sandbox; opt-in strict reads (`src/env/seccomp.ts:133-144`; `docs/safety.md:30`) | Enable strict reads or a container profile; make the default flip a separate reviewed change | Operator + code |
-| Medium | Local UI | Same-uid processes can read `LOFIBOT_UI_TOKEN`/the cookie, connect to loopback, and see read-only ticket/thread/outbox metadata; the token appears once in browser history during bootstrap | Loopback-only bind, required ≥16-char token (constant-time digest compare), Host guard, auth-before-routing, GET-only, sanitized read model, CSP/no-store/nosniff/no-referrer (`src/ui/server.ts`; `src/cli/ui.ts`) | Keep the state directory at `0700`, run the UI as the same trusted user only, rotate the token after exposure, never expose the port through a proxy | Code + operator |
 | Low | Redaction | Unknown secret shapes or values under 8 characters reach tool text/model context | Exact env values ≥8 chars plus known credential patterns (`src/env/sanitize.ts:4,43-76`) | Prefer vault injection, avoid pasting secrets, rotate on suspected exposure | Operator |
 | Low | A2A HTTP | Secret lookup runs before signature verification, so arbitrary peer ids can trigger resolver calls | Shape/skew checked first; absolute deadline bounds a hanging lookup (`a2a-http.ts:256-263,293-321`) | Rate-limit at the reverse proxy | Operator |
 | Low | A2A rotation | No key id means no dual-secret grace period | Small v1 protocol | Add `kid`/key version before fleet use | Code |

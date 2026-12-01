@@ -74,7 +74,7 @@ export interface DeferredToolResolution {
   answer?: string
 }
 
-/** Append-only JSONL plus a SQLite copy so a restart can still read the session. */
+/** SQLite is authoritative. JSONL is a diagnostic export, never a recovery source. */
 export class SessionJournal {
   private announced = false
 
@@ -213,9 +213,7 @@ export class SessionJournal {
   }
 
   private lines(sessionId: string): string[] {
-    if (this.store.isOpen) return this.store.listMessages(sessionId).map(row => row.body)
-    const file = path.join(this.dir, `${sessionId}.jsonl`)
-    if (!fs.existsSync(file)) return []
-    return fs.readFileSync(file, 'utf8').split('\n').filter(line => line.length > 0)
+    if (!this.store.isOpen) throw new Error('Session history requires an open profile store.')
+    return this.store.listMessages(sessionId).map(row => row.body)
   }
 }

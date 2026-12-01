@@ -47,7 +47,7 @@ function titleFromPrompt(text: string): string {
 }
 
 /** List the newest desktop conversations without loading message bodies from spills. */
-export function listDesktopConversations(store: Store, currentId: string): DesktopConversation[] {
+export function listAllDesktopConversations(store: Store, currentId: string): DesktopConversation[] {
   const prompts = new Map<string, { first: Trigger; lastAt: string }>()
   for (const trigger of store.listDocs<Trigger>('trigger')) {
     const session = desktopPromptSession(trigger)
@@ -64,7 +64,7 @@ export function listDesktopConversations(store: Store, currentId: string): Deskt
     if (trigger.at > summary.lastAt) summary.lastAt = trigger.at
   }
 
-  const conversations = [...prompts].map(([id, { first, lastAt }]) => ({
+  const conversations: DesktopConversation[] = [...prompts].map(([id, { first, lastAt }]) => ({
     id, title: titleFromPrompt(first.text), lastAt,
   })).sort((left, right) => {
     if (left.lastAt !== right.lastAt) return left.lastAt < right.lastAt ? 1 : -1
@@ -72,11 +72,18 @@ export function listDesktopConversations(store: Store, currentId: string): Deskt
     return left.id < right.id ? -1 : 1
   })
 
+  if (!conversations.some(conversation => conversation.id === currentId)) {
+    conversations.push({ id: currentId, title: 'New conversation', lastAt: null })
+  }
+  return conversations
+}
+
+/** UI catalog remains capped; identity bootstrap uses the complete enumeration. */
+export function listDesktopConversations(store: Store, currentId: string): DesktopConversation[] {
+  const conversations = listAllDesktopConversations(store, currentId)
   const recent = conversations.slice(0, CONVERSATION_LIMIT)
   if (recent.some(conversation => conversation.id === currentId)) return recent
-  const current = conversations.find(conversation => conversation.id === currentId)
-    ?? { id: currentId, title: 'New conversation', lastAt: null }
-  return [...recent.slice(0, CONVERSATION_LIMIT - 1), current]
+  return [...recent.slice(0, CONVERSATION_LIMIT - 1), conversations.find(conversation => conversation.id === currentId)!]
 }
 
 export interface DesktopHistoryEntry {
@@ -152,6 +159,11 @@ export function readDesktopHistory(store: Store, session: string): DesktopHistor
   return readScopedHistory(store, session, rows =>
     rows.slice(-HISTORY_LIMIT).map(row => resolveHistoryText(store, row)),
   )
+}
+
+/** Trusted native projection: load complete turns before grouping messages. */
+export function readAllDesktopHistory(store: Store, session: string): DesktopHistoryEntry[] {
+  return readScopedHistory(store, session, rows => rows.map(row => resolveHistoryText(store, row)))
 }
 
 /** The cursor is the first durable entry ID of a page already loaded by the client. */

@@ -1,33 +1,31 @@
 name: Native desktop
-
 on:
   pull_request:
     branches: [main]
-    paths:
-      - desktop/**
-      - src/**
-      - package.json
-      - pnpm-lock.yaml
-      - .github/workflows/desktop.yml
-
+    paths: [desktop/**, src/**, test/client-native.test.ts, test/client-workspace-routes.test.ts, package.json, pnpm-lock.yaml, .github/workflows/desktop.yml]
 permissions:
   contents: read
-
 concurrency:
   group: desktop-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
-  macos:
-    name: Native Rune desktop
-    runs-on: macos-latest
+  host:
+    name: WebView host and protected capabilities
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      CARGO_NET_GIT_FETCH_WITH_CLI: true
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install stable --profile minimal
+      - name: Install Linux WebView libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
       - uses: pnpm/action-setup@v6
         with:
           version: 10
@@ -35,30 +33,33 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - name: Build the Node backend
+      - name: Build shared backend and UI
         run: |
           pnpm install --frozen-lockfile
           pnpm build
-      - name: Run desktop tests
-        run: cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml
-      - name: Verify the native bridge against the built Node backend
+          test -s dist/client/assets/desktop.js
+          test -s dist/client/assets/client-assets.json
+          test -s integrations/deepseek-harness/dist/dsh.js
+      - name: Test native host and protected capabilities
+        run: cargo +stable test --locked --manifest-path desktop/Cargo.toml -- --test-threads=1
+      - name: Smoke native worker
         run: |
-          export LOFIBOT_HOME="$(mktemp -d)"
-          trap 'rm -rf "$LOFIBOT_HOME"' EXIT
-          export LOFIBOT_ALLOW_MOCK_FIXTURE=1
-          cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml -- exchanges_catalog_and_reply_with_the_built_node_backend --ignored
-      - name: Verify the native workspace
+          cargo +stable build --locked --manifest-path desktop/Cargo.toml
+          printf '%s\n' '{"op":"files","path":""}' | desktop/target/debug/lofibot-desktop --native-worker "$PWD" > /tmp/lofibot-worker.json
+          grep -F '"ok":true' /tmp/lofibot-worker.json
+      - name: Verify bundle scripts
+        run: sh -n desktop/scripts/bundle-macos.sh desktop/scripts/smoke-macos-bundle.sh
+      - name: Test Node broker against the real protected worker
+        env:
+          LOFIBOT_TEST_NATIVE_WORKER: ${{ github.workspace }}/desktop/target/debug/lofibot-desktop
+        run: pnpm test test/client-native.test.ts test/client-workspace-routes.test.ts
+      - name: Build portable macOS app and smoke shared UI discovery
+        if: runner.os == 'macOS'
         run: |
-          cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --snap /tmp/lofibot.png --tree /tmp/lofibot.json
-          cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --script desktop/scripts/chat-smoke.json --at 0.5 --tree /tmp/lofibot-chat.json
-          grep -F 'Conversations' /tmp/lofibot.json
-          grep -F 'Hello from Rune!' /tmp/lofibot.json
-          grep -F 'Message LofiBot' /tmp/lofibot-chat.json
-          grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lofibot-native-workspace
-          path: |
-            /tmp/lofibot.png
-            /tmp/lofibot.json
-            /tmp/lofibot-chat.json
+          sh desktop/scripts/bundle-macos.sh
+          sh desktop/scripts/smoke-macos-bundle.sh
+      - name: Verify packaged native operations and PTY cleanup
+        if: runner.os == 'macOS'
+        env:
+          LOFIBOT_TEST_NATIVE_WORKER: ${{ github.workspace }}/desktop/target/LofiBot.app/Contents/MacOS/lofibot-desktop
+        run: pnpm test test/client-native.test.ts

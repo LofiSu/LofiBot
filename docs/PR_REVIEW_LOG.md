@@ -813,6 +813,14 @@ head so a later reader can separate the reviewed tree from the merged tree.
   are open with blocking review comments and are not part of this PR.
 - Live bake-off and real Feishu acceptance are evidence tasks, not PRs.
 
+## 2026-12-01 — Unified client consolidation
+
+Independent reviews found and verified fixes for native history cutoffs/oversized JSON, cross-host page gaps/order, shutdown failures leaving Runtime alive, dsh/desktop cleanup ordering, abandoned PTYs, xterm resize metadata, duplicated remote/UI cancellation controllers, Unicode request budgets and default Bot partial updates. `final_consolidation_review` returned APPROVE on `ff07022` and approved the subsequent `36663f6` main integration. Security review found no remaining reproducible P1/P2 in Host/Origin/bearer validation, discovery ownership, asset allowlisting or the protected native worker.
+
+Observed verification before main synchronization: full offline suite 249 files / 2,427 tests passed, 71 skipped; Rust 31 passed; real package smoke 42/42; relocated signed macOS package discovery/shared-UI smoke passed. Real fixture acceptance exercised files/Git/PTY and native close/reopen draft persistence. Post-main static checks and five integration suites passed 32 tests; Final integrated gate at `ec3b96a`: `TMPDIR=/private/tmp/lofibot-integrated-gate pnpm run test --maxWorkers=1` passed 252 files / 2,445 tests, 71 explicit skips (no failures). Typecheck and lint passed; real Rust worker/broker suites passed 26 tests; Rust unit suite passed 31 tests; package smoke passed 42/42 checks. Independent final review and main-integration review approved.
+
+The owner cancelled legacy migration and task-created backups; those are intentionally removed. No original legacy profile migration or installed app/plugin replacement is claimed. Required PR CI and owner approval govern integration; main protection is never bypassed.
+
 ## M1 Phoenix tracing — 2026-12-01
 
 - Baseline: `6993588`; implementation branch `codex/phoenix-tracing`.
@@ -830,6 +838,10 @@ Baseline `c9780e7` passed [required CI attempt 2](https://github.com/LofiSu/Lofi
 
 Regression tests failed before the corresponding implementation fixes. Revised local verification passed six focused suites with 56 tests (Phoenix tracing/harness/wire, Anthropic transport, slow-path model and visible model streaming), typecheck, lint (621 tracked files), build, diff checks and all 34 package smoke checks. Independent code and security rereviews each approved the corrective diff and passed all 18 Phoenix tests. The earlier complete local result of 2,255 passed tests applies to `c9780e7`; no new whole-suite local result is claimed for this corrective commit. Required CI will verify the pushed head before integration.
 
+
+### Unified client CI portability correction
+
+Clean-checkout CI exposed missing prebuilt client assets and a real Linux PTY job left in an independent process group. Test commands now build once before Vitest; published-layout tests no longer clean shared assets concurrently. The liveness regression distinguishes zombies while retaining strict live-process assertions and diagnostic state. Linux teardown now anchors the original session leader through nonreaping wait, signals only verified members through pidfds, and limits cleanup work. Independent security review approved source `3535cac8` (integrated as `5898bc3`); local Rust 33 tests and real worker/broker 28 tests passed. The final supported-Linux execution remains verified by the PR native workflow.
 ## 2026-12-01 layered simplification (pre-PR)
 
 Base `36663f6`; branch `codex/layered-review-cleanup`. Independent code and security review approved initial equivalent consolidation/unused-entry removal; security source-diff SHA-256 `36669626607a345652361537012ce75d33e5c3a8b52c379fdc60384721b7ac20`. Independent code and security rereview APPROVE exact expanded commit `d823e81`, 0 Important / 0 Nit. Final full suite 2,224 passed / 68 skipped, type/lint/build passed, package 34/34. Rebased code `8e5a262` differs only by upstream docs/package description; source/test/script diff empty. PR/hosted CI/integration pending.

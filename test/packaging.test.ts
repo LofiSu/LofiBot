@@ -76,7 +76,7 @@ describe('package manifest', () => {
   })
 
   it('builds dist through the build tsconfig and on prepack', () => {
-    expect(pkg.scripts?.build).toBe('tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts')
+    expect(pkg.scripts?.build).toBe('node scripts/clean-build.mjs && tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts && node scripts/build-client.mjs')
     expect(pkg.scripts?.prepack).toBe('pnpm build')
   })
 
@@ -90,6 +90,7 @@ describe('package manifest', () => {
       'docs/MODULES.md',
       'docs/ANTHROPIC_AGENT_MEMORY.md',
       'docs/REAL_CHANNELS.md',
+      'integrations/deepseek-harness',
       'docs/PHOENIX.md',
     ])
     // dist is build output and must stay untracked; the unit suite runs

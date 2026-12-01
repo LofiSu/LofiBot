@@ -1,56 +1,38 @@
 # LofiBot desktop
 
-The desktop client uses Rune for native GPU drawing, text shaping, layout, animations, and headless rendering. It launches the existing Node Agent over a private standard-input/output pipe when the window opens. Responses appear as the Agent produces complete reply messages. Task status and approval notices appear within the turn.
+The macOS/Linux desktop shell uses Wry 0.58.2 and Tao 0.38.0 to load the same Web UI served to the dsh host. It invokes `client --connect` on the built CLI and validates its versioned loopback discovery response. The token enters the page only through the initial URL fragment. Navigation is restricted to the exact discovered origin; popups are denied. No native capability IPC is installed in the WebView.
 
-The native window has a persisted conversation sidebar, an OpenCode Rune session timeline with Markdown and highlighted code, a fixed composer, and a collapsible details panel. Its activity tab lists events from the current process. The app embeds five pixel avatars, with LofiBot as the main identity and four status faces for idle, working, approval, and completion.
-
-## Run from source
-
-Install Node 22+, pnpm, and Rust 1.99.1 or later. From the repository root:
+Build the shared backend with Node 22+ and pnpm, then run:
 
 ```sh
-pnpm install --frozen-lockfile
 pnpm build
 cargo run --locked --manifest-path desktop/Cargo.toml
 ```
 
-The macOS and Linux terminal builds use the pinned OpenCode Rune Ghostty VT library. Its upstream build script fetches the pinned source and Zig toolchain on a cold build. For an offline build, supply a matching static archive through `GHOSTTY_VT_LIB` or reuse the upstream cache with `GHOSTTY_VT_CACHE_DIR`.
+Linux requires GTK3 and WebKitGTK 4.1 development packages; PTY session cleanup also requires procfs and pidfd support (Linux 5.3+). macOS supports 13.0+. `LOFIBOT_DESKTOP_CLI` may select an executable built CLI launcher. Otherwise the source build invokes Node with this checkout's `dist/cli/main.js`. All configuration, projects, drafts and business state belong to the shared Node backend; Rust writes no business JSON files.
 
-Use the same local home and model configuration as `lofibot chat`. The bridge reads the built CLI relative to this checkout. Set `LOFIBOT_DESKTOP_CLI` to an executable path to use an alternate CLI built from the same revision as the desktop client. The desktop loads up to 100 recent saved messages for the selected conversation when it opens. The default desktop conversation also keeps its memory when the child or desktop restarts. Set `LOFIBOT_DESKTOP_CONVERSATION` to a different ID when launching the desktop to open an isolated conversation. IDs use up to 64 ASCII letters, digits, underscores, or hyphens and start with a letter or digit. The foreground bridge automatically processes memory for its own conversation. Sound is off by default. The Sound button enables the synthesized completion and attention cues.
+`desktop/scripts/bundle-macos.sh` produces a portable app with Node, its license, compiled shared assets and production dependencies. It preserves the macOS 13.0 floor and verifies the staged native worker before publishing. The local signature is ad hoc; distribution still requires Developer ID signing and notarization.
 
-On macOS, run `desktop/scripts/bundle-macos.sh` and double-click the resulting app under `desktop/target`. The app icon is generated from `desktop/assets/app-icon.png`. The bundle embeds the builder's Node executable, the compiled Agent, and production dependencies. Use an official Node 22+ distribution that supports macOS 13.0 and includes its LICENSE file when building. The recipient can move the .app independently of the build checkout and does not need a separate Node installation. Project-backed jobs use the system Git command. The default bundled Agent profile is at `~/Library/Application Support/LofiBot/Agent`. To reuse a checkout profile, close the Agent first, then either launch the app with `LOFIBOT_HOME` pointing at that profile or copy its complete state directory to the default location before first launch. To run setup against the bundled profile, invoke `LofiBot.app/Contents/Resources/backend/launch-cli setup`. The window shows the configured default model or a configuration error. Individual Agent roles may have their own configured models. To use the offline fixture explicitly, launch from the terminal with `LOFIBOT_ALLOW_MOCK_FIXTURE=1`. The headless example below needs no model setup.
+## Native capability worker, protocol version 1
 
-The bundle declares macOS 13.0 as its minimum deployment target, matching the Ghostty terminal library. The local build uses an ad-hoc app signature. Public distribution requires a Developer ID signature and notarization.
+A trusted local parent can spawn `lofibot-desktop --native-worker CANONICAL_PROJECT_ROOT [--approved-root VALIDATED_PRIMARY_ROOT]` with private stdin/stdout pipes. The root is fixed for the worker lifetime and must come from an explicit authorized user project selection. Never forward model-generated requests to this worker. This is not an HTTP service and is not exposed to page content. There is no arbitrary command execution or root-changing operation.
 
-Run `sh desktop/scripts/smoke-macos-bundle.sh` after packaging to verify a relocated copy. The check uses only the bundled Node runtime, an isolated home and the offline model fixture. Pass the current and previous app paths as the first and second arguments to exercise upgrade and rollback. The previous app must be a portable bundle containing the bundled Node launcher.
+Requests are sequential JSON lines, at most 128 KiB including newline, with no unknown fields:
 
-Open **Workspace details → Tasks** to view desktop tasks from the current Agent profile. Select a row to return to its conversation, or refresh the list to see newly saved task state.
+- `{"op":"validate_project"}`: validate Git metadata without evaluating configuration or running Git. Canonical no-follow HEAD/objects/refs checks work on macOS and Linux. Git inspection remains macOS sandbox only; Linux returns an explicit unsupported capability error.
+- `{"op":"files","path":""}`: bounded directory page (`entries`, `has_more`), keeping an open no-follow directory iterator.
+- `{"op":"files_next"}`: next page from the same open directory iterator. A new `files` request replaces the iterator.
+- `{"op":"preview","path":"src/main.ts"}`: bounded regular-file preview (`kind`, optional `text`).
+- `{"op":"git_status"}`: bounded status with `changes`, `filters_disabled`.
+- `{"op":"git_diff","path":"src/main.ts","staged":false}`: patch as `bytes`.
+- `{"op":"terminal_open","rows":24,"cols":80}`: one local login shell in the fixed root, explicit user action only. The shell program cannot be supplied by a request.
+- `{"op":"terminal_input","bytes":[108,115,13]}`: bounded raw user input.
+- `{"op":"terminal_resize","rows":30,"cols":100}`.
+- `{"op":"terminal_poll"}`: one bounded event: `output` with `bytes`, `exit` with `code`, `error`, or `idle`. Poll to retain transport backpressure.
+- `{"op":"terminal_close"}`: drop/reap the current shell. EOF also closes it.
 
-Supported providers stream the final wording for foreground turns and single-claim resident tasks in the desktop timeline. The transcript stores the accepted completed reply. Combined Inbox batches can display committed reply updates.
+Each response is `{"version":1,"ok":true,"result":...}` or `{"version":1,"ok":false,"error":"..."}` with sanitized errors. Spawn separate workers for independent terminal tabs. Non-UTF8 filenames have a null name in listings; Git status with non-UTF8 paths fails closed. Linked-worktree metadata is admitted only beneath primary roots passed at worker startup from enabled validated Store records. Exact metadata child paths, backlinks and commondir are verified; JSON requests cannot extend this authority. Existing no-follow file handling, Git filtering/time/output limits and PTY process-group cleanup remain intact.
 
-Select a project, open **Terminal**, then choose **New shell** to start a shell in that project. Each tab keeps its original directory and process when you switch projects or hide the panel. **Close shell** ends the selected shell. Drag the panel edge to resize it. Terminal paste currently accepts a single line.
+## Acceptance limits
 
-Composer drafts are stored per conversation in the active Agent profile. If another window saved a newer version, **Recovered drafts** keeps the conflicting text available to copy. Quitting gives pending draft writes a short flush window.
-
-## Headless preview
-
-The example scene runs offline and renders the same view as the desktop window.
-
-```sh
-cargo run --locked --manifest-path desktop/Cargo.toml -- --scene example --snap /tmp/lofibot.png --tree /tmp/lofibot-tree.json
-cargo run --locked --manifest-path desktop/Cargo.toml -- --scene example --script desktop/scripts/chat-smoke.json --at 0.5 --tree /tmp/lofibot-chat.json
-```
-
-The script presses Send in the example scene. The element tree should contain the conversation sidebar, the composer, and the fixture reply `2 tasks completed, 1 pending`.
-
-## Verify memory with a configured model
-
-Run the explicit acceptance test from the repository root with provider environment variables or a running gateway configured in the environment.
-
-```sh
-pnpm run test:desktop-memory:live
-```
-
-This verifies Worker memory with desktop conversation scopes in an isolated temporary store and synthetic data. It checks paraphrased recall, continuity after reopening the store, selection between similar records, replacement of an old value, Chinese recall of an English note, and isolation from a new conversation. The test calls the configured model directly without starting the desktop window or an embedded gateway. The offline test command skips this live acceptance.
-
-See [third-party notices](THIRD_PARTY_NOTICES.md) for upstream sound and terminal input code.
+Project files, Git and terminals use the shared frontend/backend and protected worker. The desktop window has no separate native views. This replacement does not by itself demonstrate feature parity, GUI/IME acceptance or simultaneous-host acceptance. The relocated bundle smoke verifies portable discovery and shared assets, not visual rendering or model behavior.

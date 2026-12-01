@@ -34,7 +34,7 @@ accounts, or bypass provider quotas.
   the token is not used (fail closed). Symlinks, directories, and multiply
   hard-linked files are rejected instead of followed, so a writable state
   directory cannot redirect the token or `chmod` another file. The token is
-  never printed or embedded in the dashboard.
+  never printed in server responses.
 - **Metering**: per-provider requests / errors / latency / tokens.
 
 ## Configure providers
@@ -128,7 +128,6 @@ process is needed.
 | GET | `/v1/gateway/quotas` | yes | usage/quota snapshot |
 | GET | `/v1/gateway/usage` | yes | per-call usage ledger (summary + recent) |
 | GET | `/v1/gateway/sessions` | yes | usage aggregated by conversation id |
-| GET | `/` or `/ui` | no | minimal read-only HTML dashboard |
 | POST | `/v1/chat/completions` | yes | OpenAI chat, with failover |
 | POST | `/v1/responses` | yes | OpenAI Responses (pass-through) |
 | POST | `/v1/messages` | yes | Anthropic Messages (translated) |
@@ -137,8 +136,7 @@ process is needed.
 
 ## Security boundaries
 
-- **Authentication**: every endpoint except `GET /health`, `GET /`, and
-  `GET /ui` requires `Authorization: Bearer <token>`. The comparison is
+- **Authentication**: every endpoint except `GET /health` requires `Authorization: Bearer <token>`. The comparison is
   constant-time (`crypto.timingSafeEqual` after a length check), and a missing,
   malformed, or wrong header always gets the same `401` body — it never reaches
   an upstream provider.
@@ -154,13 +152,12 @@ process is needed.
   so the `0600` check is skipped there, while the plain-file checks still run.
 - **Bind exposure**: the gateway listens on `127.0.0.1` by default. Passing a
   non-loopback `--host` / `LOFIBOT_GATEWAY_HOST` (for example `0.0.0.0`) prints
-  an explicit warning: `/health` and the dashboard are **unauthenticated** in
+  an explicit warning: `/health` is **unauthenticated** in
   that mode, so only bind beyond loopback on a trusted, firewalled network.
 - **Headers**: every response carries `X-Content-Type-Options: nosniff`;
   authenticated responses (including streaming replies) carry
   `Cache-Control: no-store`.
-- **Dashboard**: `GET /` and `GET /ui` are read-only, fetch only `/health`, and
-  never embed the bearer token or any credential.
+- **UI**: the gateway exposes no HTML dashboard. Both product hosts use the shared client UI; model API and health endpoints remain available.
 
 ## Token rotation and stale-token troubleshooting
 

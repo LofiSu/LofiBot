@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use filedescriptor::FileDescriptor;
 use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal};
+#[cfg(target_os = "macos")]
+use rustix::process::{kill_process, kill_process_group};
 
 const QUEUE: usize = 16;
 const CHUNK: usize = 16 * 1024;
@@ -51,6 +53,14 @@ impl LocalPty {
 
     pub(crate) fn start(cwd: PathBuf, size: PtySize, command: CommandBuilder, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         validate_size(size)?;
+        #[cfg(target_os = "linux")]
+        {
+            // Fail before creating a shell if the kernel/sandbox cannot provide
+            // stable signal handles or the process identity checks we require.
+            let handle = rustix::process::pidfd_open(rustix::process::getpid(), rustix::process::PidfdFlags::empty())?;
+            rustix::process::pidfd_send_signal(&handle, Signal::CONT)?;
+            TerminalSession::identity(rustix::process::getpid())?;
+        }
         if !cwd.is_absolute() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected an absolute terminal directory"));
         }
@@ -141,19 +151,200 @@ impl AsRawFd for MasterDescriptor {
     }
 }
 
-struct OwnedChild(Box<dyn Child + Send + Sync>);
+struct OwnedChild {
+    child: Box<dyn Child + Send + Sync>,
+    #[cfg(target_os = "linux")]
+    session: Option<TerminalSession>,
+    #[cfg(target_os = "linux")]
+    handle: Option<rustix::fd::OwnedFd>,
+}
+#[cfg(any(target_os = "linux", test))]
+fn peek_exit(pid: Pid) -> io::Result<Option<portable_pty::ExitStatus>> {
+    use rustix::process::{waitid, WaitId, WaitIdOptions};
+    let result = waitid(WaitId::Pid(pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT)?;
+    Ok(result.map(|status| match status.exit_status() {
+        Some(code) => portable_pty::ExitStatus::with_exit_code(code as u32),
+        None => portable_pty::ExitStatus::with_signal(&status.terminating_signal().unwrap_or(0).to_string()),
+    }))
+}
+
+impl OwnedChild {
+    fn try_wait(&mut self) -> io::Result<Option<portable_pty::ExitStatus>> {
+        #[cfg(target_os = "linux")]
+        {
+            let pid = self.child.process_id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw)
+                .ok_or_else(|| io::Error::other("Missing terminal child identity"))?;
+            // Keep the zombie leader waitable until all session members are
+            // cleaned. Its reserved PID/start-time anchors every SID check.
+            peek_exit(pid)
+        }
+        #[cfg(target_os = "macos")]
+        { self.child.try_wait() }
+    }
+
+    fn new(child: Box<dyn Child + Send + Sync>) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let pid = child.process_id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
+        #[cfg(target_os = "linux")]
+        let handle = pid.and_then(|pid| rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok());
+        #[cfg(target_os = "linux")]
+        let session = pid.and_then(TerminalSession::capture);
+        let owned = Self {
+            child,
+            #[cfg(target_os = "linux")]
+            session,
+            #[cfg(target_os = "linux")]
+            handle,
+        };
+        #[cfg(target_os = "linux")]
+        if owned.handle.is_none() || owned.session.is_none() {
+            // Drop still closes the PTY and safely signals any acquired handle.
+            return Err(io::Error::other("Terminal process isolation is unavailable"));
+        }
+        Ok(owned)
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct TerminalSession {
+    leader: Pid,
+    started: u64,
+}
+#[cfg(target_os = "linux")]
+impl TerminalSession {
+    fn identity(pid: Pid) -> io::Result<(i32, u64)> {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero()))?;
+        let tail = stat
+            .rsplit_once(") ")
+            .ok_or_else(|| io::Error::other("Invalid process identity"))?
+            .1;
+        let fields: Vec<_> = tail.split_whitespace().collect();
+        let session = fields.get(3).and_then(|field| field.parse().ok());
+        let started = fields.get(19).and_then(|field| field.parse().ok());
+        session
+            .zip(started)
+            .ok_or_else(|| io::Error::other("Invalid process identity"))
+    }
+    fn capture(leader: Pid) -> Option<Self> {
+        if rustix::process::getsid(Some(leader)).ok()? != leader {
+            return None;
+        }
+        let (session, started) = Self::identity(leader).ok()?;
+        (session == leader.as_raw_nonzero().get()).then_some(Self { leader, started })
+    }
+    fn original_session(&self) -> bool {
+        match Self::identity(self.leader) {
+            Ok((session, started)) => {
+                session == self.leader.as_raw_nonzero().get() && started == self.started
+            }
+            // No discovery without the original unreaped leader identity.
+            // A missing/replaced leader never authorizes a numeric SID match.
+            Err(_) => false,
+        }
+    }
+    fn signal_pid(&self, pid: Pid, signal: Signal) -> bool {
+        // Bind delivery before checking authority; PID recycling cannot redirect
+        // the signal to a later process. Never use a numeric-signal fallback.
+        let Ok(handle) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) else { return false; };
+        // /proc reports SID 0 for some system processes. Do not pass those to
+        // rustix::getsid, whose positive-Pid wrapper cannot represent zero.
+        self.original_session() && Self::identity(pid).ok().is_some_and(|(session, _)| session == self.leader.as_raw_nonzero().get())
+            && rustix::process::pidfd_send_signal(&handle, signal).is_ok()
+    }
+    fn signal(&self, signal: Signal) -> usize {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return 0;
+        };
+        let deadline = std::time::Instant::now() + Duration::from_millis(100);
+        let mut signalled = 0;
+        for entry in entries.take(16_384).flatten() {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok())
+                .and_then(Pid::from_raw)
+            else {
+                continue;
+            };
+            // Never infer authority from ancestry or a shared job PGID. Recheck
+            // the original session identity and kernel SID before EVERY signal.
+            if self.signal_pid(pid, signal) { signalled += 1; }
+        }
+        signalled
+    }
+}
 
 impl Drop for OwnedChild {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(Some(_))) {
-            return;
+        #[cfg(target_os = "macos")]
+        let exited = matches!(self.try_wait(), Ok(Some(_)));
+        #[cfg(target_os = "linux")]
+        let notified = self
+            .session
+            .as_ref()
+            .map_or(0, |session| session.signal(Signal::HUP));
+        #[cfg(target_os = "macos")]
+        let notified = if !exited {
+            self.child
+                .process_id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(Pid::from_raw)
+                .map_or(0, |group| {
+                    usize::from(kill_process_group(group, Signal::HUP).is_ok())
+                })
+        } else {
+            0
+        };
+        if notified > 0 {
+            // Let shells forward HUP/reap their jobs before escalation. Linux
+            // also signals every job in this PTY's SID, including orphaned jobs
+            // and separate job-control groups which dash need not forward to.
+            std::thread::sleep(Duration::from_millis(150));
         }
-        // The spawned child starts a new terminal session in portable-pty.
-        if let Some(group) = self.0.process_id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw) {
-            let _ = kill_process_group(group, Signal::HUP);
+        #[cfg(target_os = "linux")]
+        if let Some(session) = &self.session {
+            if session.signal(Signal::TERM) > 0 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            session.signal(Signal::KILL);
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        #[cfg(target_os = "linux")]
+        if let Some(handle) = &self.handle {
+            // Direct-child authority is bound at spawn, independent of discovery.
+            let _ = rustix::process::pidfd_send_signal(handle, Signal::KILL);
+        }
+        #[cfg(target_os = "macos")]
+        if !exited {
+            // Do not call portable-pty's kill here: it has an additional hidden
+            // HUP grace. Our own stages stay below the broker's one-second drain.
+            if let Some(pid) = self
+                .child
+                .process_id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(Pid::from_raw)
+            {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // Never block on a live/uninterruptible child if permission changes
+            // prevent termination. Successful NOWAIT is the only path to reap.
+            let deadline = std::time::Instant::now() + Duration::from_millis(100);
+            loop {
+                if matches!(self.try_wait(), Ok(Some(_))) {
+                    let _ = self.child.wait();
+                    break;
+                }
+                if std::time::Instant::now() >= deadline { break; }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        let _ = self.child.wait();
     }
 }
 
@@ -174,7 +365,7 @@ fn run(
     let raw = pair.master.as_raw_fd().ok_or_else(|| io::Error::other("PTY has no native descriptor"))?;
     let mut pipe = FileDescriptor::dup(&MasterDescriptor(raw)).map_err(io::Error::other)?;
     pipe.set_non_blocking(true).map_err(io::Error::other)?;
-    let mut child = OwnedChild(pair.slave.spawn_command(command).map_err(io::Error::other)?);
+    let mut child = OwnedChild::new(pair.slave.spawn_command(command).map_err(io::Error::other)?)?;
     drop(pair.slave);
     let mut read = [0; CHUNK];
     let mut input = Vec::new();
@@ -202,7 +393,7 @@ fn run(
                 deliver(PtyEvent::Exit(code), output, closed, wake);
                 return Ok(());
             }
-            if let Some(status) = child.0.try_wait()? {
+            if let Some(status) = child.try_wait()? {
                 // Bytes can become ready between the read and the exit notification.
                 exit = Some(status.exit_code());
                 continue;
@@ -369,4 +560,166 @@ mod tests {
         assert!(matches!(events.try_recv(), Ok(PtyEvent::Output(bytes)) if bytes.len() <= CHUNK));
     }
 
+}
+
+#[cfg(test)]
+mod hangup_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn exit_observation_does_not_reap_the_terminal_identity() {
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = Pid::from_raw(child.id() as i32).unwrap();
+        for _ in 0..100 {
+            if peek_exit(pid).unwrap().is_some() { break; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(peek_exit(pid).unwrap().unwrap().exit_code(), 0);
+        assert!(peek_exit(pid).unwrap().is_some());
+        child.wait().unwrap();
+        assert!(peek_exit(pid).is_err());
+    }
+
+    #[test]
+    fn close_allows_the_shell_to_finish_its_hangup_handler() {
+        let root = std::env::temp_dir().join(format!("lofibot-hangup-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut command = command_at(&root, Path::new("/bin/sh")).unwrap();
+        command.arg("-c");
+        command.arg("trap 'sleep 0.05; echo handled > handled; exit 0' HUP; echo ready; while :; do read line; done");
+        let terminal = LocalPty::start(root.clone(), PtySize::default(), command, || {}).unwrap();
+        assert!(matches!(
+            terminal
+                .events
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap(),
+            PtyEvent::Output(_)
+        ));
+        let start = Instant::now();
+        terminal.close();
+        assert!(terminal.wait_closed(Duration::from_secs(1)));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            std::fs::read_to_string(root.join("handled")).unwrap(),
+            "handled\n"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod session_tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    struct OutsideChild(std::process::Child);
+    impl Drop for OutsideChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn wait_file(path: &Path) {
+        for _ in 0..100 {
+            if path.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("Session fixture did not start");
+    }
+    fn running(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(") ")
+                    .map(|(_, tail)| !tail.starts_with('Z'))
+            })
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn close_cleans_separate_job_groups_even_after_the_shell_exits_without_touching_other_sessions()
+    {
+        for exited in [false, true] {
+            let root = std::env::temp_dir()
+                .join(format!("lofibot-session-{}-{exited}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let mut outside = OutsideChild(Command::new("/bin/sleep").arg("60").spawn().unwrap());
+            let mut shell = Command::new("/usr/bin/python3")
+                .args([
+                    "-c",
+                    r#"
+import os, signal, sys, time
+os.setsid()
+job = os.fork()
+if job == 0:
+    os.setpgrp()
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(sys.argv[1] + '/job', 'w') as output:
+        output.write(str(os.getpid()))
+    while True: time.sleep(1)
+while not os.path.exists(sys.argv[1] + '/job'): time.sleep(0.01)
+with open(sys.argv[1] + '/ready', 'w') as output: output.write('ready')
+input()
+"#,
+                ])
+                .arg(&root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut input = shell.stdin.take().unwrap();
+            wait_file(&root.join("ready"));
+            let job: i32 = std::fs::read_to_string(root.join("job"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut owned = OwnedChild::new(Box::new(shell)).unwrap();
+            let session = owned.session.as_ref().unwrap();
+            assert_ne!(
+                rustix::process::getpgid(Pid::from_raw(job)).unwrap(),
+                session.leader
+            );
+            assert!(running(job));
+            // A reused leader PID/start-time identity never grants authority.
+            let wrong = TerminalSession {
+                leader: session.leader,
+                started: session.started + 1,
+            };
+            assert_eq!(wrong.signal(Signal::KILL), 0);
+            assert!(running(job));
+            if exited {
+                input.write_all(b"exit\n").unwrap();
+                for _ in 0..100 {
+                    if owned.try_wait().unwrap().is_some() { break; }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(owned.try_wait().unwrap().is_some());
+                assert!(owned.session.as_ref().unwrap().original_session());
+                assert!(
+                    running(job),
+                    "The job must outlive the shell for this regression"
+                );
+            }
+            let start = std::time::Instant::now();
+            drop(owned);
+            assert!(start.elapsed() < Duration::from_secs(1));
+            for _ in 0..100 {
+                if !running(job) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!running(job), "Same-SID job escaped terminal cleanup");
+            assert!(
+                outside.0.try_wait().unwrap().is_none(),
+                "An unrelated session was signalled"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
 }

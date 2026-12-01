@@ -35,7 +35,7 @@ The package, executable, and source command are all named `lofibot`; configurati
 
 See [installation](docs/install.md) for other providers or to migrate an existing checkout. For Feishu and iMessage, run `pnpm lofibot channels check` before `pnpm lofibot serve --imessage --feishu`. See [channel setup](docs/REAL_CHANNELS.md) for details and GitHub.
 
-For a native chat window, see the [Rune desktop client](desktop/README.md). It connects to the same Agent runtime and can render an offline preview without opening a window.
+The [desktop client](desktop/README.md) and [dsh plugin](integrations/deepseek-harness/README.md) share one Web UI, backend, profile and lofibot.db.
 
 For local model/tool traces, see [Phoenix debugging](docs/PHOENIX.md). It is opt-in and keeps the collector independent of Agent execution.
 
