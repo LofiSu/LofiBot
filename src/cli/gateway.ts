@@ -1,3 +1,4 @@
+import { isLoopbackHostname } from '../shared/network.ts'
 import { option as flag } from './args.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -6,10 +7,8 @@ import { startGatewayServer } from '../gateway/server.ts'
 import { gatewayTokenPath, loadOrCreateGatewayToken } from '../gateway/token.ts'
 
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', '[::1]', 'localhost'])
-
 export function isLoopbackHost(host: string): boolean {
-  return LOOPBACK_HOSTS.has(host.trim().toLowerCase())
+  return isLoopbackHostname(host.trim())
 }
 
 /**

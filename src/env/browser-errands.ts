@@ -1,3 +1,4 @@
+import { isLoopbackHostname as isLoopbackHost } from '../shared/network.ts'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -1037,10 +1038,6 @@ function requiredInteger(record: Record<string, unknown>, field: string): number
   return value
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.toLowerCase()
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
-}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)

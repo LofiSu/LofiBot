@@ -1,3 +1,4 @@
+import { validDesktopProtocolId as validRequestId } from './desktop-protocol.ts'
 import { isAbsolute } from 'node:path'
 import type { Runtime } from '../runtime.ts'
 import type { Ticket, Trigger } from '../shared/types.ts'
@@ -6,9 +7,6 @@ import { desktopTicketConversation } from './desktop-history.ts'
 
 const TASK_LIMIT = 100
 
-function validRequestId(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)
-}
 
 /** Task metadata only, from the active Agent profile. Decision authority stays with the conversation bridge. */
 export function runDesktopTasksRequest(store: Store, request: Record<string, unknown>, emit: (value: object) => void): void {

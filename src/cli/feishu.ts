@@ -1,3 +1,4 @@
+import { option } from './args.ts'
 /**
  * Opt-in inbound Feishu poll loop for `lofibot serve --feishu`.
  *
@@ -44,10 +45,6 @@ export interface FeishuCliConfig {
   once: boolean
 }
 
-function flag(argv: readonly string[], name: string): string | undefined {
-  const index = argv.indexOf(`--${name}`)
-  return index < 0 ? undefined : argv[index + 1]
-}
 
 function has(argv: readonly string[], name: string): boolean {
   return argv.includes(`--${name}`)
@@ -74,7 +71,7 @@ export function resolveFeishuCliConfig(
 
   let chatId: string
   if (has(argv, 'chat')) {
-    const raw = flag(argv, 'chat')?.trim()
+    const raw = option('chat', argv)?.trim()
     if (!raw || raw.startsWith('--')) {
       throw new Error('Feishu --chat needs a non-empty chat id (for example oc_...); a missing value or another flag is not valid.')
     }
@@ -89,14 +86,14 @@ export function resolveFeishuCliConfig(
 
   const intervalMs = Math.max(
     1_000,
-    Number(flag(argv, 'interval') ?? env.FEISHU_INTERVAL_MS) || DEFAULT_FEISHU_INTERVAL_MS,
+    Number(option('interval', argv) ?? env.FEISHU_INTERVAL_MS) || DEFAULT_FEISHU_INTERVAL_MS,
   )
 
   return {
     config: { ...config, chatId },
     chatId,
     intervalMs,
-    since: Number(flag(argv, 'since') ?? env.FEISHU_SINCE),
+    since: Number(option('since', argv) ?? env.FEISHU_SINCE),
     once: has(argv, 'once'),
   }
 }
