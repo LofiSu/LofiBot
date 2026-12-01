@@ -17,7 +17,7 @@ function setup() {
 }
 const summary = { version: 1, goal: 'Ship with pnpm', constraints: ['pnpm only'], progress: { completed: ['step zero'], inProgress: ['finish'], blocked: [] }, decisions: [], verifiedFacts: [], failedAttempts: [], nextSteps: ['finish'], criticalContext: [], readFiles: [], modifiedFiles: [], evidenceRefs: [] }
 function model(): Model {
-  return { name: 'context-test', classify: () => ({ pass: true, strength: 'explicit', reason: 'test' }), complete: async () => ({ text: JSON.stringify(summary) }), contextBudget: { contextWindowTokens: 12000, reservedOutputTokens: 1000, safetyMarginTokens: 1000, targetInputTokens: 6000, keepRecentTokens: 1000, maxSummaryTokens: 2000 } }
+  return { name: 'context-test', classify: () => ({ pass: true, strength: 'explicit', reason: 'test' }), complete: async () => ({ text: JSON.stringify(summary) }), contextBudget: { contextWindowTokens: 12000, reservedOutputTokens: 1000, safetyMarginTokens: 1000, targetInputTokens: 6000, triggerThreshold: 0.5, keepRecentTokens: 1000, maxSummaryTokens: 2000 } }
 }
 it('rebuilds a bounded context across multiple compactions and restart without executing tools', async () => {
   const { journal, restart } = setup()

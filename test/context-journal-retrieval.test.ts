@@ -85,3 +85,13 @@ it('keeps structured original verification and assistant tool-call records reada
   const call = await tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: assistant.id } }, session)
   expect(JSON.stringify(call)).toContain('exact-path.ts')
 })
+
+it('does not expose a transient interrupted outcome as an original evidence record', async()=>{
+ const {tools,journal,session}=setup()
+ journal.append(session.sessionId,{role:'user',kind:'message',content:'do work'})
+ const call=journal.append(session.sessionId,{role:'assistant',kind:'message',content:'',toolCalls:[{id:'missing',name:'bash',args:{command:'echo check'}}]})
+ const projected=journal.history(session.sessionId).find(entry=>entry.kind==='context.interrupted')!
+ expect(projected).toBeTruthy()
+ await expect(tools.invoke({id:'read',name:'read_context_entry',args:{entryId:projected.id}},session)).rejects.toThrow(/not available/)
+ expect(await tools.invoke({id:'read',name:'read_context_entry',args:{entryId:call.id}},session)).toMatchObject({derived:false,verification:'unverified'})
+})

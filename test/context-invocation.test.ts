@@ -97,3 +97,11 @@ it('loads the configured context window for standalone model clients', async () 
   const model = createModelFromEnv({ LOFIBOT_API_BASE: 'http://127.0.0.1:9/v1', LOFIBOT_API_KEY: 'fixture-key', LOFIBOT_API_MODEL: 'fixture', LOFIBOT_CONTEXT_BUDGET: JSON.stringify({ contextWindowTokens: 32000 }) })
   expect(model.contextBudget?.contextWindowTokens).toBe(32000)
 })
+
+it('preserves Anthropic output defaults through completeWithContext', async()=>{
+ const fetcher=vi.fn<typeof fetch>(async()=>Response.json({content:[{type:'text',text:'done'}]}))
+ vi.stubGlobal('fetch',fetcher)
+ const model=new HttpAnthropic('https://fixture.invalid','fixture','model')
+ await completeWithContext(model,request)
+ expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body)).max_tokens).toBe(8192)
+})

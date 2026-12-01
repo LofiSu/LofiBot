@@ -38,11 +38,15 @@ export async function buildSessionContext(input: SessionContextInput): Promise<C
     }
   }
   // The 200-entry bound is a second compaction trigger, never silent deletion.
+  let compacting = input.force === true
   for (let round = 0; round < 3; round++) {
     const current = assemble()
     const tokens = estimator.estimateMessages(current.messages, input.tools)
-    const trigger = Math.min(budget.targetInputTokens, budget.contextWindowTokens * budget.triggerThreshold)
-    if (!input.force && tokens < trigger && current.entries <= 200) break
+    const capacity = budget.contextWindowTokens - budget.reservedOutputTokens - budget.safetyMarginTokens
+    const trigger = Math.min(capacity, budget.contextWindowTokens * budget.triggerThreshold)
+    if (!compacting && tokens < trigger && current.entries <= 200) break
+    if (compacting && round > 0 && tokens <= budget.targetInputTokens && current.entries <= 200) break
+    compacting = true
     const started = performance.now()
     try {
       const checkpoint = await compactSession({
@@ -53,8 +57,9 @@ export async function buildSessionContext(input: SessionContextInput): Promise<C
       if (!checkpoint) break // Unsafe/incomplete or no removable prefix.
       const record = checkpoint.compaction as CompactionRecord
       input.onCompaction?.('success', performance.now() - started, { before: record.tokensBefore, summary: estimator.estimateText(JSON.stringify(record.summary)) })
-    } catch {
+    } catch (error) {
       input.onCompaction?.('failure', performance.now() - started)
+      if (input.force) throw error
       // Continue only if the unmodified mandatory context still fits the hard limit.
       break
     }

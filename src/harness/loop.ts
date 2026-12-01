@@ -1241,7 +1241,9 @@ async function runTurnBody(input: {
         const image = message.contextEntryId ? imageReads.get(message.contextEntryId)?.() : undefined
         return image ? { ...message, toolImage: image } : message
       }) : messages
-      const usage = buildContext({ messages: outbound, tools, budget: input.model.contextBudget, estimator: input.model.tokenEstimator }).tokenUsage
+      const actualUsage = buildContext({ messages: outbound, tools, budget: input.model.contextBudget, estimator: input.model.tokenEstimator }).tokenUsage
+      const usage = { ...built.tokenUsage, total: actualUsage.total,
+        history: built.tokenUsage.history + Math.max(0, actualUsage.total - built.tokenUsage.total) }
       input.metrics.increment('context.tokens.total', usage.total)
       input.metrics.increment('context.tokens.system', usage.system)
       input.metrics.increment('context.tokens.tools', usage.tools)

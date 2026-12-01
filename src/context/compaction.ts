@@ -154,7 +154,7 @@ export function planCompaction(entries: readonly JournalEntry[], keepRecentToken
   if (!protocolComplete(replay) || replay.length < 3 || replay.some(e => !e.id)) return
   let start = replay.length
   let tokens = 0
-  while (start > 0 && tokens < keepRecentTokens) {
+  while (start > 0 && (start === replay.length || tokens < keepRecentTokens)) {
     start--
     tokens += estimator.estimateMessages(journalMessages([replay[start]!]), [])
   }
@@ -180,7 +180,7 @@ export interface CompactInput {
   sessionId: string
   role: Role
   journal: { history(sessionId: string): JournalEntry[]; append(sessionId: string, event: Record<string, unknown>): JournalEntry; appendCompaction?(sessionId: string, expected: readonly JournalEntry[], event: Record<string, unknown>): JournalEntry }
-  model: { complete(request: CompletionRequest): Promise<Completion> }
+  model: { complete(request: CompletionRequest): Promise<Completion>; contextBudget?: Partial<ContextBudgetConfig>; tokenEstimator?: TokenEstimator }
   budget?: Partial<ContextBudgetConfig>
   estimator?: TokenEstimator
   keepRecentTokens?: number
@@ -190,11 +190,11 @@ export interface CompactInput {
 }
 
 export async function compactSession(input: CompactInput): Promise<JournalEntry | undefined> {
-  const budget = resolveContextBudget(input.budget)
-  const estimator = createTokenEstimator(input.estimator)
+  const budget = resolveContextBudget(input.budget ?? input.model.contextBudget)
+  const estimator = createTokenEstimator(input.estimator ?? input.model.tokenEstimator)
   const outputTokens = Math.min(budget.maxSummaryTokens, budget.reservedOutputTokens)
   if (outputTokens < 1) throw new Error('Compaction output budget is empty')
-  const all = input.journal.history(input.sessionId)
+  const all = structuredClone(input.journal.history(input.sessionId))
   const rebuilt = rebuildContext(all)
   // An anchor is already represented in the previous summary, not newly covered data.
   const previous = record(rebuilt.checkpoint?.compaction) ? rebuilt.checkpoint.compaction : undefined
@@ -225,6 +225,7 @@ export async function compactSession(input: CompactInput): Promise<JournalEntry 
   }
   const timeout = input.timeoutMs ?? 30_000
   let lastError: unknown
+  let summary: CompactionSummary | undefined
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -234,30 +235,32 @@ export async function compactSession(input: CompactInput): Promise<JournalEntry 
         new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error('Context compaction timeout')) }, timeout) }),
       ])
       if (response.toolCalls?.length || !response.text) fail()
-      const summary = validatedEvidenceSummary(JSON.parse(red(response.text)), referenceScope(all, plan.kept[0]!.id!))
-      if (estimator.estimateText(JSON.stringify(summary)) > budget.maxSummaryTokens) fail()
-      // Only commit if no journal mutation happened while the model was away.
-      const current = input.journal.history(input.sessionId)
-      if (digest(current) !== digest(all) || current.length !== all.length) throw new Error('Session changed during compaction')
-      const fullReplay = all.filter(isReplayable)
-      const keptId = plan.kept[0]!.id!
-      const boundary = fullReplay.findIndex(e => e.id === keptId)
-      const covered = fullReplay.slice(0, boundary)
-      const compaction: CompactionRecord = {
-        version: 1, summary, firstKeptEntryId: keptId,
-        coveredEntryIds: covered.map(e => e.id!), prefixDigest: digest(covered),
-        tokensBefore: estimator.estimateMessages(journalMessages(rebuilt.entries), []),
-        ...(rebuilt.checkpoint?.id ? { parentCompactionId: rebuilt.checkpoint.id } : {}),
-        ...(plan.anchorUserEntryId ? { anchorUserEntryId: plan.anchorUserEntryId } : {}),
-      }
-      const event = { kind: 'compaction', compaction }
-      return input.journal.appendCompaction
-        ? input.journal.appendCompaction(input.sessionId, all, event)
-        : input.journal.append(input.sessionId, event)
+      const candidate = validatedEvidenceSummary(JSON.parse(red(response.text)), referenceScope(all, plan.kept[0]!.id!))
+      if (estimator.estimateText(JSON.stringify(candidate)) > budget.maxSummaryTokens) fail()
+      summary = candidate
+      break
     } catch (error) { lastError = error }
     finally { if (timer) clearTimeout(timer) }
   }
-  throw lastError instanceof Error ? lastError : new Error('Context compaction failed')
+  if (!summary) throw lastError instanceof Error ? lastError : new Error('Context compaction failed')
+  // Only commit if no journal mutation happened while the model was away.
+  const current = input.journal.history(input.sessionId)
+  if (digest(current) !== digest(all) || current.length !== all.length) throw new Error('Session changed during compaction')
+  const fullReplay = all.filter(isReplayable)
+  const keptId = plan.kept[0]!.id!
+  const boundary = fullReplay.findIndex(e => e.id === keptId)
+  const covered = fullReplay.slice(0, boundary)
+  const compaction: CompactionRecord = {
+    version: 1, summary, firstKeptEntryId: keptId,
+    coveredEntryIds: covered.map(e => e.id!), prefixDigest: digest(covered),
+    tokensBefore: estimator.estimateMessages(journalMessages(rebuilt.entries), []),
+    ...(rebuilt.checkpoint?.id ? { parentCompactionId: rebuilt.checkpoint.id } : {}),
+    ...(plan.anchorUserEntryId ? { anchorUserEntryId: plan.anchorUserEntryId } : {}),
+  }
+  const event = { kind: 'compaction', compaction }
+  return input.journal.appendCompaction
+    ? input.journal.appendCompaction(input.sessionId, all, event)
+    : input.journal.append(input.sessionId, event)
 }
 
 export function summaryMessage(summary: CompactionSummary): ModelMessage {

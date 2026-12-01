@@ -126,3 +126,30 @@ it('never shares legacy or removed-source provenance across tickets even when cu
   expect(results).toEqual([])
   for (const entry of [legacy, removed]) expect(() => readSpillFor(store, entry.spillId, { ticketId: 'reader' })).toThrow(/not visible/)
 })
+
+it('recalls new cold digests only with complete authorized source provenance',()=>{
+ const {store,session}=setup()
+ const memory=new SpillBackedLongTermMemory(store,{maxEntries:1,coldMaxEntries:10})
+ memory.put('source','deployment pipeline failed',{refs:[{kind:'thread',id:'thread:a'}]})
+ memory.put('other','unrelated travel record',{refs:[{kind:'thread',id:'thread:b'}]})
+ const digest=memory.recent(10).find(entry=>entry.kind==='digest' && entry.ticketId==='thread:a')!
+ expect(digest).toBeTruthy()
+ expect(recallScopedContextMemory(store,memory,session,'deployment').join('\n')).toContain(digest.spillId)
+ const body=store.getSpill(digest.spillId)
+ expect(body).toContain('deployment')
+})
+
+it('denies cold digests with mixed or legacy provenance before granting them',()=>{
+ const {store,session}=setup()
+ const memory=new SpillBackedLongTermMemory(store,{maxEntries:1,coldMaxEntries:10})
+ memory.put('source','deployment pipeline failed',{refs:[{kind:'thread',id:'thread:a'}]})
+ memory.put('other','deployment secret outside scope',{refs:[{kind:'thread',id:'thread:a'}]})
+ memory.put('reader','unrelated document')
+ const digest=memory.recent(10).find(entry=>entry.kind==='digest' && entry.ticketId==='thread:a')!
+ expect(digest.archivedTicketIds).toEqual(expect.arrayContaining(['source','other']))
+ expect(recallScopedContextMemory(store,memory,session,'deployment')).toEqual([])
+ expect(()=>readSpillFor(store,digest.spillId,{ticketId:'reader'})).toThrow(/not visible/)
+ store.putDoc('ltm',digest.id,{...digest,archivedTicketIds:['source'],provenanceComplete:false})
+ expect(recallScopedContextMemory(store,memory,session,'deployment')).toEqual([])
+ expect(()=>readSpillFor(store,digest.spillId,{ticketId:'reader'})).toThrow(/not visible/)
+})

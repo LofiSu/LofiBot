@@ -4,11 +4,11 @@ import { resolveContextBudget } from './budget.ts'
 
 /** All stateless and provider invocations share the same mandatory-context gate. */
 export function prepareCompletion(
-  model: Pick<Model, 'contextBudget' | 'tokenEstimator'>,
+  model: Pick<Model, 'contextBudget' | 'tokenEstimator' | 'defaultOutputTokens'>,
   request: CompletionRequest,
 ): CompletionRequest {
   const budget = resolveContextBudget(model.contextBudget)
-  const requested = request.maxOutputTokens ?? budget.reservedOutputTokens
+  const requested = request.maxOutputTokens ?? model.defaultOutputTokens ?? budget.reservedOutputTokens
   if (!Number.isSafeInteger(requested) || requested < 1 || budget.reservedOutputTokens < 1) {
     throw new Error('Invalid model output token limit')
   }

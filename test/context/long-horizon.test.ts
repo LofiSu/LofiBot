@@ -151,7 +151,7 @@ it('never accepts a synthetic report as verified evidence, but supplies genuine 
   expect(rebuildContext(state.journal.history(sessionId)).summary?.verifiedFacts[0]?.evidenceRefs).toEqual([verified.id])
 })
 
-it('falls back from a corrupted newest checkpoint and rejects a dangling restart before outbound invocation', async () => {
+it('falls back from a corrupted newest checkpoint and projects an unknown outcome after restart', async () => {
   const state = open()
   const sessionId = 'worker_recovery'
   for (let i = 0; i < 20; i++) state.journal.append(sessionId, { role: i % 2 ? 'assistant' : 'user', kind: 'message', content: 'long history '.repeat(40) })
@@ -163,10 +163,11 @@ it('falls back from a corrupted newest checkpoint and rejects a dangling restart
   state.journal.append(sessionId, { role: 'assistant', kind: 'message', content: '', toolCalls: [{ id: 'pending', name: 'write_file', args: { path: 'result' } }] })
   state.restart()
   expect(rebuildContext(state.journal.history(sessionId)).checkpoint?.id).toBe(valid!.id)
-  const outbound = vi.fn<Model['complete']>().mockResolvedValue({ text: 'should not run' })
-  await expect((async () => {
+  const outbound = vi.fn<Model['complete']>().mockResolvedValue({ text: 'Reconcile the interrupted operation' })
+  await (async () => {
     const built = await buildSessionContext({ sessionId, role: 'worker', journal: state.journal, model, system: 'trusted', tools: [], redact })
     await completeWithContext(fixture(outbound), { role: 'worker', messages: built.messages, tools: [] })
-  })()).rejects.toThrow(/tool call protocol/)
-  expect(outbound).not.toHaveBeenCalled()
+  })()
+  expect(outbound).toHaveBeenCalledOnce()
+  expect(JSON.stringify(outbound.mock.calls[0]![0].messages)).toContain('requiresReconciliation')
 })

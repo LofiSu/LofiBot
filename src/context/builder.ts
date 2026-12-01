@@ -79,7 +79,7 @@ export function buildContext(input: ContextBuildInput): ContextBuildResult {
       total, system, tools, task, compaction, history: Math.max(0, total - system - tools - task - compaction - memory - retrieval),
       memory, retrieval, outputReserved: budget.reservedOutputTokens,
     },
-    decision: total >= Math.min(budget.contextWindowTokens * budget.triggerThreshold, budget.targetInputTokens)
+    decision: total >= Math.min(capacity, budget.contextWindowTokens * budget.triggerThreshold)
       ? { action: 'compact', reason: 'context-token-threshold' } : { action: 'continue' },
   }
 }

@@ -72,6 +72,7 @@ export interface VisibleStreamRequest {
 export interface Model extends SemanticModel {
   contextBudget?: Partial<ContextBudgetConfig>
   tokenEstimator?: TokenEstimator
+  readonly defaultOutputTokens?: number
   /** Provider model identifier, distinct from the diagnostic adapter name. */
   readonly modelId?: string
   complete(request: CompletionRequest): Promise<Completion>
@@ -517,6 +518,7 @@ export class HttpAnthropic implements Model, SemanticPolicy {
   contextBudget?: Partial<ContextBudgetConfig>
   tokenEstimator?: TokenEstimator
   readonly name = 'HttpAnthropic'
+  readonly defaultOutputTokens = 8192
   get modelId(): string { return this.model }
   private policyTimeoutMs = DEFAULT_POLICY_TIMEOUT_MS
 

@@ -1486,6 +1486,12 @@ export class Store {
     ).run(sessionId, role, body, new Date().toISOString())
   }
 
+  /** Bounded physical tail lookup; callers can hold the writer transaction. */
+  lastMessage(sessionId: string): { body: string } | undefined {
+    return this.db.prepare('SELECT body FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 1')
+      .get(sessionId) as { body: string } | undefined
+  }
+
   listMessages(sessionId?: string): { sessionId: string; role: string; body: string }[] {
     const rows = (sessionId
       ? this.db.prepare(

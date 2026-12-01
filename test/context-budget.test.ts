@@ -89,3 +89,9 @@ it('rejects incomplete or orphan tool batches before invocation', () => {
   ] })).toThrow(/tool.*protocol/i)
   expect(() => buildContext({ tools: [], messages: [{ role: 'tool', content: 'orphan', toolCallId: 'missing' }] })).toThrow(/tool.*protocol/i)
 })
+
+it('separates the trigger threshold from the lower post-compaction target', () => {
+  const budget = { contextWindowTokens: 1000, reservedOutputTokens: 100, safetyMarginTokens: 50, targetInputTokens: 700, triggerThreshold: 0.8 }
+  expect(buildContext({ messages: [{ role: 'user', content: 'x'.repeat(740) }], tools: [], budget }).decision.action).toBe('continue')
+  expect(buildContext({ messages: [{ role: 'user', content: 'x'.repeat(800) }], tools: [], budget }).decision.action).toBe('compact')
+})

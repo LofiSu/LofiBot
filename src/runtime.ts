@@ -104,7 +104,7 @@ import { DEFAULT_EMBEDDING_FLOOR, HashedEmbedding, type EmbeddingPort } from './
 import { refsForTrigger, triggerRef } from './memory/graph.ts'
 import { AutoDream } from './memory/auto-dream.ts'
 import { SessionMemory } from './memory/tools.ts'
-import { SpillBackedLongTermMemory } from './memory/long-term.ts'
+import { SpillBackedLongTermMemory, type LongTermMemoryEntry } from './memory/long-term.ts'
 import { Metrics } from './metrics/metrics.ts'
 import { A2ARouter, type A2ADelivery, type A2AEnvelope } from './channels/a2a.ts'
 import { LifecycleBus } from './core/lifecycle.ts'
@@ -530,7 +530,13 @@ export function recallScopedContextMemory(
         && new Set(source.memoryThreadKeys).size === new Set(source.threadKeys).size
         && source.memoryThreadKeys.every(key => source.threadKeys.includes(key) && threads.has(key))
     }).map(source => source.id)
-    return memory.query({ ticketId: current.id, text: query.slice(0, 8_000), limit: 5, allowedTicketIds })
+    const allowedSources = new Set(allowedTicketIds)
+    const allowedEntryIds = store.listDocs<LongTermMemoryEntry>('ltm').filter(entry =>
+      shared && entry.kind === 'digest' && entry.tier === 'cold' && entry.provenanceComplete === true
+      && entry.ticketId.startsWith('thread:') && threads.has(entry.ticketId.slice('thread:'.length))
+      && Array.isArray(entry.archivedTicketIds) && entry.archivedTicketIds.length > 0
+      && entry.archivedTicketIds.every(id => allowedSources.has(id))).map(entry => entry.id)
+    return memory.query({ ticketId: current.id, text: query.slice(0, 8_000), limit: 5, allowedTicketIds, allowedEntryIds })
       .map(entry => JSON.stringify({
         type: 'unverified-memory-reference', id: entry.id, sourceTicketId: entry.ticketId,
         spillId: entry.spillId, text: entry.text,
@@ -547,7 +553,7 @@ export function readContextJournalEntry(
   if ((session.role !== 'worker' && session.role !== 'router') || !session.sessionId
     || !Number.isSafeInteger(offset) || offset < 0) throw new UserError('Journal entry is not available')
   const entry = journal.history(session.sessionId).find(candidate => candidate.id === entryId)
-  if (!entry || entry.kind === 'compaction' || entry.compaction !== undefined) {
+  if (!entry || entry.kind === 'compaction' || entry.kind === 'context.interrupted' || entry.compaction !== undefined) {
     throw new UserError('Journal entry is not available in this session')
   }
   const body = entry.toolCalls?.length ? JSON.stringify({ content: entry.content, toolCalls: entry.toolCalls })
@@ -1004,11 +1010,14 @@ export class Runtime {
       : WorkerPlacement.fromEnv(baseEnv, instanceId, workerMesh, line => log.info(line))
     // Retention keeps the durable index bounded: 1000 entries / 90 days by
     // default, with 0 disabling either dimension.
-    const memory = new SessionMemory(store, redact)
     const retention = memoryRetentionFromEnv(baseEnv, opts.memoryRetention)
     const embeddings = semanticRecallEnabled(baseEnv, opts.embeddings)
       ? opts.embeddings || new HashedEmbedding()
       : undefined
+    const memory = new SessionMemory(store, redact, {
+      embedding: embeddings ?? false,
+      embeddingFloor: embeddingFloorFromEnv(baseEnv, opts.embeddingFloor),
+    })
     const longTermMemory = new SpillBackedLongTermMemory(store, redact, {
       ...retention,
       ...(embeddings ? {

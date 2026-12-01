@@ -162,7 +162,9 @@ Manual operation uses `lofibot compact --session <id> --focus <text>` or `/compa
 
 ### 6. Memory integration and evidence retrieval
 
-Keep the existing curated index as bounded navigation; select detailed excerpts with shared normalization and one existing Wiki association hop. Existing legacy LTM hybrid ranking is reused only for eligible Worker sources, filtering before embedding backfill and spill grants. Cross-ticket sources require exact nonempty original thread provenance contained in the reader scope. Missing/legacy provenance stays Ticket-local; Router legacy recall remains disabled. Retrieval errors preserve basic execution and curated navigation.
+Keep the existing curated index as bounded navigation; select detailed excerpts with shared lexical normalization, scoped vector similarity and one existing Wiki association hop. Detailed selected references take priority over a crowded navigation index. Existing legacy LTM hybrid ranking is reused only for eligible Worker sources, filtering before embedding backfill and spill grants. Cross-ticket sources require exact nonempty original thread provenance contained in the reader scope. Missing/legacy provenance stays Ticket-local; Router legacy recall remains disabled. Retrieval errors preserve basic execution and curated navigation.
+
+Active AutoDream publications and manual note changes share this same retrieval path. `memory_note_vectors` stores only derived scope-local vectors, keyed by source digest and provider identity. Source snapshot writes invalidate the cache transactionally; draft publication, correction, deletion and restoration therefore cannot reuse a stale source vector. Pending drafts are excluded. Missing or failed embeddings fall back to lexical selection, and read-only inspectors do not require cache writes. No AutoDream knowledge is duplicated into legacy `ltm`.
 
 Summaries retain stable original entry references. `read_context_entry` resolves only the caller's own original UUID/legacy entries in redacted pages of at most 2,000 characters; it rejects compaction records, foreign sessions and extra session arguments. Existing memory_transcript, scoped Notes/Wiki and read_object remain available under their original permission rules. Compaction never writes Notes, claims or long-term memory.
 
@@ -172,7 +174,7 @@ Count backwards from the newest history to keepRecentTokens, prefer complete use
 
 ### 8. Recovery mechanism
 
-A checkpoint stores firstKeptEntryId, covered IDs, original-prefix digest and optional retained user anchor/previous checkpoint ID. Recovery checks the cursor and digest and falls back to an older valid checkpoint. An unresolved newer tool batch does not erase a valid older summary; invocation waits/fails safely until recovery supplies receipts. Rebuild never executes tools or fabricates success. Images bind to stable result entry identity, not reusable provider call IDs.
+A checkpoint stores firstKeptEntryId, covered IDs, original-prefix digest and optional retained user anchor/previous checkpoint ID. Recovery checks the cursor and digest and falls back to an older valid checkpoint. An unresolved newer tool batch does not erase a valid older summary. Its replay projection retains real receipts and labels missing outcomes explicitly UNKNOWN, transient and requiring reconciliation; it neither appends a durable receipt nor executes a tool. Ambiguous duplicate/orphan protocol records still fail closed. Rebuild never executes tools or fabricates success. Transient UNKNOWN projections cannot be read as original evidence with read_context_entry. Images bind to stable result entry identity, not reusable provider call IDs.
 
 SQLite compare-and-append uses the existing writer transaction and verifies the journal snapshot before commit. JSONL compaction publication runs only after SQLite commit, so rollback cannot leave a usable phantom checkpoint. If JSONL mirroring itself fails, SQLite retains the committed checkpoint and a diagnostic reports mirror lag. SQLite and JSONL are not a distributed atomic commit; this existing dual-storage limitation remains explicit.
 
@@ -200,8 +202,39 @@ Metrics persist cumulative estimated system/tools/task/history/summary/memory/re
 - Optional branch summarization is not implemented and is not required for this core release.
 - Unsupported/huge mandatory inputs are rejected instead of dropping current constraints or violating the model window. Summarizer failure continues only while the original context fits the hard limit.
 - Router tool results remain inline because Router lacks read_object authority; oversized mandatory Router content is rejected safely.
-- Journal reads still load the session history before selection. Month-scale indexing/streaming performance is a separate optimization target.
+- Journal context reads still load the session history before selection; normal appends use a bounded authoritative physical-tail read under the writer transaction. Month-scale indexing/streaming performance is a separate optimization target.
 
 ### 12. Recommended next iteration
 
 Run a separately authorized real-model summary-quality evaluation with an exact-identifier/constraints/evidence rubric; tune per-model budgets/tokenizers from actual capacities. Measure month-scale journal selection and retrieval quality, then add optional branch summaries without changing the evidence or Memory/Compaction boundaries.
+
+## Follow-up decision: token policy and active-memory retrieval
+
+The owner delegated the policy choice after comparing 80%/six turns/2K with the current design. Keep token-driven selection: a 75% window trigger, 70% post-compaction target, approximately20K recent tokens with complete tool batches, and an8K summary maximum. A2K summary cap is configurable. A fixed-six-turn policy is not implemented or presented as an existing configuration switch; it is intentionally not the default. Turn sizes vary; a maximum is not a required generated summary size. This is an architectural trade-off, not a claimed live-model quality result.
+
+Correct the existing min(trigger,target) conflation. Crossing the trigger starts compaction; subsequent rounds work toward the lower target. The hard input capacity and200-entry secondary trigger still apply.
+
+Close the active memory loop within the existing Notes source of truth, rather than copying knowledge into the legacy ltm store. Add a SQLite-derived vector cache keyed by exact authorized scope, content digest and embedding provider identity. AutoDream, manual edits, corrections, deletion, draft publication and restoration use the same source snapshots; retrieval invalidates/rebuilds derived vectors from current content. Unpublished drafts are not indexed. Never query another scope to find candidates. Provider failures fall back to lexical selection without serving stale content.
+
+### Follow-up execution and acceptance
+
+- [x] Add red tests separating trigger from target and proving compaction begins at the configured threshold.
+- [x] Update builder/session policy, keeping hard limits and protocol validation.
+- [x] Add red active Notes tests for vector-only recall, SQLite reopen, content/provider invalidation, deletion, unpublished draft isolation and lexical fallback.
+- [x] Add derived vector cache and reuse existing EmbeddingPort/cosine in Notes selection; route runtime embeddings configuration to SessionMemory as well as legacy LTM.
+- [x] Add AutoDream integration: evidence-backed publication, semantic-only retrieval, explicit correction, deletion and denied other scope. Hash vectors remain the deterministic offline baseline; injected semantic providers are tested separately without claiming live provider quality.
+- [x] Run affected memory/context/Runtime tests, typecheck, lint, build and full offline suite; obtain independent review. PR publication follows the verified gate.
+
+
+### Follow-up review corrections
+
+Automatic review findings were checked against source and reproduced before fixes. The update also preserves the Anthropic8,192 output default through invocation wrappers, propagates forced compaction errors, inherits manual compaction model budgets, keeps persistence errors outside summarizer retries, handles zero recent-token budgets, and preserves memory category metrics after image accounting. New cold digests carry complete archived-ticket provenance; legacy/mixed unknown digests remain denied. Dreaming trims optional inputs and splits evidence before the hard gate; unchanged irreducible inputs are explicitly blocked until context/configuration changes, while unfinished manual writes remain pending drafts.
+
+
+### Follow-up validation (2026-12-01)
+
+Independent code and security reviews approved the follow-up source changes, including legacy-prefix mirror ordering. Typecheck passed; lint passed with all 644 tracked files (including the five newly staged files). Build TypeScript compilation and asset copying passed; asset copying used `node --import tsx scripts/copy-assets.ts` because the tsx CLI IPC socket is unavailable inside the restricted sandbox. Format checks passed. The original two remote-progress tests passed in isolation.
+
+A restricted full-suite run could not exercise loopback/socket and nested sandbox probes; it is not a passing acceptance gate. The full host-capable verification then passed: 233 test files passed, 6 skipped; 2,355 tests passed, 68 skipped; exit 0 in 419.41 seconds. No live-model evaluation was performed.
+
+Updated deterministic 500-step fixture: 4,621 ms, 37 compactions, maximum estimated input 10,461 tokens, 500 unique simulated executions. These numbers supersede the earlier benchmark for the follow-up policy; they do not measure real-model summary quality.
