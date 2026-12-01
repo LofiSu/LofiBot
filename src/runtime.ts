@@ -2933,70 +2933,18 @@ export class Runtime {
     this.persistRecoveryBoundary(boundary)
   }
 
-  /**
-   * The ended remote Assignment a still-open later Assignment superseded, if
-   * any. `releaseSlot` targets this same predecessor, so it is what a leftover
-   * restart cancel must authenticate.
-   */
-  private leftoverRemotePredecessor(ticket: Ticket): Assignment | undefined {
-    const latest = ticket.assignments.at(-1)
-    if (!latest || latest.state === 'ended') return undefined
-    return ticket.assignments
-      .slice(0, -1)
-      .reverse()
-      .find(item => item.state === 'ended' && item.node !== undefined && this.placement.isRemote(item.node))
-  }
-
-  /**
-   * The older ended remote Assignment a Ticket carries when `latest` itself is
-   * already ended. This is the crash window after an in-process report/timeout
-   * (or a successful report ending the Ticket) queued the 30903c9 cancel for
-   * every older ended remote and died before the HTTP send: `latest` was the
-   * ended row, so once the process is gone neither recovery nor
-   * `leftoverRemotePredecessor` sees a later open Assignment to justify a
-   * cancel. The persisted older ended remote row is the recoverable signal.
-   *
-   * The Ticket may still be open (failed/timeout report) or already terminal
-   * (successful report); paused and approval-held Tickets are filtered by the
-   * caller like the rest of recovery.
-   */
-  private endedLatestRemotePredecessor(ticket: Ticket): Assignment | undefined {
-    const latest = ticket.assignments.at(-1)
-    if (!latest || latest.state !== 'ended') return undefined
-    return ticket.assignments
-      .slice(0, -1)
-      .reverse()
-      .find(item => item.state === 'ended' && item.node !== undefined && this.placement.isRemote(item.node))
-  }
-
-  /**
-   * The ended remote `latest` row itself, when it is the only remote row a
-   * Ticket carries. A Ticket whose sole Assignment is the ended remote latest
-   * (a failed/timeout report that ended A1 while the Ticket stayed open, or a
-   * successful report that ended A1 and the Ticket) has no superseded
-   * predecessor, so `leftoverRemotePredecessor` and
-   * `endedLatestRemotePredecessor` both return undefined and the crash window
-   * before the queued `releaseSlot` sent A1's cancel would be lost. The ended
-   * latest is itself a sufficient restore/authenticate signal: `releaseSlot`
-   * already sends the cancel for an ended `latest` when it superseded nothing.
-   */
-  private endedLatestRemoteAssignment(ticket: Ticket): Assignment | undefined {
-    const latest = ticket.assignments.at(-1)
-    if (!latest || latest.state !== 'ended') return undefined
-    if (latest.node === undefined || !this.placement.isRemote(latest.node)) return undefined
-    return latest
-  }
-
-  /**
-   * The remote Assignment a leftover restart cancel must authenticate: the
-   * older superseded ended predecessor when one exists, otherwise the ended
-   * remote `latest` itself. A non-undefined value is the signal to queue
-   * `releaseSlot`, which sends `latest` plus every superseded ended remote row.
-   */
+  /** Prefer the superseded remote predecessor; otherwise recover the ended latest. */
   private leftoverRemoteCancelTarget(ticket: Ticket): Assignment | undefined {
-    return this.leftoverRemotePredecessor(ticket)
-      ?? this.endedLatestRemotePredecessor(ticket)
-      ?? this.endedLatestRemoteAssignment(ticket)
+    const latest = ticket.assignments.at(-1)
+    if (!latest) return undefined
+    const predecessor = ticket.assignments
+      .slice(0, -1)
+      .reverse()
+      .find(item => item.state === 'ended' && item.node !== undefined && this.placement.isRemote(item.node))
+    if (predecessor) return predecessor
+    return latest.state === 'ended' && latest.node !== undefined && this.placement.isRemote(latest.node)
+      ? latest
+      : undefined
   }
 
   /**
@@ -3636,10 +3584,6 @@ export class Runtime {
     if (this.residentIngressInFlight >= limit) return false
     this.residentIngressInFlight += 1
     return true
-  }
-
-  residentIngressBegin(): void {
-    this.residentIngressInFlight += 1
   }
 
   residentIngressEnd(): void {
