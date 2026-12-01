@@ -4,16 +4,16 @@
 
 English · [简体中文](README.zh-CN.md)
 
-LofiBot is a local-first personal AI agent with persistent memory, scheduled tasks, and a native desktop client. A TypeScript runtime routes messages to background Workers, stores state in SQLite, and delivers replies through the desktop, CLI, and connected channels.
+LofiBot is a personal AI agent that runs locally. It remembers context across sessions, handles scheduled work, and includes a native desktop client. Its TypeScript runtime routes messages to background Workers, keeps state in SQLite, and delivers replies through the desktop app, CLI, and connected channels.
 
 ## What it does
 
-- **Conversation and execution:** the Router handles incoming messages while Workers execute tasks in separate async ReAct sessions and report results to the Router. The Router sends surfaced replies through a persisted Outbox.
-- **Persistent memory:** scoped transcripts, editable notes, linked topic pages, and bounded startup context support recall across sessions. Automatic consolidation checks evidence and publishes versioned memory updates.
-- **Proactive tasks:** a resident daemon accepts scheduled routines and channel events; the Watchdog detects stalled assignments.
-- **Native desktop:** the Rust/Rune client provides saved conversations, streamed replies, task and approval views, project terminals, and per-conversation drafts.
-- **Tools and controls:** sandboxed execution, optional MCP servers, local specialist agents, and owner approval flows extend task execution.
-- **Local debugging:** opt-in OpenTelemetry traces send Harness model and tool spans to a local Phoenix collector.
+- **Conversation and execution:** the Router receives messages and assigns work. Workers run tasks in separate async ReAct sessions and report back to the Router, which delivers visible replies through a persistent Outbox.
+- **Memory across sessions:** LofiBot stores scoped transcripts, editable notes, linked topic pages, and a limited startup context. Its consolidation process checks source evidence before publishing a new memory version.
+- **Scheduled work:** a resident daemon handles routines and channel events. The Watchdog detects assignments that stop making progress.
+- **Native desktop:** the Rust/Rune client keeps conversations and drafts, streams replies, shows tasks and approvals, and includes project terminals.
+- **Tools and controls:** tasks can use sandboxed tools, optional MCP servers, local specialist agents, and owner approval flows.
+- **Local debugging:** optional OpenTelemetry traces record Harness model and tool calls in a local Phoenix collector.
 
 ## Quick start
 
@@ -31,13 +31,13 @@ pnpm lofibot chat "Summarize the open tickets"
 pnpm lofibot tasks
 ```
 
-The package, executable, and source command are all named `lofibot`; configuration uses `LOFIBOT_*`.
+The package, executable, and source command are named `lofibot`. Configuration variables use the `LOFIBOT_*` prefix.
 
 See [installation](docs/install.md) for other providers or to migrate an existing checkout. For Feishu and iMessage, run `pnpm lofibot channels check` before `pnpm lofibot serve --imessage --feishu`. See [channel setup](docs/REAL_CHANNELS.md) for details and GitHub.
 
-For a native chat window, see the [Rune desktop client](desktop/README.md). It connects to the same Agent runtime and can render an offline preview without opening a window.
+For a native chat window, see the [Rune desktop client](desktop/README.md). It uses the same Agent runtime and can also render an offline preview without opening a window.
 
-For local model/tool traces, see [Phoenix debugging](docs/PHOENIX.md). It is opt-in and keeps the collector independent of Agent execution.
+For local model and tool traces, see [Phoenix debugging](docs/PHOENIX.md). Tracing is optional, and Agent execution does not depend on the collector.
 
 ## Architecture
 
@@ -76,9 +76,9 @@ flowchart TD
   class Store,Watchdog support
 ```
 
-The Router owns replies. Workers report their results to it, and the Outbox handles delivery. Scheduled triggers and channel messages share the same ingress path.
+Workers report results to the Router, which owns replies and sends them through the Outbox. Scheduled triggers and channel messages enter through the same path.
 
-The agent reuses scoped notes across sessions and consolidates them automatically. Run `pnpm lofibot memory` to inspect indexes or `pnpm lofibot memory archive` to read historical snapshots. [Memory design](docs/ANTHROPIC_AGENT_MEMORY.md)
+LofiBot reuses authorized notes across sessions and consolidates them automatically. Run `pnpm lofibot memory` to inspect indexes or `pnpm lofibot memory archive` to read historical snapshots. [Memory design](docs/ANTHROPIC_AGENT_MEMORY.md)
 
 [Architecture](docs/architecture.md) · [Module reference](docs/MODULES.md) · [Safety](docs/safety.md) · [MIT license](LICENSE)
 
