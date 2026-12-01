@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { McpArtifactStore, type ArtifactOwner, type ArtifactInput, type McpArtifactLimits } from './mcp-artifacts.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -19,7 +20,10 @@ export interface McpToolSourceDeps {
   artifactLimits?: Partial<McpArtifactLimits>
 }
 
+export interface McpToolSnapshot { tools: ToolSpec[]; version: string }
+
 export interface McpToolSourceLike {
+  snapshot?(): Promise<McpToolSnapshot>
   specs(): Promise<ToolSpec[]>
   invoke(name: string, args: Record<string, unknown>, expectedCatalogVersion?: string, owner?: ArtifactOwner): Promise<unknown>
   catalogVersion?(): string
@@ -61,8 +65,14 @@ const INHERITED_ENV = [
   'NO_PROXY',
 ] as const
 
+/** Stable provider name; the discovered mapping retains the exact remote name. */
 export function mcpToolName(server: string, tool: string): string {
-  return `${NAME_PREFIX}${server}__${tool}`
+  const direct = `${NAME_PREFIX}${server}__${tool}`
+  if (/^[A-Za-z0-9_-]{1,64}$/.test(direct)) return direct
+  const prefix = server.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 20)
+  const label = tool.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 8) || 'tool'
+  const digest = createHash('sha256').update(JSON.stringify([server, tool])).digest('hex').slice(0, 24)
+  return `${NAME_PREFIX}${prefix}__${label}_${digest}`
 }
 
 /**
@@ -105,6 +115,7 @@ interface Connection {
   /** Resolves true when the server finished its initialize handshake. */
   ready: Promise<boolean>
   specs?: ToolSpec[]
+  remoteNames?: Map<string, string>
   stale: boolean
   generation: number
   listing?: Promise<void>
@@ -121,6 +132,7 @@ interface Connection {
 export class McpToolSource implements McpToolSourceLike {
   private readonly connections: Connection[] = []
   private version = 0
+  private discoveryRequested = false
   private closed = false
   private readonly artifacts: McpArtifactStore
 
@@ -141,30 +153,32 @@ export class McpToolSource implements McpToolSourceLike {
 
   catalogVersion(): string { return String(this.version) }
 
-  async specs(): Promise<ToolSpec[]> {
-    if (this.closed) return []
+  async snapshot(): Promise<McpToolSnapshot> {
+    if (this.closed) return { tools: [], version: this.catalogVersion() }
+    this.discoveryRequested = true
     await this.loadSpecs()
-    return structuredClone(this.connections.flatMap(connection => connection.specs ?? []))
+    return {
+      tools: structuredClone(this.connections.flatMap(connection => connection.specs ?? [])),
+      version: this.catalogVersion(),
+    }
   }
 
+  async specs(): Promise<ToolSpec[]> { return (await this.snapshot()).tools }
+
   async invoke(name: string, args: Record<string, unknown>, expectedCatalogVersion?: string, owner?: ArtifactOwner): Promise<unknown> {
-    const connection = this.resolve(name)
-    if (!connection) throw new UserError(`mcp tool ${name} is not configured`)
     if (this.closed) throw new UserError('mcp source is closed')
+    if (expectedCatalogVersion !== undefined && expectedCatalogVersion !== this.catalogVersion()) {
+      throw new UserError('mcp catalog is stale; refresh tool specifications before calling')
+    }
+    // Direct source callers retain first-use discovery. Once a snapshot was
+    // requested, invoking an unknown alias never probes or guesses a method.
+    if (!this.discoveryRequested) await this.specs()
+    const connection = this.connections.find(item => item.remoteNames?.has(name))
+    if (!connection) throw new UserError('mcp tool is not configured or not discovered')
     if (connection.stale || (expectedCatalogVersion !== undefined && expectedCatalogVersion !== this.catalogVersion())) {
       throw new UserError('mcp catalog is stale; refresh tool specifications before calling')
     }
-    if (connection.specs === undefined) await this.specs()
-    if (!connection.specs?.some(spec => spec.name === name)) {
-      throw new UserError(`mcp tool ${name} is not discovered`)
-    }
-    // Listing is async: a change notification may have revoked this snapshot
-    // while it was being discovered. Never execute through the prefix alone.
-    if (connection.stale || (expectedCatalogVersion !== undefined && expectedCatalogVersion !== this.catalogVersion())) {
-      throw new UserError('mcp catalog is stale; refresh tool specifications before calling')
-    }
-    const tool = name.slice(mcpToolName(connection.config.name, '').length)
-    if (!tool) throw new UserError(`mcp tool ${name} is not configured`)
+    const tool = connection.remoteNames!.get(name)!
 
     const timeoutMs = connection.config.timeoutMs
     const controller = new AbortController()
@@ -259,11 +273,21 @@ export class McpToolSource implements McpToolSourceLike {
             return
           }
           if (this.closed || generation !== connection.generation) return
-          connection.specs = listed.tools.map(tool => ({
-            name: mcpToolName(connection.config.name, tool.name),
-            description: tool.description ?? '',
-            parameters: (tool.inputSchema ?? { type: 'object' }) as ToolSpec['parameters'],
-          }))
+          const remoteNames = new Map<string, string>()
+          const specs = listed.tools.map(tool => {
+            if (!tool.name) throw new UserError('MCP tool name must not be empty')
+            const name = mcpToolName(connection.config.name, tool.name)
+            if (remoteNames.has(name) || this.connections.some(other => other !== connection && other.remoteNames?.has(name))) {
+              throw new UserError('MCP tool name collision; server tools were not published')
+            }
+            remoteNames.set(name, tool.name)
+            return {
+              name, description: tool.description ?? '',
+              parameters: (tool.inputSchema ?? { type: 'object' }) as ToolSpec['parameters'],
+            }
+          })
+          connection.remoteNames = remoteNames
+          connection.specs = specs
           connection.stale = false
           this.version++
         } catch (error) {
@@ -319,19 +343,5 @@ export class McpToolSource implements McpToolSourceLike {
       bytes: Buffer.byteLength(body),
       preview: body.slice(0, PREVIEW_LIMIT),
     }
-  }
-
-  /** Longest configured `mcp__<server>__` prefix wins; server names may contain `_`. */
-  private resolve(name: string): Connection | undefined {
-    let match: Connection | undefined
-    let matched = -1
-    for (const connection of this.connections) {
-      const prefix = mcpToolName(connection.config.name, '')
-      if (name.startsWith(prefix) && prefix.length > matched) {
-        match = connection
-        matched = prefix.length
-      }
-    }
-    return match
   }
 }
