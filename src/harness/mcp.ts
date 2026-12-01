@@ -1,6 +1,4 @@
-import fs from 'node:fs'
-import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { McpArtifactStore, type ArtifactOwner, type ArtifactInput, type McpArtifactLimits } from './mcp-artifacts.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ErrorCode, McpError, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
@@ -18,12 +16,14 @@ export interface McpToolSourceDeps {
   baseEnv?: NodeJS.ProcessEnv
   /** Cap for connecting and listing one server. Defaults to 10s; tests lower it. */
   listTimeoutMs?: number
+  artifactLimits?: Partial<McpArtifactLimits>
 }
 
 export interface McpToolSourceLike {
   specs(): Promise<ToolSpec[]>
-  invoke(name: string, args: Record<string, unknown>, expectedCatalogVersion?: string): Promise<unknown>
+  invoke(name: string, args: Record<string, unknown>, expectedCatalogVersion?: string, owner?: ArtifactOwner): Promise<unknown>
   catalogVersion?(): string
+  readArtifact?(server: string, id: string, owner: ArtifactOwner): Buffer
   close(): Promise<void>
 }
 
@@ -38,25 +38,6 @@ export class McpOutcomeUnknownError extends UserError {
   readonly code = 'OUTCOME_UNKNOWN'
   readonly status = 'unknown'
   readonly retryable = false
-}
-
-const MIME_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/jpg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/svg+xml': 'svg',
-  'text/plain': 'txt',
-  'text/markdown': 'md',
-  'application/json': 'json',
-  'application/pdf': 'pdf',
-  'audio/mpeg': 'mp3',
-  'audio/wav': 'wav',
-}
-
-function extensionFor(mimeType: string): string {
-  return MIME_EXT[mimeType.split(';')[0].trim().toLowerCase()] ?? 'bin'
 }
 
 type CallToolResult = Awaited<ReturnType<Client['callTool']>>
@@ -141,8 +122,10 @@ export class McpToolSource implements McpToolSourceLike {
   private readonly connections: Connection[] = []
   private version = 0
   private closed = false
+  private readonly artifacts: McpArtifactStore
 
   constructor(configs: McpServerConfig[], private readonly deps: McpToolSourceDeps) {
+    this.artifacts = new McpArtifactStore(deps.workspaceDir, deps.redact, deps.artifactLimits)
     for (const config of configs) {
       const client = new Client({ name: `lofibot-${config.name}`, version: '0.1.0' })
       const connection: Connection = { config, client, ready: this.connect(config, client), stale: false, generation: 0 }
@@ -164,7 +147,7 @@ export class McpToolSource implements McpToolSourceLike {
     return structuredClone(this.connections.flatMap(connection => connection.specs ?? []))
   }
 
-  async invoke(name: string, args: Record<string, unknown>, expectedCatalogVersion?: string): Promise<unknown> {
+  async invoke(name: string, args: Record<string, unknown>, expectedCatalogVersion?: string, owner?: ArtifactOwner): Promise<unknown> {
     const connection = this.resolve(name)
     if (!connection) throw new UserError(`mcp tool ${name} is not configured`)
     if (this.closed) throw new UserError('mcp source is closed')
@@ -219,9 +202,15 @@ export class McpToolSource implements McpToolSourceLike {
       throw new UserError(`mcp tool ${name} failed: ${this.deps.redact(text || 'tool reported an error')}`)
     }
 
-    const normalized = await this.normalize(connection.config.name, blocks)
-    this.deps.metrics.increment('mcp.call')
-    return this.maybeSpill(normalized)
+    try {
+      const normalized = this.normalize(connection.config.name, blocks, owner)
+      this.deps.metrics.increment('mcp.call')
+      return this.maybeSpill(normalized)
+    } catch (error) {
+      this.deps.metrics.increment('mcp.call_error')
+      const code = error instanceof UserError && /^ARTIFACT_(PATH|LIMIT|BUSY|DENIED):/.exec(error.message)?.[0].slice(0,-1)
+      throw new McpOutcomeUnknownError(`mcp tool result could not be stored${code ? ` (${code})` : ''}; outcome unknown, do not repeat the external operation`)
+    }
   }
 
   async close(): Promise<void> {
@@ -290,51 +279,32 @@ export class McpToolSource implements McpToolSourceLike {
    * image/resource payloads become files under the workspace. Raw base64 must
    * never reach the model conversation.
    */
-  private async normalize(server: string, blocks: McpBlock[]): Promise<unknown> {
+  private normalize(server: string, blocks: McpBlock[], owner?: ArtifactOwner): unknown {
     const texts: string[] = []
-    const paths: string[] = []
-    const mimeTypes: string[] = []
-
-    const write = async (data: Buffer, mimeType: string): Promise<void> => {
-      paths.push(await this.writeBlock(server, data, mimeType))
-      mimeTypes.push(mimeType)
-    }
-
+    const inputs: ArtifactInput[] = []
     for (const block of blocks) {
-      if (block.type === 'text') {
-        texts.push(block.text ?? '')
-        continue
-      }
+      if (block.type === 'text') { texts.push(this.deps.redact(block.text ?? '')); continue }
       if (block.type === 'image' || block.type === 'audio') {
-        await write(Buffer.from(block.data ?? '', 'base64'), block.mimeType ?? 'application/octet-stream')
+        inputs.push({ base64: block.data ?? '', mimeType: block.mimeType ?? 'application/octet-stream' })
         continue
       }
       if (block.type === 'resource' && block.resource) {
         const resource = block.resource
         const mimeType = resource.mimeType ?? (resource.text !== undefined ? 'text/plain' : 'application/octet-stream')
-        if (resource.text !== undefined) {
-          await write(Buffer.from(resource.text, 'utf8'), mimeType)
-        } else if (resource.blob !== undefined) {
-          await write(Buffer.from(resource.blob, 'base64'), mimeType)
-        }
+        if (resource.text !== undefined) inputs.push({ text: resource.text, mimeType })
+        else if (resource.blob !== undefined) inputs.push({ base64: resource.blob, mimeType })
         continue
       }
-      // resource_link and future block types keep their description rather than
-      // disappearing from the transcript.
-      texts.push(JSON.stringify(block))
+      texts.push(this.deps.redact(JSON.stringify(block)))
     }
-
     const text = texts.join('\n')
-    if (paths.length === 0) return text
-    return { text, paths, mimeTypes }
+    if (!inputs.length) return text
+    const stored = this.artifacts.writeBatch(server, inputs, owner)
+    return { text, paths: stored.map(item => item.path), mimeTypes: inputs.map(item => this.deps.redact(item.mimeType)), artifacts: stored.map(item => item.metadata) }
   }
 
-  private async writeBlock(server: string, data: Buffer, mimeType: string): Promise<string> {
-    const dir = path.join(this.deps.workspaceDir, server)
-    await fs.promises.mkdir(dir, { recursive: true })
-    const file = path.join(dir, `${randomUUID()}.${extensionFor(mimeType)}`)
-    await fs.promises.writeFile(file, data)
-    return file
+  readArtifact(server: string, id: string, owner: ArtifactOwner): Buffer {
+    return this.artifacts.read(server, id, owner)
   }
 
   private maybeSpill(normalized: unknown): unknown {
