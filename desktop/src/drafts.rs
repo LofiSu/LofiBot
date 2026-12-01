@@ -83,8 +83,14 @@ pub(crate) struct Drafts {
     events: Receiver<Event>,
 }
 impl Drafts {
-    pub(crate) fn open(_home: &Path, waker: rune::Waker) -> io::Result<Self> {
-        Self::with_request(waker, Arc::new(crate::bridge::shared_request))
+    pub(crate) fn open(home: &Path, waker: rune::Waker) -> io::Result<Self> {
+        let profile = home.to_owned();
+        Self::with_request(
+            waker,
+            Arc::new(move |method, path, body| {
+                crate::bridge::shared_request_in(&profile, method, path, body)
+            }),
+        )
     }
     fn with_request(waker: rune::Waker, request: Request) -> io::Result<Self> {
         let (commands, incoming) = mpsc::channel();

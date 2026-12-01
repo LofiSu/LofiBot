@@ -211,8 +211,8 @@ pub(crate) fn claim_terminal_layout(home: &Path, project: u64) -> io::Result<fs:
 }
 
 /// Read the shared preferences; no native preference file is loaded or created.
-pub(crate) fn try_load(_home: &Path) -> io::Result<WorkspaceSettings> {
-    let value = crate::bridge::shared_request("GET", "/api/workspace/preferences", None)?;
+pub(crate) fn try_load(home: &Path) -> io::Result<WorkspaceSettings> {
+    let value = crate::bridge::shared_request_in(home, "GET", "/api/workspace/preferences", None)?;
     if value["version"] != 1
         || !value["sidebarCollapsed"].is_boolean()
         || !matches!(value["theme"].as_str(), Some("system" | "light" | "dark"))
@@ -258,7 +258,7 @@ fn from_preferences(value: &Value) -> WorkspaceSettings {
         panes: HashMap::from([(0, widths)]),
     }
 }
-fn save(_home: &Path, change: Change) -> io::Result<()> {
+fn save(home: &Path, change: Change) -> io::Result<()> {
     let field = match change {
         Change::Audio(value) => json!({"audio":value}),
         Change::Notifications(value) => json!({"notifications":value}),
@@ -266,7 +266,7 @@ fn save(_home: &Path, change: Change) -> io::Result<()> {
         Change::Tab(value) => json!({"inspectorTab":value}),
         Change::Conversation(value) => json!({"lastConversationId":value}),
         Change::Project(value) => {
-            json!({"lastProjectId":value.map(crate::projects::backend_id).transpose()?})
+            json!({"lastProjectId":value.map(|id| crate::projects::backend_id(home, id)).transpose()?})
         }
         Change::PaneWidth(_, pane, width) => match pane {
             Pane::Sidebar => json!({"sidebarWidth":pane.width(width)}),
@@ -284,7 +284,8 @@ fn save(_home: &Path, change: Change) -> io::Result<()> {
         .cloned()
         .ok_or_else(|| io::Error::other("Invalid preference patch"))?;
     patch.insert("version".into(), json!(1));
-    crate::bridge::shared_request(
+    crate::bridge::shared_request_in(
+        home,
         "POST",
         "/api/workspace/preferences",
         Some(Value::Object(patch)),

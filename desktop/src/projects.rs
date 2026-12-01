@@ -24,8 +24,9 @@ pub(crate) fn numeric_id(id: &str) -> u64 {
         })
         .max(1)
 }
-pub(crate) fn backend_id(id: u64) -> io::Result<String> {
-    let snapshot = crate::bridge::shared_request("GET", "/api/workspace/projects", None)?;
+pub(crate) fn backend_id(profile: &Path, id: u64) -> io::Result<String> {
+    let snapshot =
+        crate::bridge::shared_request_in(profile, "GET", "/api/workspace/projects", None)?;
     let catalog = ProjectCatalog::from_value(PathBuf::new(), snapshot)?;
     catalog
         .identities
@@ -39,10 +40,9 @@ impl ProjectCatalog {
     }
     // `profile` remains an opaque reopen token for existing callers, never a JSON path.
     pub(crate) fn open(profile: PathBuf) -> io::Result<Self> {
-        Self::from_value(
-            profile,
-            crate::bridge::shared_request("GET", "/api/workspace/projects", None)?,
-        )
+        let snapshot =
+            crate::bridge::shared_request_in(&profile, "GET", "/api/workspace/projects", None)?;
+        Self::from_value(profile, snapshot)
     }
     fn from_value(profile: PathBuf, snapshot: Value) -> io::Result<Self> {
         let rows = snapshot["projects"]
@@ -118,7 +118,8 @@ impl ProjectCatalog {
                     "Select an absolute project root",
                 )
             })?;
-        let response = crate::bridge::shared_request(
+        let response = crate::bridge::shared_request_in(
+            &self.profile,
             "POST",
             "/api/workspace/projects/register",
             Some(json!({"root":root})),
@@ -149,7 +150,8 @@ impl ProjectCatalog {
             .identities
             .get(&project_id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Unknown project"))?;
-        crate::bridge::shared_request(
+        crate::bridge::shared_request_in(
+            &self.profile,
             "POST",
             &format!("/api/workspace/projects/{id}/open"),
             Some(json!({"conversationId":conversation})),
