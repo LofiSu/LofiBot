@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   host:
-    name: WebView host and protected capabilities
+    name: Rune native client and protected capabilities
     strategy:
       fail-fast: false
       matrix:
@@ -23,9 +23,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal
-      - name: Install Linux WebView libraries
+      - name: Install Linux native graphics libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libfontconfig1-dev libudev-dev libasound2-dev libvulkan-dev
       - uses: pnpm/action-setup@v6
         with:
           version: 10
@@ -53,7 +53,7 @@ jobs:
         env:
           LOFIBOT_TEST_NATIVE_WORKER: ${{ github.workspace }}/desktop/target/debug/lofibot-desktop
         run: pnpm test test/client-native.test.ts test/client-workspace-routes.test.ts
-      - name: Build portable macOS app and smoke shared UI discovery
+      - name: Build portable macOS app and smoke shared backend discovery
         if: runner.os == 'macOS'
         run: |
           sh desktop/scripts/bundle-macos.sh

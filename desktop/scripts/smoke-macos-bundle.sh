@@ -30,7 +30,7 @@ const connection = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 if (connection.version !== 1 || !connection.token) throw Error('Invalid discovery');
 const url = new URL(connection.address);
 if (url.hostname !== '127.0.0.1' || url.protocol !== 'http:') throw Error('Invalid origin');
-const page = await fetch(url);
-if (!page.ok || !(await page.text()).includes('script')) throw Error('Shared UI not served');
+const response = await fetch(new URL('/api/bots', url), {headers: {authorization: 'Bearer ' + connection.token}});
+if (!response.ok || !Array.isArray((await response.json()).bots)) throw Error('Shared Bot API unavailable');
 JS
-printf '%s\n' 'Relocated worker, bundled CLI discovery and shared UI response verified.'
+printf '%s\n' 'Relocated worker, bundled CLI discovery and authenticated shared backend verified.'
