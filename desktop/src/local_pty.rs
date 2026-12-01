@@ -246,7 +246,9 @@ impl TerminalSession {
         // Bind delivery before checking authority; PID recycling cannot redirect
         // the signal to a later process. Never use a numeric-signal fallback.
         let Ok(handle) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) else { return false; };
-        self.original_session() && rustix::process::getsid(Some(pid)).ok() == Some(self.leader)
+        // /proc reports SID 0 for some system processes. Do not pass those to
+        // rustix::getsid, whose positive-Pid wrapper cannot represent zero.
+        self.original_session() && Self::identity(pid).ok().is_some_and(|(session, _)| session == self.leader.as_raw_nonzero().get())
             && rustix::process::pidfd_send_signal(&handle, signal).is_ok()
     }
     fn signal(&self, signal: Signal) -> usize {
