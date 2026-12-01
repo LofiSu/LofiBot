@@ -1,5 +1,6 @@
+import { traceOutcome, type TracePort } from '../shared/trace.ts'
 import type { AssessmentOutcome } from '../shared/ports.ts'
-import type { Completion, Model } from '../harness/model.ts'
+import type { Completion, CompletionRequest, Model } from '../harness/model.ts'
 import type { Ticket, Trigger } from '../shared/types.ts'
 
 export type AssessmentCommand = 'unavailable' | 'stop' | 'ignore'
@@ -31,6 +32,20 @@ export async function assessWithMainAgent(
   policyVersion = 'policy-v1',
   memory: readonly { id: string; text: string; refs?: readonly { kind: string; id: string }[] }[] = [],
   history: readonly string[] = [],
+  tracing?: TracePort,
+): Promise<AssessmentOutcome> {
+  const operation = async () => {
+    const outcome = await assessBody(model, triggers, live, policyVersion, memory, history, tracing)
+    traceOutcome(tracing, outcome.kind, outcome.kind === 'unavailable')
+    return outcome
+  }
+  return tracing ? tracing.run('intake.assessment', 'CHAIN', { 'lofibot.trigger_count': triggers.length }, triggers, operation) : operation()
+}
+
+async function assessBody(
+  model: Model, triggers: Trigger[], live: Ticket | undefined, policyVersion: string,
+  memory: readonly { id: string; text: string; refs?: readonly { kind: string; id: string }[] }[],
+  history: readonly string[], tracing?: TracePort,
 ): Promise<AssessmentOutcome> {
   const primary = triggers.find(trigger => trigger.addressed) ?? triggers[0]
   if (!primary) return { kind: 'ignore', reason: 'empty-batch' }
@@ -54,7 +69,7 @@ export async function assessWithMainAgent(
     routerSession: history,
   })
   try {
-    const completion = await model.complete({
+    const request: CompletionRequest = {
       role: 'router',
       messages: [
         {
@@ -78,7 +93,9 @@ export async function assessWithMainAgent(
         { role: 'user', content: `MAIN_ASSESSMENT\n${context}` },
       ],
       tools: [],
-    })
+    }
+    const complete = () => model.complete(request)
+    const completion = tracing ? await tracing.run('intake.model.complete', 'LLM', { 'llm.model_name': model.modelId ?? model.name }, request, complete) : await complete()
     return parseAssessment(completion, live, policyVersion)
   } catch {
     return { kind: 'unavailable', reason: 'assessor-unavailable' }

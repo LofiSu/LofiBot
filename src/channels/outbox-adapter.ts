@@ -1,3 +1,4 @@
+import { traceOutcome, type TracePort } from '../shared/trace.ts'
 import { finishOutboxSendOperation, recordOutboxSendStart } from '../core/external-effects.ts'
 import { storedRestrictedToolPermissions } from '../harness/tool-permissions.ts'
 import type { OutboxRow } from '../shared/types.ts'
@@ -57,6 +58,7 @@ function retryBaseMs(row: OutboxRow): number {
 }
 
 export interface OutboxOptions {
+  tracing?: TracePort
   channels?: readonly string[]
   log?: (line: string) => void
 }
@@ -71,6 +73,7 @@ export interface OutboxOptions {
 export class Outbox {
   private timer?: ReturnType<typeof setInterval>
   private chain: Promise<unknown> = Promise.resolve()
+  private readonly tracing?: TracePort
   private readonly log: (line: string) => void
   private readonly channels?: ReadonlySet<string>
 
@@ -79,6 +82,7 @@ export class Outbox {
     private readonly adapters: readonly OutboundAdapter[],
     options: OutboxOptions = {},
   ) {
+    this.tracing = options.tracing ?? store.tracing
     this.log = options.log ?? (() => undefined)
     this.channels = options.channels ? new Set(options.channels) : undefined
   }
@@ -99,7 +103,27 @@ export class Outbox {
   }
 
   flush(): Promise<OutboxResult> {
-    const next = this.chain.then(() => this.flushOnce())
+    const operation = async () => {
+      const claimed = this.tracing ? new Map<string, number>() : undefined
+      const result = await this.flushOnce(claimed)
+      try { if (claimed && this.store.isOpen) {
+        const rows = this.store.listOutbox().filter(row => claimed.has(row.id))
+        const unknown = rows.some(row => row.status === 'unknown_outcome')
+        const retry = rows.some(row => row.status === 'pending' && (row.attempts ?? 0) > (claimed.get(row.id) ?? 0))
+        traceOutcome(this.tracing, unknown ? 'unknown_outcome' : result.failed ? 'failed' : retry ? 'retry' : result.sent ? 'delivered' : claimed.size ? 'pending' : 'empty', unknown || result.failed > 0 || retry)
+      } } catch { /* Delivery is already committed; ignore observation errors. */ }
+      return result
+    }
+    const next = this.chain.then(() => {
+      if (!this.tracing) return this.flushOnce()
+      let due = true
+      try {
+        due = this.store.isOpen && this.store.listDueOutbox(new Date().toISOString())
+          .some(row => !this.channels || this.channels.has(row.channel))
+      } catch { /* Preserve business error handling if the observation fails. */ }
+      // Idle polling is not a delivery attempt and must not flood the case trace.
+      return due ? this.tracing.run('outbox.flush', 'CHAIN', {}, undefined, operation) : this.flushOnce()
+    })
     this.chain = next.then(() => undefined, () => undefined)
     return next
   }
@@ -123,7 +147,7 @@ export class Outbox {
     }
   }
 
-  private async flushOnce(): Promise<OutboxResult> {
+  private async flushOnce(observedClaims?: Map<string, number>): Promise<OutboxResult> {
     if (!this.store.isOpen) return { sent: 0, failed: 0, pending: 0 }
     let sent = 0
     let failed = 0
@@ -138,6 +162,7 @@ export class Outbox {
       const claimed = this.store.atomic(() =>
         (row.channel === 'cli' || !storedRestrictedToolPermissions(this.store)) && this.store.claimOutbox(row.id))
       if (!claimed) continue
+      observedClaims?.set(row.id, row.attempts ?? 0)
       if (!adapter) {
         // Local CLI output has no remote hop; keep it non-blocking but explicit.
         if (row.channel === 'cli') {
@@ -157,13 +182,18 @@ export class Outbox {
       let result: { externalId: string }
       let acceptedProgressId: string | undefined
       try {
-        result = adapter.sendWithProgress
+        const send = async () => {
+          const receipt = adapter.sendWithProgress
           ? await adapter.sendWithProgress(row, (target, externalId) => {
             acceptedProgressId = externalId
             this.store.updateSendingOutboxProgress(row.id, target, externalId)
             acceptedProgressId = undefined
           })
           : await adapter.send(row)
+          traceOutcome(this.tracing, 'provider-accepted')
+          return receipt
+        }
+        result = this.tracing ? await this.tracing.run('outbox.send', 'TOOL', { 'lofibot.outbox_id': row.id, 'lofibot.ticket_id': row.ticketId, 'lofibot.channel': row.channel }, { text: row.text, target: row.target }, send) : await send()
       } catch (error) {
         if (acceptedProgressId) {
           this.preserveUncertainSend(row, now, acceptedProgressId)
