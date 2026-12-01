@@ -1601,6 +1601,9 @@ fn main() {
 
 
 #[cfg(test)]
+mod test_backend;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2006,9 +2009,12 @@ mod tests {
             fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
         }
         let temp = Temp(dir);
+        fs::create_dir_all(&temp.0).unwrap();
+        let mut catalog = projects::ProjectCatalog::open(temp.0.clone()).unwrap();
+        let older = catalog.add_project(&temp.0).unwrap().id;
         let writer = settings::Writer::open(temp.0.clone(), std::sync::Arc::new(|| {})).unwrap();
         assert!(writer.set(settings::Change::Conversation("previous-conversation".into())));
-        assert!(writer.set(settings::Change::Project(Some(7))));
+        assert!(writer.set(settings::Change::Project(Some(older))));
         assert!(writer.finish());
 
         let drafts = drafts::Drafts::open(&temp.0, std::sync::Arc::new(|| {})).unwrap();
@@ -2026,16 +2032,16 @@ mod tests {
         assert!(reopened.settings_writer.take().unwrap().finish());
         assert_eq!(reopened.conversation, "previous-conversation");
         assert_eq!(reopened.timeline.transcript.session, reopened.conversation);
-        assert_eq!(reopened.startup_project, Some(7));
+        assert_eq!(reopened.startup_project, Some(older));
 
         let mut explicit = Chat { conversation: "requested-session".into(), ..Chat::default() };
         explicit.restore_workspace_settings(&temp.0, true);
         assert_eq!(explicit.conversation, "requested-session");
         assert_eq!(explicit.startup_project, None);
 
-        let mut catalog = projects::ProjectCatalog::open(temp.0.join("projects.json")).unwrap();
-        let older = catalog.add_project(&temp.0).unwrap().id;
-        let newer = older.wrapping_add(1);
+        let other_root = temp.0.join("other");
+        fs::create_dir(&other_root).unwrap();
+        let newer = catalog.add_project(&other_root).unwrap().id;
         reopened.startup_project = Some(older);
         let writer = settings::Writer::open(temp.0.clone(), std::sync::Arc::new(|| {})).unwrap();
         assert!(writer.set(settings::Change::Project(Some(newer))));
