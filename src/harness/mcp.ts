@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { MetricName } from '../metrics/metrics.ts'
 import { UserError } from '../shared/errors.ts'
 import type { McpServerConfig } from './mcp-config.ts'
@@ -21,7 +22,8 @@ export interface McpToolSourceDeps {
 
 export interface McpToolSourceLike {
   specs(): Promise<ToolSpec[]>
-  invoke(name: string, args: Record<string, unknown>): Promise<unknown>
+  invoke(name: string, args: Record<string, unknown>, expectedCatalogVersion?: string): Promise<unknown>
+  catalogVersion?(): string
   close(): Promise<void>
 }
 
@@ -116,6 +118,10 @@ interface Connection {
   client: Client
   /** Resolves true when the server finished its initialize handshake. */
   ready: Promise<boolean>
+  specs?: ToolSpec[]
+  stale: boolean
+  generation: number
+  listing?: Promise<void>
 }
 
 /**
@@ -128,25 +134,47 @@ interface Connection {
  */
 export class McpToolSource implements McpToolSourceLike {
   private readonly connections: Connection[] = []
-  private listed?: Promise<ToolSpec[]>
+  private version = 0
+  private closed = false
 
   constructor(configs: McpServerConfig[], private readonly deps: McpToolSourceDeps) {
     for (const config of configs) {
       const client = new Client({ name: `lofibot-${config.name}`, version: '0.1.0' })
-      this.connections.push({ config, client, ready: this.connect(config, client) })
+      const connection: Connection = { config, client, ready: this.connect(config, client), stale: false, generation: 0 }
+      client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+        connection.stale = true
+        connection.specs = undefined
+        connection.generation++
+        this.version++
+      })
+      this.connections.push(connection)
     }
   }
 
-  specs(): Promise<ToolSpec[]> {
-    this.listed ??= this.loadSpecs()
-    return this.listed
+  catalogVersion(): string { return String(this.version) }
+
+  async specs(): Promise<ToolSpec[]> {
+    if (this.closed) return []
+    await this.loadSpecs()
+    return structuredClone(this.connections.flatMap(connection => connection.specs ?? []))
   }
 
-  async invoke(name: string, args: Record<string, unknown>): Promise<unknown> {
+  async invoke(name: string, args: Record<string, unknown>, expectedCatalogVersion?: string): Promise<unknown> {
     const connection = this.resolve(name)
     if (!connection) throw new UserError(`mcp tool ${name} is not configured`)
-    const connected = await connection.ready
-    if (!connected) throw new UserError(`mcp server ${connection.config.name} is not connected`)
+    if (this.closed) throw new UserError('mcp source is closed')
+    if (connection.stale || (expectedCatalogVersion !== undefined && expectedCatalogVersion !== this.catalogVersion())) {
+      throw new UserError('mcp catalog is stale; refresh tool specifications before calling')
+    }
+    if (connection.specs === undefined) await this.specs()
+    if (!connection.specs?.some(spec => spec.name === name)) {
+      throw new UserError(`mcp tool ${name} is not discovered`)
+    }
+    // Listing is async: a change notification may have revoked this snapshot
+    // while it was being discovered. Never execute through the prefix alone.
+    if (connection.stale || (expectedCatalogVersion !== undefined && expectedCatalogVersion !== this.catalogVersion())) {
+      throw new UserError('mcp catalog is stale; refresh tool specifications before calling')
+    }
     const tool = name.slice(mcpToolName(connection.config.name, '').length)
     if (!tool) throw new UserError(`mcp tool ${name} is not configured`)
 
@@ -187,6 +215,7 @@ export class McpToolSource implements McpToolSourceLike {
   }
 
   async close(): Promise<void> {
+    this.closed = true
     await Promise.allSettled(this.connections.map(connection => connection.client.close()))
   }
 
@@ -208,38 +237,42 @@ export class McpToolSource implements McpToolSourceLike {
     }
   }
 
-  private async loadSpecs(): Promise<ToolSpec[]> {
-    // One budget for the whole listing: a server that connects late must not
-    // get a fresh cap for its tool list.
+  private async loadSpecs(): Promise<void> {
+    // Share a deadline across handshake and listing. A failed server may retry
+    // on the next explicit discovery; healthy cached servers are untouched.
     const deadline = Date.now() + (this.deps.listTimeoutMs ?? LIST_TIMEOUT_MS)
     const remaining = (): number => Math.max(0, deadline - Date.now())
-    const connected = await Promise.all(
-      this.connections.map(connection => withTimeout(connection.ready, remaining())),
-    )
-    const specs: ToolSpec[] = []
-    await Promise.all(this.connections.map(async (connection, index) => {
-      if (connected[index] !== true) {
-        this.deps.log(`[mcp] skipping server=${connection.config.name} reason=not-connected`)
-        return
-      }
-      try {
-        const listed = await withTimeout(connection.client.listTools(), remaining())
-        if (listed === TIMED_OUT) {
-          this.deps.log(`[mcp] skipping server=${connection.config.name} reason=list-timeout`)
+    await Promise.all(this.connections.map(async connection => {
+      if (connection.specs && !connection.stale) return
+      if (connection.listing) return connection.listing
+      const generation = connection.generation
+      const listing = (async () => {
+        const connected = await withTimeout(connection.ready, remaining())
+        if (connected !== true || this.closed) {
+          this.deps.log(`[mcp] skipping server=${connection.config.name} reason=not-connected`)
           return
         }
-        for (const tool of listed.tools) {
-          specs.push({
+        try {
+          const listed = await withTimeout(connection.client.listTools(), remaining())
+          if (listed === TIMED_OUT) {
+            this.deps.log(`[mcp] skipping server=${connection.config.name} reason=list-timeout`)
+            return
+          }
+          if (this.closed || generation !== connection.generation) return
+          connection.specs = listed.tools.map(tool => ({
             name: mcpToolName(connection.config.name, tool.name),
             description: tool.description ?? '',
             parameters: (tool.inputSchema ?? { type: 'object' }) as ToolSpec['parameters'],
-          })
+          }))
+          connection.stale = false
+          this.version++
+        } catch (error) {
+          this.deps.log(`[mcp] list failed server=${connection.config.name} error=${this.deps.redact(errorMessage(error))}`)
         }
-      } catch (error) {
-        this.deps.log(`[mcp] list failed server=${connection.config.name} error=${this.deps.redact(errorMessage(error))}`)
-      }
+      })()
+      connection.listing = listing
+      try { await listing } finally { if (connection.listing === listing) connection.listing = undefined }
     }))
-    return specs
   }
 
   /**
