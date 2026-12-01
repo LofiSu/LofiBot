@@ -110,7 +110,10 @@ export class SessionJournal {
         if (tail) {
           try {
             const parsed = JSON.parse(tail.body) as JournalEntry
-            if (typeof parsed.id === 'string' && parsed.id) parentId = parsed.id
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              && (parsed.sessionId === undefined || parsed.sessionId === sessionId)
+              && typeof parsed.id === 'string' && parsed.id
+              && (parsed.parentId === undefined || parsed.parentId === null || typeof parsed.parentId === 'string')) parentId = parsed.id
             else { this.history(sessionId); parentId = this.tails.get(sessionId) ?? null }
           } catch { this.history(sessionId); parentId = this.tails.get(sessionId) ?? null }
         }
@@ -127,8 +130,7 @@ export class SessionJournal {
         return entry
       }
       this.store.appendMessage(sessionId, String(event.role ?? event.kind ?? 'event'), line)
-      const existing = this.store.listSessions().find(session => session.id === sessionId)
-      if (existing) this.store.upsertSession({ ...existing, heartbeat: timestamp })
+      this.store.updateSessionHeartbeat(sessionId, timestamp)
       this.store.afterCommit(() => {
         this.tails.set(sessionId, entry.id!)
         try { fs.appendFileSync(path.join(this.dir, `${sessionId}.jsonl`), `${line}\n`) }
@@ -149,8 +151,7 @@ export class SessionJournal {
         parentId: this.tails.get(sessionId) ?? null, timestamp, t: timestamp, sessionId }
       const line = JSON.stringify(entry)
       this.store.appendMessage(sessionId, 'compaction', line)
-      const existing = this.store.listSessions().find(row => row.id === sessionId)
-      if (existing) this.store.upsertSession({ ...existing, heartbeat: timestamp })
+      this.store.updateSessionHeartbeat(sessionId, timestamp)
       // Never publish a rolled-back SQLite checkpoint into the JSONL fallback.
       this.store.afterCommit(() => {
         this.tails.set(sessionId, entry.id!)
@@ -162,10 +163,10 @@ export class SessionJournal {
   }
 
   /** Prior turns for this session. The next model call is built from these entries. */
-  history(sessionId: string): JournalEntry[] {
+  history(sessionId: string, options: { raw?: boolean } = {}): JournalEntry[] {
     const lines = this.lines(sessionId)
     const entries: JournalEntry[] = []
-    const resolved = this.store.isOpen
+    const resolved = !options.raw && this.store.isOpen
       ? this.store.getDoc<Record<string, DeferredToolResolution>>('deferred_tool_session', sessionId)
       : undefined
     const ids = new Set<string>()
@@ -213,6 +214,7 @@ export class SessionJournal {
       }
     }
     this.tails.set(sessionId, entries.at(-1)?.id ?? null)
+    if (options.raw) return entries
     if (resolved) this.restoreMissingClarifications(sessionId, entries, resolved)
     return this.projectInterruptedBatches(sessionId, entries)
   }
@@ -304,7 +306,7 @@ export class SessionJournal {
         results.set(call.id, {
           id: `recovered:${createHash('sha256').update(JSON.stringify([sessionId, assistant.id, call.id])).digest('hex')}`,
           parentId: assistant.id ?? null, sessionId, timestamp: assistant.timestamp,
-          role: 'tool', kind: 'tool', name: call.name, toolCallId: call.id,
+          role: 'tool', kind: 'context.recovered', name: call.name, toolCallId: call.id,
           content: JSON.stringify({
             approvalId: approval.id,
             actionId: approval.actionId,

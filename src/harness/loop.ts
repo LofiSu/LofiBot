@@ -1187,7 +1187,7 @@ async function runTurnBody(input: {
   const memoryStarted = performance.now()
   let memoryIndex: string | undefined
   try {
-    memoryIndex = input.tools.memoryIndex({
+    memoryIndex = await input.tools.memoryIndexAsync({
       sessionId: input.session.id, role: input.session.role, ticketId: input.session.ticketId,
     }, prompt)
   } catch { /* Memory retrieval is optional; execution does not depend on it. */ }

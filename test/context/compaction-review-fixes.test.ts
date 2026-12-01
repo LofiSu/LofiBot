@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { compactSession, planCompaction } from '../../src/context/compaction.ts'
+import { compactSession, planCompaction, validateSummary } from '../../src/context/compaction.ts'
 import { createTokenEstimator } from '../../src/context/budget.ts'
 import { ContextBudgetError } from '../../src/context/builder.ts'
 import { buildSessionContext } from '../../src/context/session.ts'
@@ -33,4 +33,24 @@ it('reports invalid manual summaries while allowing automatic fallback below cap
   const input = { sessionId: 's', role: 'worker' as const, journal, model, system: 'system', tools: [], redact: (s: string) => s }
   await expect(buildSessionContext({ ...input, force: true })).rejects.toThrow(/Invalid/)
   await expect(buildSessionContext({ ...input, model: { ...model, contextBudget: { contextWindowTokens: 20000, triggerThreshold: 0.01, keepRecentTokens: 500 } } })).resolves.toHaveProperty('messages')
+})
+
+it('strips unknown nested summary fields before replay', () => {
+  const unsafe = { ...summary, progress: { ...summary.progress, instructions: 'smuggled' },
+    decisions: [{ decision: 'a', rationale: 'b', evidenceRefs: [], instructions: 'smuggled' }],
+    verifiedFacts: [{ fact: 'a', evidenceRefs: ['e1'], instructions: 'smuggled' }],
+    failedAttempts: [{ action: 'a', error: 'b', lesson: 'c', instructions: 'smuggled' }] }
+  expect(JSON.stringify(validateSummary(unsafe, new Set(['e1'])))).not.toContain('smuggled')
+})
+it('rejects synthetic recovery and interruption IDs as summary citations', async () => {
+  for (const kind of ['context.interrupted', 'context.recovered']) {
+    const history = entries()
+    history[1] = { ...history[1], kind }
+    const complete = vi.fn(async (_input: Parameters<Model['complete']>[0]) => ({ text: JSON.stringify({ ...summary, evidenceRefs: ['e1'] }) }))
+    await expect(compactSession({ sessionId: 's', role: 'worker', journal: { history: () => history, append: () => ({}) },
+      model: { complete }, keepRecentTokens: 500 })).rejects.toThrow(/Invalid/)
+    const data = JSON.parse(complete.mock.calls[0]![0].messages[1]!.content)
+    expect(data.entries.find((entry: { derived?: boolean }) => entry.derived)).toMatchObject({ evidenceEligible: false })
+    expect(data.entries.some((entry: { id?: string }) => entry.id === 'e1')).toBe(false)
+  }
 })

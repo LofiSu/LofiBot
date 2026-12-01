@@ -100,7 +100,8 @@ import {
 } from './ingress/policy.ts'
 import { RouterShardRegistry, type RouterShard } from './ingress/shards.ts'
 import { INLINE_LIMIT, inlineOrSpill } from './memory/recall.ts'
-import { DEFAULT_EMBEDDING_FLOOR, HashedEmbedding, type EmbeddingPort } from './memory/embedding.ts'
+import { DEFAULT_EMBEDDING_FLOOR, type EmbeddingPort } from './memory/embedding.ts'
+import { embeddingFromEnv } from './memory/http-embedding.ts'
 import { refsForTrigger, triggerRef } from './memory/graph.ts'
 import { AutoDream } from './memory/auto-dream.ts'
 import { SessionMemory } from './memory/tools.ts'
@@ -552,7 +553,7 @@ export function readContextJournalEntry(
 ) {
   if ((session.role !== 'worker' && session.role !== 'router') || !session.sessionId
     || !Number.isSafeInteger(offset) || offset < 0) throw new UserError('Journal entry is not available')
-  const entry = journal.history(session.sessionId).find(candidate => candidate.id === entryId)
+  const entry = journal.history(session.sessionId, { raw: true }).find(candidate => candidate.id === entryId)
   if (!entry || entry.kind === 'compaction' || entry.kind === 'context.interrupted' || entry.compaction !== undefined) {
     throw new UserError('Journal entry is not available in this session')
   }
@@ -1012,7 +1013,7 @@ export class Runtime {
     // default, with 0 disabling either dimension.
     const retention = memoryRetentionFromEnv(baseEnv, opts.memoryRetention)
     const embeddings = semanticRecallEnabled(baseEnv, opts.embeddings)
-      ? opts.embeddings || new HashedEmbedding()
+      ? opts.embeddings || embeddingFromEnv(baseEnv)
       : undefined
     const memory = new SessionMemory(store, redact, {
       embedding: embeddings ?? false,

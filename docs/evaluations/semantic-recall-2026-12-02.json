@@ -1,0 +1,52 @@
+{
+  "model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "fixture": "6 synthetic paraphrase/cross-language queries over 6 notes",
+  "results": [
+    {
+      "query": "I forgot my password. How do I regain entry to my account?",
+      "expected": "access",
+      "predicted": "access",
+      "hashedPrediction": null,
+      "pass": true
+    },
+    {
+      "query": "When will my order reach my home?",
+      "expected": "shipping",
+      "predicted": "shipping",
+      "hashedPrediction": null,
+      "pass": true
+    },
+    {
+      "query": "How will I get my money back for goods I sent back?",
+      "expected": "refund",
+      "predicted": "refund",
+      "hashedPrediction": null,
+      "pass": true
+    },
+    {
+      "query": "忘记密码后如何重新登录账户？",
+      "expected": "access",
+      "predicted": "access",
+      "hashedPrediction": null,
+      "pass": true
+    },
+    {
+      "query": "购买的包裹多久可以送达？",
+      "expected": "shipping",
+      "predicted": "shipping",
+      "hashedPrediction": null,
+      "pass": true
+    },
+    {
+      "query": "数据库丢失后从哪里恢复数据？",
+      "expected": "backup",
+      "predicted": "backup",
+      "hashedPrediction": null,
+      "pass": true
+    }
+  ],
+  "top1Accuracy": 1,
+  "hashedTop1Accuracy": 0,
+  "restartAndDeletionPassed": true,
+  "timestamp": "2026-12-01T16:34:36.173Z"
+}

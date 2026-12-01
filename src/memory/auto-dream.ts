@@ -393,6 +393,10 @@ export class AutoDream {
     if (legacyPage === '') throw new Error('Consolidation page requires content')
     const wiki = parseWiki(proposed.wiki)
     const edits = this.parseEdits(work, proposed.edits)
+    if (wiki?.promote !== undefined && topics.some(note => note.path === '/memories/MEMORY.md')
+      && !supplied.has('/memories/MEMORY.md')) {
+      throw new Error('Wiki promotions require the complete existing index')
+    }
     if (wiki && (wiki.remove.some(path => !supplied.has(path))
       || wiki.pages.some(page => topics.some(note => note.path === page.path) && !supplied.has(page.path))
       || wiki.pages.some(page => edits.some(edit => edit.path === page.path)))) {

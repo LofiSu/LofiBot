@@ -87,3 +87,17 @@ describe('persistent session journal cursors', () => {
     expect(fs.readFileSync(path.join(f.dir, 'router.jsonl'), 'utf8').startsWith(raw + '\n')).toBe(true)
   })
 })
+
+it('ignores foreign or malformed tails when choosing the append parent', () => {
+  const f = fixture()
+  const good = f.journal.append('s', { role: 'user', content: 'goal' })
+  f.store.appendMessage('s', 'user', JSON.stringify({ id: 'foreign', sessionId: 'other' }))
+  f.store.appendMessage('s', 'user', JSON.stringify({ id: 'malformed', parentId: 42 }))
+  expect(f.journal.append('s', { role: 'assistant', content: 'reply' }).parentId).toBe(good.id)
+})
+it('exposes raw originals without synthetic interrupted evidence', () => {
+  const f = fixture()
+  const original = f.journal.append('s', { role: 'assistant', content: '', toolCalls: [{ id: 'call', name: 'read', args: {} }] })
+  expect(f.journal.history('s').some(e => e.kind === 'context.interrupted')).toBe(true)
+  expect(f.journal.history('s', { raw: true })).toEqual([original])
+})

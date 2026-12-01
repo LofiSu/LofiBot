@@ -578,6 +578,9 @@ export class SpillBackedLongTermMemory {
         && ordered.every(entry => entry.kind !== 'digest' && !entry.ticketId.startsWith('thread:'))
       const refs = mergeRefs(existing?.refs ?? [], [threadRef(key)],
         ...ordered.map(entry => entry.refs ?? []))
+      // A new source changes the digest's authorization scope. Discard old
+      // capabilities before replacing its body, within the pruning transaction.
+      if (existing) this.store.deleteSpill(spillId)
       this.store.replaceSpill(spillId, text, refs)
       // The digest's first line is a generic "archived N entries" header.
       const vector = this.vectorOf(ordered[0]?.text ?? text)

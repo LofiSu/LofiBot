@@ -242,6 +242,15 @@ export class SessionMemory {
     )
   }
 
+  async indexAsync(session: MemorySession, query?: string): Promise<string | undefined> {
+    try {
+      const scope = this.noteScope(session, this.workerTicket(session))
+      await this.notes.prepareIndex(scope, query)
+      if (scope !== this.noteScope(session, this.workerTicket(session))) return undefined
+      return this.index(session, query)
+    } catch { return this.index(session, query) }
+  }
+
   index(session: MemorySession, query?: string): string | undefined {
     try {
       return this.notes.readIndex(this.noteScope(session, this.workerTicket(session)), query)

@@ -63,19 +63,26 @@ export async function dreamMemory(
           if (!(error instanceof ContextBudgetError)) throw error
           // Keep tool batches intact. Large receipts are retrievable from the
           // journal or current draft instead of silently clipping source text.
-          const receipt = messages.find(message => message.role === 'tool' && !message.content.includes('"contextOmitted":true'))
-          if (receipt) {
+          let reduced = false
+          for (const receipt of messages) {
+            if (receipt.role !== 'tool') continue
             const owner = messages.find(message => message.toolCalls?.some(call => call.id === receipt.toolCallId))
             const call = owner?.toolCalls?.find(call => call.id === receipt.toolCallId)
-            let output: { entries?: { id: number; ref?: unknown }[] } = {}
+            if (call?.name !== transcriptSpec.name && !(call?.name === memorySpec.name && call.args.command === 'view')) continue
+            let output: { error?: unknown; contextOmitted?: boolean; entries?: { id: number; ref?: unknown }[] } = {}
             try { output = JSON.parse(receipt.content) } catch { /* Plain memory view. */ }
-            receipt.content = JSON.stringify({ contextOmitted: true,
-              retrieve: call?.name === transcriptSpec.name
+            if (output?.error !== undefined || output?.contextOmitted) continue
+            const replacement = JSON.stringify({ contextOmitted: true,
+              retrieve: call.name === transcriptSpec.name
                 ? (output?.entries ?? []).map(entry => ({ ref: entry.ref ?? { id: entry.id } }))
-                : { tool: memorySpec.name, command: 'view', path: call?.args.path, view_range: [1, 40] },
+                : { tool: memorySpec.name, command: 'view', path: call.args.path, view_range: [1, 40] },
               instruction: 'Result omitted to fit context. Retrieve relevant evidence or memory ranges before relying on its contents.' })
-            continue
+            if (replacement.length >= receipt.content.length) continue
+            receipt.content = replacement
+            reduced = true
+            break
           }
+          if (reduced) continue
           // Drop only complete old assistant/result batches, preserving system,
           // owner goal and the latest batch. Its receipts still carry references.
           const nextBatch = messages.findIndex((message, index) => index > 2 && message.role === 'assistant')

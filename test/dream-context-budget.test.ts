@@ -150,16 +150,19 @@ it('rejects edits to optional notes omitted by automatic budgeting', async () =>
   const { store, memory } = fixture()
   for (let i = 0; i < 12; i++) memory.execute(session, { command: 'create', path: `/memories/note-${i}.md`, file_text: 'reference '.repeat(110) })
   const eligiblePaths = memory.readEditableNotes(memory.consolidationScope(session)!).map(note => note.path)
+  let suppliedCount = Infinity
+  let omitted: string | undefined
   let invoked = false
   await new AutoDream(store, memory, () => model(async request => {
     invoked = true
     const body = JSON.parse(request.messages[1]!.content)
-    expect(body.notes.length).toBeLessThan(eligiblePaths.length)
-    const omitted = eligiblePaths.find(path => !body.notes.some((note: { path: string }) => note.path === path))!
-    expect(omitted).toBeDefined()
+    suppliedCount = body.notes.length
+    omitted = eligiblePaths.find(path => !body.notes.some((note: { path: string }) => note.path === path))
     return { text: JSON.stringify({ edits: [{ path: omitted, text: 'Replacement' }], evidence_ids: [body.evidence[0].id] }) }
   }, 5_500), redact, () => {}).tick(1_000_000)
   expect(invoked).toBe(true)
+  expect(suppliedCount).toBeLessThan(eligiblePaths.length)
+  expect(omitted).toBeDefined()
   for (let i = 0; i < 12; i++) expect(memory.execute(session, { command: 'view', path: `/memories/note-${i}.md` })).toContain('reference')
 })
 
@@ -180,4 +183,38 @@ it('evicts only complete old manual batches and leaves original evidence referen
   expect(result.limitReached).toBe(true)
   expect(step).toBe(8)
   expect(evicted).toBe(true)
+})
+
+it('rejects promotion changes when the existing index was omitted', async () => {
+  const { store, memory } = fixture()
+  memory.execute(session, { command: 'create', path: '/memories/wiki/existing.md', file_text: 'Keep this knowledge.' })
+  memory.execute(session, { command: 'create', path: '/memories/MEMORY.md', file_text: 'Owner navigation\n' + ('context '.repeat(25) + '\n').repeat(90) })
+  let indexSupplied: boolean | undefined
+  await new AutoDream(store, memory, () => model(async request => {
+    const body = JSON.parse(request.messages[1]!.content)
+    indexSupplied = body.wiki.some((note: { path: string; text?: string }) => note.path === '/memories/MEMORY.md' && note.text !== undefined)
+    return { text: JSON.stringify({ wiki: { promote: [] }, evidence_ids: [body.evidence[0].id] }) }
+  }, 5500), redact, () => {}).tick(1_000_000)
+  expect(indexSupplied).toBe(false)
+  expect(store.getDoc('memory_dream_progress', id)).toHaveProperty('through', 0)
+  expect(memory.execute(session, { command: 'view', path: '/memories/MEMORY.md' })).toContain('Owner navigation')
+})
+
+it('preserves failed writes and short statuses while reducing large successful reads', async () => {
+  const { memory } = fixture()
+  memory.execute(session, { command: 'create', path: '/memories/large.md', file_text: 'reference\n'.repeat(2000) })
+  let receipts: string[] = []
+  let step = 0
+  const result = await dreamMemory(model(async request => {
+    if (++step === 1) return { toolCalls: [
+      { id: 'failed', name: 'memory', args: { command: 'create', path: '/memories/fail.md', file_text: 'unsupported' } },
+      { id: 'large', name: 'memory', args: { command: 'view', path: '/memories/large.md' } },
+    ] }
+    receipts = request.messages.filter(message => message.role === 'tool').map(message => message.content)
+    return { text: 'Reviewed' }
+  }), memory, { id, role: 'router' }, redact)
+  expect(result.summary).toBe('Reviewed')
+  expect(receipts[0]).toContain('error')
+  expect(receipts[0]).toContain('evidence')
+  expect(receipts[1]).toContain('contextOmitted')
 })

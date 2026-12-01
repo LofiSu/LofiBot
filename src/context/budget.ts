@@ -30,14 +30,20 @@ export function resolveContextBudget(config: Partial<ContextBudgetConfig> = {}):
   const safetyMarginTokens = value('safetyMarginTokens')
   const capacity = window - reservedOutputTokens - safetyMarginTokens
   if (capacity < 1) throw new Error('Context output reserve and safety margin exhaust the window')
-  const targetInputTokens = config.targetInputTokens ?? Math.min(capacity, Math.max(1, value('targetInputTokens')))
+  let targetInputTokens = config.targetInputTokens ?? Math.min(capacity, Math.max(1, value('targetInputTokens')))
   if (targetInputTokens < 1 || targetInputTokens > capacity) throw new Error('Context target exceeds input capacity')
+  if ((config.keepRecentTokens ?? 0) > targetInputTokens || (config.maxSummaryTokens ?? 0) > targetInputTokens) {
+    throw new Error('Context history or summary budget exceeds target')
+  }
+  // A target at the trigger would immediately compact again on the next call.
+  const trigger = Math.min(capacity, window * (config.triggerThreshold ?? DEFAULT_CONTEXT_BUDGET.triggerThreshold))
+  targetInputTokens = Math.min(targetInputTokens, Math.max(1, Math.ceil(trigger) - 1))
   const result: ContextBudgetConfig = {
     contextWindowTokens: window, reservedOutputTokens, safetyMarginTokens,
     triggerThreshold: config.triggerThreshold ?? DEFAULT_CONTEXT_BUDGET.triggerThreshold,
     targetInputTokens,
-    keepRecentTokens: config.keepRecentTokens ?? Math.min(targetInputTokens, value('keepRecentTokens')),
-    maxSummaryTokens: config.maxSummaryTokens ?? Math.min(targetInputTokens, value('maxSummaryTokens')),
+    keepRecentTokens: Math.min(targetInputTokens, value('keepRecentTokens')),
+    maxSummaryTokens: Math.min(targetInputTokens, value('maxSummaryTokens')),
     maxMemoryTokens: value('maxMemoryTokens'), maxRetrievedTokens: value('maxRetrievedTokens'),
   }
   if (result.keepRecentTokens > targetInputTokens || result.maxSummaryTokens > targetInputTokens) {

@@ -150,6 +150,11 @@ export class ToolRegistry {
     ]
   }
 
+  async memoryIndexAsync(session: ToolSession, query?: string): Promise<string | undefined> {
+    try { await this.memoryFor(session.role, session.sessionId)?.indexAsync(session, query) } catch { /* Fail soft. */ }
+    return this.memoryIndex(session, query)
+  }
+
   memoryIndex(session: ToolSession, query?: string): string | undefined {
     let index: string | undefined
     try { index = this.memoryFor(session.role, session.sessionId)?.index(session, query) } catch { /* Fail soft. */ }

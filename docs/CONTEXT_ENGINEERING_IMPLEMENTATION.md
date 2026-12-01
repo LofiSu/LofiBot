@@ -238,3 +238,38 @@ Independent code and security reviews approved the follow-up source changes, inc
 A restricted full-suite run could not exercise loopback/socket and nested sandbox probes; it is not a passing acceptance gate. The full host-capable verification then passed: 233 test files passed, 6 skipped; 2,355 tests passed, 68 skipped; exit 0 in 419.41 seconds. No live-model evaluation was performed.
 
 Updated deterministic 500-step fixture: 4,621 ms, 37 compactions, maximum estimated input 10,461 tokens, 500 unique simulated executions. These numbers supersede the earlier benchmark for the follow-up policy; they do not measure real-model summary quality.
+
+## Real-provider merge acceptance (2026-12-02)
+
+### Provider and configuration
+
+`EmbeddingPort` keeps its synchronous cache-read API and adds optional asynchronous `prepare(texts)`. The worker/router harness awaits scoped Notes preparation before building context. `HttpEmbedding` calls an OpenAI-compatible embeddings endpoint in bounded batches, normalizes finite nonzero vectors, validates indexes/dimensions and bounds response size/time. HTTPS is required except loopback HTTP; redirects are rejected. Provider identity includes endpoint/model/dimensions, never API credentials. The memory redactor runs before transmission. Source and authorization are rechecked after awaits; retrieval failures degrade to lexical selection.
+
+To enable a learned embedding service, set these in the Runtime environment:
+
+```sh
+LOFIBOT_EMBEDDING_PROVIDER=openai
+LOFIBOT_EMBEDDING_BASE=https://your-embedding-service.example/v1
+LOFIBOT_EMBEDDING_MODEL=your-model-id
+LOFIBOT_EMBEDDING_API_KEY=your-service-key
+LOFIBOT_EMBEDDING_TIMEOUT_MS=15000
+```
+
+`LOFIBOT_EMBEDDING_DIMENSIONS` is optional (1–4096). `LOFIBOT_EMBEDDING_FLOOR` retains the configurable cosine floor; `LOFIBOT_SEMANTIC_RECALL=0` disables retrieval vectors. Explicit `RuntimeOptions.embeddings` still wins. Incomplete explicit HTTP configuration fails at startup; absent configuration keeps the offline hashed default and makes no network requests. Production credentials/endpoints are never silently inferred from chat-model credentials, and the evaluation does not install a permanent service or change a running deployment.
+
+The SQLite cache retains unchanged vectors across updates and reopen. Full redacted source content plus the embedding-prefix policy determines invalidation; model input uses a deterministic 24K-character prefix, including path, to bound cost without allowing one large valid Note to disable the entire scope. Pending drafts and foreign scopes are excluded. Remote preparation currently serves active Notes/Wiki/Claims retrieval; legacy synchronous LTM remains a compatibility path and degrades to lexical recall on unprepared vectors.
+
+### Observed learned-model quality
+
+Reports are committed under `docs/evaluations/`; inputs contain synthetic data only.
+
+- `scripts/context-quality-eval.ts` uses the configured real model, runs two incremental compactions, closes/reopens SQLite and checks recovery. With `auto/minimax-m3.1-flash`, all 23 fixture checks passed in 55,651 ms. Goals, exact identifiers, constraints, the E_LOCKED failure, pending work, corrected deadline and evidence references survived. Summaries used 5,692 and 7,066 conservative estimated tokens (UTF-8 byte fallback), within the selected 8K cap. This is a small state-preservation fixture, not a broad benchmark or provider billing measurement.
+- `scripts/memory-semantic-eval.ts` uses the HTTP provider against a real pretrained `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384 dimensions, CPU). Six English paraphrase/Chinese-to-English queries over six scoped Notes achieved 6/6 top-1 matches, compared with 0/6 for the hashed baseline on this deliberately semantic fixture. SQLite reopen, deletion and foreign-scope isolation passed. This sample does not establish general retrieval accuracy.
+- The learned model was downloaded into temporary evaluation storage and exposed only on a loopback HTTP fixture. The Python evaluation environment used sentence-transformers 3.4.1; it is not a production dependency. Both TypeScript evaluation scripts accept ordinary configured endpoints and can be rerun against a production-selected provider.
+- Initial live attempts also surfaced gateway 502/timeouts, output truncation with a smaller cap, and ambiguous verified-evidence instructions. Failed runs were not counted as passing. The prompt now explicitly restricts verifiedFacts citations to the supplied evidence array; tool/assistant originals remain available only for permitted non-verification references.
+
+### Final review corrections
+
+Nested summary extensions are stripped before budgeting/persistence. A target above the trigger is clamped below it to avoid immediate repeated compaction. Appends validate the physical tail and update only the indexed session heartbeat. Synthetic interrupted/recovered records remain replayable but cannot be cited as original evidence; `read_context_entry` uses raw original records rather than projected deferred answers. Dream preserves error/write receipts, rejects replacement promotions when their existing index was omitted, and keeps assertions outside caught model callbacks. Replacing an expanded cold digest revokes previous body grants in the same transaction, preventing old capabilities from exposing newly unauthorized sources.
+
+The final full-suite and PR review outcomes are recorded below after verification.

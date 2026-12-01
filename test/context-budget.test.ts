@@ -95,3 +95,11 @@ it('separates the trigger threshold from the lower post-compaction target', () =
   expect(buildContext({ messages: [{ role: 'user', content: 'x'.repeat(740) }], tools: [], budget }).decision.action).toBe('continue')
   expect(buildContext({ messages: [{ role: 'user', content: 'x'.repeat(800) }], tools: [], budget }).decision.action).toBe('compact')
 })
+
+it('clamps compaction targets strictly below the effective trigger', () => {
+  for (const targetInputTokens of [500, 700]) {
+    const budget = resolveContextBudget({ contextWindowTokens: 1000, triggerThreshold: 0.5, targetInputTokens })
+    expect(budget.targetInputTokens).toBe(499)
+  }
+  expect(resolveContextBudget({ contextWindowTokens: 1000, triggerThreshold: 0.1 }).targetInputTokens).toBe(99)
+})

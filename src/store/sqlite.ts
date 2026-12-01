@@ -1432,6 +1432,10 @@ export class Store {
     ).run(row.id, row.role, row.ticketId ?? null, row.status, row.heartbeat, row.createdAt)
   }
 
+  updateSessionHeartbeat(sessionId: string, heartbeat: string): void {
+    this.db.prepare('UPDATE sessions SET heartbeat = ? WHERE id = ?').run(heartbeat, sessionId)
+  }
+
   listSessions(): SessionRow[] {
     const rows = this.db.prepare(
       'SELECT id, role, ticket_id, status, heartbeat, created_at FROM sessions ORDER BY rowid',

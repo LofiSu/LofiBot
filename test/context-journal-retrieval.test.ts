@@ -95,3 +95,17 @@ it('does not expose a transient interrupted outcome as an original evidence reco
  await expect(tools.invoke({id:'read',name:'read_context_entry',args:{entryId:projected.id}},session)).rejects.toThrow(/not available/)
  expect(await tools.invoke({id:'read',name:'read_context_entry',args:{entryId:call.id}},session)).toMatchObject({derived:false,verification:'unverified'})
 })
+
+it('serves stored original text instead of deferred outcome projections', async () => {
+  const { store, journal, session, tools } = setup()
+  const content = JSON.stringify({ approvalId: 'approval-original', status: 'pending' })
+  const original = journal.append(session.sessionId, { role: 'tool', name: 'request_approval', toolCallId: 'call-original', content })
+  store.putDoc('deferred_tool_session', session.sessionId, {
+    'call-original': { approvalId: 'approval-original', outcome: 'answered', answer: 'derived answer' },
+  })
+  expect(journal.history(session.sessionId).find(entry => entry.id === original.id)?.content).toContain('derived answer')
+  const page = await tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: original.id } }, session)
+  expect(page).toMatchObject({ text: content, derived: false, verification: 'source-record' })
+  expect(JSON.stringify(page)).not.toContain('derived answer')
+  await expect(tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: 'recovered:synthetic' } }, session)).rejects.toThrow(/not available/)
+})

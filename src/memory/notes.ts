@@ -107,6 +107,14 @@ export class MemoryNotes {
     })
   }
 
+  async prepareIndex(scope: string, query?: string): Promise<void> {
+    if (!query?.trim()) return
+    const id = scopeId(scope)
+    const sources = this.load(id).filter(file => file.path !== INDEX_PATH && !file.image)
+      .map(file => ({ path: this.redact(file.path), text: this.redact(file.text) }))
+    await this.vectors.prepare(id, sources, this.redact(query).slice(0, 8_000))
+  }
+
   readIndex(scope: string, query?: string): string | undefined {
     const files = this.load(scopeId(scope))
     const index = files.find(file => file.path === INDEX_PATH)
@@ -409,7 +417,8 @@ export class MemoryNotes {
     return this.store.atomic(() => {
       const revision = randomUUID()
       this.store.putDoc(DOCUMENT_KIND, id, { files, revision })
-      this.vectors.invalidate(id)
+      // Vectors are digest-checked against this snapshot on every read. Keep
+      // unchanged entries so an edit does not resend the entire scope remotely.
       return revision
     })
   }
