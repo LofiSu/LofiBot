@@ -124,3 +124,15 @@ test('extended UI preferences validate ranges and retain omitted optional owner 
     }
   } finally { store.close() }
 })
+
+test('native project assignment projection shares identities and hides unvalidated bindings', () => {
+  const store = new Store(fixture())
+  try {
+    const state = new ClientState(store)
+    const project = state.registerValidatedProjectRoot('/tmp/native-assignment-project')
+    state.assignConversation('native-chat', project.id)
+    expect(state.listProjectAssignments()).toEqual({ 'native-chat': project.id })
+    store.putDoc('client_project_v1', project.id, { ...project, enabled: false, validation: 'pending' })
+    expect(state.listProjectAssignments()).toEqual({})
+  } finally { store.close() }
+})

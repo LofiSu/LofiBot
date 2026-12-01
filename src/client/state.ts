@@ -137,6 +137,17 @@ export class ClientState {
     }, 'immediate')
   }
 
+  /** Assignment identities only; project roots remain behind the validated project projection. */
+  listProjectAssignments(): Record<string, string> {
+    return this.store.readSnapshot(() => {
+      const ready = new Set(this.listProjects().filter(project => project.enabled === true && project.validation === 'validated').map(project => project.id))
+      return Object.fromEntries(this.store.listDocIdsByPrefix(ASSIGNMENT, '').flatMap(conversationId => {
+        const assignment = this.store.getDoc<{ projectId: string }>(ASSIGNMENT, conversationId)
+        return assignment && ready.has(assignment.projectId) ? [[conversationId, assignment.projectId]] : []
+      }))
+    })
+  }
+
   projectForConversation(conversationId: string): ClientProject | null {
     conversation(conversationId)
     const assignment = this.store.getDoc<{ projectId: string }>(ASSIGNMENT, conversationId)

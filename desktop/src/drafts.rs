@@ -1,164 +1,264 @@
+//! Native editor adapter over the shared backend draft CAS protocol.
+//! Generations are editor identities, not a second persistence format.
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const RETRY: Duration = Duration::from_secs(2);
+type Request = Arc<dyn Fn(&str, &str, Option<Value>) -> io::Result<Value> + Send + Sync>;
 
 enum Command {
-    Load { conversation: String, revision: u64 },
-    Observed { conversation: String, generation: Option<String> },
-    Save { conversation: String, draft: Draft },
-    Clear { conversation: String, generation: String },
+    Load {
+        conversation: String,
+        revision: u64,
+    },
+    Observed {
+        conversation: String,
+        generation: Option<String>,
+    },
+    Save {
+        conversation: String,
+        draft: Draft,
+    },
+    Clear {
+        conversation: String,
+        generation: String,
+    },
     Flush,
     Finish(Sender<io::Result<()>>),
 }
-
 pub(crate) enum Event {
-    Loaded { conversation: String, revision: u64, result: io::Result<Option<Draft>>, recovery: Option<Vec<Draft>> },
-    Recovery { conversation: String, snapshots: Option<Vec<Draft>>, cleared: Option<String> },
+    Loaded {
+        conversation: String,
+        revision: u64,
+        result: io::Result<Option<Draft>>,
+        recovery: Option<Vec<Draft>>,
+    },
+    Recovery {
+        conversation: String,
+        snapshots: Option<Vec<Draft>>,
+        cleared: Option<String>,
+    },
     SaveFailed(bool),
 }
-
 #[derive(Clone)]
 pub(crate) struct Draft {
     pub(crate) generation: String,
     pub(crate) text: String,
 }
-
 impl Draft {
     pub(crate) fn new(text: String) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let generation = format!("{}-{nanos}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        Self { generation, text }
+        Self {
+            generation: uuid::Uuid::new_v4().to_string(),
+            text,
+        }
     }
 }
-
 #[derive(Default)]
 pub(crate) struct RecoveryInventory {
     pub(crate) entries: Vec<Draft>,
     clearing: HashSet<String>,
 }
-
 impl RecoveryInventory {
     pub(crate) fn replace(&mut self, mut snapshots: Vec<Draft>) {
         snapshots.retain(|draft| !self.clearing.contains(&draft.generation));
         self.entries = snapshots;
     }
-
     pub(crate) fn begin_clear(&mut self, generation: String) {
         self.entries.retain(|draft| draft.generation != generation);
         self.clearing.insert(generation);
     }
-
     pub(crate) fn finish_clear(&mut self, generation: &str) {
         self.clearing.remove(generation);
     }
 }
-
 pub(crate) struct Drafts {
     commands: Sender<Command>,
     events: Receiver<Event>,
 }
-
 impl Drafts {
-    pub(crate) fn open(home: &Path, waker: rune::Waker) -> io::Result<Self> {
-        Self::at(profile_drafts(home), waker)
+    pub(crate) fn open(_home: &Path, waker: rune::Waker) -> io::Result<Self> {
+        Self::with_request(waker, Arc::new(crate::bridge::shared_request))
     }
-
-    fn at(root: PathBuf, waker: rune::Waker) -> io::Result<Self> {
+    fn with_request(waker: rune::Waker, request: Request) -> io::Result<Self> {
         let (commands, incoming) = mpsc::channel();
         let (outgoing, events) = mpsc::channel();
         std::thread::Builder::new()
             .name("lofibot-drafts".into())
-            .spawn(move || worker(&root, incoming, |event| {
-                if outgoing.send(event).is_ok() {
-                    waker();
-                }
-            }))?;
+            .spawn(move || {
+                worker(incoming, request, |event| {
+                    if outgoing.send(event).is_ok() {
+                        waker();
+                    }
+                })
+            })?;
         Ok(Self { commands, events })
     }
-
     pub(crate) fn load(&self, conversation: String, revision: u64) -> bool {
-        self.commands.send(Command::Load { conversation, revision }).is_ok()
+        self.commands
+            .send(Command::Load {
+                conversation,
+                revision,
+            })
+            .is_ok()
     }
-
     pub(crate) fn observe(&self, conversation: String, generation: Option<String>) -> bool {
-        self.commands.send(Command::Observed { conversation, generation }).is_ok()
+        self.commands
+            .send(Command::Observed {
+                conversation,
+                generation,
+            })
+            .is_ok()
     }
-
     pub(crate) fn save(&self, conversation: String, draft: Draft) -> bool {
-        self.commands.send(Command::Save { conversation, draft }).is_ok()
+        self.commands
+            .send(Command::Save {
+                conversation,
+                draft,
+            })
+            .is_ok()
     }
-
     pub(crate) fn clear(&self, conversation: String, generation: String) -> bool {
-        self.commands.send(Command::Clear { conversation, generation }).is_ok()
+        self.commands
+            .send(Command::Clear {
+                conversation,
+                generation,
+            })
+            .is_ok()
     }
-
     pub(crate) fn flush(&self) -> bool {
         self.commands.send(Command::Flush).is_ok()
     }
-
     pub(crate) fn next(&self) -> Option<Event> {
         self.events.try_recv().ok()
     }
-
     pub(crate) fn finish(self) -> io::Result<()> {
         let (done, wait) = mpsc::channel();
-        self.commands.send(Command::Finish(done))
+        self.commands
+            .send(Command::Finish(done))
             .map_err(|_| io::Error::other("Draft worker stopped"))?;
-        // Close waits only briefly for the background flush. A failed or
-        // unfinished flush is reported, while the previous disk version survives.
-        wait.recv_timeout(DEBOUNCE).map_err(io::Error::other)?
+        wait.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| io::Error::other("Draft save did not finish"))?
     }
 }
-
-fn profile_drafts(home: &Path) -> PathBuf {
-    home.join("desktop-drafts")
+fn path(conversation: &str) -> io::Result<String> {
+    if !crate::projects::valid_conversation(conversation) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid conversation ID",
+        ));
+    }
+    Ok(format!("/api/workspace/drafts/{conversation}"))
 }
-
-fn worker(root: &Path, commands: Receiver<Command>, emit: impl Fn(Event)) {
-    let instance = Draft::new(String::new()).generation;
+fn normal(value: &Value) -> Option<Draft> {
+    Some(Draft {
+        generation: value["revision"].as_str()?.into(),
+        text: value["text"].as_str()?.into(),
+    })
+}
+fn recovery(value: &Value) -> Vec<Draft> {
+    value["recovery"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some(Draft {
+                generation: format!("recovery:{}", item["id"].as_str()?),
+                text: item["text"].as_str()?.into(),
+            })
+        })
+        .collect()
+}
+#[derive(Clone)]
+enum Saved {
+    Normal(String),
+    Recovery(String),
+}
+fn worker(commands: Receiver<Command>, request: Request, emit: impl Fn(Event)) {
     let mut pending = HashMap::<String, Draft>::new();
     let mut clears = HashSet::<(String, String)>::new();
-    let mut observed = HashMap::<String, String>::new();
+    let mut observed = HashMap::<String, Option<String>>::new();
+    // A load only becomes write authority when the UI acknowledges applying it.
+    let mut loads = HashMap::<(String, Option<String>), Option<String>>::new();
+    let mut aliases = HashMap::<(String, String), Saved>::new();
     let mut due: Option<Instant> = None;
     let mut save_failed = false;
     loop {
         let command = match due {
-            Some(deadline) => commands.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            Some(at) => commands.recv_timeout(at.saturating_duration_since(Instant::now())),
             None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let finish = match command {
-            Ok(Command::Load { conversation, revision }) => {
-                let result = match pending.get(&conversation) {
-                    Some(draft) => Ok(Some(draft.clone())),
-                    _ => read(root, &conversation),
+            Ok(Command::Load {
+                conversation,
+                revision,
+            }) => {
+                let response = path(&conversation).and_then(|path| request("GET", &path, None));
+                let (result, snapshots) = match response {
+                    Ok(value) => {
+                        let saved = normal(&value["draft"]);
+                        let generation = saved.as_ref().map(|draft| draft.generation.clone());
+                        loads.insert(
+                            (conversation.clone(), generation),
+                            value["revision"].as_str().map(str::to_owned),
+                        );
+                        (
+                            Ok(pending.get(&conversation).cloned().or(saved)),
+                            Some(recovery(&value)),
+                        )
+                    }
+                    Err(error) => (Err(error), None),
                 };
-                let recovery = read_recovery(root, &conversation).ok();
-                emit(Event::Loaded { conversation, revision, result, recovery });
+                emit(Event::Loaded {
+                    conversation,
+                    revision,
+                    result,
+                    recovery: snapshots,
+                });
                 continue;
             }
-            Ok(Command::Observed { conversation, generation }) => {
-                match generation {
-                    Some(generation) if pending.get(&conversation).is_some_and(|draft| draft.generation == generation) => {}
-                    Some(generation) => { observed.insert(conversation, generation); }
-                    None => { observed.remove(&conversation); }
+            Ok(Command::Observed {
+                conversation,
+                generation,
+            }) => {
+                if pending
+                    .get(&conversation)
+                    .is_some_and(|draft| Some(&draft.generation) == generation.as_ref())
+                {
+                    continue;
+                }
+                if let Some(revision) = loads.remove(&(conversation.clone(), generation.clone())) {
+                    observed.insert(conversation, revision);
+                } else if let Some(generation) = generation {
+                    if let Some(Saved::Normal(revision)) =
+                        aliases.get(&(conversation.clone(), generation))
+                    {
+                        observed.insert(conversation, Some(revision.clone()));
+                    }
                 }
                 continue;
             }
-            Ok(Command::Save { conversation, draft }) => {
+            Ok(Command::Save {
+                conversation,
+                draft,
+            }) => {
                 pending.insert(conversation, draft);
                 due = Some(Instant::now() + DEBOUNCE);
                 continue;
             }
-            Ok(Command::Clear { conversation, generation }) => {
-                if pending.get(&conversation).is_some_and(|draft| draft.generation == generation) {
+            Ok(Command::Clear {
+                conversation,
+                generation,
+            }) => {
+                if pending
+                    .get(&conversation)
+                    .is_some_and(|draft| draft.generation == generation)
+                {
                     pending.remove(&conversation);
                 }
                 clears.insert((conversation, generation));
@@ -170,38 +270,62 @@ fn worker(root: &Path, commands: Receiver<Command>, emit: impl Fn(Event)) {
         };
         let mut failure = None;
         pending.retain(|conversation, draft| {
-            let expected = observed.get(conversation).map(String::as_str);
-            let result = write(root, conversation, draft, expected).and_then(|saved| {
-                if saved {
-                    observed.insert(conversation.clone(), draft.generation.clone());
-                } else {
-                    write_record(&recovery_path(root, conversation, &instance)?, draft)?;
-                    emit(Event::Recovery {
-                        conversation: conversation.clone(),
-                        snapshots: read_recovery(root, conversation).ok(),
-                        cleared: None,
-                    });
-                }
-                Ok(())
-            });
-            retain_failed(&mut failure, result)
+            let result = (|| {
+                let route = path(conversation)?;
+                let value = request("POST", &route, Some(json!({"text":draft.text,"expectedRevision":observed.get(conversation).cloned().flatten()})))?;
+                match value["status"].as_str() {
+                    Some("saved") => { let revision = value["draft"]["revision"].as_str().ok_or_else(|| io::Error::other("Invalid draft save receipt"))?.to_owned(); observed.insert(conversation.clone(), Some(revision.clone())); aliases.insert((conversation.clone(), draft.generation.clone()), Saved::Normal(revision)); },
+                    Some("conflict") => { let id = value["candidate"]["id"].as_str().ok_or_else(|| io::Error::other("Invalid draft conflict receipt"))?.to_owned(); aliases.insert((conversation.clone(), draft.generation.clone()), Saved::Recovery(id));
+                        let snapshots = request("GET", &route, None)?; emit(Event::Recovery { conversation: conversation.clone(), snapshots: Some(recovery(&snapshots)), cleared: None }); },
+                    _ => return Err(io::Error::other("Invalid draft receipt")),
+                } Ok(())
+            })(); retain_failed(&mut failure, result)
         });
         clears.retain(|(conversation, generation)| {
-            let result = clear(root, conversation, generation).and_then(|()| {
-                let recovery = recovery_path(root, conversation, &instance)?;
-                if read_record(&recovery)?.is_some_and(|draft| draft.generation == *generation) {
-                    fs::remove_file(recovery)?;
-                }
-                if observed.get(conversation) == Some(generation) {
-                    observed.remove(conversation);
+            let result = (|| {
+                let route = path(conversation)?;
+                let saved = aliases
+                    .get(&(conversation.clone(), generation.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| match generation.strip_prefix("recovery:") {
+                        Some(id) => Saved::Recovery(id.into()),
+                        None => Saved::Normal(generation.clone()),
+                    });
+                let cleared = match saved {
+                    Saved::Normal(revision) => {
+                        request(
+                            "POST",
+                            &format!("{route}/clear"),
+                            Some(json!({"revision":revision})),
+                        )?["cleared"]
+                            == true
+                    }
+                    Saved::Recovery(id) => {
+                        if !valid_identifier(&id) {
+                            return Err(io::Error::other("Invalid recovery identity"));
+                        }
+                        request(
+                            "POST",
+                            &format!("{route}/recovery/{id}/discard"),
+                            Some(json!({})),
+                        )?;
+                        false
+                    }
+                };
+                let current = request("GET", &route, None)?;
+                if cleared && current["draft"].is_null() {
+                    observed.insert(
+                        conversation.clone(),
+                        current["revision"].as_str().map(str::to_owned),
+                    );
                 }
                 emit(Event::Recovery {
                     conversation: conversation.clone(),
-                    snapshots: read_recovery(root, conversation).ok(),
+                    snapshots: Some(recovery(&current)),
                     cleared: Some(generation.clone()),
                 });
                 Ok(())
-            });
+            })();
             retain_failed(&mut failure, result)
         });
         let failed = failure.is_some();
@@ -218,7 +342,13 @@ fn worker(root: &Path, commands: Receiver<Command>, emit: impl Fn(Event)) {
         due = failed.then(|| Instant::now() + RETRY);
     }
 }
-
+fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
 fn retain_failed(failure: &mut Option<io::Error>, result: io::Result<()>) -> bool {
     match result {
         Ok(()) => false,
@@ -229,355 +359,153 @@ fn retain_failed(failure: &mut Option<io::Error>, result: io::Result<()>) -> boo
     }
 }
 
-fn draft_path(root: &Path, conversation: &str) -> io::Result<PathBuf> {
-    if !crate::projects::valid_conversation(conversation) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid conversation ID"));
-    }
-    // Hex keeps case-sensitive conversation IDs distinct on case-insensitive volumes.
-    let file: String = conversation.bytes().map(|byte| format!("{byte:02x}")).collect();
-    Ok(root.join(file))
-}
-
-fn read(root: &Path, conversation: &str) -> io::Result<Option<Draft>> {
-    read_record(&draft_path(root, conversation)?)
-}
-
-fn read_record(path: &Path) -> io::Result<Option<Draft>> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_file() => Err(io::Error::other("Draft is not a regular file")),
-        Ok(_) => {
-            let raw = fs::read_to_string(path)?;
-            let (generation, text) = raw.split_once('\n')
-                .filter(|(generation, _)| !generation.is_empty())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid draft record"))?;
-            Ok(Some(Draft { generation: generation.to_owned(), text: text.to_owned() }))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn lock(root: &Path, conversation: &str) -> io::Result<fs::File> {
-    let path = draft_path(root, conversation)?.with_extension("lock");
-    fs::create_dir_all(root)?;
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(false).read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let lock = options.open(path)?;
-    lock.lock()?;
-    Ok(lock)
-}
-
-fn clear(root: &Path, conversation: &str, generation: &str) -> io::Result<()> {
-    let _lock = lock(root, conversation)?;
-    if read(root, conversation)?.is_some_and(|draft| draft.generation == generation) {
-        fs::remove_file(draft_path(root, conversation)?)?;
-    }
-    Ok(())
-}
-
-fn recovery_directory(root: &Path, conversation: &str) -> io::Result<PathBuf> {
-    draft_path(&root.join("recovery"), conversation)
-}
-
-fn recovery_path(root: &Path, conversation: &str, instance: &str) -> io::Result<PathBuf> {
-    Ok(recovery_directory(root, conversation)?.join(instance))
-}
-
-fn read_recovery(root: &Path, conversation: &str) -> io::Result<Vec<Draft>> {
-    let directory = recovery_directory(root, conversation)?;
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let mut snapshots = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() || entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        if let Some(draft) = read_record(&entry.path())? {
-            let modified = entry.metadata().and_then(|metadata| metadata.modified());
-            match modified {
-                Ok(modified) => snapshots.push((modified, draft)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    snapshots.sort_unstable_by(|(a_time, a), (b_time, b)| {
-        b_time.cmp(a_time).then_with(|| b.generation.cmp(&a.generation))
-    });
-    Ok(snapshots.into_iter().map(|(_, draft)| draft).collect())
-}
-
-fn write(root: &Path, conversation: &str, draft: &Draft, expected: Option<&str>) -> io::Result<bool> {
-    let path = draft_path(root, conversation)?;
-    let _lock = lock(root, conversation)?;
-    if read(root, conversation)?.as_ref().map(|draft| draft.generation.as_str()) != expected {
-        return Ok(false);
-    }
-    write_record(&path, draft)?;
-    Ok(true)
-}
-
-fn write_record(path: &Path, draft: &Draft) -> io::Result<()> {
-    let root = path.parent().ok_or_else(|| io::Error::other("Invalid draft path"))?;
-    fs::create_dir_all(root)?;
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    fs::create_dir_all(root)?;
-    let temp = root.join(format!(
-        ".draft-{}-{}", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temp)?;
-    let result = writeln!(file, "{}", draft.generation)
-        .and_then(|()| file.write_all(draft.text.as_bytes()))
-        .and_then(|()| file.sync_all());
-    drop(file);
-    let result = result.and_then(|()| fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-
-    fn fixture(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("lofibot-drafts-{name}-{}", std::process::id()))
+    use std::sync::Mutex;
+    #[derive(Default)]
+    struct Backend {
+        draft: Option<Value>,
+        revision: Option<String>,
+        recovery: Vec<Value>,
+        next: usize,
     }
-
-    fn load(drafts: &Drafts, conversation: &str, revision: u64) -> Option<Draft> {
-        assert!(drafts.load(conversation.into(), revision));
-        match drafts.events.recv_timeout(Duration::from_secs(2)).unwrap() {
-            Event::Loaded { revision: received, result, .. } => {
-                assert_eq!(received, revision);
-                let draft = result.unwrap();
-                assert!(drafts.observe(conversation.into(), draft.as_ref().map(|draft| draft.generation.clone())));
-                draft
+    fn backend() -> (Request, Arc<Mutex<Backend>>) {
+        let state = Arc::new(Mutex::new(Backend::default()));
+        let owned = state.clone();
+        let request: Request = Arc::new(move |method, route, body| {
+            let mut s = owned.lock().unwrap();
+            if method == "GET" {
+                return Ok(json!({"draft":s.draft,"revision":s.revision,"recovery":s.recovery}));
             }
-            _ => panic!("expected a draft load result"),
+            let body = body.unwrap();
+            s.next += 1;
+            let revision = format!("r{}", s.next);
+            if route.ends_with("/clear") {
+                let cleared = body["revision"].as_str() == s.revision.as_deref();
+                if cleared {
+                    s.draft = None;
+                    s.revision = Some(revision);
+                }
+                return Ok(json!({"cleared":cleared}));
+            }
+            if route.ends_with("/discard") {
+                let id = route.split('/').nth_back(1).unwrap();
+                s.recovery.retain(|v| v["id"] != id);
+                return Ok(json!({"discarded":true}));
+            }
+            if body["expectedRevision"].as_str() != s.revision.as_deref() {
+                let candidate = json!({"id":revision,"revision":revision,"text":body["text"]});
+                s.recovery.push(candidate.clone());
+                return Ok(
+                    json!({"status":"conflict","currentRevision":s.revision,"candidate":candidate}),
+                );
+            }
+            let draft = json!({"revision":revision,"text":body["text"]});
+            s.revision = Some(revision);
+            s.draft = Some(draft.clone());
+            Ok(json!({"status":"saved","draft":draft}))
+        });
+        (request, state)
+    }
+    fn load(drafts: &Drafts, apply: bool) -> Option<Draft> {
+        assert!(drafts.load("local".into(), 1));
+        loop {
+            if let Event::Loaded { result, .. } =
+                drafts.events.recv_timeout(Duration::from_secs(2)).unwrap()
+            {
+                let value = result.unwrap();
+                if apply {
+                    assert!(
+                        drafts
+                            .observe("local".into(), value.as_ref().map(|d| d.generation.clone()))
+                    );
+                }
+                return value;
+            }
         }
     }
-
-    #[test]
-    fn retries_a_failed_write_without_losing_the_latest_text() {
-        let root = fixture("retry");
-        fs::write(&root, "not a directory").unwrap();
-        let drafts = Drafts::at(root.clone(), Arc::new(|| {})).unwrap();
-        assert!(drafts.save("local".into(), Draft::new("unsaved".into())));
-        assert!(drafts.flush());
-        assert!(matches!(
-            drafts.events.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Event::SaveFailed(true)
-        ));
-        assert_eq!(load(&drafts, "local", 5).unwrap().text, "unsaved");
-        fs::remove_file(&root).unwrap();
-        assert!(drafts.save("local".into(), Draft::new("latest".into())));
-        assert!(drafts.flush());
-        assert!(matches!(
-            drafts.events.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Event::SaveFailed(false)
-        ));
-        drafts.finish().unwrap();
-        assert_eq!(read(&root, "local").unwrap().unwrap().text, "latest");
-        fs::remove_dir_all(root).unwrap();
+    fn draft_worker(request: Request) -> Drafts {
+        Drafts::with_request(Arc::new(|| {}), request).unwrap()
     }
-
     #[test]
-    fn close_reports_a_write_failure() {
-        let root = fixture("close");
-        fs::write(&root, "not a directory").unwrap();
-        let drafts = Drafts::at(root.clone(), Arc::new(|| {})).unwrap();
-        assert!(drafts.save("local".into(), Draft::new("unsaved".into())));
-        assert!(drafts.finish().is_err());
-        fs::remove_file(root).unwrap();
+    fn saved_editor_generation_clears_its_backend_revision_and_tombstone_accepts_next_edit() {
+        let (request, state) = backend();
+        let d = draft_worker(request);
+        assert!(load(&d, true).is_none());
+        let sent = Draft::new(" 你好\n ".into());
+        d.save("local".into(), sent.clone());
+        d.flush();
+        load(&d, true);
+        assert_eq!(
+            state.lock().unwrap().draft.as_ref().unwrap()["text"],
+            " 你好\n "
+        );
+        d.clear("local".into(), sent.generation);
+        d.flush();
+        load(&d, true);
+        assert!(state.lock().unwrap().draft.is_none());
+        d.save("local".into(), Draft::new("next".into()));
+        d.finish().unwrap();
+        let s = state.lock().unwrap();
+        assert_eq!(s.draft.as_ref().unwrap()["text"], "next");
+        assert!(s.recovery.is_empty());
     }
-
     #[test]
-    fn restores_exact_drafts_and_clears_only_the_selected_conversation() {
-        let root = fixture("restore");
-        let waker: rune::Waker = Arc::new(|| {});
-        let first = Drafts::at(root.clone(), waker.clone()).unwrap();
-        let second = Drafts::at(root.clone(), waker.clone()).unwrap();
-        assert!(first.save("Case".into(), Draft::new(" superseded ".into())));
-        assert!(first.save("Case".into(), Draft::new(" 你好\n ".into())));
-        assert!(second.save("case".into(), Draft::new("other conversation".into())));
-        first.finish().unwrap();
-        second.finish().unwrap();
-
-        let reopened = Drafts::at(root.clone(), waker).unwrap();
-        let draft = load(&reopened, "Case", 4).unwrap();
-        assert_eq!(draft.text, " 你好\n ");
-        assert!(reopened.clear("Case".into(), draft.generation));
-        reopened.finish().unwrap();
-        assert!(read(&root, "Case").unwrap().is_none());
-        assert_eq!(read(&root, "case").unwrap().unwrap().text, "other conversation");
-        assert!(draft_path(&root, "../outside").is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn does_not_clear_a_newer_generation_from_another_window() {
-        let root = fixture("concurrent");
-        let waker: rune::Waker = Arc::new(|| {});
-        let first = Drafts::at(root.clone(), waker.clone()).unwrap();
-        let second = Drafts::at(root.clone(), waker).unwrap();
+    fn stale_save_is_recoverable_and_stale_clear_never_removes_another_windows_draft() {
+        let (request, state) = backend();
+        let a = draft_worker(request.clone());
+        let b = draft_worker(request);
+        load(&a, true);
+        load(&b, true);
         let sent = Draft::new("first".into());
-        assert!(first.save("local".into(), sent.clone()));
-        assert!(first.flush());
-        assert_eq!(load(&first, "local", 1).unwrap().generation, sent.generation);
-
-        assert_eq!(load(&second, "local", 1).unwrap().generation, sent.generation);
-        let newer = Draft::new("newer".into());
-        assert!(second.save("local".into(), newer.clone()));
-        second.finish().unwrap();
-        assert!(first.clear("local".into(), sent.generation));
-        first.finish().unwrap();
-        assert_eq!(read(&root, "local").unwrap().unwrap().generation, newer.generation);
-        fs::remove_dir_all(root).unwrap();
+        a.save("local".into(), sent.clone());
+        a.flush();
+        load(&a, true);
+        load(&b, true);
+        b.save("local".into(), Draft::new("newer".into()));
+        b.finish().unwrap();
+        a.clear("local".into(), sent.generation);
+        a.save("local".into(), Draft::new("stale".into()));
+        a.finish().unwrap();
+        let s = state.lock().unwrap();
+        assert_eq!(s.draft.as_ref().unwrap()["text"], "newer");
+        assert_eq!(s.recovery.len(), 1);
+        assert_eq!(s.recovery[0]["text"], "stale");
     }
-
     #[test]
-    fn an_edit_before_an_unapplied_load_preserves_the_other_windows_draft() {
-        let root = fixture("unapplied-load");
-        let waker: rune::Waker = Arc::new(|| {});
-        let first = Drafts::at(root.clone(), waker.clone()).unwrap();
-        let second = Drafts::at(root.clone(), waker).unwrap();
-        let existing = Draft::new("other window".into());
-        assert!(second.save("local".into(), existing.clone()));
-        second.finish().unwrap();
-
-        assert!(first.load("local".into(), 1));
-        assert!(matches!(first.events.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Event::Loaded { result: Ok(Some(draft)), .. } if draft.generation == existing.generation));
-        let local = Draft::new("typed before the load reached the editor".into());
-        assert!(first.save("local".into(), local.clone()));
-        first.finish().unwrap();
-        assert_eq!(read(&root, "local").unwrap().unwrap().generation, existing.generation);
-        assert!(read_recovery(&root, "local").unwrap().iter().any(|draft| draft.generation == local.generation));
-        fs::remove_dir_all(root).unwrap();
+    fn unapplied_load_does_not_grant_write_authority() {
+        let (request, state) = backend();
+        let a = draft_worker(request.clone());
+        a.save("local".into(), Draft::new("other window".into()));
+        a.finish().unwrap();
+        let b = draft_worker(request);
+        load(&b, false);
+        b.save(
+            "local".into(),
+            Draft::new("typed before load applied".into()),
+        );
+        b.finish().unwrap();
+        let s = state.lock().unwrap();
+        assert_eq!(s.draft.as_ref().unwrap()["text"], "other window");
+        assert_eq!(s.recovery[0]["text"], "typed before load applied");
     }
-
     #[test]
-    fn a_delayed_send_flush_does_not_replace_another_windows_draft() {
-        let root = fixture("stale-save");
-        let waker: rune::Waker = Arc::new(|| {});
-        let first = Drafts::at(root.clone(), waker.clone()).unwrap();
-        let second = Drafts::at(root.clone(), waker).unwrap();
-        assert!(load(&first, "local", 1).is_none());
-        let newer = Draft::new("newer".into());
-        assert!(second.save("local".into(), newer.clone()));
-        second.finish().unwrap();
-
-        let stale = Draft::new("stale".into());
-        assert!(first.save("local".into(), stale.clone()));
-        assert!(first.flush());
-        assert!(matches!(
-            first.events.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Event::Recovery { conversation, snapshots: Some(snapshots), cleared: None }
-                if conversation == "local" && snapshots.iter().any(|draft| draft.generation == stale.generation)
-        ));
-        assert!(first.clear("local".into(), stale.generation));
-        first.finish().unwrap();
-        assert_eq!(read(&root, "local").unwrap().unwrap().generation, newer.generation);
-        assert!(read_recovery(&root, "local").unwrap().is_empty());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn conflict_recovery_survives_worker_restart_without_overwriting_normal_draft() {
-        let root = fixture("reopen-conflict");
-        let waker: rune::Waker = Arc::new(|| {});
-        let window = Drafts::at(root.clone(), waker.clone()).unwrap();
-        assert!(load(&window, "local", 1).is_none());
-        let other = Draft::new("normal".into());
-        assert!(write(&root, "local", &other, None).unwrap());
-        let exact = "  草稿\n有空格  ";
-        assert!(window.save("local".into(), Draft::new(exact.into())));
-        window.finish().unwrap();
-
-        let reopened = Drafts::at(root.clone(), waker).unwrap();
-        assert!(reopened.load("local".into(), 1));
-        assert!(matches!(
-            reopened.events.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Event::Loaded { result: Ok(Some(normal)), recovery: Some(recovery), .. }
-                if normal.text == "normal" && recovery.len() == 1 && recovery[0].text == exact
-        ));
-        reopened.finish().unwrap();
-        assert!(read_recovery(&root, "different").unwrap().is_empty());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn loads_every_recovery_for_the_selected_conversation() {
-        let root = fixture("inventory");
-        let normal = Draft::new("normal".into());
-        assert!(write(&root, "local", &normal, None).unwrap());
-        let waker: rune::Waker = Arc::new(|| {});
-        let first = Drafts::at(root.clone(), waker.clone()).unwrap();
-        let second = Drafts::at(root.clone(), waker.clone()).unwrap();
-        assert!(first.save("local".into(), Draft::new("  first\n".into())));
-        assert!(second.save("local".into(), Draft::new("second  ".into())));
-        assert!(second.save("another".into(), Draft::new("unrelated".into())));
-        first.finish().unwrap();
-        second.finish().unwrap();
-
-        let reopened = Drafts::at(root.clone(), waker).unwrap();
-        assert!(reopened.load("local".into(), 1));
-        assert!(matches!(
-            reopened.events.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Event::Loaded { result: Ok(Some(normal)), recovery: Some(snapshots), .. }
-                if normal.text == "normal" && snapshots.len() == 2
-                    && snapshots.iter().any(|draft| draft.text == "  first\n")
-                    && snapshots.iter().any(|draft| draft.text == "second  ")
-        ));
-        reopened.finish().unwrap();
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_delayed_recovery_snapshot_cannot_reappear_while_clear_is_pending() {
-        let mut inventory = RecoveryInventory::default();
-        let sent = Draft::new("sent".into());
-        let unrelated = Draft::new("recoverable".into());
-        inventory.begin_clear(sent.generation.clone());
-        inventory.replace(vec![sent.clone(), unrelated.clone()]);
-        assert_eq!(inventory.entries.len(), 1);
-        assert_eq!(inventory.entries[0].generation, unrelated.generation);
-
-        inventory.replace(vec![unrelated]);
-        inventory.finish_clear(&sent.generation);
-        assert!(!inventory.clearing.contains(&sent.generation));
-        assert_eq!(inventory.entries[0].text, "recoverable");
-    }
-
-    #[test]
-    fn backend_profiles_have_independent_draft_storage() {
-        let root = fixture("profiles");
-        let first = profile_drafts(&root.join("first"));
-        let second = profile_drafts(&root.join("second"));
-        let saved = Draft::new("profile one".into());
-        write(&first, "local", &saved, None).unwrap();
-        assert!(read(&second, "local").unwrap().is_none());
-        write(&second, "local", &Draft::new("profile two".into()), None).unwrap();
-        clear(&first, "local", &saved.generation).unwrap();
-        assert_eq!(read(&second, "local").unwrap().unwrap().text, "profile two");
-        fs::remove_dir_all(root).unwrap();
+    fn recovery_acknowledgement_filters_delayed_inventory() {
+        let mut r = RecoveryInventory::default();
+        r.begin_clear("recovery:r1".into());
+        r.replace(vec![
+            Draft {
+                generation: "recovery:r1".into(),
+                text: "old".into(),
+            },
+            Draft {
+                generation: "recovery:r2".into(),
+                text: "keep".into(),
+            },
+        ]);
+        assert_eq!(r.entries.len(), 1);
+        assert_eq!(r.entries[0].text, "keep");
+        r.finish_clear("recovery:r1");
     }
 }

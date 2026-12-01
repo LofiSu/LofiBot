@@ -60,7 +60,7 @@ export function createWorkspaceRoutes({ state, native, registry, store }: { stat
     try {
       if (url.pathname === '/api/workspace/projects' && request.method === 'GET') {
         query(url, [])
-        return json({ projects: state.listProjects().map(summary) })
+        return json({ projects: state.listProjects().map(summary), assignments: state.listProjectAssignments() })
       }
       if (url.pathname === '/api/workspace/projects/register' && request.method === 'POST') {
         query(url, [])
