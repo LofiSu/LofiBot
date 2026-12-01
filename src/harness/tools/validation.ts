@@ -25,7 +25,7 @@ function assertBoundedSchema(schema: unknown): void {
       throw new UserError('SCHEMA_UNSUPPORTED: regular expression schemas are disabled')
     }
     // These maps have user-defined names as keys, not schema keywords.
-    for (const key of ['properties', '$defs', 'definitions', 'dependentSchemas']) {
+    for (const key of ['properties', '$defs', 'definitions', 'dependentSchemas', 'dependencies']) {
       const map = node[key]
       if (map && typeof map === 'object') for (const child of Object.values(map)) visitSchema(child)
     }

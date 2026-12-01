@@ -92,3 +92,9 @@ it('releases compiler-owned schemas when application cache entries churn',async(
   expect(remove).toHaveBeenCalledTimes(301)
  } finally {compile.mockRestore();remove.mockRestore()}
 })
+it('rejects executable schema regex inside draft7 dependencies without rejecting property dependencies',async()=>{
+ const f=fixture();f.mcp.specs.mockResolvedValue([{name:'mcp__fixture__echo',description:'dependency schema',parameters:{type:'object',properties:{trigger:{type:'string'},value:{type:'string'}},dependencies:{trigger:{properties:{value:{type:'string',pattern:'^ok$'}}}}}}] as never)
+ await expect(f.tools.invoke({id:'regex',name:'mcp__fixture__echo',args:{trigger:'yes',value:'ok'}},ctx)).rejects.toThrow(/SCHEMA_UNSUPPORTED/);expect(f.mcp.invoke).not.toHaveBeenCalled()
+ f.mcp.specs.mockResolvedValue([{name:'mcp__fixture__echo',description:'property dependency',parameters:{type:'object',properties:{trigger:{type:'string'},pattern:{type:'string'}},dependencies:{trigger:['pattern']}}}] as never)
+ await expect(f.tools.invoke({id:'property',name:'mcp__fixture__echo',args:{trigger:'yes',pattern:'text'}},ctx)).resolves.toEqual({ok:true})
+})
