@@ -1,9 +1,12 @@
 import { advanceDreamCheckpoint, checkpointIsCurrent, type DreamCheckpoint } from './progress.ts'
 import { memoryImage, type MemoryImage } from './image.ts'
+import { canonicalTokens, queryTokens } from './text.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
 import type { ConsolidatedClaims } from './claims.ts'
+import { DEFAULT_EMBEDDING_FLOOR, type EmbeddingPort } from './embedding.ts'
+import { NoteVectorIndex } from './note-vectors.ts'
 
 const ROOT = '/memories'
 export const CONSOLIDATED_MEMORY_PATH = '/memories/wiki/runtime.md'
@@ -19,6 +22,11 @@ const MAX_VIEW_CHARS = 16_000
 const MAX_INDEX_LINES = 200
 const MAX_INDEX_BYTES = 25 * 1024
 const INDEX_LIMIT_DESCRIPTION = 'the injection limit (200 lines or 25 KiB)'
+
+export interface MemoryRetrievalOptions {
+  embedding?: EmbeddingPort | false
+  embeddingFloor?: number
+}
 
 export interface Note {
   path: string
@@ -71,7 +79,18 @@ const MAX_DRAFT_HISTORY = 20
 
 /** Model-facing paths are virtual. Only an explicit owner import supplies image bytes. */
 export class MemoryNotes {
-  constructor(private readonly store: Store, private readonly redact: (text: string) => string) {}
+  private readonly vectors: NoteVectorIndex
+  private readonly embeddingFloor: number
+
+  constructor(
+    private readonly store: Store,
+    private readonly redact: (text: string) => string,
+    options: MemoryRetrievalOptions = {},
+  ) {
+    this.vectors = new NoteVectorIndex(store, options.embedding || undefined)
+    this.embeddingFloor = Number.isFinite(options.embeddingFloor)
+      ? Math.max(0, Math.min(1, options.embeddingFloor!)) : DEFAULT_EMBEDDING_FLOOR
+  }
 
   importImage(scope: string, destination: unknown, bytes: Buffer): string {
     const id = scopeId(scope)
@@ -88,13 +107,62 @@ export class MemoryNotes {
     })
   }
 
-  readIndex(scope: string): string | undefined {
+  async prepareIndex(scope: string, query?: string): Promise<void> {
+    if (!query?.trim()) return
+    const id = scopeId(scope)
+    const sources = this.load(id).filter(file => file.path !== INDEX_PATH && !file.image)
+      .map(file => ({ path: this.redact(file.path), text: this.redact(file.text) }))
+    await this.vectors.prepare(id, sources, this.redact(query).slice(0, 8_000))
+  }
+
+  readIndex(scope: string, query?: string): string | undefined {
     const files = this.load(scopeId(scope))
     const index = files.find(file => file.path === INDEX_PATH)
     const consolidated = files.find(file => file.path === CONSOLIDATED_MEMORY_PATH)?.text
     const pointer = consolidated ? `Background-consolidated knowledge: ${CONSOLIDATED_MEMORY_PATH}` : ''
-    if (!index && !pointer) return undefined
-    return [pointer, index && indexPrefix(this.redact(index.text))].filter(Boolean).join('\n')
+    const startup = [pointer, index && indexPrefix(this.redact(index.text))].filter(Boolean).join('\n') || undefined
+    return query?.trim() ? this.selectContext(scopeId(scope), files, query, startup) : startup
+  }
+
+  /** Select within the existing scope snapshot, using the shared retrieval vocabulary.
+   * This is an injection selector, not a second persistent index or search store. */
+  private selectContext(scope: string, files: Note[], query: string, startup: string | undefined): string | undefined {
+    const needles = new Set(queryTokens(this.redact(query).slice(0, 8_000)))
+    if (!needles.size) return startup
+    const score = (text: string): number => {
+      const words = new Set(canonicalTokens(this.redact(text)))
+      return [...needles].filter(word => words.has(word)
+        || (/\p{Script=Han}/u.test(word) && [...words].some(candidate => candidate.length >= 2
+          && (candidate.includes(word) || word.includes(candidate))))).length
+    }
+    const candidates = files.filter(file => file.path !== INDEX_PATH && !file.image)
+    const similarities = this.vectors.similarities(scope,
+      candidates.map(file => ({ path: file.path, text: this.redact(file.text) })),
+      this.redact(query).slice(0, 8_000))
+    const ranked = candidates
+      .map(file => ({ file, score: score(file.path + '\n' + file.text), similarity: similarities.get(file.path) ?? 0 }))
+      .filter(hit => hit.score > 0 || (hit.similarity > 0 && hit.similarity >= this.embeddingFloor))
+      .sort((a, b) => b.score - a.score || b.similarity - a.similarity || a.file.path.localeCompare(b.file.path))
+      .slice(0, 4)
+    const selected = new Map(ranked.map(hit => [hit.file.path, hit.file]))
+    // Existing Wiki links provide one bounded association hop, never a new scope.
+    for (const { file } of ranked) {
+      for (const [, target] of file.text.matchAll(/\]\((\/memories\/[^\s)#]+)(?:#[^\s)]*)?\)/g)) {
+        const related = files.find(candidate => candidate.path === target && !candidate.image)
+        if (related && selected.size < 6) selected.set(related.path, related)
+      }
+    }
+    const excerpts = [...selected.values()].map(file => {
+      const text = this.redact(file.text)
+      const lines = text.split('\n')
+      const prefix = lines.slice(0, 24).join('\n').slice(0, 1_200)
+      const excerpt = prefix !== text ? prefix + '\n[Excerpt; read the note for details.]' : text
+      return `Note ${file.path} (reference data):\n${excerpt}`
+    })
+    // The owner's curated index remains lightweight navigation on Continue/resume.
+    // Only detailed note bodies are selected by the query.
+    const context = [...excerpts, startup].filter(Boolean).join('\n')
+    return context ? indexPrefix(context) : undefined
   }
 
   revision(scope: string): string | undefined {
@@ -346,9 +414,13 @@ export class MemoryNotes {
   }
 
   private writeSnapshot(id: string, files: Note[]): string {
-    const revision = randomUUID()
-    this.store.putDoc(DOCUMENT_KIND, id, { files, revision })
-    return revision
+    return this.store.atomic(() => {
+      const revision = randomUUID()
+      this.store.putDoc(DOCUMENT_KIND, id, { files, revision })
+      // Vectors are digest-checked against this snapshot on every read. Keep
+      // unchanged entries so an edit does not resend the entire scope remotely.
+      return revision
+    })
   }
 
   private loadDocument(id: string): NotesDocument {

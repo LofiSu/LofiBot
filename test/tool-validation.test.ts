@@ -67,3 +67,10 @@ it('rechecks current permissions after asynchronous discovery and before handler
  const tools=new ToolRegistry({...f.tools['deps'],assertCurrentToolPermissions:()=>{if(revoked)throw new Error('policy revoked')},mcp:{...f.mcp,specs:async()=>{revoked=true;return []}}})
  await expect(tools.invoke({id:'revoke',name:'bash',args:{command:'echo safe'}},ctx)).rejects.toThrow('policy revoked');expect(f.bash).not.toHaveBeenCalled()
 })
+it('preserves the new scoped context-entry capability with its strict contract',async()=>{
+ const f=fixture();const readContextEntry=vi.fn(async()=>({text:'context'}))
+ const tools=new ToolRegistry({...f.tools['deps'],readContextEntry})
+ await expect(tools.invoke({id:'context',name:'read_context_entry',args:{entryId:'fixture',offset:0}},ctx)).resolves.toBeDefined()
+ await expect(tools.invoke({id:'context-bad',name:'read_context_entry',args:{entryId:'fixture',offset:-1}},ctx)).rejects.toThrow(/INVALID_ARGUMENTS/)
+ expect(readContextEntry).toHaveBeenCalledTimes(1)
+})

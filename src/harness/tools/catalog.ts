@@ -25,7 +25,7 @@ export class ToolCatalog {
  }
  resolve(name: string, role?: Role): CatalogTool {
   const tool=this.definitions.get(name)
-  if (!tool || tool.availability !== 'available') throw new UserError(`NOT_AVAILABLE: tool is not available to ${role ?? 'this session'}`)
+  if (!tool || tool.availability !== 'available') throw new UserError(`NOT_AVAILABLE: tool${tool?.source === 'builtin' ? ` ${tool.name}` : ''} is not available to ${role ?? 'this session'}`)
   return tool
  }
 }

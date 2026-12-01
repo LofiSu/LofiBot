@@ -840,6 +840,12 @@ Audit and evidence: docs/dev-loop-runs/2026-12-01-tool-system/00-audit.md and ar
 Evidence: 13 focused files / 89 tests passed; separate 37 boundary tests overlap that set. New contract harness is RED: 5 contracts failed as expected on the unfixed baseline. Real locked OpenTelemetry SDK and local stdio fixtures used; no live model, remote side effect or production deployment. Source remains unchanged. Independent audit review APPROVE; architecture review APPROVE after module ownership, child execution isolation and small-PR sequencing corrections. Owner design review is next. No implementation PR opened or merged; no full-suite or integration pass claimed.
 
 Next: owner review of the concrete design, then implementation planning, failing regression tests, small scoped PRs, independent code/security review and integration verification. Existing PR274/276 are not incorporated automatically. Main session alone owns project state.
+## Context Engineering pre-PR review (2026-12-01)
+
+Context implementation df5f0ca received independent code and security APPROVE against main36663f6. Read-only reviews include cursor/rollback integrity, evidence qualification, hybrid source provenance, journal scope, manual no-MCP path, tool protocol and image identity; findings were fixed and independently reproduced. Canonical Task scope pin1494e40 received final independent code and security APPROVE, with3session tests passed. Required full local and CI gates remain prerequisites to publishing/integrating the PR; high-risk context/memory/recovery changes await owner merge approval.
+
+Context release gate1494e40: full offline suite2320passed/68skipped (229passedfiles/6skipped); typecheck, lint639tracked, build and format passed. Independent code+security APPROVE1494e40. Next action: publish PR and observe required CI; high-risk merge remains owner-gated.
+
 ## 2026-12-01 layered simplification (pre-PR)
 
 Base `36663f6`; branch `codex/layered-review-cleanup`. Independent code and security review approved initial equivalent consolidation/unused-entry removal; security source-diff SHA-256 `36669626607a345652361537012ce75d33e5c3a8b52c379fdc60384721b7ac20`. Independent code and security rereview APPROVE exact expanded commit `d823e81`, 0 Important / 0 Nit. Final full suite 2,224 passed / 68 skipped, type/lint/build passed, package 34/34. Rebased code `8e5a262` differs only by upstream docs/package description; source/test/script diff empty. PR/hosted CI/integration pending.

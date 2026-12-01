@@ -612,6 +612,12 @@ Audit and evidence: docs/dev-loop-runs/2026-12-01-tool-system/00-audit.md and ar
 Evidence: 13 focused files / 89 tests passed; separate 37 boundary tests overlap that set. New contract harness is RED: 5 contracts failed as expected on the unfixed baseline. Real locked OpenTelemetry SDK and local stdio fixtures used; no live model, remote side effect or production deployment. Source remains unchanged. Independent audit review APPROVE; architecture review APPROVE after module ownership, child execution isolation and small-PR sequencing corrections. Owner design review is next. No implementation PR opened or merged; no full-suite or integration pass claimed.
 
 Next: owner review of the concrete design, then implementation planning, failing regression tests, small scoped PRs, independent code/security review and integration verification. Existing PR274/276 are not incorporated automatically. Main session alone owns project state.
+## Context Engineering System (2026-12-01)
+
+Owner-authorized context lifecycle work is implemented on codex/context-engineering, based on main 36663f6 plus current context commits. See CONTEXT_ENGINEERING_IMPLEMENTATION.md for audit, decisions, interfaces, test contracts and limitations. Context Builder/Budget/Compaction remain M1 services; Memory/Dreaming stay M6. Final frozen offline gate and PR integration remain outstanding at this checkpoint. Branch summaries and real-model quality evaluation are explicitly separate.
+
+Context release gate1494e40: full offline suite2320passed/68skipped (229passedfiles/6skipped); typecheck, lint639tracked, build and format passed. Independent code+security APPROVE1494e40. Next action: publish PR and observe required CI; high-risk merge remains owner-gated.
+
 ## 2026-12-01 layered simplification
 
 Owner priority: concise/lightweight code; explicitly remove disconnected dispatch/RSI despite open #177/#187. Adopt the pinned layered-code-review skill, remove proven unused entry points, consolidate equivalent repeated logic, and verify without weakening tests. Audit and deferred items: [CODE_SIMPLIFICATION_REVIEW.md](CODE_SIMPLIFICATION_REVIEW.md). Current branch: `codex/layered-review-cleanup`, base `36663f6`. No implementation is marked integrated until normal PR/CI/owner gates complete.

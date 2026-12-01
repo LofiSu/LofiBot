@@ -11,6 +11,7 @@ import { canonicalTokens } from './text.ts'
 export interface EmbeddingPort {
   /** Stable id persisted with each vector. A change invalidates old vectors. */
   readonly id: string
+  prepare?(texts: readonly string[]): Promise<void>
   embed(text: string): readonly number[]
 }
 

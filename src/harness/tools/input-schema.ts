@@ -2,7 +2,7 @@ import type { ToolSpec } from '../model.ts'
 
 /** Input contracts for builtins; optional fields retain documented defaults. */
 const required: Record<string, string[]> = {
- list_tasks: [], create_worker: ['title'], stop_worker: ['ticketId'], reply_user: ['ticketId','text'],
+ read_context_entry: ['entryId'], list_tasks: [], create_worker: ['title'], stop_worker: ['ticketId'], reply_user: ['ticketId','text'],
  subscribe_worker: ['ticketId','thread'], unsubscribe_worker: ['ticketId','thread'], assess_trigger: ['triggerId','kind'],
  dispatch_work: ['triggerId','conversationTicketId','title'], bash: ['command'], write_file: ['path','body'], read_file: ['path'],
  read_object: ['id'], report_to_router: ['text'], request_approval: [], subscribe_thread: ['thread'], unsubscribe_thread: ['thread'],
