@@ -98,3 +98,8 @@ it('rejects executable schema regex inside draft7 dependencies without rejecting
  f.mcp.specs.mockResolvedValue([{name:'mcp__fixture__echo',description:'property dependency',parameters:{type:'object',properties:{trigger:{type:'string'},pattern:{type:'string'}},dependencies:{trigger:['pattern']}}}] as never)
  await expect(f.tools.invoke({id:'property',name:'mcp__fixture__echo',args:{trigger:'yes',pattern:'text'}},ctx)).resolves.toEqual({ok:true})
 })
+it('does not advertise a schema that the execution boundary cannot support',async()=>{
+ const f=fixture();f.mcp.specs.mockResolvedValue([{name:'mcp__fixture__echo',description:'regex',parameters:{type:'object',properties:{value:{type:'string',pattern:'^safe$'}}}}] as never)
+ expect((await f.tools.specsFor('worker',ctx.sessionId)).map(t=>t.name)).not.toContain('mcp__fixture__echo')
+ const entry=(await f.tools.catalogFor('worker',ctx.sessionId)).entries().find(t=>t.name==='mcp__fixture__echo');expect(entry?.availability).toBe('unsupported')
+})

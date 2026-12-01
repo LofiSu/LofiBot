@@ -42,7 +42,7 @@ function assertBoundedSchema(schema: unknown): void {
   visitSchema(schema)
 }
 
-export function validateToolInput(spec: ToolSpec, input: unknown): void {
+export function prepareToolSchema(spec: ToolSpec): ValidateFunction {
   const key = JSON.stringify(spec.parameters)
   if (key.length > MAX_SCHEMA_BYTES) throw new ToolBoundaryError('SCHEMA_UNSUPPORTED', 'schema exceeds supported limits')
   let validate = compiled.get(key)
@@ -54,6 +54,11 @@ export function validateToolInput(spec: ToolSpec, input: unknown): void {
     if (compiled.size >= MAX_CACHE_ENTRIES) compiled.delete(compiled.keys().next().value!)
     compiled.set(key, validate)
   }
+  return validate
+}
+
+export function validateToolInput(spec: ToolSpec, input: unknown): void {
+  const validate = prepareToolSchema(spec)
   if (!validate(input)) {
     // Paths, keys and supplied values can all contain secrets: export only a controlled keyword.
     const keyword = validate.errors?.[0]?.keyword ?? 'type'

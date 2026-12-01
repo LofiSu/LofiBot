@@ -93,12 +93,12 @@ function safely(operation: () => void): void {
   try { operation() } catch { /* Observability must not affect the operation. */ }
 }
 
-async function bounded(operation: () => Promise<void>): Promise<void> {
+async function bounded(operation: () => Promise<void>, onFailure: () => void = () => {}): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
-      Promise.resolve().then(operation).catch(() => {}),
-      new Promise<void>(resolve => { timer = setTimeout(resolve, 1200); timer.unref() }),
+      Promise.resolve().then(operation).catch(() => { safely(onFailure) }),
+      new Promise<void>(resolve => { timer = setTimeout(() => { safely(onFailure);resolve() }, 1200); timer.unref() }),
     ])
   } finally { if (timer) clearTimeout(timer) }
 }
@@ -200,11 +200,11 @@ export function createAgentTracing(env: NodeJS.ProcessEnv, redact: (text: string
           throw error
         } finally { safely(() => { span?.end() }) }
       },
-      flush: () => bounded(() => provider.forceFlush({ timeoutMillis: 1000 })),
+      flush: () => bounded(() => provider.forceFlush({ timeoutMillis: 1000 }), () => report({state:'export_failed',reason:'EXPORT_FAILED'})),
       async shutdown() {
         if (closed) return
         closed = true
-        await bounded(() => provider.shutdown())
+        await bounded(() => provider.shutdown(), () => report({state:'export_failed',reason:'EXPORT_FAILED'}))
         contexts.disable()
         report({state:'closed'})
       },

@@ -58,3 +58,19 @@ it('records validation denials with safe machine codes and does not export excep
  const f=fixture();await expect(f.tools.invoke({id:'bad',name:'bash',args:{command:42}},{role:'worker',sessionId:'worker_fixture'})).rejects.toThrow('INVALID_ARGUMENTS');await f.tracing.flush()
  const span=f.exporter.getFinishedSpans()[0];expect(span.status.code).toBe(2);expect(span.attributes['lofibot.error_code']).toBe('INVALID_ARGUMENTS');expect(f.store.listDocs('tool_execution')).toHaveLength(0)
 })
+it('records discovered MCP calls under their catalog tool name',async()=>{
+ const f=fixture();const tools=new ToolRegistry({...f.tools['deps'],mcp:{specs:async()=>[{name:'mcp__fixture__echo',description:'fixture',parameters:{type:'object'}}],invoke:async()=>({ok:true}),close:async()=>{}}})
+ await tools.invoke({id:'mcp',name:'mcp__fixture__echo',args:{}},{role:'worker',sessionId:'worker_fixture'});await f.tracing.flush();const span=f.exporter.getFinishedSpans()[0];expect(span.name).toBe('tool.mcp__fixture__echo');expect(span.attributes['tool.name']).toBe('mcp__fixture__echo')
+})
+it('does not label committed effects failed when saving the success receipt fails',async()=>{
+ const f=fixture();let effects=0,writes=0;const original=f.store.putDoc.bind(f.store)
+ f.store.putDoc=((kind:string,id:string,value:unknown)=>{if(kind==='tool_execution'&&++writes===2)throw new Error('private-disk-error');return original(kind,id,value)}) as typeof f.store.putDoc
+ const tools=new ToolRegistry({...f.tools['deps'],env:{bash:async()=>{effects++;return{code:0,stdout:'done',stderr:''}}} as unknown as EnvPort})
+ await expect(tools.invoke({id:'committed',name:'bash',args:{command:'fixture'}},{role:'worker',sessionId:'worker_fixture'})).rejects.toMatchObject({code:'OUTCOME_UNKNOWN',retryable:false})
+ expect(effects).toBe(1);const receipt=f.store.listDocs<{outcome:string;executionOutcome:string}>('tool_execution')[0];expect(receipt.outcome).toBe('unknown');expect(receipt.executionOutcome).toBe('succeeded')
+})
+it('reports export failure when the exporter never calls back',async()=>{
+ const statuses:unknown[]=[]
+ const tracing=createAgentTracing({LOFIBOT_TRACE_ENABLED:'1'},String,{export(){},shutdown:async()=>{}},status=>statuses.push(status))!
+ try {await tracing.run('fixture','CHAIN',{},undefined,async()=>1);await tracing.flush();expect(tracing.diagnostics?.().state).toBe('export_failed');expect(statuses).toContainEqual({state:'export_failed',reason:'EXPORT_FAILED'})}finally{await tracing.shutdown()}
+})

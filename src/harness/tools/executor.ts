@@ -42,7 +42,8 @@ export class ToolExecutor {
       ...(typeof input.call?.id === 'string' ? {'lofibot.tool_call_id':input.call.id} : {}),
       'tool.name': input.trustedName ?? 'unresolved',
     }
-    const operation = async (): Promise<{outcome:string;data:T}> => {
+    let spec: ToolSpec
+    try {
       input.authorize()
       const call = input.call
       if (!call || typeof call.id !== 'string' || !call.id.trim() || typeof call.name !== 'string' || !call.name.trim()
@@ -50,29 +51,47 @@ export class ToolExecutor {
         || ![Object.prototype, null].includes(Object.getPrototypeOf(call.args))) {
         throw new ToolBoundaryError('INVALID_ARGUMENTS', 'malformed tool call envelope')
       }
-      const spec = await input.resolve()
+      spec = await input.resolve()
       input.authorize()
       validateToolInput(spec, call.args)
+    } catch (error) {
+      if (input.tracing) return input.tracing.run('tool.rejected','TOOL',attributes,input.call?.args,async()=>{throw error})
+      throw error
+    }
+    attributes['tool.name'] = spec.name
+    const operation = async (): Promise<{outcome:string;data:T}> => {
+      const call = input.call
       const receipt = { version:1,executionId,tool:spec.name,...input.scope,
         callId:call.id,argsDigest:createHash('sha256').update(JSON.stringify(call.args)).digest('hex'),
         startedAt:new Date().toISOString(),outcome:'running' }
-      // Claim before side effects. Keep arguments and raw error text out of durable receipts.
       if (input.store?.isOpen) input.store.putDoc('tool_execution',executionId,receipt)
-      try {
-        const data = await input.invoke()
-        const record = data && typeof data === 'object' ? data as Record<string,unknown> : undefined
-        const outcome = typeof record?.code === 'number' && record.code !== 0 ? 'execution_failed'
-          : record?.held === true || record?.status === 'pending' ? 'approval_wait' : 'succeeded'
-        if (input.store?.isOpen) input.store.putDoc('tool_execution',executionId,{...receipt,outcome,durationMs:performance.now()-started,finishedAt:new Date().toISOString()})
-        return {outcome,data}
-      } catch (error) {
+      let data: T
+      try { data = await input.invoke() }
+      catch (error) {
         const safe = controlledToolError(error)
-        if (input.store?.isOpen) input.store.putDoc('tool_execution',executionId,{...receipt,outcome:safe.code==='OUTCOME_UNKNOWN'?'unknown':'failed',errorCode:safe.code,durationMs:performance.now()-started,finishedAt:new Date().toISOString()})
+        if (input.store?.isOpen) {
+          try { input.store.putDoc('tool_execution',executionId,{...receipt,outcome:safe.code==='OUTCOME_UNKNOWN'?'unknown':'failed',errorCode:safe.code,durationMs:performance.now()-started,finishedAt:new Date().toISOString()}) }
+          catch { throw new ToolBoundaryError('OUTCOME_UNKNOWN','execution outcome could not be recorded; verify before retry') }
+        }
         throw error
       }
+      const record = data && typeof data === 'object' ? data as Record<string,unknown> : undefined
+      const outcome = typeof record?.code === 'number' && record.code !== 0 ? 'execution_failed'
+        : record?.held === true || record?.status === 'pending' ? 'approval_wait' : 'succeeded'
+      if (input.store?.isOpen) {
+        try { input.store.putDoc('tool_execution',executionId,{...receipt,outcome,durationMs:performance.now()-started,finishedAt:new Date().toISOString()}) }
+        catch {
+          // The handler already returned. A ledger failure cannot undo or
+          // relabel its effects as an execution failure.
+          try { input.store.putDoc('tool_execution',executionId,{...receipt,outcome:'unknown',executionOutcome:outcome,errorCode:'RECEIPT_WRITE_FAILED'}) } catch { /* Preserve the claimed running receipt for reconciliation. */ }
+          throw new ToolBoundaryError('OUTCOME_UNKNOWN','execution returned but its durable outcome could not be saved; verify before retry')
+        }
+      }
+      return {outcome,data}
     }
+    const spanName = /^[A-Za-z0-9_-]{1,64}$/.test(spec.name) ? `tool.${spec.name}` : 'tool.external'
     const result = input.tracing
-      ? await input.tracing.run(`tool.${input.trustedName ?? 'rejected'}`,'TOOL',attributes,input.call?.args,operation)
+      ? await input.tracing.run(spanName,'TOOL',attributes,input.call.args,operation)
       : await operation()
     return result.data
   }
