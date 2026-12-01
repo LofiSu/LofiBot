@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { validDesktopConversationId } from '../cli/desktop-history.ts'
 import { ClientState } from './state.ts'
 
-/** UI logical keys share one draft namespace across hosts; native IDs retain
- * their original identity so existing desktop imports reopen the same draft. */
+/** Native conversation IDs are canonical. Registered Bot aliases are resolved
+ * before hashing other logical keys such as team composers. */
 export function clientDraftKey(key: string): string {
   if (validDesktopConversationId(key)) return key
   if (!/^(bot|team):[A-Za-z0-9:_.-]{1,128}$/.test(key)) throw new Error('Invalid composer key.')
@@ -31,7 +31,7 @@ export function createClientStateRoutes(state: ClientState): (request: Request) 
       if (route === 'preferences') return json(request.method === 'GET' ? state.readPreferences() : state.patchPreferences(body))
       const match = /^drafts\/([^/]+)(?:\/(clear|recovery\/([^/]+)\/discard))?$/.exec(route)
       if (!match) return json({ error: 'Unknown draft operation.' }, 404)
-      const key = clientDraftKey(decodeURIComponent(match[1]!))
+      const key = clientDraftKey(state.composerKey(decodeURIComponent(match[1]!)))
       const only = (...fields: string[]) => {
         if (Object.keys(body).some(field => !fields.includes(field))) throw new Error('Unknown request field.')
       }

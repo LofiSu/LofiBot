@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { validDesktopConversationId } from '../cli/desktop-history.ts'
 import type { Store } from '../store/sqlite.ts'
+import { ClientBotRegistry } from './registry.ts'
 
 export interface ClientDraft { revision: string; text: string }
 export interface DraftRecovery extends ClientDraft { id: string; conversationId: string; expectedRevision: string | null }
@@ -52,6 +53,14 @@ function revision(value: string | null): void { if (value !== null) identifier(v
 /** Business state uses the caller's profile Store, never host-specific files or databases. */
 export class ClientState {
   constructor(private readonly store: Store) {}
+
+  /** A registered Bot's Web composer aliases its native conversation identity. */
+  composerKey(key: string): string {
+    if (!key.startsWith('bot:')) return key
+    const profile = new ClientBotRegistry(this.store).getProfile(key.slice(4))
+    if (!profile) throw new Error('Unknown composer Bot')
+    return profile.conversationId
+  }
 
   /** A clear leaves a tombstone: absence of text must not reset CAS history. */
   readDraftState(conversationId: string): { draft: ClientDraft | null; revision: string | null } {
