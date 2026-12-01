@@ -25,6 +25,9 @@ import { parseMcpServers } from '../harness/mcp-config.ts'
 import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { rejectLegacyConfig } from '../env/legacy-config.ts'
 import { LOCAL_AGENTS_FILE, loadLocalAgents } from '../env/local-agents.ts'
+import { tryOwnerSkill } from '../env/skill-trial.ts'
+import { createOwnerSkill, updateOwnerSkill } from '../env/skill-authoring.ts'
+import { validateOwnerSkill } from '../env/skill-validation.ts'
 import { SKILLS_DIR, SKILL_FILE, SkillRegistry } from '../env/skills.ts'
 import { loadRoutines, ROUTINES_ENV, ROUTINES_FILE } from '../harness/routines.ts'
 import { CONNECTORS_FILE, loadConnectorConfig } from '../connectors/config.ts'
@@ -254,6 +257,10 @@ function help(): void {
                             # the layered system prompt and where each layer comes from
   pnpm lofibot agents [--json]  # local specialist agents configured for delegation
   pnpm lofibot skills [--json]  # owner-authored playbooks the agent can load
+  pnpm lofibot skills validate <id> # check a skill’s frontmatter and local references
+  pnpm lofibot skills create <id> --description <text> <body> # create a validated owner skill
+  pnpm lofibot skills update <id> --expect-digest <sha256> --file <path> # update a validated owner skill
+  pnpm lofibot skills try <id> --expect <text> <task> # exercise a skill in one fresh text-only request
   pnpm lofibot routines [--json]  # owner-defined recurring work and its channel
   pnpm lofibot evolution run|approve|rollback|status  # offline deliver-gate strategy evolution (fixture dataset)
   pnpm lofibot recovery-effects <ticketId> [retry|acknowledge <effectId>] [--json]
@@ -1337,6 +1344,42 @@ async function main(): Promise<void> {
         `${routine.id.padEnd(24)}${schedule}  ${routine.source}:${routine.thread}  ${routine.prompt}`,
       )
     }
+    return
+  }
+  if (cmd === 'skills' && sub === 'create') {
+    const [id, flag, description, body, ...rest] = process.argv.slice(4)
+    if (!id || flag !== '--description' || !description || body === undefined || rest.length) {
+      throw new Error('usage: lofibot skills create <id> --description <text> <body>')
+    }
+    console.log(JSON.stringify(createOwnerSkill(home, id, description, body), null, 2))
+    return
+  }
+  if (cmd === 'skills' && sub === 'update') {
+    const [id, digestFlag, digest, fileFlag, file, ...rest] = process.argv.slice(4)
+    if (!id || digestFlag !== '--expect-digest' || !digest || fileFlag !== '--file' || !file || rest.length) {
+      throw new Error('usage: lofibot skills update <id> --expect-digest <sha256> --file <path>')
+    }
+    console.log(JSON.stringify(updateOwnerSkill(home, id, digest, file), null, 2))
+    return
+  }
+  if (cmd === 'skills' && sub === 'try') {
+    const [id, flag, expected, ...input] = process.argv.slice(4)
+    const task = input.join(' ').trim()
+    if (!id || flag !== '--expect' || !expected || !task) {
+      throw new Error('usage: lofibot skills try <id> --expect <text> <task>')
+    }
+    if (preflightToolPermissions(home, process.env)) throw new Error('restricted tool permissions do not support skill trials')
+    const result = await tryOwnerSkill(home, id, task, expected)
+    console.log(JSON.stringify(result, null, 2))
+    if (!result.ok) process.exitCode = 1
+    return
+  }
+  if (cmd === 'skills' && sub === 'validate') {
+    const id = process.argv[4]
+    if (!id || process.argv.length !== 5) throw new Error('usage: lofibot skills validate <id>')
+    const result = validateOwnerSkill(home, id)
+    console.log(JSON.stringify(result, null, 2))
+    if (!result.ok) process.exitCode = 1
     return
   }
   if (cmd === 'skills') {
