@@ -159,3 +159,5 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 Read-only agents `audit_dead_code` and `audit_duplication` completed discovery; `review_simplification` and `security_simplification` approved the initial source diff. Both reviewers approved expanded dispatch removal at `d823e81`; no findings retained. All writes, state and integration remain with the main orchestrator.
 
 - Remote-runtime cleanup: `audit_duplication` checked equivalents; `review_simplification` and `security_simplification` independently approved the source diff; no retained findings. Main session owns implementation and integration.
+
+- Duplicate cleanup: isolated env/channel, core and test workers returned `2d624e4`, `c6ede45`, `7fbc4eb`; scoped commits cherry-picked onto main `b24bb6b`. Fresh `dedup_review` and `dedup_security` independently approved the integrated source; main owns state/integration.
