@@ -605,3 +605,5 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ## 2026-12-01 layered simplification
 
 Owner priority: concise/lightweight code; explicitly remove disconnected dispatch/RSI despite open #177/#187. Adopt the pinned layered-code-review skill, remove proven unused entry points, consolidate equivalent repeated logic, and verify without weakening tests. Audit and deferred items: [CODE_SIMPLIFICATION_REVIEW.md](CODE_SIMPLIFICATION_REVIEW.md). Current branch: `codex/layered-review-cleanup`, base `36663f6`. No implementation is marked integrated until normal PR/CI/owner gates complete.
+
+- Remote-runtime simplification (base `49aad78`, code `712c122`): two equivalent consolidations, source −30 lines; local full gate and independent reviews passed; PR/CI next.
