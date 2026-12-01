@@ -156,3 +156,8 @@ Audit and evidence: docs/dev-loop-runs/2026-12-01-tool-system/00-audit.md and ar
 Evidence: 13 focused files / 89 tests passed; separate 37 boundary tests overlap that set. New contract harness is RED: 5 contracts failed as expected on the unfixed baseline. Real locked OpenTelemetry SDK and local stdio fixtures used; no live model, remote side effect or production deployment. Source remains unchanged. Independent audit review APPROVE; architecture review APPROVE after module ownership, child execution isolation and small-PR sequencing corrections. Owner design review is next. No implementation PR opened or merged; no full-suite or integration pass claimed.
 
 Next: owner review of the concrete design, then implementation planning, failing regression tests, small scoped PRs, independent code/security review and integration verification. Existing PR274/276 are not incorporated automatically. Main session alone owns project state.
+## 2026-12-01 simplification audit
+
+Read-only agents `audit_dead_code` and `audit_duplication` completed discovery; `review_simplification` and `security_simplification` approved the initial source diff. Both reviewers approved expanded dispatch removal at `d823e81`; no findings retained. All writes, state and integration remain with the main orchestrator.
+
+- Remote-runtime cleanup: `audit_duplication` checked equivalents; `review_simplification` and `security_simplification` independently approved the source diff; no retained findings. Main session owns implementation and integration.

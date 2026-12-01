@@ -157,7 +157,7 @@ export function startServeChannels(options: StartServeChannelsOptions): StartedS
     let running: Promise<unknown>
     try {
       // Invoke immediately (not in a microtask) so both outboxes finish their
-      // startup `requeueSending()` pass before either can flush.
+      // startup uncertain-send recovery pass before either can flush.
       running = start()
     } catch (error) {
       log(`[${name}] loop stopped error=${messageOf(error)}`)

@@ -96,6 +96,11 @@ Rules:
 
 ### 5. Review
 
+- Apply [layered-code-review](../layered-code-review/SKILL.md) and
+  [the repository guide](../../../docs/CODE_REVIEW_METHOD.md): run checks,
+  separate discovery from challenge, bind evidence to the reviewed head,
+  and distinguish Important / Nit / Pre-existing findings.
+
 - Run the independent `code-reviewer` for every PR; add `security-reviewer`
   for auth, credentials, filesystem, shell, network, or untrusted input, and
   `qa-engineer` for non-trivial behavior.

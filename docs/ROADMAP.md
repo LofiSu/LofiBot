@@ -44,7 +44,7 @@
 Use `docs/DEVELOPMENT_STATUS.md` for the maintainer checkpoint. Summary before the matrices below:
 
 - **On `main` (offline/CI; real accounts mostly not accepted):** Muse-style prompts (#171); three-answer approvals + fill-only vault (#173, CLI-only); Google Workspace connectors + index + event wake (#174, default off); browser errand adapter (#172, default off); writable Peanut workspace (#175); execution receipts (#182); controlled evolution v1 (#168, not full RSI); idle self-wake (#170); deployment probes (#167); T48 harness (#166); remote mesh placement (#165); recovery/sandbox health (#164, #163); read-only local UI with paused tickets and SSE updates (#185, #189); CLI/GitHub/Feishu/iMessage/A2A, including Feishu 1:1 conversation-first (#188), short direct messages (#180), and stale-ingress filtering (#184).
-- **Pending integration:** [#183](https://github.com/LofiSu/LofiBot/pull/183) (RSI proposal ingest and scheduler); [#187](https://github.com/LofiSu/LofiBot/pull/187) (owner GitHub issue polling, opt-in @ dispatch, and implementer); [#177](https://github.com/LofiSu/LofiBot/pull/177) (overlapping issue poll and RSI work with a stale base and merge conflicts; blocked pending replacement of the production scheduler wiring).
+- **Superseded 2026-12-01:** The owner chose lightweight code over connecting the dispatch/RSI scaffold associated with #183/#187/#177. Remove that unused subsystem; those PRs are not current integration targets.
 - **Still missing / blocked:** full RSI loop; standalone conversational desktop; default GitHub @ issue poll; formal release; real-channel acceptance.
 - **CI at `840386e`:** `typecheck and test` was in progress at review time. See [Actions run 45975345608](https://github.com/LofiSu/LofiBot/actions/runs/45975345608).
 
@@ -247,7 +247,7 @@ Doc hygiene, not false claims:
 **P0-2. Remove the stale opt-in documentation — resolved by #41 and #51.**
 `PLAN.md` and both READMEs were aligned in #41; `docs/install.md:62`,
 `docs/zh/install.md:63`, `docs/ARCHITECTURE_REVIEW.zh.md:7,17`, and
-`docs/CODE_REVIEW_METHOD.md:52` were fixed in #51. The only remaining matches
+the [historical review-guide change](https://github.com/LofiSu/LofiBot/pull/51/files) were fixed in #51. The only remaining matches
 are the two explicit negations in `PLAN.md:883,1056`.
 
 **P0-3. Put `docs/MODULES.md` on `main` and fix the runner claim — resolved by

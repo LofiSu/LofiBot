@@ -1095,7 +1095,7 @@ export class Harness {
   }
 }
 
-export async function runTurn(input: {
+interface TurnInput {
   tracing?: AgentTracing
   model: Model
   tools: ToolRegistry
@@ -1113,7 +1113,9 @@ export async function runTurn(input: {
   /** Return a reason to stop this turn before the next model call or tool call. */
   pause?: () => string | undefined
   onModelFailure?: () => void
-}): Promise<void> {
+}
+
+export async function runTurn(input: TurnInput): Promise<void> {
   return withSessionRole(input.session.role, () => input.tracing
     ? input.tracing.run('agent.turn', 'CHAIN', {
       'session.id': input.session.id,
@@ -1124,24 +1126,7 @@ export async function runTurn(input: {
     : runTurnBody(input))
 }
 
-async function runTurnBody(input: {
-  tracing?: AgentTracing
-  model: Model
-  tools: ToolRegistry
-  journal: SessionJournal
-  log: (line: string) => void
-  metrics: Metrics
-  redact: (text: string) => string
-  session: { id: string; role: Role; ticketId?: string; assignmentId?: string }
-  prompt: string
-  evidenceText?: string | null
-  prompts?: PromptFiles
-  localAgents?: readonly LocalAgentInfo[]
-  skills?: readonly SkillInfo[]
-  maxSteps?: number
-  pause?: () => string | undefined
-  onModelFailure?: () => void
-}): Promise<void> {
+async function runTurnBody(input: TurnInput): Promise<void> {
   const label = input.session.role === 'router'
     ? 'MainSession'
     : input.session.role === 'worker' ? 'ExecutorSession' : 'WatchdogSession'
