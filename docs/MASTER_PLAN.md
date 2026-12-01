@@ -605,3 +605,7 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 ## 2026-12-01 layered simplification
 
 Owner priority: concise/lightweight code; explicitly remove disconnected dispatch/RSI despite open #177/#187. Adopt the pinned layered-code-review skill, remove proven unused entry points, consolidate equivalent repeated logic, and verify without weakening tests. Audit and deferred items: [CODE_SIMPLIFICATION_REVIEW.md](CODE_SIMPLIFICATION_REVIEW.md). Current branch: `codex/layered-review-cleanup`, base `36663f6`. No implementation is marked integrated until normal PR/CI/owner gates complete.
+
+## M1 clear local Trace viewer — 2026-12-01
+
+Owner narrowed the current goal to complete, clear execution traces and selected a local three-pane debugger. M1 viewer adds task list, chronological steps and input/output/error inspection over retained data; no dashboard expansion, account authorization or cloud migration. Local and real-browser acceptance passed; normal PR/CI integration remains required.
