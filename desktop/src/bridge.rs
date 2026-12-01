@@ -492,9 +492,15 @@ pub(crate) fn agent_home() -> io::Result<PathBuf> {
 }
 
 pub(crate) fn shared_request(method: &str, path: &str, body: Option<serde_json::Value>) -> io::Result<serde_json::Value> {
+    shared_request_with_home(None, method, path, body)
+}
+pub(crate) fn shared_request_in(home: &Path, method: &str, path: &str, body: Option<serde_json::Value>) -> io::Result<serde_json::Value> {
+    shared_request_with_home(Some(home), method, path, body)
+}
+fn shared_request_with_home(home: Option<&Path>, method: &str, path: &str, body: Option<serde_json::Value>) -> io::Result<serde_json::Value> {
     let mut request = serde_json::json!({"method": method, "path": path});
     if let Some(body) = body { request["body"] = body; }
-    let response = shared_cli_json(&["client", "--native-request"], Some(request))?;
+    let response = shared_cli_json_in(&["client", "--native-request"], Some(request), home)?;
     if response.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
         return Err(io::Error::other("Shared backend request failed"));
     }
@@ -502,8 +508,13 @@ pub(crate) fn shared_request(method: &str, path: &str, body: Option<serde_json::
 }
 
 fn shared_cli_json(args: &[&str], body: Option<serde_json::Value>) -> io::Result<serde_json::Value> {
+    shared_cli_json_in(args, body, None)
+}
+fn shared_cli_json_in(args: &[&str], body: Option<serde_json::Value>, home: Option<&Path>) -> io::Result<serde_json::Value> {
     use std::io::Read;
-    let mut child = shared_cli().args(args).stdin(Stdio::piped())
+    let mut command = shared_cli();
+    if let Some(home) = home { command.env("LOFIBOT_HOME", home); }
+    let mut child = command.args(args).stdin(Stdio::piped())
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let output = child.stdout.take().unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();

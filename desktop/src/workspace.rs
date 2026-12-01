@@ -206,7 +206,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         "Select a conversation in this project or start a new one.".into()
     };
     let input = text_input(&chat.draft, type_::BODY)
-        .key("composer")
+        .key("composer").disabled(chat.close_checkpoint.is_some())
         .label("Message")
         .placeholder("Message LofiBot", theme.text_secondary)
         .color(theme.text)

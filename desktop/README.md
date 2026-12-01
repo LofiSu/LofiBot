@@ -1,8 +1,8 @@
 # LofiBot desktop
 
-The desktop client uses Rune for native GPU drawing, text shaping, layout, animations, and headless rendering. It launches the existing Node Agent over a private standard-input/output pipe when the window opens. Responses appear as the Agent produces complete reply messages. Task status and approval notices appear within the turn.
+The desktop client uses Rune for native GPU drawing, text shaping, layout, animations, and headless rendering. It launches a thin Node protocol adapter over a private standard-input/output pipe. The adapter attaches the shared resident backend; it does not construct a Runtime or open a business Store. Responses appear as the Agent produces complete reply messages. Task status and approval notices appear within the turn.
 
-The native window has a persisted conversation sidebar, an OpenCode Rune session timeline with Markdown and highlighted code, a fixed composer, and a collapsible details panel. Its activity tab lists events from the current process. The app embeds five pixel avatars, with LofiBot as the main identity and four status faces for idle, working, approval, and completion.
+The native window has a persisted conversation sidebar, an OpenCode Rune session timeline with Markdown and highlighted code, a fixed composer, and a collapsible details panel. Its activity tab lists events from the current process. The existing Rune workspace now uses a light three-column layout with a searchable conversation sidebar, rounded composer and collapsible details panel. Existing project inspection, terminal and timeline modules are retained.
 
 ## Run from source
 
@@ -54,3 +54,9 @@ pnpm run test:desktop-memory:live
 This verifies Worker memory with desktop conversation scopes in an isolated temporary store and synthetic data. It checks paraphrased recall, continuity after reopening the store, selection between similar records, replacement of an old value, Chinese recall of an English note, and isolation from a new conversation. The test calls the configured model directly without starting the desktop window or an embedded gateway. The offline test command skips this live acceptance.
 
 See [third-party notices](THIRD_PARTY_NOTICES.md) for upstream sound and terminal input code.
+
+## Shared configuration and state
+
+The CLI owns profile resolution. Desktop settings, drafts (including revision/CAS recovery) and project assignments use the same authenticated backend APIs and `lofibot.db` as dsh. No desktop JSON state or preferences database is written. Terminal OS lease files coordinate live resources only. No legacy import or backup is provided.
+
+The window defers closing while draft writes are unconfirmed; a failed save leaves the window open for retry. Backend discovery and initial preferences load run off the Rune thread.

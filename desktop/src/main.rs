@@ -110,6 +110,8 @@ struct InterruptedSend {
 
 struct Chat {
     search: TextEdit,
+    close_checkpoint: Option<(std::time::Instant, Receiver<std::io::Result<()>>, u64)>,
+    profile_events: Option<Receiver<std::io::Result<(std::path::PathBuf, settings::WorkspaceSettings)>>>,
     draft: TextEdit,
     drafts: Option<drafts::Drafts>,
     draft_revision: u64,
@@ -175,6 +177,8 @@ impl Default for Chat {
     fn default() -> Self {
         Self {
             search: TextEdit::new(""),
+            close_checkpoint: None,
+            profile_events: None,
             draft: TextEdit::new(""),
             drafts: None,
             draft_revision: 0,
@@ -280,6 +284,10 @@ impl Chat {
 
     fn restore_desktop_profile(&mut self, home: std::path::PathBuf, explicit_conversation: bool, waker: Waker) {
         self.restore_workspace_settings(&home, explicit_conversation);
+        self.open_profile_writers(home, waker);
+    }
+
+    fn open_profile_writers(&mut self, home: std::path::PathBuf, waker: Waker) {
         match drafts::Drafts::open(&home, waker.clone()) {
             Ok(drafts) => {
                 self.drafts = Some(drafts);
@@ -1270,7 +1278,13 @@ impl Chat {
     }
 
     fn restore_workspace_settings(&mut self, home: &std::path::Path, explicit_conversation: bool) {
-        let stored = settings::load(home);
+        match settings::try_load(home) {
+            Ok(stored) => self.apply_workspace_settings(home, stored, explicit_conversation),
+            Err(_) => self.settings_error = true,
+        }
+    }
+
+    fn apply_workspace_settings(&mut self, home: &std::path::Path, stored: settings::WorkspaceSettings, explicit_conversation: bool) {
         self.audio = stored.audio;
         self.notifications = stored.notifications;
         self.inspector = stored.inspector;
@@ -1390,6 +1404,17 @@ impl Chat {
         });
     }
 
+    fn request_close(&mut self) -> rune::CloseResponse {
+        if self.fixture || self.drafts.is_none() { return rune::CloseResponse::Close; }
+        if self.close_checkpoint.is_some() { return rune::CloseResponse::Defer; }
+        self.save_draft();
+        match self.drafts.as_ref().unwrap().checkpoint() {
+            Ok(receipt) => self.close_checkpoint = Some((std::time::Instant::now(), receipt, self.draft_revision)),
+            Err(_) => self.draft_error = Some("草稿尚未保存，窗口保持打开；请重试。"),
+        }
+        rune::CloseResponse::Defer
+    }
+
     fn close(&mut self, _: &mut Tx) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.terminal.shutdown();
@@ -1406,6 +1431,37 @@ impl Chat {
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if let Some(events) = &self.profile_events {
+            match events.try_recv() {
+                Ok(Ok((home, stored))) => {
+                    self.profile_events = None;
+                    self.apply_workspace_settings(&home, stored, std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION").is_some());
+                    if let Some(waker) = self.waker.clone() { self.open_profile_writers(home, waker); }
+                    self.update_projects(ProjectOperation::Load);
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.profile_events = None;
+                    self.settings_error = true;
+                    self.connection_error = Some("无法连接统一后台，请检查配置后重试。".into());
+                    self.checking_model = false;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((started, receipt, revision)) = &self.close_checkpoint {
+            match receipt.try_recv() {
+                Ok(Ok(())) if *revision == self.draft_revision => { self.close_checkpoint = None; tx.close_window(); }
+                Ok(_) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.close_checkpoint = None;
+                    self.draft_error = Some("草稿尚未保存，窗口保持打开；请重试。" );
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) if started.elapsed() >= std::time::Duration::from_secs(5) => {
+                    self.close_checkpoint = None;
+                    self.draft_error = Some("保存草稿超时，窗口保持打开；请重试。" );
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => { tx.wake_after(std::time::Duration::from_millis(50)); }
+            }
+        }
         let files_changed = self.files.as_mut().is_some_and(file_browser::FileBrowser::poll);
         let git_changed = self.git.as_mut().is_some_and(git_browser::GitBrowser::poll);
         let drafts_changed = self.poll_drafts();
@@ -1518,19 +1574,15 @@ fn main() {
             chat.timeline_view.setup(waker.clone(), chat.fixture);
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
-                match bridge::agent_home() {
-                    Ok(home) => chat.restore_desktop_profile(
-                        home,
-                        std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION").is_some(),
-                        waker.clone(),
-                    ),
-                    Err(_) => {
-                        chat.settings_error = true;
-                        chat.draft_save_failed = true;
-                    }
-                }
+                let (send, receive) = std::sync::mpsc::channel();
+                let wake = waker.clone();
                 chat.waker = Some(waker);
-                chat.update_projects(ProjectOperation::Load);
+                chat.profile_events = Some(receive);
+                std::thread::spawn(move || {
+                    let result = bridge::agent_home().and_then(|home| settings::try_load(&home).map(|stored| (home, stored)));
+                    let _ = send.send(result);
+                    wake();
+                });
             }
         }),
         poll: Some(Chat::poll),
@@ -1541,6 +1593,7 @@ fn main() {
     .settle_ready(std::time::Duration::from_secs(10), |chat| {
         chat.fixture || chat.history.is_some() || chat.connection_error.is_some()
     })
+    .on_close_request(|chat, _| chat.request_close())
     .on_close(Chat::close)
     .on_quit(Chat::close)
     .run();
