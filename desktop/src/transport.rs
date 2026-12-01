@@ -212,6 +212,22 @@ fn timeout(reader: &BufReader<TcpStream>, deadline: Instant) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Local request timed out."))?;
     reader.get_ref().set_read_timeout(Some(remaining))
 }
+fn read_exact_before(
+    reader: &mut BufReader<TcpStream>,
+    mut bytes: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        timeout(reader, deadline)?;
+        match reader.read(bytes) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, INVALID)),
+            Ok(count) => bytes = &mut bytes[count..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
 fn header_line(
     reader: &mut BufReader<TcpStream>,
     total: &mut usize,
@@ -219,9 +235,8 @@ fn header_line(
 ) -> io::Result<String> {
     let mut bytes = Vec::new();
     loop {
-        timeout(reader, deadline)?;
         let mut byte = [0];
-        reader.read_exact(&mut byte)?;
+        read_exact_before(reader, &mut byte, deadline)?;
         *total += 1;
         if *total > MAX_HEADERS {
             return Err(bad());
@@ -285,6 +300,7 @@ impl Read for Body {
             .len()
             .min(available)
             .min(self.limit.saturating_sub(self.total).saturating_add(1));
+        timeout(&self.reader, self.deadline)?;
         let count = self.reader.read(&mut buffer[..read_size])?;
         if count == 0 {
             if self.chunked || self.remaining.is_some_and(|left| left > 0) {
@@ -301,7 +317,7 @@ impl Read for Body {
             self.chunk_remaining -= count;
             if self.chunk_remaining == 0 {
                 let mut end = [0; 2];
-                self.reader.read_exact(&mut end)?;
+                read_exact_before(&mut self.reader, &mut end, self.deadline)?;
                 if end != *b"\r\n" {
                     return Err(bad());
                 }
@@ -364,6 +380,38 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+    #[test]
+    fn chunk_delimiter_cannot_extend_the_absolute_deadline() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.write_all(b"1\r\n").unwrap();
+            for part in [b"x", b"\r", b"\n"] {
+                std::thread::sleep(Duration::from_millis(150));
+                if socket.write_all(part).is_err() {
+                    break;
+                }
+            }
+        });
+        let socket = TcpStream::connect(address).unwrap();
+        let mut body = Body {
+            reader: BufReader::new(socket),
+            remaining: None,
+            chunked: true,
+            chunk_remaining: 0,
+            finished: false,
+            total: 0,
+            limit: 1024,
+            deadline: Instant::now() + Duration::from_millis(200),
+        };
+        // Every fragment arrives inside the initial timeout, but the delimiter
+        // must not restart that timeout after the absolute deadline expires.
+        let result = body.read(&mut [0; 1]);
+        drop(body);
+        worker.join().unwrap();
+        assert!(result.is_err(), "late chunk delimiter returned {result:?}");
     }
     #[test]
     fn authenticates_only_fixed_loopback_and_reads_json() {
