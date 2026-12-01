@@ -78,6 +78,7 @@ import { SkillRegistry } from './env/skills.ts'
 import { persistToolPermissions, preflightToolPermissions, storedRestrictedToolPermissions } from './harness/tool-permissions.ts'
 import { ToolRegistry } from './harness/tools.ts'
 import {
+  googleCredentialBinding,
   loadConnectorConfig,
   normalizeConnectorConfig,
   resolveGoogleCredentials,
@@ -825,7 +826,12 @@ export class Runtime {
       },
     })
     const now = opts.now ?? (() => new Date().toISOString())
-    const connectorIndex = new ConnectorIndex(store, { redact, now: () => new Date(now()) })
+    const connectorBinding = googleCredentials && googleCredentialBinding(googleCredentials)
+    const connectorIndex = new ConnectorIndex(store, {
+      redact,
+      now: () => new Date(now()),
+      ...(connectorBinding ? { credentialBinding: connectorBinding } : {}),
+    })
     let connectorApi = opts.connectorApi
     if (!connectorApi && connectorConfig.enabled) {
       if (!googleCredentials) {
@@ -1002,6 +1008,7 @@ export class Runtime {
       store,
       config: connectorConfig,
       index: connectorIndex,
+      ...(connectorBinding ? { credentialBinding: connectorBinding } : {}),
       ...(connectorApi ? { api: connectorApi } : {}),
       proactive: proactiveConfig,
       admission,

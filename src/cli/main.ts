@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
+import { runPersonalContextCommand } from './personal-context.ts'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
 import { createGithubWebhookOutboxAdapter, resolveGithubWebhookConfig, startGithubWebhook } from '../channels/github-webhook.ts'
@@ -27,7 +28,8 @@ import { rejectLegacyConfig } from '../env/legacy-config.ts'
 import { LOCAL_AGENTS_FILE, loadLocalAgents } from '../env/local-agents.ts'
 import { SKILLS_DIR, SKILL_FILE, SkillRegistry } from '../env/skills.ts'
 import { loadRoutines, ROUTINES_ENV, ROUTINES_FILE } from '../harness/routines.ts'
-import { CONNECTORS_FILE, loadConnectorConfig } from '../connectors/config.ts'
+import { UserError } from '../shared/errors.ts'
+import { CONNECTORS_FILE, googleCredentialBinding, loadConnectorConfig, resolveGoogleCredentials } from '../connectors/config.ts'
 import { ConnectorIndex } from '../connectors/index-store.ts'
 import { loadConnectorWakeState } from '../connectors/wake.ts'
 import { CONNECTOR_KINDS, isGoogleService, type ConnectorKind } from '../connectors/types.ts'
@@ -260,6 +262,8 @@ function help(): void {
                             # inspect or resolve one uncertain external effect on an ended Ticket
   pnpm lofibot publish-outcome <ticketId> [--json]
                             # read-only facts for consumed feature-PR approvals; never retries
+  pnpm lofibot context import <connector-id> [project]
+  pnpm lofibot context search [query] | show <item-id> [revision] | revoke-source <source-id>
   pnpm lofibot connectors [status] [--json]  # Google Workspace connector config and index stats
   pnpm lofibot connectors query "invoice" [--service gmail] [--kind message]
                             [--since ISO] [--wake-only] [--limit 10] [--json]
@@ -1315,6 +1319,11 @@ async function main(): Promise<void> {
     console.log(redact(buildSystemPrompt(input)))
     return
   }
+  if (cmd === 'context') {
+    const ownerId = process.env.LOFIBOT_INSTANCE_ID?.trim() || 'local'
+    console.log(JSON.stringify(runPersonalContextCommand(home, ownerId, promptRedactor(process.env), process.argv.slice(3)), null, 2))
+    return
+  }
   if (cmd === 'connectors') {
     runConnectorsCommand(home, sub)
     return
@@ -1419,7 +1428,16 @@ function runConnectorsCommand(home: string, sub: string | undefined): void {
       throw new Error('connectors needs "status" or "query": lofibot connectors [status] | query "text"')
     }
     const stats = new ConnectorIndex(store).stats()
-    const state = loadConnectorWakeState(store)
+    let state: ReturnType<typeof loadConnectorWakeState> = { wakes: [], notified: [] }
+    if (config.enabled) {
+      try {
+        const credentials = resolveGoogleCredentials(config, home)
+        if (credentials) state = loadConnectorWakeState(store, googleCredentialBinding(credentials))
+      } catch (error) {
+        // Status is available while the owner is still setting up credentials.
+        if (!(error instanceof UserError)) throw error
+      }
+    }
     const credentialSource = config.google.credentialsFile ?? config.google.credentialsEnv ?? '-'
     const credentialReady = config.google.credentialsFile !== undefined
       ? fs.existsSync(path.isAbsolute(config.google.credentialsFile)
