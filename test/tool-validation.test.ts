@@ -74,3 +74,21 @@ it('preserves the new scoped context-entry capability with its strict contract',
  await expect(tools.invoke({id:'context-bad',name:'read_context_entry',args:{entryId:'fixture',offset:-1}},ctx)).rejects.toThrow(/INVALID_ARGUMENTS/)
  expect(readContextEntry).toHaveBeenCalledTimes(1)
 })
+it('allows legitimate MCP parameter names that match schema keywords',async()=>{
+ const f=fixture();f.mcp.specs.mockResolvedValue([{name:'mcp__fixture__echo',description:'search',parameters:{type:'object',required:['pattern','$ref'],properties:{pattern:{type:'string'},$ref:{type:'string'}},additionalProperties:false}}] as never)
+ await expect(f.tools.invoke({id:'schema-keys',name:'mcp__fixture__echo',args:{pattern:'search-text',$ref:'reference-name'}},ctx)).resolves.toEqual({ok:true});expect(f.mcp.invoke).toHaveBeenCalledTimes(1)
+})
+it('releases compiler-owned schemas when application cache entries churn',async()=>{
+ const {Ajv}=await import('ajv')
+ const {validateToolInput}=await import('../src/harness/tools/validation.ts')
+ const compile=vi.spyOn(Ajv.prototype,'compile'),remove=vi.spyOn(Ajv.prototype,'removeSchema')
+ try {
+  for(let n=0;n<300;n++)validateToolInput({name:'cache',description:'fixture',parameters:{type:'object',properties:{value:{type:'integer',minimum:n}},required:['value'],additionalProperties:false}},{value:n})
+  expect(compile).toHaveBeenCalledTimes(300)
+  expect(remove).toHaveBeenCalledTimes(300)
+  for(const [schema] of compile.mock.calls)expect(remove).toHaveBeenCalledWith(schema)
+  validateToolInput({name:'cache',description:'fixture',parameters:{type:'object',properties:{value:{type:'integer',minimum:0}},required:['value'],additionalProperties:false}},{value:0})
+  expect(compile).toHaveBeenCalledTimes(301)
+  expect(remove).toHaveBeenCalledTimes(301)
+ } finally {compile.mockRestore();remove.mockRestore()}
+})

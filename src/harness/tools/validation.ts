@@ -10,17 +10,36 @@ const MAX_CACHE_ENTRIES = 256
 
 function assertBoundedSchema(schema: unknown): void {
   let nodes = 0
-  const visit = (value: unknown, depth: number): void => {
+  const bound = (value: unknown, depth: number): void => {
     if (++nodes > 4096 || depth > 32) throw new UserError('SCHEMA_UNSUPPORTED: schema exceeds supported limits')
-    if (!value || typeof value !== 'object') return
-    for (const [key, child] of Object.entries(value)) {
-      // External references and arbitrary regex execution are outside the supported dialect.
-      if (key === '$ref' && (typeof child !== 'string' || !child.startsWith('#/'))) throw new UserError('SCHEMA_UNSUPPORTED: external references are disabled')
-      if (key === 'pattern' || key === 'patternProperties') throw new UserError('SCHEMA_UNSUPPORTED: regular expression schemas are disabled')
-      visit(child, depth + 1)
+    if (value && typeof value === 'object') for (const child of Object.values(value)) bound(child, depth + 1)
+  }
+  bound(schema, 0)
+  const visitSchema = (value: unknown): void => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return
+    const node = value as Record<string, unknown>
+    if (node.$ref !== undefined && (typeof node.$ref !== 'string' || !node.$ref.startsWith('#/'))) {
+      throw new UserError('SCHEMA_UNSUPPORTED: external references are disabled')
+    }
+    if (node.pattern !== undefined || node.patternProperties !== undefined) {
+      throw new UserError('SCHEMA_UNSUPPORTED: regular expression schemas are disabled')
+    }
+    // These maps have user-defined names as keys, not schema keywords.
+    for (const key of ['properties', '$defs', 'definitions', 'dependentSchemas']) {
+      const map = node[key]
+      if (map && typeof map === 'object') for (const child of Object.values(map)) visitSchema(child)
+    }
+    for (const key of ['items','additionalProperties','additionalItems','contains','not','if','then','else','propertyNames','unevaluatedProperties','unevaluatedItems']) {
+      const child = node[key]
+      if (Array.isArray(child)) child.forEach(visitSchema)
+      else visitSchema(child)
+    }
+    for (const key of ['allOf','anyOf','oneOf','prefixItems']) {
+      const children = node[key]
+      if (Array.isArray(children)) children.forEach(visitSchema)
     }
   }
-  visit(schema, 0)
+  visitSchema(schema)
 }
 
 export function validateToolInput(spec: ToolSpec, input: unknown): void {
@@ -29,7 +48,9 @@ export function validateToolInput(spec: ToolSpec, input: unknown): void {
   let validate = compiled.get(key)
   if (!validate) {
     assertBoundedSchema(spec.parameters)
-    try { validate = validator.compile(spec.parameters) } catch { throw new UserError('SCHEMA_UNSUPPORTED: tool schema cannot be validated') }
+    try { validate = validator.compile(spec.parameters) }
+    catch { throw new UserError('SCHEMA_UNSUPPORTED: tool schema cannot be validated') }
+    finally { validator.removeSchema(spec.parameters) }
     if (compiled.size >= MAX_CACHE_ENTRIES) compiled.delete(compiled.keys().next().value!)
     compiled.set(key, validate)
   }
