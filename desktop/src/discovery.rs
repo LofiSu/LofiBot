@@ -44,19 +44,6 @@ impl Connection {
     pub(crate) fn bearer(&self) -> &str {
         &self.token
     }
-    pub(crate) fn bootstrap_url(&self) -> Url {
-        let mut url = Url::parse(&self.address).unwrap();
-        let token: String = url::form_urlencoded::byte_serialize(self.token.as_bytes()).collect();
-        url.set_fragment(Some(&format!("token={}", token.replace('+', "%20"))));
-        url
-    }
-    pub(crate) fn allows(&self, candidate: &str) -> bool {
-        Url::parse(candidate).is_ok_and(|url| {
-            url.origin() == Url::parse(&self.address).unwrap().origin()
-                && url.username().is_empty()
-                && url.password().is_none()
-        })
-    }
 }
 fn invalid() -> io::Error {
     io::Error::other("Invalid local client discovery response")
@@ -119,20 +106,12 @@ mod tests {
         .unwrap()
     }
     #[test]
-    fn permits_only_discovered_origin() {
+    fn accepts_only_valid_loopback_discovery() {
         let connection = Connection::parse(&response("http://127.0.0.1:3210")).unwrap();
-        assert!(connection.allows("http://127.0.0.1:3210/path"));
-        for url in [
-            "http://127.0.0.1:3211/",
-            "https://example.com",
-            "file:///tmp/x",
-            "http://user@127.0.0.1:3210/",
-        ] {
-            assert!(!connection.allows(url));
-        }
+        assert_eq!(connection.port(), 3210);
         assert_eq!(
-            connection.bootstrap_url().fragment(),
-            Some("token=fixture-token-0123456789abcdef0123456789")
+            connection.bearer(),
+            "fixture-token-0123456789abcdef0123456789"
         );
     }
     #[test]
