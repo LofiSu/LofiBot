@@ -53,18 +53,20 @@ export async function runClientCommand(home: string, args: string[]): Promise<vo
     return
   }
   if (args.length !== 1 || args[0] !== '--daemon') throw new Error('Usage: lofibot client [--connect|--daemon|--stop]')
-  const backend = await startClientBackend({ home })
   await new Promise<void>((resolve, reject) => {
     let stopping = false
     const shutdown = (signal: NodeJS.Signals) => {
       if (stopping) { console.log(`[serve] second signal=${signal}; force exit`); process.exitCode = 1; process.exit(1) }
       stopping = true
       console.log(`[serve] shutdown signal=${signal}; draining (send again to force exit)`)
-      void backend.close().then(() => { cleanup(); resolve() }, error => { cleanup(); reject(error) })
+      void backend.then(value => value.close()).then(() => { cleanup(); resolve() }, error => { cleanup(); reject(error) })
     }
     const cleanup = () => { process.off('SIGINT', shutdown); process.off('SIGTERM', shutdown) }
     process.on('SIGINT', shutdown)
     process.on('SIGTERM', shutdown)
-    void backend.closed.then(() => { console.log('[serve] stopped'); cleanup(); resolve() }, error => { cleanup(); reject(error) })
+    // Install signal ownership before startup can publish its ready line. A
+    // signal during startup drains the same backend once it finishes opening.
+    const backend = startClientBackend({ home })
+    void backend.then(value => value.closed).then(() => { console.log('[serve] stopped'); cleanup(); resolve() }, error => { cleanup(); reject(error) })
   })
 }
