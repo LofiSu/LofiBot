@@ -1376,30 +1376,14 @@ export class Store {
       'SELECT id, session_id, ticket_id, name, status, created_at, finished_at FROM jobs WHERE id = ?',
     ).get(id) as Record<string, string | null> | undefined
     if (!row) return undefined
-    return {
-      id: String(row.id),
-      sessionId: String(row.session_id),
-      ticketId: String(row.ticket_id),
-      name: String(row.name),
-      status: row.status as JobRow['status'],
-      createdAt: String(row.created_at),
-      finishedAt: row.finished_at ? String(row.finished_at) : undefined,
-    }
+    return jobFromRow(row)
   }
 
   listJobs(): JobRow[] {
     const rows = this.db.prepare(
       'SELECT id, session_id, ticket_id, name, status, created_at, finished_at FROM jobs ORDER BY rowid',
     ).all() as Record<string, string | null>[]
-    return rows.map(row => ({
-      id: String(row.id),
-      sessionId: String(row.session_id),
-      ticketId: String(row.ticket_id),
-      name: String(row.name),
-      status: row.status as JobRow['status'],
-      createdAt: String(row.created_at),
-      finishedAt: row.finished_at ? String(row.finished_at) : undefined,
-    }))
+    return rows.map(jobFromRow)
   }
 
   upsertSession(row: SessionRow): void {
@@ -1598,6 +1582,18 @@ export class Store {
       'INSERT INTO artifacts(id, ticket_id, path, created_at) VALUES(?, ?, ?, ?)',
     ).run(id, ticketId, filePath, new Date().toISOString())
     return id
+  }
+}
+
+function jobFromRow(row: Record<string, string | null>): JobRow {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    ticketId: String(row.ticket_id),
+    name: String(row.name),
+    status: row.status as JobRow['status'],
+    createdAt: String(row.created_at),
+    finishedAt: row.finished_at ? String(row.finished_at) : undefined,
   }
 }
 
