@@ -65,7 +65,14 @@ export class ToolExecutor {
       const receipt = { version:1,executionId,tool:spec.name,...input.scope,
         callId:call.id,argsDigest:createHash('sha256').update(JSON.stringify(call.args)).digest('hex'),
         startedAt:new Date().toISOString(),outcome:'running' }
-      if (input.store?.isOpen) input.store.putDoc('tool_execution',executionId,receipt)
+      if (input.store?.isOpen) input.store.atomic(() => {
+        if (input.scope?.turnId) {
+          const identity = JSON.stringify([input.scope.sessionId,input.scope.turnId,call.id])
+          if (input.store!.getDoc('tool_call_claim',identity)) throw new ToolBoundaryError('DUPLICATE_TOOL_CALL','call identity was already claimed in this turn')
+          input.store!.putDoc('tool_call_claim',identity,{executionId})
+        }
+        input.store!.putDoc('tool_execution',executionId,receipt)
+      })
       let data: T
       try { data = await input.invoke() }
       catch (error) {

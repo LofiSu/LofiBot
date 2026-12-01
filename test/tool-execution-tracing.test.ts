@@ -79,7 +79,7 @@ it('reports export failure when the exporter never calls back',async()=>{
 it.each([false,true])('does not report success when configured receipt store closes (beforeDispatch=%s)',async(beforeDispatch)=>{
  let open=!beforeDispatch,effects=0
  const receipts:unknown[]=[]
- const store={get isOpen(){return open},putDoc:(_kind:string,_id:string,value:unknown)=>receipts.push(value)} as unknown as Store
+ const store={get isOpen(){return open},atomic:<T>(run:()=>T)=>run(),putDoc:(_kind:string,_id:string,value:unknown)=>receipts.push(value)} as unknown as Store
  const execution=new ToolExecutor().execute({call:{id:'closed-store',name:'fixture',args:{}},store,
   resolve:async()=>({name:'fixture',description:'fixture',parameters:{type:'object'}}),authorize:()=>{},
   invoke:async()=>{effects++;open=false;return {sent:true}}})
@@ -96,4 +96,16 @@ it('retains textual tool result payloads while filtering binary and secret conte
  const output=String(f.exporter.getFinishedSpans()[0].attributes['output.value'])
  expect(output).toContain('visible tool output')
  expect(output).not.toContain('known-private')
+})
+
+it('durably claims a call identity within one host turn without globally blocking reused IDs',async()=>{
+ const f=fixture();let effects=0
+ const tools=new ToolRegistry({...f.tools['deps'],env:{bash:async()=>{effects++;return {code:0,stdout:'done',stderr:''}}} as unknown as EnvPort})
+ const call={id:'same-call',name:'bash',args:{command:'fixture'}}
+ const scope={role:'worker' as const,sessionId:'worker_fixture',turnId:'host-turn-one'}
+ await tools.invoke(call,scope)
+ await expect(tools.invoke(call,scope)).rejects.toMatchObject({code:'DUPLICATE_TOOL_CALL'})
+ expect(effects).toBe(1)
+ await tools.invoke(call,{...scope,turnId:'host-turn-two'})
+ expect(effects).toBe(2)
 })
