@@ -1436,16 +1436,20 @@ impl Chat {
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if self.profile_events.is_some() { tx.wake_after(std::time::Duration::from_millis(100)); }
         if let Some(events) = &self.profile_events {
             match events.try_recv() {
                 Ok(Ok((home, stored))) => {
                     self.profile_events = None;
+                    changed = true;
                     self.apply_workspace_settings(&home, stored, std::env::var_os("LOFIBOT_DESKTOP_CONVERSATION").is_some());
                     if let Some(waker) = self.waker.clone() { self.open_profile_writers(home, waker); }
                     self.update_projects(ProjectOperation::Load);
                 }
                 Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.profile_events = None;
+                    changed = true;
                     self.settings_error = true;
                     self.connection_error = Some("无法连接统一后台，请检查配置后重试。".into());
                     self.checking_model = false;
@@ -1470,7 +1474,6 @@ impl Chat {
         let files_changed = self.files.as_mut().is_some_and(file_browser::FileBrowser::poll);
         let git_changed = self.git.as_mut().is_some_and(git_browser::GitBrowser::poll);
         let drafts_changed = self.poll_drafts();
-        let mut changed = false;
         if let Some(saved) = self.settings_writer.as_ref().and_then(settings::Writer::result) {
             let was_error = self.settings_error;
             self.settings_error = !saved;
