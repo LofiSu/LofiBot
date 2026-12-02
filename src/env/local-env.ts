@@ -17,6 +17,8 @@ import { enforceRequiredSandbox } from './sandbox-probe.ts'
 import { BoundedOutput } from './bounded-output.ts'
 import { readIsolationFromEnv, sandboxEnabledFromEnv, wrapBashCommand, type SandboxPolicy } from './seccomp.ts'
 
+const MAX_FILE_READ_BYTES = 1024 * 1024
+
 function unsharePidRequiredFromEnv(env: NodeJS.ProcessEnv): boolean {
   const raw = env.LOFIBOT_SANDBOX_REQUIRED?.trim()
   if (!raw) return false
@@ -278,18 +280,23 @@ export class LocalEnv implements EnvPort {
   async readFile(workerId: string, relativePath: string, opts?: EnvRunOptions): Promise<string> {
     const { cwd, full } = this.safe(workerId, relativePath, opts?.isolated === true)
     this.assertNoSymlink(cwd, full)
+    const requestedLimit = opts?.maxReadBytes ?? MAX_FILE_READ_BYTES
+    if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 0) throw new UserError('invalid read byte limit')
+    const limit = Math.min(requestedLimit, MAX_FILE_READ_BYTES)
+    // Reject known special files early. NONBLOCK plus the descriptor check also
+    // covers a regular path replaced by a FIFO between lstat and open.
+    if (!fs.lstatSync(full).isFile()) throw new UserError('read requires a regular file')
     let fd: number
     try {
-      fd = fs.openSync(full, fs.constants.O_RDONLY | NO_FOLLOW)
+      fd = fs.openSync(full, fs.constants.O_RDONLY | NO_FOLLOW | fs.constants.O_NONBLOCK)
     } catch (error) {
       throw mapPathError(error)
     }
     try {
       this.assertFdContained(fd, cwd, full)
-      const limit = opts?.maxReadBytes
-      if (limit === undefined) return this.redact(fs.readFileSync(fd, 'utf8'))
-      if (!Number.isSafeInteger(limit) || limit < 0) throw new UserError('invalid read byte limit')
-      if (fs.fstatSync(fd).size > limit) throw new UserError('file exceeds read byte limit')
+      const opened = fs.fstatSync(fd)
+      if (!opened.isFile()) throw new UserError('read requires a regular file')
+      if (opened.size > limit) throw new UserError('file exceeds read byte limit')
       // A file can grow after fstat. Read at most limit+1 bytes from the same
       // validated descriptor, rather than trusting its earlier size.
       const chunks: Buffer[] = []
