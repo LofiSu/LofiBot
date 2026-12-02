@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { McpArtifactStore, type ArtifactOwner, type ArtifactInput, type McpArtifactLimits } from './mcp-artifacts.ts'
+import { McpArtifactStore, artifactTextPreview, type ArtifactOwner, type ArtifactInput, type McpArtifactLimits, type ArtifactView, type ArtifactRelease } from './mcp-artifacts.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ErrorCode, McpError, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
@@ -27,7 +27,8 @@ export interface McpToolSourceLike {
   specs(): Promise<ToolSpec[]>
   invoke(name: string, args: Record<string, unknown>, expectedCatalogVersion?: string, owner?: ArtifactOwner): Promise<unknown>
   catalogVersion?(): string
-  readArtifact?(server: string, id: string, owner: ArtifactOwner): Buffer
+  readArtifact?(server: string, id: string, owner: ArtifactOwner): ArtifactView
+  releaseArtifact?(server: string, id: string, owner: ArtifactOwner): ArtifactRelease
   close(): Promise<void>
 }
 
@@ -325,11 +326,17 @@ export class McpToolSource implements McpToolSourceLike {
     const text = texts.join('\n')
     if (!inputs.length) return text
     const stored = this.artifacts.writeBatch(server, inputs, owner)
+    if(owner) return {text:artifactTextPreview(text,4096),artifacts:stored.map(item=>({server,...item.metadata,
+      ...(item.metadata.detectedMimeType==='text/plain'?{preview:artifactTextPreview(this.artifacts.view(server,item.metadata.id,owner).text??'',4096)}:{})}))}
     return { text, paths: stored.map(item => item.path), mimeTypes: inputs.map(item => this.deps.redact(item.mimeType)), artifacts: stored.map(item => item.metadata) }
   }
 
-  readArtifact(server: string, id: string, owner: ArtifactOwner): Buffer {
-    return this.artifacts.read(server, id, owner)
+  readArtifact(server: string, id: string, owner: ArtifactOwner): ArtifactView {
+    return this.artifacts.view(server, id, owner)
+  }
+
+  releaseArtifact(server: string, id: string, owner: ArtifactOwner): ArtifactRelease {
+    return this.artifacts.release(server, id, owner)
   }
 
   private maybeSpill(normalized: unknown): unknown {

@@ -19,6 +19,7 @@ function source(workspaceDir=path.join(home(),'workspace'),artifactLimits:Record
  } as McpToolSourceDeps);sources.push(s);return s
 }
 type ArtifactResult={paths:string[];artifacts:Array<{id:string;bytes:number;sha256:string;declaredMimeType:string;detectedMimeType?:string;verification:string;retention:string}>}
+const ownedPath=(s:McpToolSource,result:ArtifactResult)=>path.join(s['deps'].workspaceDir,'fixture',fs.readdirSync(path.join(s['deps'].workspaceDir,'fixture')).find(name=>name.startsWith(result.artifacts[0].id+'.')&&!name.endsWith('.meta.json'))!)
 const invoke=(s:McpToolSource,args:Record<string,unknown>)=>s.invoke('mcp__fixture__artifact',args) as Promise<ArtifactResult>
 it('redacts text resources before private disk storage and returns stable artifact metadata',async()=>{
  const s=source();const result=await invoke(s,{mode:'text'})
@@ -64,7 +65,7 @@ it('cleans a partial response when a later block exceeds its budget',async()=>{
 it('binds metadata and controlled reads to host owner identity',async()=>{
  const s=source(),owner={sessionId:'worker-owner',ticketId:'ticket-owner'}
  const result=await s.invoke('mcp__fixture__artifact',{mode:'text'},undefined,owner) as ArtifactResult
- expect(s.readArtifact('fixture',result.artifacts[0].id,owner).toString()).toBe('[redacted]')
+ expect(s.readArtifact('fixture',result.artifacts[0].id,owner).text).toBe('[redacted]')
  expect(()=>s.readArtifact('fixture',result.artifacts[0].id,{sessionId:'worker-attacker',ticketId:'ticket-owner'})).toThrow(/ARTIFACT_DENIED/)
  expect(()=>s.readArtifact('fixture',result.artifacts[0].id,{sessionId:'worker-owner',ticketId:'ticket-attacker'})).toThrow(/ARTIFACT_DENIED/)
 })
@@ -121,13 +122,13 @@ it('accepts a normal one MiB binary artifact within its configured budgets',asyn
 it('rejects corrupt artifact metadata with a controlled path error',async()=>{
  const s=source(),owner={sessionId:'worker-owner'}
  const result=await s.invoke('mcp__fixture__artifact',{mode:'text'},undefined,owner) as ArtifactResult
- fs.writeFileSync(path.join(path.dirname(result.paths[0]),`${result.artifacts[0].id}.meta.json`),'null')
+ fs.writeFileSync(path.join(path.dirname(ownedPath(s,result)),`${result.artifacts[0].id}.meta.json`),'null')
  expect(()=>s.readArtifact('fixture',result.artifacts[0].id,owner)).toThrow(/ARTIFACT_PATH/)
 })
 it('checks content integrity before returning an owner-authorized artifact',async()=>{
  const s=source(),owner={sessionId:'worker-owner'}
  const result=await s.invoke('mcp__fixture__artifact',{mode:'text'},undefined,owner) as ArtifactResult
- fs.writeFileSync(result.paths[0],'tampered')
+ fs.writeFileSync(ownedPath(s,result),'tampered')
  expect(()=>s.readArtifact('fixture',result.artifacts[0].id,owner)).toThrow(/ARTIFACT_PATH/)
 })
 it('checks the opened descriptor before writing payload when a directory changes during open',async()=>{
@@ -156,11 +157,11 @@ it('accepts a valid artifact at the default four MiB limit',async()=>{
 it('does not read beyond max bytes plus one if a file grows after its size check',async()=>{
  const s=source(undefined,{maxArtifactBytes:16}),owner={sessionId:'growth-owner'}
  const result=await s.invoke('mcp__fixture__artifact',{bytes:8},undefined,owner) as ArtifactResult
- const target=fs.statSync(result.paths[0]),originalStat=fs.fstatSync,originalRead=fs.readFileSync,originalReadSync=fs.readSync
+ const target=fs.statSync(ownedPath(s,result)),originalStat=fs.fstatSync,originalRead=fs.readFileSync,originalReadSync=fs.readSync
  let targetStats=0,unboundedBytesRead=0,boundedBytesRead=0
  const statSpy=vi.spyOn(fs,'fstatSync').mockImplementation(((fd:number,...args:unknown[])=>{
   const stat=Reflect.apply(originalStat,fs,[fd,...args]) as fs.Stats
-  if(stat.ino===target.ino && stat.dev===target.dev && ++targetStats===2)fs.appendFileSync(result.paths[0],Buffer.alloc(1024*1024))
+  if(stat.ino===target.ino && stat.dev===target.dev && ++targetStats===2)fs.appendFileSync(ownedPath(s,result),Buffer.alloc(1024*1024))
   return stat
  }) as typeof fs.fstatSync)
  const readSpy=vi.spyOn(fs,'readFileSync').mockImplementation(((file:fs.PathOrFileDescriptor,...args:unknown[])=>{
@@ -183,7 +184,7 @@ it('propagates real registry caller ownership into MCP artifacts',async()=>{
  const owner={sessionId:'worker-owner',ticketId:'ticket-owner'}
  try{
   const result=await tools.invoke({id:'registry-artifact',name:'mcp__fixture__artifact',args:{mode:'text'}},{...owner,role:'worker'}) as ArtifactResult
-  expect(s.readArtifact('fixture',result.artifacts[0].id,owner).toString()).toBe('[redacted]')
+  expect(s.readArtifact('fixture',result.artifacts[0].id,owner).text).toBe('[redacted]')
   expect(()=>s.readArtifact('fixture',result.artifacts[0].id,{...owner,sessionId:'foreign'})).toThrow(/ARTIFACT_DENIED/)
  }finally{store.close()}
 })
