@@ -117,6 +117,7 @@ export async function runToolsCommand(home: string, args: readonly string[], env
       reason: !tool.roles.includes(options.role) ? 'ROLE_NOT_ALLOWED' : tool.availability === 'restricted' ? 'TOOL_PERMISSIONS_RESTRICTED' : tool.reason ?? 'CONFIGURED_NOT_EXECUTION_VERIFIED',
       ...(vaultPresent && ['list_vault_entries','prepare_fill','fill_credential'].includes(tool.name) ? { reason: 'VAULT_CONTENT_NOT_INSPECTED' } : {}),
       execution: 'unverified',
+      executionPolicy: tool.execution,
     }))
     const report = { mode: 'configuration-preview', role: options.role,
       sessionScope: options.session ? 'specified-session-identity-only' : 'no-session-selected',

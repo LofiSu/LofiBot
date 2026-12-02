@@ -19,6 +19,11 @@ import { resolveLiveApi, type LiveApi } from './providers.ts'
 import { readVisibleStream } from './visible-stream.ts'
 
 export interface ToolSpec {
+  execution?: {
+    effect: 'read' | 'local_write' | 'domain_change' | 'external' | 'unknown'
+    supportsAbort: boolean
+    idempotency: 'repeatable' | 'bound_approval' | 'none'
+  }
   anthropicType?: 'memory_20250818'
   name: string
   description: string
