@@ -6,8 +6,8 @@ Base desktop: 49aad78. Working branch: codex/rune-native-client, based on unifie
 
 - [x] Restore original Rune workspace, timeline, composer, project inspection and terminal modules.
 - [x] Delete abandoned replacement UI and its temporary worktrees.
-- [ ] Adjust existing workspace.rs palette, sidebar/search, composer and details panel in place.
-- [ ] Relay the existing desktop protocol through the singleton backend; no desktop-owned Runtime.
-- [ ] Replace drafts/settings/project JSON persistence with unified backend APIs; keep only ephemeral UI state and OS resource locks.
-- [ ] Verify Rust build/tests, shared API regressions, real native window, Chinese text/draft restore and repository gates.
-- [ ] Independently review the final diff, package a usable local app and deliver a PR. Do not merge or erase owner data.
+- [x] Adjust existing workspace.rs palette, sidebar/search, composer and details panel in place.
+- [x] Relay the existing desktop protocol through the singleton backend; no desktop-owned Runtime.
+- [x] Replace drafts/settings/project JSON persistence with unified backend APIs; keep only ephemeral UI state and OS resource locks.
+- [ ] Verify Rust build/tests, shared API regressions, real native window, Chinese text/draft restore and repository gates. The bundled backend smoke passes; GUI startup and six late background test errors need repair.
+- [ ] Independently review the final diff, package a usable local app and deliver a PR. Focused review found no actionable issues and packaging passed; PR delivery remains.
