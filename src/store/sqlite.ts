@@ -683,6 +683,45 @@ export class Store {
     return row ? JSON.parse(row.payload) as T : undefined
   }
 
+  /** Orphaned side effects are uncertain; recovery must never replay them. */
+  reconcileToolExecutionReceipts(): number {
+    return this.atomic(() => {
+      let cursor = '', recovered = 0
+      for (;;) {
+        const rows = this.db.prepare(`SELECT id, payload FROM documents
+          WHERE kind = 'tool_execution' AND id > ? AND json_valid(payload)
+          AND json_extract(payload, '$.outcome') = 'running' ORDER BY id LIMIT 100`).all(cursor) as {id:string;payload:string}[]
+        for (const row of rows) {
+          const receipt = JSON.parse(row.payload) as Record<string,unknown>
+          if (receipt.version !== 1) continue
+          if (typeof receipt.processId === 'number' && isLocalProcessAlive(receipt.processId)) continue
+          this.putDoc('tool_execution',row.id,{...receipt,outcome:'unknown',errorCode:'INTERRUPTED_EXECUTION',finishedAt:new Date().toISOString()})
+          recovered++
+        }
+        if (rows.length < 100) return recovered
+        cursor = rows.at(-1)!.id
+      }
+    })
+  }
+
+  /** Owner diagnostics project safe fields; raw payloads/arguments never leave SQLite. */
+  listToolExecutionSummaries(limit = 100): Array<Record<string,unknown>> {
+    const bounded = Number.isSafeInteger(limit) ? Math.max(1,Math.min(limit,100)) : 100
+    return this.db.prepare(`SELECT id AS executionId,
+      json_extract(payload, '$.tool') AS tool,
+      json_extract(payload, '$.outcome') AS outcome,
+      json_extract(payload, '$.errorCode') AS errorCode,
+      json_extract(payload, '$.sessionId') AS sessionId,
+      json_extract(payload, '$.ticketId') AS ticketId,
+      json_extract(payload, '$.turnId') AS turnId,
+      json_extract(payload, '$.callId') AS callId,
+      json_extract(payload, '$.startedAt') AS startedAt,
+      json_extract(payload, '$.finishedAt') AS finishedAt
+      FROM documents WHERE kind = 'tool_execution' AND json_valid(payload)
+      AND json_extract(payload, '$.version') = 1
+      ORDER BY json_extract(payload, '$.startedAt') DESC, id DESC LIMIT ?`).all(bounded) as Array<Record<string,unknown>>
+  }
+
   /** Read only allowlisted Ticket fields used by the execution receipt. */
   getReceiptTicket(id: string): ReceiptTicket | undefined {
     const row = this.db.prepare(

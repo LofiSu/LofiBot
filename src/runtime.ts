@@ -840,6 +840,7 @@ export class Runtime {
     const store = new Store(opts.home)
     try {
       persistToolPermissions(store, restrictedTools)
+      store.reconcileToolExecutionReceipts()
     } catch (error) {
       store.close()
       throw error

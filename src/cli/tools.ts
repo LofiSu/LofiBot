@@ -19,17 +19,18 @@ import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import type { EnvPort, RolePorts } from '../shared/ports.ts'
 import type { Role } from '../shared/types.ts'
 
-const USAGE = 'usage: lofibot tools [--role router|worker|watchdog] [--session <id>] [--json] [--discover]'
-interface Options { role: Role; session?: string; json: boolean; discover: boolean }
+const USAGE = 'usage: lofibot tools [--role router|worker|watchdog] [--session <id>] [--json] [--discover] [--executions]'
+interface Options { role: Role; session?: string; json: boolean; discover: boolean; executions: boolean }
 interface Diagnostic { source: string; code: string }
 const deny = (): never => { throw new Error('Tool diagnostics cannot execute tools') }
 const denyAsync = async (): Promise<never> => deny()
 
 function parseOptions(args: readonly string[]): Options {
-  const options: Options = { role: 'worker', json: false, discover: false }
+  const options: Options = { role: 'worker', json: false, discover: false, executions: false }
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]
     if (flag === '--json') options.json = true
+    else if (flag === '--executions') options.executions = true
     else if (flag === '--discover') options.discover = true
     else if (flag === '--role') {
       const role = args[++i]
@@ -41,6 +42,7 @@ function parseOptions(args: readonly string[]): Options {
       options.session = session
     } else throw new Error(USAGE)
   }
+  if (options.executions && (options.discover || options.session || options.role !== 'worker')) throw new Error(USAGE)
   return options
 }
 
@@ -49,6 +51,20 @@ function parseOptions(args: readonly string[]): Options {
  * handlers are never called; host ports are deliberately non-executing. */
 export async function runToolsCommand(home: string, args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const options = parseOptions(args)
+  if (options.executions) {
+    let executions: Array<Record<string, unknown>> = []
+    if (fs.existsSync(path.join(home, 'lofibot.db'))) {
+      const saved = Store.openReadOnly(home)
+      try { executions = saved.listToolExecutionSummaries() }
+      finally { saved.close() }
+    }
+    if (options.json) console.log(JSON.stringify({ mode: 'saved-executions', executions }, null, 2))
+    else {
+      console.log(`Saved tool executions: ${executions.length}`)
+      for (const item of executions) console.log(`${item.startedAt ?? ''}\t${item.tool ?? ''}\t${item.outcome ?? ''}\t${item.errorCode ?? ''}\t${item.executionId ?? ''}`)
+    }
+    return
+  }
   const diagnostics: Diagnostic[] = []
   const inspect = <T>(source: string, read: () => T, fallback: T): T => {
     try { return read() } catch { diagnostics.push({ source, code: 'INVALID_CONFIG' }); return fallback }
