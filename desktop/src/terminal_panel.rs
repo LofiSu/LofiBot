@@ -827,6 +827,7 @@ mod tests {
         click(&mut desktop, "changes-tab");
         assert!(desktop.state.git.is_some());
         assert!(desktop.find(&screen_key(2)).is_some());
+        click(&mut desktop, "sidebar-projects");
         click(&mut desktop, "project-all");
         assert!(desktop.state.files.is_none());
         assert!(desktop.state.git.is_none());

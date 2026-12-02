@@ -110,6 +110,8 @@ struct InterruptedSend {
 
 struct Chat {
     search: TextEdit,
+    search_open: bool,
+    projects_open: bool,
     close_checkpoint: Option<(std::time::Instant, Receiver<std::io::Result<()>>, u64)>,
     profile_events: Option<Receiver<std::io::Result<(std::path::PathBuf, settings::WorkspaceSettings)>>>,
     draft: TextEdit,
@@ -178,6 +180,8 @@ impl Default for Chat {
     fn default() -> Self {
         Self {
             search: TextEdit::new(""),
+            search_open: false,
+            projects_open: false,
             close_checkpoint: None,
             profile_events: None,
             draft: TextEdit::new(""),

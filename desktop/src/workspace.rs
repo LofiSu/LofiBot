@@ -129,10 +129,33 @@ fn control(
         .on_press(action)
 }
 
+fn round_control(key: &'static str, label: &'static str, action: impl Fn(&mut Chat) + 'static) -> El {
+    el().key(key).role("button").label(label).focusable(true)
+        .w(36.0).h(36.0).center().radius(18.0)
+        .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
+        .child(text(label).font(type_::TITLE).color(tone("#252525")))
+        .on_press(action)
+}
+
 fn sidebar(chat: &Chat, theme: Theme) -> El {
-    let mut roster = col().w_full().gap(6.0);
-    if !chat.fixture {
-        roster = roster.child(text("Projects").font(type_::LABEL).color(theme.text_secondary));
+    let mut roster = col().w_full().gap(4.0);
+    roster = roster.child(text("会话").font(type_::LABEL).color(theme.text_secondary));
+    for session in &chat.conversations {
+        let project = chat.projects.as_ref().and_then(|catalog| catalog.project_for(&session.id));
+        if chat.selected_project.is_some() && project.map(|project| project.id) != chat.selected_project { continue; }
+        if !session.title.to_lowercase().contains(&chat.search.text.to_lowercase()) { continue; }
+        let id = session.id.clone();
+        let active = id == chat.conversation;
+        roster = roster.child(el().key(format!("conversation-{id}"))
+            .w_full().h(55.0).px(10.0).radius(12.0)
+            .fill(if active { tone("#e5e5e5") } else { tone("#f7f7f7") })
+            .focusable(!chat.busy).role("button").label(session.title.clone())
+            .child(row().center_y().gap(10.0).child(main_avatar(chat, 34.0))
+                .child(text(session.title.clone()).font(type_::BODY).color(theme.text).truncate().grow(1.0).min_w(0.0)))
+            .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
+    }
+    if !chat.fixture && chat.projects_open {
+        roster = roster.child(text("项目").font(type_::LABEL).color(theme.text_secondary));
         roster = roster.child(el().key("open-project").role("button").label("Open folder")
             .focusable(true).padding(9.0).radius(8.0).fill(tone("#f1f1f1"))
             .child(text("Open folder").font(type_::LABEL).color(theme.text))
@@ -152,40 +175,28 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             roster = roster.child(text(error.clone()).font(type_::LABEL).color(theme.text_secondary));
         }
     }
-    roster = roster.child(text("Conversations").font(type_::LABEL).color(theme.text_secondary));
-    for session in &chat.conversations {
-        let project = chat.projects.as_ref().and_then(|catalog| catalog.project_for(&session.id));
-        if chat.selected_project.is_some() && project.map(|project| project.id) != chat.selected_project {
-            continue;
-        }
-        if !session.title.to_lowercase().contains(&chat.search.text.to_lowercase()) { continue; }
-        let id = session.id.clone();
-        let active = id == chat.conversation;
-        roster = roster.child(el().key(format!("conversation-{id}"))
-            .w_full().padding(14.0).radius(18.0)
-            .fill(if active { tone("#e5e5e5") } else { tone("#f5f5f5") })
-            .focusable(!chat.busy).role("button").label(session.title.clone())
-            .child(row().center_y().gap(12.0).child(main_avatar(chat, 38.0))
-                .child(text(session.title.clone()).font(type_::BODY).color(theme.text).w_full()))
-            .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
-    }
-    if !chat.fixture && !chat.busy {
-        roster = roster.child(control("new-conversation", "New conversation", theme, false, Chat::new_conversation));
-    }
     col().key("desktop-sidebar")
         .w(chat.pane_width(crate::settings::Pane::Sidebar))
         .h_full()
-        .padding(14.0)
-        .gap(14.0)
-        .fill(tone("#f5f5f5"))
-        .child(col().w_full().center_y().gap(8.0).py(18.0)
-            .child(main_avatar(chat, 72.0))
+        .padding(12.0)
+        .gap(10.0)
+        .fill(tone("#f7f7f7"))
+        .child(row().w_full().center_y().gap(8.0)
+            .child(el().grow(1.0))
+            .child(round_control("sidebar-search-toggle", "⌕", |chat| {
+                chat.search_open = !chat.search_open;
+                if !chat.search_open { chat.search = rune::TextEdit::new(""); }
+            }))
+            .child(round_control("sidebar-new", "+", Chat::new_conversation)))
+        .child(col().w_full().center().gap(7.0).py(20.0)
+            .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text)))
-        .child(text_input(&chat.search, type_::BODY).key("session-search").label("Search conversations")
-            .placeholder("搜索会话", theme.text_secondary).color(theme.text).h(38.0).px(12.0)
-            .radius(19.0).fill(tone("#ffffff")).on_edit(|chat: &mut Chat| &mut chat.search))
+        .children(chat.search_open.then(|| text_input(&chat.search, type_::BODY).key("session-search").label("Search conversations")
+            .placeholder("搜索会话", theme.text_secondary).color(theme.text).h(36.0).px(12.0)
+            .radius(18.0).fill(tone("#ffffff")).on_edit(|chat: &mut Chat| &mut chat.search)))
         .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
-        .child(control("sidebar-inspector", "Workspace details", theme, false, Chat::toggle_inspector))
+        .child(control("sidebar-projects", "连接项目", theme, chat.projects_open,
+            |chat| chat.projects_open = !chat.projects_open))
 }
 
 fn conversation(chat: &Chat, theme: Theme) -> El {
@@ -208,10 +219,10 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     let input = text_input(&chat.draft, type_::BODY)
         .key("composer").disabled(chat.close_checkpoint.is_some() || chat.draft_loading || (!chat.fixture && chat.drafts.is_none()))
         .label("Message")
-        .placeholder("Message LofiBot", theme.text_secondary)
+        .placeholder("给 LofiBot 发消息", theme.text_secondary)
         .color(theme.text)
         .grow(1.0).shrink().min_w(0.0)
-        .h(64.0).px(12.0)
+        .h(44.0).px(12.0)
         .on_edit(|state: &mut Chat| &mut state.draft)
         .on_input_change(|state: &mut Chat, _| state.save_draft())
         .on_submit(|state: &mut Chat, _| state.send());
@@ -237,7 +248,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .children(chat.history_pager.pending.is_some().then(|| row().w_full().center()
             .child(text("Loading older messages…").font(type_::LABEL).color(theme.text_secondary))))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
-        .child(col().w_full().gap(6.0).padding(14.0)
+        .child(col().w_full().gap(6.0).px(16.0).pb(14.0)
             .child(text(status)
                 .key("status").font(type_::LABEL).color(theme.text_secondary))
             .children(chat.can_reconnect().then(||
@@ -252,11 +263,15 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .children(chat.draft_error.or(chat.draft_save_failed.then_some("Could not save the draft."))
                 .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
             .children(recovered_drafts(chat, theme))
-            .child(row().w_full().h(78.0).center_y().gap(8.0).px(12.0)
-                .radius(30.0).fill(tone("#ffffff")).border(1.0, tone("#e5e5e5"))
+            .child(row().w_full().h(56.0).center_y().gap(8.0).px(12.0)
+                .radius(28.0).fill(tone("#ffffff")).border(1.0, tone("#e5e5e5"))
+                .child(el().w(28.0).h(28.0).center().radius(14.0).fill(tone("#f3f3f3"))
+                    .child(text("+").font(type_::TITLE).color(theme.text_secondary)))
                 .child(input)
                 .children(chat.can_cancel_active_task().then(||
                     control("stop-task", "Stop task", theme, false, Chat::cancel_active_task)))
+                .child(el().w(28.0).h(28.0).center().radius(14.0).fill(tone("#f3f3f3"))
+                    .child(text("🎙").font(type_::BODY).color(theme.text_secondary)))
                 .child(control("send", if waiting {
                     "Working…"
                 } else if chat.requires_resend_confirmation() {
@@ -629,12 +644,12 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     let mut tabs = row().w_full().center().gap(4.0);
     let mut project_tabs = row().w_full().center().gap(4.0);
     for (tab, key, label) in [
-        (InspectorTab::Details, "details-tab", "Details"),
-        (InspectorTab::Activity, "activity-tab", "Activity"),
-        (InspectorTab::Files, "files-tab", "Files"),
-        (InspectorTab::Changes, "changes-tab", "Changes"),
-        (InspectorTab::Tasks, "tasks-tab", "Tasks"),
-        (InspectorTab::Settings, "settings-tab", "Settings"),
+        (InspectorTab::Details, "details-tab", "动态"),
+        (InspectorTab::Activity, "activity-tab", "活动"),
+        (InspectorTab::Files, "files-tab", "文件"),
+        (InspectorTab::Changes, "changes-tab", "更改"),
+        (InspectorTab::Tasks, "tasks-tab", "任务"),
+        (InspectorTab::Settings, "settings-tab", "设置"),
     ] {
         let button = control(key, label, theme, chat.inspector_tab == tab, move |chat| {
             chat.set_inspector_tab(tab);
@@ -652,11 +667,14 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         }
     }
     let body = match chat.inspector_tab {
-        InspectorTab::Details => col().w_full().gap(9.0)
-            .child(text("Current status").font(type_::LABEL).color(theme.text_secondary))
-            .child(row().center_y().gap(10.0).padding(10.0).fill(tone("#f1f1f1")).radius(9.0)
+        InspectorTab::Details => col().w_full().gap(16.0)
+            .child(text("电脑").font(type_::LABEL).color(theme.text_secondary))
+            .child(row().w_full().center_y().gap(10.0).padding(12.0).fill(tone("#ffffff"))
+                .border(1.0, tone("#e9e9e9")).radius(12.0)
                 .child(state_avatar(chat, chat.state, 31.0))
-                .child(text(chat.state.label()).font(type_::BODY).color(theme.text)))
+                .child(col().gap(3.0)
+                    .child(text("Bot 的电脑").font(type_::BODY).color(theme.text))
+                    .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary))))
             .child(text(chat.model.as_deref().unwrap_or("No active model"))
                 .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full())
             .children((!chat.fixture).then(|| approval_panel(chat, theme))),
@@ -718,11 +736,11 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     } else {
         body.key(scroll_key).scroll(ScrollSpec::default())
     };
-    col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone("#f5f5f5"))
+    col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone("#fdfdfd"))
         .child(row().w_full().child(el().grow(1.0))
-            .child(control("close-details", "Close", theme, false, |chat| chat.set_inspector(false))))
-        .child(col().w_full().center().gap(16.0).py(20.0)
-            .child(main_avatar(chat, 80.0))
+            .child(control("close-details", "×", theme, false, |chat| chat.set_inspector(false))))
+        .child(col().w_full().center().gap(16.0).py(16.0)
+            .child(main_avatar(chat, 60.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
         .child(tabs)
         .child(project_tabs)
@@ -764,7 +782,7 @@ fn resize_divider(chat: &Chat, pane: crate::settings::Pane) -> El {
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     let theme = tok::theme(false);
     let workspace = row().w_full().h_full()
-        .pt(cx.titlebar_inset())
+        .pt(cx.titlebar_inset().min(30.0))
         .fill(tone("#ffffff"))
         .child(sidebar(chat, theme))
         .child(resize_divider(chat, crate::settings::Pane::Sidebar))
@@ -837,7 +855,7 @@ mod tests {
         ui.pointer_move(x + 30.0, y);
         ui.pointer_up(x + 30.0, y);
         ui.frame(0.016);
-        assert_eq!(ui.state.pane_width(Pane::Sidebar), 318.0);
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 270.0);
 
         let (x, y) = ui.find("resize-inspector").unwrap();
         ui.pointer_down(x, y);
@@ -848,10 +866,10 @@ mod tests {
         ui.frame(0.048);
         ui.pointer_up(x - 15.0, y);
         ui.frame(0.064);
-        assert_eq!(ui.state.pane_width(Pane::Sidebar), 288.0);
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 240.0);
         assert_eq!(ui.state.pane_width(Pane::Inspector), 320.0);
         ui.state.apply_project_selection(Some(4));
-        assert_eq!(ui.state.pane_width(Pane::Sidebar), 318.0);
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 270.0);
         assert_eq!(ui.state.pane_width(Pane::Inspector), 320.0);
     }
 }
