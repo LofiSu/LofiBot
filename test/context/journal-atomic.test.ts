@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest'
 import { SessionJournal } from '../../src/harness/session.ts'
 import { Store } from '../../src/store/sqlite.ts'
 
-it('never publishes a rolled-back compaction into the JSONL fallback', () => {
+it('never publishes a rolled-back compaction into SQLite or its diagnostic JSONL mirror', () => {
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'context-rollback-'))
   const store=new Store(home)
   const journal=new SessionJournal(path.join(home,'sessions'),store,()=>{})
@@ -19,7 +19,12 @@ it('never publishes a rolled-back compaction into the JSONL fallback', () => {
     spy.mockRestore()
     expect(journal.history('router')).toEqual(before)
     store.close()
-    expect(journal.history('router')).toEqual(before)
+    expect(() => journal.history('router')).toThrow(/open.*store/i)
+    const reopened = new Store(home)
+    try { expect(new SessionJournal(path.join(home, 'sessions'), reopened, () => {}).history('router')).toEqual(before) }
+    finally { reopened.close() }
+    const mirror = fs.readFileSync(path.join(home, 'sessions/router.jsonl'), 'utf8')
+    expect(mirror).not.toContain('invalid')
   } finally { if(store.isOpen)store.close();fs.rmSync(home,{recursive:true,force:true}) }
 })
 

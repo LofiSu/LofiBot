@@ -327,49 +327,6 @@ export class SessionJournal {
     }
   }
 
-  /** A delayed post-commit mirror may arrive after its child. Only a complete,
-   * unique UUID suffix rooted at the unchanged legacy prefix proves an order.
-   * Partial or corrupt files retain their physical order; bytes are never rewritten. */
-  private orderMirroredChain(sessionId: string, lines: string[]): string[] {
-    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-    const children = new Map<string | null, { id: string; line: string }>()
-    const ids = new Set<string>()
-    let prefixLength = 0
-    let root: string | null = null
-    try {
-      for (let ordinal = 0; ordinal < lines.length; ordinal++) {
-        const line = lines[ordinal]!
-        const entry = JSON.parse(line) as JournalEntry
-        if (!entry || typeof entry !== 'object' || Array.isArray(entry)
-          || (entry.sessionId !== undefined && entry.sessionId !== sessionId)) return lines
-        if (entry.id === undefined) {
-          // Legacy cursors depend on physical ordinals and original bytes. They
-          // can anchor a suffix only while they remain an untouched prefix.
-          if (children.size || (entry.parentId !== undefined && entry.parentId !== root)) return lines
-          root = `legacy:${createHash('sha256').update(JSON.stringify([sessionId, ordinal, line])).digest('hex')}`
-          prefixLength++
-          continue
-        }
-        if (entry.sessionId !== sessionId || typeof entry.id !== 'string' || !uuid.test(entry.id)
-          || (entry.parentId !== root && (typeof entry.parentId !== 'string' || !uuid.test(entry.parentId)))
-          || ids.has(entry.id) || children.has(entry.parentId ?? null) || entry.parentId === undefined) return lines
-        ids.add(entry.id)
-        children.set(entry.parentId, { id: entry.id, line })
-      }
-      const ordered: string[] = lines.slice(0, prefixLength)
-      const visited = new Set<string>()
-      let child = children.get(root)
-      while (child && !visited.has(child.id)) {
-        visited.add(child.id)
-        ordered.push(child.line)
-        child = children.get(child.id)
-      }
-      return ordered.length === lines.length ? ordered : lines
-    } catch {
-      return lines
-    }
-  }
-
   private lines(sessionId: string): string[] {
     if (!this.store.isOpen) throw new Error('Session history requires an open profile store.')
     return this.store.listMessages(sessionId).map(row => row.body)

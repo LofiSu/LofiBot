@@ -39,7 +39,10 @@ describe('persistent session journal cursors', () => {
     expect(third.id).not.toBe(first.id)
     expect(third.sessionId).toBe('router')
     reopened.close()
-    expect(journal.history('router')).toEqual([first, second, third])
+    expect(() => journal.history('router')).toThrow(/open.*store/i)
+    const authoritative = new Store(f.home)
+    stores.push(authoritative)
+    expect(new SessionJournal(f.dir, authoritative, () => {}).history('router')).toEqual([first, second, third])
   })
 
   it('derives stable scoped legacy cursors without modifying original rows', () => {
@@ -56,8 +59,13 @@ describe('persistent session journal cursors', () => {
     expect(sqlite[0]!.id).not.toBe(worker[0]!.id)
     expect(f.store.listMessages('router').map(row => row.body)).toEqual(lines)
     f.store.close()
-    expect(f.journal.history('router')).toEqual(sqlite)
-    expect(f.journal.history('worker_ticket')).toEqual(worker)
+    expect(() => f.journal.history('router')).toThrow(/open.*store/i)
+    const reopened = new Store(f.home)
+    stores.push(reopened)
+    const journal = new SessionJournal(f.dir, reopened, () => {})
+    expect(journal.history('router')).toEqual(sqlite)
+    expect(journal.history('worker_ticket')).toEqual(worker)
+    expect(reopened.listMessages('router').map(row => row.body)).toEqual(lines)
   })
 
   it('skips corrupt, duplicate and foreign entries and reports only safe diagnostics', () => {
