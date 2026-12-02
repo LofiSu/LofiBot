@@ -446,8 +446,12 @@ function anthropicResult(call: ToolCall, message: ModelMessage): AnthropicBlock 
   } catch {
     // Older tool output may already be plain text.
   }
-  if (isRecord(parsed) && Object.keys(parsed).length === 1 && typeof parsed.error === 'string') {
-    return { type: 'tool_result', tool_use_id: call.id, content: parsed.error, is_error: true }
+  if (isRecord(parsed) && typeof parsed.error === 'string'
+    && Object.keys(parsed).every(key => ['error', 'code', 'retryable'].includes(key))
+    && (parsed.code === undefined || typeof parsed.code === 'string')
+    && (parsed.retryable === undefined || typeof parsed.retryable === 'boolean')) {
+    return { type: 'tool_result', tool_use_id: call.id,
+      content: Object.keys(parsed).length === 1 ? parsed.error : content, is_error: true }
   }
   return {
     type: 'tool_result',
