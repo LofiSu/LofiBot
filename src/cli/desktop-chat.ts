@@ -11,24 +11,12 @@ import { desktopTicketConversation, listDesktopConversations, readDesktopHistory
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
-import { OWNER_INBOX_ID } from '../store/sqlite.ts'
+import { OWNER_INBOX_ID, type ToolExecutionProgress } from '../store/sqlite.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
 
 const DESKTOP_PROTOCOL_VERSION = '1'
 const MAX_TOOL_PROGRESS_EVENTS = 256
 const MAX_TOOL_PROGRESS_RECEIPTS = 100
-interface ToolProgressReceipt {
-  executionId: string
-  tool: string
-  ticketId: string
-  outcome: string
-  startedAt: string
-  finishedAt?: string
-}
-interface ToolProgressStore {
-  listToolExecutionProgress?: (ticketId: string, sinceIso: string, limit: number) => ToolProgressReceipt[]
-}
-
 import { desktopPreviewScope, receiveDesktopPreviewFrames } from '../harness/desktop-reply-preview.ts'
 import { receiveResidentPreview } from '../harness/resident-desktop-preview.ts'
 
@@ -122,11 +110,10 @@ export async function chatTurn(
     emit('status', toolEventStatus(event), undefined, undefined, event)
   }
   const collectToolProgress = (ticketId: string): void => {
-    const store = runtime.store as typeof runtime.store & ToolProgressStore
-    if (!store.listToolExecutionProgress) return
+    const store = runtime.store
     // A bounded SQL projection is supplied by Store. Do not load full tool
     // receipts, which could include additional private fields in future versions.
-    let receipts: ToolProgressReceipt[]
+    let receipts: ToolExecutionProgress[]
     try { receipts = store.listToolExecutionProgress(ticketId, toolProgressSince, MAX_TOOL_PROGRESS_RECEIPTS) }
     catch {
       if (!progressUnavailableShown) {

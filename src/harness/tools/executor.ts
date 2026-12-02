@@ -1,3 +1,4 @@
+import { emitToolEvent, type ToolProgressOutcome } from '../tool-events.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { ToolCall, ToolSpec } from '../model.ts'
 import type { AgentTracing } from '../tracing.ts'
@@ -60,9 +61,17 @@ export class ToolExecutor {
       throw error
     }
     attributes['tool.name'] = spec.name
+    const progressToolName = spec.name
+    const progressTicketId = input.scope?.ticketId
+    let progressStarted = false
+    let progressFinished = false
+    let progressOutcome: ToolProgressOutcome = 'unknown'
+    const progress = (phase: 'start' | 'result' | 'hold', outcome: ToolProgressOutcome): void => {
+      emitToolEvent({version:1,executionId,toolName:progressToolName,ticketId:progressTicketId,phase,outcome})
+    }
     const operation = async (): Promise<{outcome:string;result:T}> => {
       const call = input.call
-      const receipt = { version:1,executionId,tool:spec.name,...input.scope,
+      const receipt = { version:1,executionId,tool:spec.name,...input.scope,processId:process.pid,
         callId:call.id,argsDigest:createHash('sha256').update(JSON.stringify(call.args)).digest('hex'),
         startedAt:new Date().toISOString(),outcome:'running' }
       if (input.store?.isOpen) input.store.atomic(() => {
@@ -73,6 +82,8 @@ export class ToolExecutor {
         }
         input.store!.putDoc('tool_execution',executionId,receipt)
       })
+      progressStarted = true
+      progress('start', 'running')
       let data: T
       try { data = await input.invoke() }
       catch (error) {
@@ -82,6 +93,7 @@ export class ToolExecutor {
           try { input.store.putDoc('tool_execution',executionId,{...receipt,outcome:safe.code==='OUTCOME_UNKNOWN'?'unknown':'failed',errorCode:safe.code,durationMs:performance.now()-started,finishedAt:new Date().toISOString()}) }
           catch { throw new ToolBoundaryError('OUTCOME_UNKNOWN','execution outcome could not be recorded; verify before retry') }
         }
+        progressOutcome = safe.code === 'OUTCOME_UNKNOWN' ? 'unknown' : 'failed'
         throw error
       }
       const record = data && typeof data === 'object' ? data as Record<string,unknown> : undefined
@@ -97,12 +109,20 @@ export class ToolExecutor {
           throw new ToolBoundaryError('OUTCOME_UNKNOWN','execution returned but its durable outcome could not be saved; verify before retry')
         }
       }
+      progressOutcome = outcome
+      progress(outcome === 'approval_wait' ? 'hold' : 'result', outcome)
+      progressFinished = true
       return {outcome,result:data}
     }
     const spanName = /^[A-Za-z0-9_-]{1,64}$/.test(spec.name) ? `tool.${spec.name}` : 'tool.external'
-    const result = input.tracing
-      ? await input.tracing.run(spanName,'TOOL',attributes,input.call.args,operation)
-      : await operation()
-    return result.result
+    try {
+      const result = input.tracing
+        ? await input.tracing.run(spanName,'TOOL',attributes,input.call.args,operation)
+        : await operation()
+      return result.result
+    } catch (error) {
+      if (progressStarted && !progressFinished) progress('result', progressOutcome)
+      throw error
+    }
   }
 }
