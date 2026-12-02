@@ -279,7 +279,7 @@ fn recovered_drafts(chat: &Chat, theme: Theme) -> Option<El> {
         let label = if preview.is_empty() { "Copy recovered draft" } else { &preview };
         items = items.child(el().key(format!("copy-recovered-draft-{generation}"))
             .role("button").label(format!("Copy recovered draft: {label}")).focusable(true)
-            .w_full().h(28.0).px(6.0).radius(7.0).fill(tone("#282828"))
+            .w_full().h(28.0).px(6.0).radius(7.0).fill(tone("#eeeeee"))
             .child(text(label.to_owned()).font(type_::LABEL).color(theme.text))
             .on_press_tx(move |chat: &mut Chat, tx| {
                 if let Some(draft) = chat.draft_recovery.entries.iter().find(|draft| draft.generation == generation) {
