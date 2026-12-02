@@ -9,6 +9,7 @@ const required: Record<string, string[]> = {
  start_job: ['name'], spawn_team: ['members'], team_status: ['teamId'], complete_team: ['teamId'], stop_job: ['jobId'],
  publish_feature_pr: ['approvalId','title'], list_vault_entries: [], prepare_fill: ['entry'], fill_credential: ['entry','approvalId'],
  read_skill: ['skill'], list_local_agents: [], delegate_agent: ['agent','task'], browser_navigate: ['url'], browser_read: [],
+ read_artifact: ['server','id'], release_artifact: ['server','id'],
  browser_fill: ['fields'], browser_extract: [], nudge_worker: ['ticketId'], mark_task_failed: ['ticketId'], schedule_follow_up: ['due_at','instruction'],
 }
 export function builtinInputSchema(spec: ToolSpec): ToolSpec['parameters'] {

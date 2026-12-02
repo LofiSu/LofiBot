@@ -8,6 +8,7 @@ import type { ToolCall,ToolSpec } from './model.ts'
 import { workerSessionId } from './session.ts'
 import { assertRestrictedToolCall,restrictedToolVisible } from './tool-permissions.ts'
 import { browserErrandTools } from './tools/browser.ts'
+import { artifactTools } from './tools/artifacts.ts'
 import { ToolCatalog,type CatalogTool } from './tools/catalog.ts'
 import { contextEntryTool,scheduleFollowUpTool } from './tools/context.ts'
 import { localAgentTools,skillTools } from './tools/delegation.ts'
@@ -46,6 +47,7 @@ export class ToolRegistry {
         fill: deps.fill,
       }),
       ...watchdogTools(deps.ports.watchdog, { env: deps.env, log, metrics, nudge: deps.nudge }),
+      ...(deps.mcp?.readArtifact && deps.mcp.releaseArtifact ? artifactTools(deps.mcp) : []),
       ...(deps.localAgents ? localAgentTools(deps.localAgents, store, log) : []),
       ...(deps.skills ? skillTools(deps.skills) : []),
       ...(deps.browserErrands ? browserErrandTools(deps.browserErrands, store) : []),

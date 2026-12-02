@@ -2054,6 +2054,7 @@ export class Runtime {
         spill: { put: body => store.putSpill(body) },
         workspaceDir: path.join(opts.home, 'mcp'),
         baseEnv,
+        knownSecrets: [...secrets, ...explicitSecrets],
       })
     const memoryModelFor = (role: Role): Model | undefined => {
       const effective = models[role] ?? model

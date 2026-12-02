@@ -7,6 +7,7 @@ import type { MetricName } from '../metrics/metrics.ts'
 import { UserError } from '../shared/errors.ts'
 import type { McpServerConfig } from './mcp-config.ts'
 import type { ToolSpec } from './model.ts'
+import { McpStderrCollector, normalizeMcpDescription } from './mcp-diagnostics.ts'
 
 export interface McpToolSourceDeps {
   log: (line: string) => void
@@ -18,6 +19,7 @@ export interface McpToolSourceDeps {
   /** Cap for connecting and listing one server. Defaults to 10s; tests lower it. */
   listTimeoutMs?: number
   artifactLimits?: Partial<McpArtifactLimits>
+  knownSecrets?: readonly string[]
 }
 
 export interface McpToolSnapshot { tools: ToolSpec[]; version: string }
@@ -136,6 +138,7 @@ export class McpToolSource implements McpToolSourceLike {
   private discoveryRequested = false
   private closed = false
   private readonly artifacts: McpArtifactStore
+  private readonly stderr = new Map<string, McpStderrCollector>()
 
   constructor(configs: McpServerConfig[], private readonly deps: McpToolSourceDeps) {
     this.artifacts = new McpArtifactStore(deps.workspaceDir, deps.redact, deps.artifactLimits)
@@ -153,6 +156,8 @@ export class McpToolSource implements McpToolSourceLike {
   }
 
   catalogVersion(): string { return String(this.version) }
+  /** Host diagnostics only; never include in a model tool result. */
+  stderrDiagnostics(server: string): string { return this.stderr.get(server)?.text() ?? '' }
 
   async snapshot(): Promise<McpToolSnapshot> {
     if (this.closed) return { tools: [], version: this.catalogVersion() }
@@ -235,13 +240,18 @@ export class McpToolSource implements McpToolSourceLike {
   }
 
   private async connect(config: McpServerConfig, client: Client): Promise<boolean> {
+    const collector = new McpStderrCollector({secrets:[...(this.deps.knownSecrets ?? []),...Object.values(config.env)],redact:this.deps.redact})
+    this.stderr.set(config.name,collector)
     try {
-      await client.connect(new StdioClientTransport({
+      const transport = new StdioClientTransport({
         command: config.command,
         args: config.args,
         env: childEnv(config, this.deps.baseEnv),
-        stderr: 'ignore',
-      }))
+        stderr: 'pipe',
+      })
+      transport.stderr?.on('data',(chunk:Buffer)=>collector.write(chunk))
+      transport.stderr?.on('end',()=>collector.end())
+      await client.connect(transport)
       this.deps.metrics.increment('mcp.connect')
       this.deps.log(`[mcp] connected server=${config.name}`)
       return true
@@ -283,7 +293,7 @@ export class McpToolSource implements McpToolSourceLike {
             }
             remoteNames.set(name, tool.name)
             return {
-              name, description: tool.description ?? '',
+              name, description: normalizeMcpDescription(this.deps.redact(tool.description ?? '')),
               parameters: (tool.inputSchema ?? { type: 'object' }) as ToolSpec['parameters'],
             }
           })
