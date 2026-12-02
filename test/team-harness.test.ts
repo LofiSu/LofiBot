@@ -155,20 +155,21 @@ describe('T14 Team harness integration', () => {
       scheduleJob: () => {},
       routerTurn: async () => {},
       teams: runtime.teams,
+      childJobsEnabled: true,
     })
     const ctx = { sessionId: 'worker_parse', role: 'worker' as const, ticketId: 't_parse' }
     await expect(tools.invoke(
       { id: 'p1', name: 'spawn_team', args: { members: '{"name":"a"}' } },
       ctx,
-    )).rejects.toThrow(/array/)
+    )).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
     await expect(tools.invoke(
       { id: 'p2', name: 'spawn_team', args: { members: '[null]' } },
       ctx,
-    )).rejects.toThrow(/objects/)
+    )).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
     await expect(tools.invoke(
       { id: 'p3', name: 'spawn_team', args: { members: '[not-json' } },
       ctx,
-    )).rejects.toThrow(/array/)
+    )).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
     expect(runtime.store.listJobs()).toHaveLength(0)
   })
 
