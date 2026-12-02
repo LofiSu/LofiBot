@@ -240,6 +240,8 @@ it('recovers approval reply provenance for a pending Inbox job after reopen', as
     const model = new ScriptedModel(request => {
       const marker = /^JOB_DONE\nmarker=(ordinary|approval)$/.exec(lastPrompt(request))?.[1]
       if (marker && runtime) {
+        expect(request.messages.some(message => message.role === 'user'
+          && message.content.startsWith('LEGACY_RESULT_UNVERIFIED\n'))).toBe(true)
         runtime.store.addReply({
           id: 'reply_' + marker, ticketId, channel: 'cli', purpose: 'result',
           text: marker, status: 'sent', createdAt: at,
