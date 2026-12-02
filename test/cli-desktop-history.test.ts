@@ -245,8 +245,8 @@ describe('desktop conversation catalog', () => {
       }
 
       expect(listDesktopConversations(store, 'empty')).toEqual([
-        { id: 'local', title: 'First prompt', lastAt: later },
-        { id: 'other', title: 'Other conversation', lastAt: at },
+        { id: 'local', title: 'First prompt', lastAt: later, preview: 'Latest prompt' },
+        { id: 'other', title: 'Other conversation', lastAt: at, preview: 'Other conversation' },
         { id: 'empty', title: 'New conversation', lastAt: null },
       ])
     })
@@ -284,7 +284,7 @@ describe('desktop conversation catalog', () => {
       store.putDoc('trigger', trigger.id, trigger)
 
       expect(listDesktopConversations(store, 'local')).toEqual([
-        { id: 'local', title: '😀'.repeat(79) + '…', lastAt: at },
+        { id: 'local', title: '😀'.repeat(79) + '…', lastAt: at, preview: '😀'.repeat(100) },
       ])
     })
   })

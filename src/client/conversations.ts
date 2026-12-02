@@ -43,7 +43,7 @@ export function listClientConversations(store: Store, currentId: string): Deskto
       if (!validDesktopConversationId(id)) continue
       const native = catalog.get(id)
       if (!native || native.lastAt === null || !bot.id.startsWith('native-')) {
-        catalog.set(id, { id, title: bot.name, lastAt: native?.lastAt ?? bot.createdAt ?? null })
+        catalog.set(id, { id, title: bot.name, lastAt: native?.lastAt ?? bot.createdAt ?? null, preview: native?.preview })
       }
     }
     const ordered = [...catalog.values()].sort((a, b) => (b.lastAt ?? '').localeCompare(a.lastAt ?? '') || a.id.localeCompare(b.id))

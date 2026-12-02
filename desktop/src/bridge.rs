@@ -295,6 +295,8 @@ pub enum Request {
 pub struct Conversation {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

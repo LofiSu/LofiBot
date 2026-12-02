@@ -10,6 +10,7 @@ export interface DesktopConversation {
   id: string
   title: string
   lastAt: string | null
+  preview?: string
 }
 
 export function validDesktopConversationId(value: string): boolean {
@@ -48,7 +49,7 @@ function titleFromPrompt(text: string): string {
 
 /** List the newest desktop conversations without loading message bodies from spills. */
 export function listAllDesktopConversations(store: Store, currentId: string): DesktopConversation[] {
-  const prompts = new Map<string, { first: Trigger; lastAt: string }>()
+  const prompts = new Map<string, { first: Trigger; latest: Trigger }>()
   for (const trigger of store.listDocs<Trigger>('trigger')) {
     const session = desktopPromptSession(trigger)
     if (!session?.startsWith(DESKTOP_SESSION_PREFIX)) continue
@@ -57,15 +58,16 @@ export function listAllDesktopConversations(store: Store, currentId: string): De
 
     const summary = prompts.get(id)
     if (!summary) {
-      prompts.set(id, { first: trigger, lastAt: trigger.at })
+      prompts.set(id, { first: trigger, latest: trigger })
       continue
     }
     if (trigger.at < summary.first.at) summary.first = trigger
-    if (trigger.at > summary.lastAt) summary.lastAt = trigger.at
+    if (trigger.at > summary.latest.at) summary.latest = trigger
   }
 
-  const conversations: DesktopConversation[] = [...prompts].map(([id, { first, lastAt }]) => ({
-    id, title: titleFromPrompt(first.text), lastAt,
+  const conversations: DesktopConversation[] = [...prompts].map(([id, { first, latest }]) => ({
+    id, title: titleFromPrompt(first.text), lastAt: latest.at,
+    preview: Array.from(latest.text.replace(/\s+/g, ' ').trim()).slice(0, 100).join(''),
   })).sort((left, right) => {
     if (left.lastAt !== right.lastAt) return left.lastAt < right.lastAt ? 1 : -1
     if (left.id === right.id) return 0

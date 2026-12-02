@@ -151,7 +151,10 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .fill(if active { tone("#e5e5e5") } else { tone("#f7f7f7") })
             .focusable(!chat.busy).role("button").label(session.title.clone())
             .child(row().center_y().gap(10.0).child(main_avatar(chat, 34.0))
-                .child(text(session.title.clone()).font(type_::BODY).color(theme.text).truncate().grow(1.0).min_w(0.0)))
+                .child(col().grow(1.0).min_w(0.0).gap(2.0)
+                    .child(text(session.title.clone()).font(type_::BODY).color(theme.text).truncate())
+                    .children(session.preview.as_ref().map(|preview|
+                        text(preview.clone()).font(type_::LABEL).color(theme.text_secondary).truncate()))))
             .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
     }
     if !chat.fixture && chat.projects_open {
