@@ -109,3 +109,14 @@ it('durably claims a call identity within one host turn without globally blockin
  await tools.invoke(call,{...scope,turnId:'host-turn-two'})
  expect(effects).toBe(2)
 })
+it('preserves the current input and newest history independently of older history budget',async()=>{
+ const f=fixture()
+ const messages=[...Array.from({length:100},()=>({role:'user',content:'OLD'.repeat(1500)})),{role:'user',content:'CURRENT_INPUT_SENTINEL'},{role:'tool',content:'LATEST_RESULT_SENTINEL'}]
+ await f.tracing.run('model.complete','LLM',{}, {messages,tools:[]},async()=>({text:'done'}))
+ await f.tracing.flush()
+ const attrs=f.exporter.getFinishedSpans()[0].attributes
+ expect(attrs['input.value']).toContain('CURRENT_INPUT_SENTINEL')
+ expect(attrs['input.value']).toContain('LATEST_RESULT_SENTINEL')
+ expect(attrs['lofibot.current_input']).toContain('CURRENT_INPUT_SENTINEL')
+ expect(attrs['lofibot.history_omitted']).toBe(90)
+})

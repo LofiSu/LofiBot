@@ -83,6 +83,18 @@ function toolManifest(input: unknown, redact: (text: string) => string): Record<
   return {'lofibot.tools.count':tools.length,'lofibot.tools.manifest':JSON.stringify(manifest),'lofibot.tools.omitted':Math.max(0,tools.length-manifest.length)}
 }
 
+function modelInput(input: unknown): { value: unknown; current?: unknown; omitted?: number } {
+  if (!input || typeof input !== 'object') return {value:input}
+  const messages = Object.getOwnPropertyDescriptor(input, 'messages')?.value
+  if (!Array.isArray(messages)) return {value:input}
+  const recent = messages.slice(-12).reverse()
+  const current = [...messages].reverse().find(message => message && typeof message === 'object'
+    && Object.getOwnPropertyDescriptor(message, 'role')?.value === 'user')
+  return {value:{messages:recent,historyOrder:'newest-first',omittedMessages:Math.max(0,messages.length-recent.length)},
+    current:current && Object.getOwnPropertyDescriptor(current,'content')?.value,
+    omitted:Math.max(0,messages.length-recent.length)}
+}
+
 const FAILURE_OUTCOMES = new Set(['model_failed','execution_failed','failed','unknown','budget_exhausted'])
 const SAFE_OUTCOMES = new Set([...FAILURE_OUTCOMES,'completed','succeeded','paused','approval_wait','cancelled','cancel_requested'])
 function resultOutcome(result: unknown): string | undefined {
@@ -172,7 +184,10 @@ export function createAgentTracing(env: NodeJS.ProcessEnv, redact: (text: string
           for (const [key, value] of Object.entries(attributes)) span.setAttribute(key, redact(value).slice(0, 256))
           if (kind === 'LLM') for (const [key,value] of Object.entries(toolManifest(input,redact))) span.setAttribute(key,value)
           if (input !== undefined) {
-            span.setAttribute('input.value', capture(input, redact))
+            const projected = kind === 'LLM' ? modelInput(input) : {value:input}
+            span.setAttribute('input.value', capture(projected.value, redact))
+            if ('current' in projected && projected.current !== undefined) span.setAttribute('lofibot.current_input',capture(projected.current,redact))
+            if ('omitted' in projected && projected.omitted !== undefined) span.setAttribute('lofibot.history_omitted',projected.omitted)
             span.setAttribute('input.mime_type', 'application/json')
           }
           parent = trace.setSpan(parent, span)
