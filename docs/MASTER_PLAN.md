@@ -608,6 +608,16 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 
 `TMPDIR=<dedicated canonical temporary root> pnpm run test --no-file-parallelism` completed: 219 files passed, 6 skipped; 2255 tests passed, 68 skipped; no failures (576.23 seconds). The previous parallel short-timeout failures and interrupted ENOSPC run are retained as environment evidence, not counted as passes. Final lazy-loading code and conditional assignment lookup passed independent code review; security review passed 12 focused tests. Persistent Phoenix 22.1.0 retained genuine Harness success/error traces: successful `list_tasks` produced 4 OK spans, while a scope-denied tool appeared as ERROR; both kept correct parentage and redacted fixture credentials. Local service is loopback-only, telemetry/external resources/embedded assistant disabled, dedicated state owner-only. PR and remote CI are next; no merge or production upgrade is claimed.
 
+## Context Engineering System (2026-12-01)
+
+Owner-authorized context lifecycle work is implemented on codex/context-engineering, based on main 36663f6 plus current context commits. See CONTEXT_ENGINEERING_IMPLEMENTATION.md for audit, decisions, interfaces, test contracts and limitations. Context Builder/Budget/Compaction remain M1 services; Memory/Dreaming stay M6. Final frozen offline gate and PR integration remain outstanding at this checkpoint. Branch summaries and real-model quality evaluation are explicitly separate.
+
+Context release gate1494e40: full offline suite2320passed/68skipped (229passedfiles/6skipped); typecheck, lint639tracked, build and format passed. Independent code+security APPROVE1494e40. Next action: publish PR and observe required CI; high-risk merge remains owner-gated.
+
 ## 2026-12-01 layered simplification
 
 Owner priority: concise/lightweight code; explicitly remove disconnected dispatch/RSI despite open #177/#187. Adopt the pinned layered-code-review skill, remove proven unused entry points, consolidate equivalent repeated logic, and verify without weakening tests. Audit and deferred items: [CODE_SIMPLIFICATION_REVIEW.md](CODE_SIMPLIFICATION_REVIEW.md). Current branch: `codex/layered-review-cleanup`, base `36663f6`. No implementation is marked integrated until normal PR/CI/owner gates complete.
+
+- Remote-runtime simplification (base `49aad78`, code `712c122`): two equivalent consolidations, source −30 lines; local full gate and independent reviews passed; PR/CI next.
+
+- Duplicate implementation audit (base `b24bb6b`): consolidate confirmed equivalents across core, channels, environment, CLI, transport and fixtures. Full offline gate: 231 files / 2,327 tests passed, 68 skipped; typecheck/lint/build passed; code/security independently approved; source −144 lines, no distinct test scenario lost. PR/CI next; inventory in CODE_SIMPLIFICATION_REVIEW.md.

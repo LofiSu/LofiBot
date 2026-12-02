@@ -3,9 +3,9 @@ import { refsForDecision } from '../memory/graph.ts'
 import { UserError } from '../shared/errors.ts'
 import type { AssessmentOutcome } from '../shared/ports.ts'
 import { threadKey, type Decision, type DecisionKind, type Disposition, type Strength, type Thread, type Ticket, type Trigger } from '../shared/types.ts'
-import type { Host } from './host.ts'
+import { notifyDecision, type Host } from './host.ts'
 import { arbitrateSubscribers } from './intake.ts'
-import { DEFAULT_POLICY, gateTriggers, type Policy } from './policy.ts'
+import { DEFAULT_POLICY, gateTriggers, strengthOf, type Policy } from './policy.ts'
 import type { Tickets } from './tickets.ts'
 
 /**
@@ -177,7 +177,7 @@ export class Evals {
     decision.refs = refsForDecision(decision)
     this.host.repo.putDoc('decision', decision.id, decision)
     this.host.repo.addEvent('decision.recorded', { decisionId: decision.id, kind: input.kind })
-    this.notifyDecision(decision)
+    notifyDecision(this.host, decision)
     const ticket = input.ticketId ? ` ticketId=${input.ticketId}` : ''
     this.host.log(`[engine] Evals.${input.kind} thread=${input.thread.key}${ticket} reason=${input.reason}`)
     return decision
@@ -254,19 +254,8 @@ export class Evals {
     decision.refs = refsForDecision(decision)
     this.host.repo.putDoc('decision', decision.id, decision)
     this.host.repo.addEvent('decision.recorded', { decisionId: decision.id, kind: outcome.kind })
-    this.notifyDecision(decision)
+    notifyDecision(this.host, decision)
     return decision
-  }
-
-  /** A Decision is Router global memory; observers never abort the transaction. */
-  private notifyDecision(decision: Decision): void {
-    const hook = this.host.onDecision
-    if (!hook) return
-    try {
-      hook(decision)
-    } catch (error) {
-      this.host.log(`[hook] hook=decision decisionId=${decision.id} error=${error instanceof Error ? error.message : String(error)}`)
-    }
   }
 
   /** Delegate to the shared stop path so scratch cleanup runs for every entrypoint. */
@@ -274,11 +263,4 @@ export class Evals {
     this.tickets.stop(ticketId, reason, by)
     this.host.log(`[engine] Evals.stop ticketId=${ticketId}`)
   }
-}
-
-function strengthOf(trigger: Trigger): Strength {
-  const value = trigger.meta.strength
-  if (value === 'explicit' || value === 'inferred' || value === 'maybe') return value
-  if (trigger.addressed) return 'explicit'
-  return 'inferred'
 }

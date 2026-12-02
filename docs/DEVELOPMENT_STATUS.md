@@ -220,6 +220,16 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 
 `TMPDIR=<dedicated canonical temporary root> pnpm run test --no-file-parallelism` completed: 219 files passed, 6 skipped; 2255 tests passed, 68 skipped; no failures (576.23 seconds). The previous parallel short-timeout failures and interrupted ENOSPC run are retained as environment evidence, not counted as passes. Final lazy-loading code and conditional assignment lookup passed independent code review; security review passed 12 focused tests. Persistent Phoenix 22.1.0 retained genuine Harness success/error traces: successful `list_tasks` produced 4 OK spans, while a scope-denied tool appeared as ERROR; both kept correct parentage and redacted fixture credentials. Local service is loopback-only, telemetry/external resources/embedded assistant disabled, dedicated state owner-only. PR and remote CI are next; no merge or production upgrade is claimed.
 
+## Context Engineering checkpoint (2026-12-01)
+
+Branch codex/context-engineering, managed worktree context-engineering/deepseek-super-agent, code head1494e40. Persistent per-worktree state is .super-agent/state.json; unrelated root-workspace objectives are preserved. Source audit, stable cursors, budget gates, incremental compaction/rebuild, scoped Memory/Journal/Spill retrieval and deterministic 500-step acceptance are implemented. Current main36663f6 Phoenix tracing was integrated. Focused canonical-task/Runtime/collaboration/Phoenix gate passed35tests; final full gate is running. No live model is configured; no live summary-quality claim, production rollout or merge is recorded. Next: finish full offline gate, independently reviewed PR, requiredCI, owner approval for high-risk merge.
+
+Context release gate1494e40: full offline suite2320passed/68skipped (229passedfiles/6skipped); typecheck, lint639tracked, build and format passed. Independent code+security APPROVE1494e40. Next action: publish PR and observe required CI; high-risk merge remains owner-gated.
+
 ## 2026-12-01 simplification checkpoint
 
 Isolated branch `codex/layered-review-cleanup`, base `36663f6`; earlier checkpoint tables remain historical. Owner chose removal of unconnected dispatch/RSI instead of integrating #177/#187. Pinned review method adopted; unused entries and equivalent repetitions pruned. Final full offline gate: 218 files / 2,224 tests passed, 68 skipped; typecheck/lint/build passed; package smoke 34/34. Independent code/security APPROVE at `d823e81`; rebased onto latest docs-only main `a91f643` with identical source/tests/scripts. PR creation/CI/integration are next. See [audit](CODE_SIMPLIFICATION_REVIEW.md).
+
+- Remote-runtime cleanup `712c122` on `codex/remote-wait-simplification`: 2,224 passed / 68 skipped; typecheck/lint/build passed; independent code/security APPROVE. No API, test or dependency edits; PR/CI pending.
+
+- Duplicate cleanup on `codex/deduplicate-implementations`, base `b24bb6b`: Full offline gate: 231 files / 2,327 tests passed, 68 skipped; typecheck/lint/build passed; code/security independently approved; source −144 lines, no distinct test scenario lost. Native Rust build is not available locally; desktop CI remains to run. PR/integration pending.

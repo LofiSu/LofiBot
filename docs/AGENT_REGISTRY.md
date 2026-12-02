@@ -159,6 +159,18 @@ Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-
 
 `TMPDIR=<dedicated canonical temporary root> pnpm run test --no-file-parallelism` completed: 219 files passed, 6 skipped; 2255 tests passed, 68 skipped; no failures (576.23 seconds). The previous parallel short-timeout failures and interrupted ENOSPC run are retained as environment evidence, not counted as passes. Final lazy-loading code and conditional assignment lookup passed independent code review; security review passed 12 focused tests. Persistent Phoenix 22.1.0 retained genuine Harness success/error traces: successful `list_tasks` produced 4 OK spans, while a scope-denied tool appeared as ERROR; both kept correct parentage and redacted fixture credentials. Local service is loopback-only, telemetry/external resources/embedded assistant disabled, dedicated state owner-only. PR and remote CI are next; no merge or production upgrade is claimed.
 
+## Context Engineering assignments (2026-12-01)
+
+- journal_cursors: isolated cursor prerequisite1489761 and invocation gates526308c; integrated by parent. Cursor71test regression, invocation106test regression passed.
+- context_audit: isolated budget3b83004, scoped memory5e723c6, hybrid recall71a3e0d, Journal references/source provenancee31d262; integrated. Final adapter28tests passed.
+- context_qa: isolated deterministic long-horizon test6fb73f5; integrated. Parent extended verification-every-step coverage;500steps/37compactions/max6985tokens.
+- context_review / context_security: independent read-only reviews; blocking findings fixed. Both approved df5f0ca; final canonical task pin1494e40 independently APPROVED by both reviewers.
+- Parent owns loop/compaction/integration/docs/state and merge authority; no subagent merged a PR or edited master state.
+
 ## 2026-12-01 simplification audit
 
 Read-only agents `audit_dead_code` and `audit_duplication` completed discovery; `review_simplification` and `security_simplification` approved the initial source diff. Both reviewers approved expanded dispatch removal at `d823e81`; no findings retained. All writes, state and integration remain with the main orchestrator.
+
+- Remote-runtime cleanup: `audit_duplication` checked equivalents; `review_simplification` and `security_simplification` independently approved the source diff; no retained findings. Main session owns implementation and integration.
+
+- Duplicate cleanup: isolated env/channel, core and test workers returned `2d624e4`, `c6ede45`, `7fbc4eb`; scoped commits cherry-picked onto main `b24bb6b`. Fresh `dedup_review` and `dedup_security` independently approved the integrated source; main owns state/integration.

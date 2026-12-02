@@ -1,3 +1,7 @@
+import { option } from './args.ts'
+import { compactSession } from '../context/compaction.ts'
+import { resolveContextBudget } from '../context/budget.ts'
+import { SessionJournal } from '../harness/session.ts'
 import { randomUUID } from 'node:crypto'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
@@ -57,11 +61,6 @@ import { readPackageVersion } from './version.ts'
 import { runEvolutionCommand } from './evolution.ts'
 import { parseApprovalActionId } from './approval-args.ts'
 
-function option(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`)
-  if (index < 0) return undefined
-  return process.argv[index + 1]
-}
 
 /** Positional arguments after `start`, skipping flags (and the value of a value-flag). */
 function bare(start: number, valueFlags: readonly string[] = []): string[] {
@@ -241,6 +240,7 @@ function help(): void {
   pnpm lofibot metrics
   pnpm lofibot memory [--session <id>] [--limit 10]   # current memory scopes and index
   pnpm lofibot memory archive [--limit 10]  # old Ticket and Decision snapshots
+  pnpm lofibot compact --session <id> [--focus <text>]  # compact an idle session
   pnpm lofibot memory dream --session <id> [--draft] [--focus <text>]  # consolidate or prepare a reviewable draft
   pnpm lofibot memory import-image --session <id> --file <local-file> --path <memory-path>
   pnpm lofibot memory drafts --session <id>  # list Dreaming drafts
@@ -597,6 +597,26 @@ async function main(): Promise<void> {
   }
   if (cmd === 'metrics') {
     console.log(formatMetricsJson(home))
+    return
+  }
+  if (cmd === 'compact' || cmd === '/compact') {
+    const sessionId = option('session')
+    if (!sessionId || sessionId.startsWith('--')) throw new Error('compact requires --session <id>')
+    // A minimal journal operation must not initialize MCP or execution adapters.
+    const store = new Store(home)
+    try {
+      const session = store.listSessions().find(row => row.id === sessionId)
+      if (!session) throw new Error('Unknown context session')
+      if (session.status === 'running') throw new Error('Session is busy; request compaction through its active Runtime')
+      const model = requireLiveModelFromEnv()
+      model.contextBudget = resolveContextBudget(process.env.LOFIBOT_CONTEXT_BUDGET ? JSON.parse(process.env.LOFIBOT_CONTEXT_BUDGET) : undefined)
+      const journal = new SessionJournal(path.join(home, 'sessions'), store, () => {})
+      const checkpoint = await compactSession({
+        sessionId, role: session.role, journal, model, redact: promptRedactor(process.env),
+        instructions: option('focus') ?? bare(3, ['session', 'focus']).join(' '),
+      })
+      console.log(JSON.stringify({ sessionId, compacted: Boolean(checkpoint) }))
+    } finally { store.close() }
     return
   }
   if (cmd === 'memory' && (sub === 'dream' || sub === 'draft' || sub === 'drafts' || sub === 'import-image')) {

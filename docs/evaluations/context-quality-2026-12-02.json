@@ -1,0 +1,50 @@
+{
+  "model": "auto/minimax-m3.1-flash",
+  "fixture": "synthetic ledger task; real model, no user content",
+  "rounds": [
+    {
+      "round": 1,
+      "summaryTokens": 5692,
+      "checks": {
+        "identifiersAndConstraints": true,
+        "goal": true,
+        "unfinishedWork": true,
+        "failureRetained": true,
+        "noFalseCompletion": true,
+        "bounded": true,
+        "evidenceCited": true
+      }
+    },
+    {
+      "round": 2,
+      "summaryTokens": 7066,
+      "checks": {
+        "identifiersAndConstraints": true,
+        "goal": true,
+        "unfinishedWork": true,
+        "failureRetained": true,
+        "noFalseCompletion": true,
+        "bounded": true,
+        "evidenceCited": true,
+        "correction": true
+      }
+    },
+    {
+      "round": 3,
+      "summaryTokens": 7066,
+      "checks": {
+        "identifiersAndConstraints": true,
+        "goal": true,
+        "unfinishedWork": true,
+        "failureRetained": true,
+        "noFalseCompletion": true,
+        "bounded": true,
+        "evidenceCited": true,
+        "correction": true
+      }
+    }
+  ],
+  "restartRecovered": true,
+  "durationMs": 55651,
+  "timestamp": "2026-12-01T16:29:29.772Z"
+}

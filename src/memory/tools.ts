@@ -6,7 +6,7 @@ import { workerSessionId } from '../harness/session.ts'
 import { UserError } from '../shared/errors.ts'
 import { threadKey, type ChannelRef, type Role, type Ticket } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
-import { memoryNoteResult, MemoryNotes, type Note, type WikiChange } from './notes.ts'
+import { memoryNoteResult, MemoryNotes, type Note, type WikiChange, type MemoryRetrievalOptions } from './notes.ts'
 import { MAX_ENTRIES, readMemoryTranscript, readScopedMemoryTranscript } from './transcript.ts'
 
 export const memorySpec: ToolSpec = {
@@ -76,8 +76,8 @@ export function supportsSessionMemory(role: Role, sessionId?: string): boolean {
 export class SessionMemory {
   private readonly notes: MemoryNotes
 
-  constructor(private readonly store: Store, private readonly redact: (text: string) => string) {
-    this.notes = new MemoryNotes(store, redact)
+  constructor(private readonly store: Store, private readonly redact: (text: string) => string, retrieval: MemoryRetrievalOptions = {}) {
+    this.notes = new MemoryNotes(store, redact, retrieval)
   }
 
   execute(session: MemorySession, args: Record<string, unknown>, captureImage?: (image: MemoryImage) => void): string {
@@ -242,9 +242,18 @@ export class SessionMemory {
     )
   }
 
-  index(session: MemorySession): string | undefined {
+  async indexAsync(session: MemorySession, query?: string): Promise<string | undefined> {
     try {
-      return this.notes.readIndex(this.noteScope(session, this.workerTicket(session)))
+      const scope = this.noteScope(session, this.workerTicket(session))
+      await this.notes.prepareIndex(scope, query)
+      if (scope !== this.noteScope(session, this.workerTicket(session))) return undefined
+      return this.index(session, query)
+    } catch { return this.index(session, query) }
+  }
+
+  index(session: MemorySession, query?: string): string | undefined {
+    try {
+      return this.notes.readIndex(this.noteScope(session, this.workerTicket(session)), query)
     } catch {
       // An absent or unreadable index must not interrupt a normal turn.
       return undefined
