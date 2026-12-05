@@ -46,7 +46,7 @@ it('denies guessed other-session UUIDs, explicit session arguments and derived c
   const { tools, journal, session } = setup()
   const other = journal.append('worker_b', { role: 'user', kind: 'message', content: 'Private other task' })
   await expect(tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: other.id } }, session)).rejects.toThrow(/not available/)
-  await expect(tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: other.id, sessionId: 'worker_b' } }, session)).rejects.toThrow(/entryId|arguments/)
+  await expect(tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: other.id, sessionId: 'worker_b' } }, session)).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
   const summary = journal.append(session.sessionId, { kind: 'compaction', content: 'Derived model summary' })
   await expect(tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: summary.id } }, session)).rejects.toThrow(/not available/)
 })
@@ -60,7 +60,7 @@ it('paginates a 100K original body with bounded pages and rejects invalid offset
   const next = await tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: entry.id, offset: 98_000 } }, session)
   expect(next).toMatchObject({ offset: 98_000, truncated: false })
   expect(next).not.toHaveProperty('nextOffset')
-  await expect(tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: entry.id, offset: -1 } }, session)).rejects.toThrow(/offset/)
+  await expect(tools.invoke({ id: 'read', name: 'read_context_entry', args: { entryId: entry.id, offset: -1 } }, session)).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
 })
 
 it('resolves stable legacy cursors and refuses restricted permissions', async () => {

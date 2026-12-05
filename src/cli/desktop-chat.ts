@@ -1,3 +1,4 @@
+import { normalizeToolEvent, toolEventStatus, withToolEvents, type ToolProgressEvent } from '../harness/tool-events.ts'
 import { execFileSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { Console } from 'node:console'
@@ -10,11 +11,12 @@ import { desktopTicketConversation, listDesktopConversations, readDesktopHistory
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
 import { Runtime } from '../runtime.ts'
-import { OWNER_INBOX_ID } from '../store/sqlite.ts'
+import { OWNER_INBOX_ID, type ToolExecutionProgress } from '../store/sqlite.ts'
 import { threadKey, type Ticket } from '../shared/types.ts'
 
 const DESKTOP_PROTOCOL_VERSION = '1'
-
+const MAX_TOOL_PROGRESS_EVENTS = 256
+const MAX_TOOL_PROGRESS_RECEIPTS = 100
 import { desktopPreviewScope, receiveDesktopPreviewFrames } from '../harness/desktop-reply-preview.ts'
 import { receiveResidentPreview } from '../harness/resident-desktop-preview.ts'
 
@@ -48,7 +50,7 @@ export async function chatTurn(
   runtime: Runtime,
   session: string,
   text: string,
-  emit: (type: EventType, text: string, previewId?: string, replyId?: string) => void,
+  emit: (type: EventType, text: string, previewId?: string, replyId?: string, toolEvent?: ToolProgressEvent) => void,
   workspaceRoot?: string,
   previewSignal?: AbortSignal,
   clientRequestId?: string,
@@ -71,6 +73,10 @@ export async function chatTurn(
   trigger.channel = { source: 'cli', thread: session, address: { desktop: '1', ...(workspaceRoot ? { workspaceRoot } : {}), ...(clientRequestId ? { desktopRequestId: clientRequestId } : {}) } }
 
   const ids = new Set<string>()
+  const toolProgressSince = new Date().toISOString()
+  const seenToolProgress = new Set<string>()
+  let progressLimitShown = false
+  let progressUnavailableShown = false
   // Ingress can append to an existing ticket. Its prior replies belong to earlier turns.
   const turnReplies = () => runtime.store.listReplies({ excludeApprovalContinuations: true, desktopThread: session })
   const seen = new Set(turnReplies().filter(reply => reply.channel === 'cli').map(reply => reply.id))
@@ -89,6 +95,43 @@ export async function chatTurn(
     const ticket = runtime.store.getDoc<Ticket>('ticket', id)
     return matchesTurn(ticket) ? ticket : undefined
   }
+  const progressLimit = (): void => {
+    if (progressLimitShown) return
+    progressLimitShown = true
+    emit('status', 'Tool progress limit reached. See saved execution receipts for more detail.')
+  }
+  const observeToolProgress = (event: ToolProgressEvent): void => {
+    const ticket = event.ticketId ? scopedTicket(event.ticketId) : undefined
+    if (!ticket || ticket.speculative) return
+    const key = `${event.executionId}:${event.phase}:${event.outcome}`
+    if (seenToolProgress.has(key)) return
+    if (seenToolProgress.size >= MAX_TOOL_PROGRESS_EVENTS) { progressLimit(); return }
+    seenToolProgress.add(key)
+    emit('status', toolEventStatus(event), undefined, undefined, event)
+  }
+  const collectToolProgress = (ticketId: string): void => {
+    const store = runtime.store
+    // A bounded SQL projection is supplied by Store. Do not load full tool
+    // receipts, which could include additional private fields in future versions.
+    let receipts: ToolExecutionProgress[]
+    try { receipts = store.listToolExecutionProgress(ticketId, toolProgressSince, MAX_TOOL_PROGRESS_RECEIPTS) }
+    catch {
+      if (!progressUnavailableShown) {
+        progressUnavailableShown = true
+        emit('status', 'Tool progress unavailable. Replies are still being collected.')
+      }
+      return
+    }
+    if (receipts.length >= MAX_TOOL_PROGRESS_RECEIPTS) progressLimit()
+    for (const receipt of receipts.slice(0, MAX_TOOL_PROGRESS_RECEIPTS).reverse()) {
+      if (receipt.ticketId !== ticketId || !Number.isFinite(Date.parse(receipt.startedAt))
+        || Date.parse(receipt.startedAt) < Date.parse(toolProgressSince)) continue
+      const phase = receipt.outcome === 'running' ? 'start'
+        : receipt.outcome === 'approval_wait' || receipt.outcome === 'blocked' ? 'hold' : 'result'
+      const event = normalizeToolEvent({version:1,executionId:receipt.executionId,toolName:receipt.tool,ticketId,phase,outcome:receipt.outcome})
+      if (event) observeToolProgress(event)
+    }
+  }
   const announced = new Set<string>()
   const announceTask = (id: string): void => {
     if (announced.has(id)) return
@@ -104,7 +147,10 @@ export async function chatTurn(
     }
     if (!ids.size) return
     const scopedIds = new Set([...ids].filter(scopedTicket))
-    for (const id of scopedIds) announceTask(id)
+    for (const id of scopedIds) {
+      announceTask(id)
+      if (!scopedTicket(id)?.speculative) collectToolProgress(id)
+    }
     for (const reply of turnReplies()) {
       if (!scopedIds.has(reply.ticketId) || reply.channel !== 'cli' || reply.status !== 'sent' || seen.has(reply.id)) continue
       seen.add(reply.id)
@@ -146,59 +192,61 @@ export async function chatTurn(
   const stopReplies = runtime.store.subscribeDesktopReplies(session, collectCommitted)
   const previewLifetime = new AbortController()
   try {
-    emit('status', 'Working…')
-    const signal = previewSignal ? AbortSignal.any([previewSignal, previewLifetime.signal]) : undefined
-    const receiver = signal ? await receiveResidentPreview({
-      session, triggerId: trigger.id, workspaceRoot,
-    }, signal, receiveDesktopPreviewFrames((chunk, id) => emit('preview', chunk, id))) : undefined
-    const submit = () => runtime.submitInboxTrigger(trigger, 30_000, {
-      desktopPreview: receiver?.lease,
-      desktopPreviewWaitUntil: receiver?.authenticatedUntil,
-    })
-    const result = await (signal ? desktopPreviewScope.run({
-      session,
-      signal,
-      write: (chunk, id) => emit('preview', chunk, id),
-      ownsTicket: id => scopedTicket(id) !== undefined,
-    }, submit) : submit())
-    if (result === 'queued') {
+    return await withToolEvents(observeToolProgress, async () => {
+      emit('status', 'Working…')
+      const signal = previewSignal ? AbortSignal.any([previewSignal, previewLifetime.signal]) : undefined
+      const receiver = signal ? await receiveResidentPreview({
+        session, triggerId: trigger.id, workspaceRoot,
+      }, signal, receiveDesktopPreviewFrames((chunk, id) => emit('preview', chunk, id))) : undefined
+      const submit = () => runtime.submitInboxTrigger(trigger, 30_000, {
+        desktopPreview: receiver?.lease,
+        desktopPreviewWaitUntil: receiver?.authenticatedUntil,
+      })
+      const result = await (signal ? desktopPreviewScope.run({
+        session,
+        signal,
+        write: (chunk, id) => emit('preview', chunk, id),
+        ownsTicket: id => scopedTicket(id) !== undefined,
+      }, submit) : submit())
+      if (result === 'queued') {
+        if (collectError) throw collectError
+        collect()
+        if (stopped()) {
+          emit('stopped', replies.join('\n\n'))
+          return
+        }
+        emit('reply', 'Message queued. The Agent will work on it when the inbox is available.')
+        return
+      }
+      if (result !== 'stored') {
+        // Simultaneous retries may both observe an empty inbox before one inserts the
+        // durable row. The other's differing timestamp/preview lease conflicts with it.
+        const existing = result === 'failed' ? receiptState() : undefined
+        if (existing) {
+          emit('receipt', existing)
+          return
+        }
+        throw new Error('The Agent did not accept this message.')
+      }
+      await runtime.assessmentsSettled()
       if (collectError) throw collectError
       collect()
+      const pendingApproval = [...ids].filter(id => {
+        const ticket = scopedTicket(id)
+        return ticket && !ticket.ended && ticket.collab?.approvals?.some(approval => approval.status === 'pending')
+      })
+      if (pendingApproval.length) {
+        const message = 'Needs approval · ' + pendingApproval.join(', ')
+        emit('status', message)
+        replies.push(message)
+      }
       if (stopped()) {
         emit('stopped', replies.join('\n\n'))
         return
       }
-      emit('reply', 'Message queued. The Agent will work on it when the inbox is available.')
-      return
-    }
-    if (result !== 'stored') {
-      // Simultaneous retries may both observe an empty inbox before one inserts the
-      // durable row. The other's differing timestamp/preview lease conflicts with it.
-      const existing = result === 'failed' ? receiptState() : undefined
-      if (existing) {
-        emit('receipt', existing)
-        return
-      }
-      throw new Error('The Agent did not accept this message.')
-    }
-    await runtime.assessmentsSettled()
-    if (collectError) throw collectError
-    collect()
-    const pendingApproval = [...ids].filter(id => {
-      const ticket = scopedTicket(id)
-      return ticket && !ticket.ended && ticket.collab?.approvals?.some(approval => approval.status === 'pending')
+      if (!replies.length) throw new Error('The Agent finished without a reply.')
+      emit('reply', replies.join('\n\n'))
     })
-    if (pendingApproval.length) {
-      const message = 'Needs approval · ' + pendingApproval.join(', ')
-      emit('status', message)
-      replies.push(message)
-    }
-    if (stopped()) {
-      emit('stopped', replies.join('\n\n'))
-      return
-    }
-    if (!replies.length) throw new Error('The Agent finished without a reply.')
-    emit('reply', replies.join('\n\n'))
   } finally {
     previewLifetime.abort()
     clearInterval(timer)
@@ -363,12 +411,13 @@ export async function runDesktopChat(home: string): Promise<void> {
           continue
         }
         const store = runtime.store
-        await chatTurn(runtime, session, requestText(request), (type, text, previewId, replyId) => {
+        await chatTurn(runtime, session, requestText(request), (type, text, previewId, replyId, toolEvent) => {
           const frameId = type === 'delta' ? previewId ?? replyId : previewId
           if (type === 'reply' || type === 'stopped' || type === 'receipt') {
             emit('catalog', listDesktopConversations(store, conversation))
           }
-          if (type === 'receipt') emit(type, { state: text, history: readDesktopHistory(store, session) })
+          if (type === 'status' && toolEvent) emitFrame({ type, text, toolEvent })
+          else if (type === 'receipt') emit(type, { state: text, history: readDesktopHistory(store, session) })
           else if (type === 'stopped' && protocol === undefined) emit('reply', text || 'Task stopped.')
           else if (frameId && protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW_IDS === '1'
             && (type === 'preview' || type === 'delta')) {

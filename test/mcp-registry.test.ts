@@ -70,3 +70,19 @@ describe('ToolRegistry with an MCP source', () => {
     )).rejects.toThrow(/not available to router/)
   })
 })
+
+it('binds a model turn to the atomic discovered MCP version and host artifact owner',async()=>{
+  runtime = freshRuntime()
+  const spec={name:'mcp__fake__echo',description:'fixture',parameters:{type:'object' as const}}
+  let expected:string|undefined
+  let actualOwner:unknown
+  const tools=registry({specs:async()=>[spec],snapshot:async()=>({tools:[spec],version:'snapshot-one'}),
+    invoke:async(_name,_args,version,owner)=>{expected=version;actualOwner=owner;if(version!=='snapshot-one')throw new Error('stale version');return{ok:true}},close:async()=>{}})
+  const {runTurn}=await import('../src/harness/loop.ts')
+  const {SessionJournal}=await import('../src/harness/session.ts')
+  let step=0
+  await runTurn({tools,model:{name:'fixture',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete:async()=>step++===0?{toolCalls:[{id:'bound-call',name:spec.name,args:{}}]}:{text:'done'}},
+    journal:new SessionJournal(path.join(runtime.home,'snapshot-sessions'),runtime.store,()=>{}),metrics:runtime.metrics,redact:x=>x,log:()=>{},session:{id:'worker_snapshot',role:'worker',ticketId:'ticket_snapshot'},prompt:'fixture'})
+  expect(expected).toBe('snapshot-one')
+  expect(actualOwner).toEqual({sessionId:'worker_snapshot',ticketId:'ticket_snapshot'})
+})

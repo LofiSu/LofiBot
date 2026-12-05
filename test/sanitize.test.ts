@@ -9,7 +9,7 @@ import { ToolRegistry } from '../src/harness/tools.ts'
 import { Metrics } from '../src/metrics/metrics.ts'
 import type { Runtime } from '../src/runtime.ts'
 import type { RolePorts } from '../src/shared/ports.ts'
-import type { Store } from '../src/store/sqlite.ts'
+import { Store } from '../src/store/sqlite.ts'
 import { freshRuntime, settleWithDeadline, shutdown } from './fixtures.ts'
 
 // Deliberately not credential-shaped: exact-value redaction must do the work.
@@ -123,8 +123,9 @@ describe('secret redaction', () => {
     expect(echoed.stderr).not.toContain(secret)
     expect(echoed.stderr).toContain('[redacted]')
 
+    const receiptStore = new Store(root)
     const tools = new ToolRegistry({
-      store: {} as Store,
+      store: receiptStore,
       ports: {
         router: {} as RolePorts['router'],
         worker: {} as RolePorts['worker'],
@@ -137,18 +138,20 @@ describe('secret redaction', () => {
       scheduleJob: () => {},
       routerTurn: async () => {},
     })
-    const bash = await tools.invoke(
-      { id: 'call_bash', name: 'bash', args: { command: 'echo KEY=$LOFIBOT_API_KEY' } },
-      { sessionId: 'w1', role: 'worker' },
-    )
-    const readTool = await tools.invoke(
-      { id: 'call_read', name: 'read_file', args: { path: 'leak.txt' } },
-      { sessionId: 'w1', role: 'worker' },
-    )
-    expect(bash).toEqual({ code: 0, stdout: 'KEY=', stderr: '' })
-    expect(JSON.stringify(bash)).not.toContain(secret)
-    expect(JSON.stringify(readTool)).not.toContain(secret)
-    expect(JSON.stringify(readTool)).toContain('[redacted]')
+    try {
+      const bash = await tools.invoke(
+        { id: 'call_bash', name: 'bash', args: { command: 'echo KEY=$LOFIBOT_API_KEY' } },
+        { sessionId: 'w1', role: 'worker' },
+      )
+      const readTool = await tools.invoke(
+        { id: 'call_read', name: 'read_file', args: { path: 'leak.txt' } },
+        { sessionId: 'w1', role: 'worker' },
+      )
+      expect(bash).toEqual({ code: 0, stdout: 'KEY=', stderr: '' })
+      expect(JSON.stringify(bash)).not.toContain(secret)
+      expect(JSON.stringify(readTool)).not.toContain(secret)
+      expect(JSON.stringify(readTool)).toContain('[redacted]')
+    } finally { receiptStore.close() }
   })
 
   it('keeps API key values out of prompts and session transcripts', async () => {

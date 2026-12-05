@@ -1,6 +1,7 @@
 import { resolveContextBudget } from '../context/budget.ts'
 import { prepareCompletion } from '../context/invocation.ts'
 import type { ContextBudgetConfig, TokenEstimator } from '../context/types.ts'
+import { parseToolArguments, ToolCallProtocolError, validateToolCalls } from './tool-calls.ts'
 import type { MemoryImage } from '../memory/image.ts'
 import path from 'node:path'
 import { readGatewayToken } from '../gateway/token.ts'
@@ -18,6 +19,11 @@ import { resolveLiveApi, type LiveApi } from './providers.ts'
 import { readVisibleStream } from './visible-stream.ts'
 
 export interface ToolSpec {
+  execution?: {
+    effect: 'read' | 'local_write' | 'domain_change' | 'external' | 'unknown'
+    supportsAbort: boolean
+    idempotency: 'repeatable' | 'bound_approval' | 'none'
+  }
   anthropicType?: 'memory_20250818'
   name: string
   description: string
@@ -229,12 +235,13 @@ export class MockModel implements Model, SemanticPolicy {
   }
 
   private worker(messages: ModelMessage[], blob: string): Completion {
+    if (messages.some(message => message.role === 'system' && message.content.includes('bounded local-text child'))) return {text:'Completed the requested local-text investigation.'}
     if (blob.includes('JOB_DONE')) return { text: `job consumed ${field(blob, 'jobId')}` }
     const spill = field(blob, 'spillId') || (/spillId=(\S+)/.exec(blob)?.[1] ?? '')
     if (spill && !used(messages, 'read_object')) return call('read_object', { id: spill })
     if (!used(messages, 'bash')) return call('bash', { command: 'echo worker-ok' })
     if (!used(messages, 'write_file')) return call('write_file', { path: 'notes.txt', body: 'worker-ok\n' })
-    if (!used(messages, 'start_job')) return call('start_job', { name: 'investigate' })
+    if (!used(messages, 'start_job') && !blob.includes('mode=speculative')) return call('start_job', { name: 'investigate', task: 'Review the provided task and return a concise investigation summary.' })
     const reports = count(messages, 'report_to_router')
     const speculative = blob.includes('mode=speculative')
     const ticketId = field(blob, 'ticketId')
@@ -406,23 +413,12 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       }>
     }
     const message = json.choices?.[0]?.message
-    const toolCalls: ToolCall[] = []
-    let malformed = false
-    for (const toolCall of message?.tool_calls ?? []) {
-      try {
-        toolCalls.push({
-          id: toolCall.id,
-          name: toolCall.function.name,
-          args: JSON.parse(toolCall.function.arguments || '{}') as Record<string, unknown>,
-        })
-      } catch {
-        // One bad argument string must not reject the turn (or leave the assignment running).
-        malformed = true
-      }
-    }
-    if (malformed && toolCalls.length === 0) {
-      return { text: '[model] malformed tool arguments ignored', toolCalls: [] }
-    }
+    const rawCalls: unknown = message?.tool_calls
+    if (rawCalls !== undefined && !Array.isArray(rawCalls)) throw new ToolCallProtocolError('INVALID_TOOL_CALLS')
+    const toolCalls = validateToolCalls(rawCalls?.map((call: unknown) => {
+      if (!isRecord(call) || !isRecord(call.function)) throw new ToolCallProtocolError('INVALID_TOOL_CALLS')
+      return { id: call.id, name: call.function.name, args: parseToolArguments(call.function.arguments) }
+    }))
     // Reasoning models may return content:null with reasoning_content filled.
     const text = (message?.content
       ?? message?.reasoning_content
@@ -455,8 +451,12 @@ function anthropicResult(call: ToolCall, message: ModelMessage): AnthropicBlock 
   } catch {
     // Older tool output may already be plain text.
   }
-  if (isRecord(parsed) && Object.keys(parsed).length === 1 && typeof parsed.error === 'string') {
-    return { type: 'tool_result', tool_use_id: call.id, content: parsed.error, is_error: true }
+  if (isRecord(parsed) && typeof parsed.error === 'string'
+    && Object.keys(parsed).every(key => ['error', 'code', 'retryable'].includes(key))
+    && (parsed.code === undefined || typeof parsed.code === 'string')
+    && (parsed.retryable === undefined || typeof parsed.retryable === 'boolean')) {
+    return { type: 'tool_result', tool_use_id: call.id,
+      content: Object.keys(parsed).length === 1 ? parsed.error : content, is_error: true }
   }
   return {
     type: 'tool_result',
@@ -639,17 +639,13 @@ export class HttpAnthropic implements Model, SemanticPolicy {
     }
 
     const text: string[] = []
-    const toolCalls: ToolCall[] = []
+    const rawCalls: unknown[] = []
     for (const block of payload.content as unknown[]) {
       if (!isRecord(block)) continue
       if (block.type === 'text' && typeof block.text === 'string') text.push(block.text)
-      if (block.type === 'tool_use' && typeof block.id === 'string' && block.id
-        && typeof block.name === 'string' && block.name && isRecord(block.input)
-        && !toolCalls.some(call => call.id === block.id)) {
-        toolCalls.push({ id: block.id, name: block.name, args: block.input })
-      }
+      if (block.type === 'tool_use') rawCalls.push({ id: block.id, name: block.name, args: block.input })
     }
-    return { text: text.join('\n'), toolCalls }
+    return { text: text.join('\n'), toolCalls: validateToolCalls(rawCalls) }
   }
 }
 

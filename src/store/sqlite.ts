@@ -180,6 +180,20 @@ export interface ReceiptExternalOperation {
   updatedAt?: string
 }
 
+export interface ToolExecutionProgress {
+  executionId: string
+  tool: string
+  ticketId: string
+  outcome: string
+  startedAt: string
+  finishedAt?: string
+}
+
+export interface ToolExecutionProgressCursor {
+  startedAt: string
+  executionId: string
+}
+
 export interface FollowUpTimer {
   id: string
   ticketId: string
@@ -683,6 +697,45 @@ export class Store {
     return row ? JSON.parse(row.payload) as T : undefined
   }
 
+  /** Orphaned side effects are uncertain; recovery must never replay them. */
+  reconcileToolExecutionReceipts(): number {
+    return this.atomic(() => {
+      let cursor = '', recovered = 0
+      for (;;) {
+        const rows = this.db.prepare(`SELECT id, payload FROM documents
+          WHERE kind = 'tool_execution' AND id > ? AND json_valid(payload)
+          AND json_extract(payload, '$.outcome') = 'running' ORDER BY id LIMIT 100`).all(cursor) as {id:string;payload:string}[]
+        for (const row of rows) {
+          const receipt = JSON.parse(row.payload) as Record<string,unknown>
+          if (receipt.version !== 1) continue
+          if (typeof receipt.processId === 'number' && isLocalProcessAlive(receipt.processId)) continue
+          this.putDoc('tool_execution',row.id,{...receipt,outcome:'unknown',errorCode:'INTERRUPTED_EXECUTION',finishedAt:new Date().toISOString()})
+          recovered++
+        }
+        if (rows.length < 100) return recovered
+        cursor = rows.at(-1)!.id
+      }
+    })
+  }
+
+  /** Owner diagnostics project safe fields; raw payloads/arguments never leave SQLite. */
+  listToolExecutionSummaries(limit = 100): Array<Record<string,unknown>> {
+    const bounded = Number.isSafeInteger(limit) ? Math.max(1,Math.min(limit,100)) : 100
+    return this.db.prepare(`SELECT id AS executionId,
+      json_extract(payload, '$.tool') AS tool,
+      json_extract(payload, '$.outcome') AS outcome,
+      json_extract(payload, '$.errorCode') AS errorCode,
+      json_extract(payload, '$.sessionId') AS sessionId,
+      json_extract(payload, '$.ticketId') AS ticketId,
+      json_extract(payload, '$.turnId') AS turnId,
+      json_extract(payload, '$.callId') AS callId,
+      json_extract(payload, '$.startedAt') AS startedAt,
+      json_extract(payload, '$.finishedAt') AS finishedAt
+      FROM documents WHERE kind = 'tool_execution' AND json_valid(payload)
+      AND json_extract(payload, '$.version') = 1
+      ORDER BY json_extract(payload, '$.startedAt') DESC, id DESC LIMIT ?`).all(bounded) as Array<Record<string,unknown>>
+  }
+
   /** Read only allowlisted Ticket fields used by the execution receipt. */
   getReceiptTicket(id: string): ReceiptTicket | undefined {
     const row = this.db.prepare(
@@ -779,6 +832,50 @@ export class Store {
        ORDER BY rowid`,
     ).all(kind, ticketId) as { payload: string }[]
     return rows.map(row => JSON.parse(row.payload) as T)
+  }
+
+  /** Bounded metadata only; private call arguments and results never enter JavaScript. */
+  listToolExecutionProgress(ticketId: string, sinceIso: string, limit = 100, before?: ToolExecutionProgressCursor): ToolExecutionProgress[] {
+    const validTime = (value: unknown): value is string => {
+      if (typeof value !== 'string' || value.length > 32) return false
+      const time = Date.parse(value)
+      return Number.isFinite(time) && new Date(time).toISOString() === value
+    }
+    const validId = (value: unknown): value is string => typeof value === 'string'
+      && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
+    if (typeof ticketId !== 'string' || !ticketId || ticketId.length > 256
+      || !validTime(sinceIso) || !Number.isSafeInteger(limit) || limit < 1
+      || (before !== undefined && (!before || !validTime(before.startedAt) || !validId(before.executionId)))) {
+      throw new UserError('Invalid tool progress cursor or limit')
+    }
+    const rows = this.db.prepare(`
+      WITH progress AS (
+        SELECT id AS executionId,
+          CASE WHEN json_valid(payload) THEN json_extract(payload, '$.executionId') END AS recordedId,
+          CASE WHEN json_valid(payload) THEN json_extract(payload, '$.version') END AS version,
+          CASE WHEN json_valid(payload) THEN json_extract(payload, '$.tool') END AS tool,
+          CASE WHEN json_valid(payload) THEN json_extract(payload, '$.ticketId') END AS ticketId,
+          CASE WHEN json_valid(payload) THEN json_extract(payload, '$.outcome') END AS outcome,
+          CASE WHEN json_valid(payload) THEN json_extract(payload, '$.startedAt') END AS startedAt,
+          CASE WHEN json_valid(payload) THEN json_extract(payload, '$.finishedAt') END AS finishedAt
+        FROM documents WHERE kind = 'tool_execution'
+      )
+      SELECT executionId, tool, ticketId, outcome, startedAt,
+        CASE WHEN typeof(finishedAt) = 'text' AND length(finishedAt) <= 32
+          AND julianday(finishedAt) IS NOT NULL THEN finishedAt END AS finishedAt
+      FROM progress
+      WHERE version = 1 AND executionId = recordedId AND length(executionId) = 36
+        AND ticketId = ? AND typeof(tool) = 'text' AND length(tool) BETWEEN 1 AND 64
+        AND tool NOT GLOB '*[^A-Za-z0-9_-]*'
+        AND outcome IN ('running', 'succeeded', 'execution_failed', 'failed', 'unknown', 'cancelled', 'approval_wait', 'blocked')
+        AND typeof(startedAt) = 'text' AND length(startedAt) <= 32
+        AND julianday(startedAt) IS NOT NULL AND startedAt >= ?
+        AND (? IS NULL OR startedAt < ? OR (startedAt = ? AND executionId < ?))
+      ORDER BY startedAt DESC, executionId DESC LIMIT ?
+    `).all(ticketId, sinceIso, before?.startedAt ?? null, before?.startedAt ?? null,
+      before?.startedAt ?? null, before?.executionId ?? null, Math.min(limit, 100)) as Array<Omit<ToolExecutionProgress, 'finishedAt'> & { finishedAt: string | null }>
+    return rows.map(row => ({executionId:row.executionId,tool:row.tool,ticketId:row.ticketId,
+      outcome:row.outcome,startedAt:row.startedAt,...(row.finishedAt !== null ? {finishedAt:row.finishedAt} : {})}))
   }
 
   deleteDoc(kind: string, id: string): void {
@@ -1325,6 +1422,12 @@ export class Store {
       JOIN jobs j ON j.id = linked.job_id
       WHERE current.run_id = ? AND (j.status = 'running' OR EXISTS (
         SELECT 1 FROM documents WHERE kind = 'job_completion' AND id = j.id
+      ) OR EXISTS (
+        SELECT 1 FROM documents WHERE kind = 'job_execution' AND id = j.id
+          AND json_extract(payload, '$.version') = 1 AND (
+            (json_extract(payload, '$.delivery') = 'pending' AND json_extract(payload, '$.state') IN ('succeeded','failed'))
+            OR (json_extract(payload, '$.cleanupState') = 'pending' AND json_extract(payload, '$.state') IN ('unknown','failed','cancelled'))
+          )
       ))
       ORDER BY j.id
     `).all(runId) as Array<{ id: string }>
@@ -1332,6 +1435,27 @@ export class Store {
       const job = this.getJob(row.id)
       return job ? [job] : []
     })
+  }
+
+  /** Reconcile completion delivery independently of an Inbox event/run link. */
+  pendingJobDeliveries(): JobRow[] {
+    const rows = this.db.prepare(`
+      SELECT j.id FROM jobs j JOIN documents d ON d.id = j.id AND d.kind = 'job_completion'
+      ORDER BY j.id
+    `).all() as Array<{id:string}>
+    return rows.flatMap(row => { const job = this.getJob(row.id); return job ? [job] : [] })
+  }
+
+  /** Private scratch cleanup survives independently of an Inbox event/run link. */
+  pendingJobCleanups(): JobRow[] {
+    const rows = this.db.prepare(`
+      SELECT j.id FROM jobs j JOIN documents d ON d.id = j.id AND d.kind = 'job_execution'
+      WHERE json_valid(d.payload) AND json_extract(d.payload, '$.version') = 1
+        AND json_extract(d.payload, '$.cleanupState') = 'pending'
+        AND json_extract(d.payload, '$.state') IN ('unknown','failed','cancelled')
+      ORDER BY j.id
+    `).all() as Array<{id:string}>
+    return rows.flatMap(row => { const job = this.getJob(row.id); return job ? [job] : [] })
   }
 
   createJob(input: { sessionId: string; ticketId: string; name: string }): JobRow {

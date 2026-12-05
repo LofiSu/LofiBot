@@ -830,6 +830,16 @@ Baseline `c9780e7` passed [required CI attempt 2](https://github.com/LofiSu/Lofi
 
 Regression tests failed before the corresponding implementation fixes. Revised local verification passed six focused suites with 56 tests (Phoenix tracing/harness/wire, Anthropic transport, slow-path model and visible model streaming), typecheck, lint (621 tracked files), build, diff checks and all 34 package smoke checks. Independent code and security rereviews each approved the corrective diff and passed all 18 Phoenix tests. The earlier complete local result of 2,255 passed tests applies to `c9780e7`; no new whole-suite local result is claimed for this corrective commit. Required CI will verify the pushed head before integration.
 
+
+## M1 tool-system audit and redesign checkpoint (2026-12-01)
+
+Owner requested a detailed tool-system audit, redesign and implementation, then supplied a static audit for careful bug verification. Baseline: origin/main a91f643. Isolated branch: codex/tool-system-redesign; checkout: .worktrees/tool-system-redesign.
+
+Audit and evidence: docs/dev-loop-runs/2026-12-01-tool-system/00-audit.md and artifacts/. Design: 01-design.md. Confirmed defects include missing input validation, duplicate OpenAI call IDs executing twice, cross-worker stop_job, queued/restored completion after cancellation, inconsistent team/job state, undiscovered MCP invocation, uncertain timeout outcomes, unredacted resource text, UTF-8 output errors and misleading trace outcomes. Follow-up Runtime validation, exact PR/fill approval binding and LocalEnv read-path protections were independently checked rather than reported as bypasses.
+
+Evidence: 13 focused files / 89 tests passed; separate 37 boundary tests overlap that set. New contract harness is RED: 5 contracts failed as expected on the unfixed baseline. Real locked OpenTelemetry SDK and local stdio fixtures used; no live model, remote side effect or production deployment. Source remains unchanged. Independent audit review APPROVE; architecture review APPROVE after module ownership, child execution isolation and small-PR sequencing corrections. Owner design review is next. No implementation PR opened or merged; no full-suite or integration pass claimed.
+
+Next: owner review of the concrete design, then implementation planning, failing regression tests, small scoped PRs, independent code/security review and integration verification. Existing PR274/276 are not incorporated automatically. Main session alone owns project state.
 ## Context Engineering pre-PR review (2026-12-01)
 
 Context implementation df5f0ca received independent code and security APPROVE against main36663f6. Read-only reviews include cursor/rollback integrity, evidence qualification, hybrid source provenance, journal scope, manual no-MCP path, tool protocol and image identity; findings were fixed and independently reproduced. Canonical Task scope pin1494e40 received final independent code and security APPROVE, with3session tests passed. Required full local and CI gates remain prerequisites to publishing/integrating the PR; high-risk context/memory/recovery changes await owner merge approval.

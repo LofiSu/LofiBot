@@ -79,6 +79,7 @@ import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/
 import { SkillRegistry } from './env/skills.ts'
 import { persistToolPermissions, preflightToolPermissions, storedRestrictedToolPermissions } from './harness/tool-permissions.ts'
 import { ToolRegistry, type ToolSession } from './harness/tools.ts'
+import { ToolExecutor } from './harness/tools/executor.ts'
 import {
   loadConnectorConfig,
   normalizeConnectorConfig,
@@ -839,6 +840,7 @@ export class Runtime {
     const store = new Store(opts.home)
     try {
       persistToolPermissions(store, restrictedTools)
+      store.reconcileToolExecutionReceipts()
     } catch (error) {
       store.close()
       throw error
@@ -2052,6 +2054,7 @@ export class Runtime {
         spill: { put: body => store.putSpill(body) },
         workspaceDir: path.join(opts.home, 'mcp'),
         baseEnv,
+        knownSecrets: [...secrets, ...explicitSecrets],
       })
     const memoryModelFor = (role: Role): Model | undefined => {
       const effective = models[role] ?? model
@@ -2064,7 +2067,11 @@ export class Runtime {
         baseEnv.LOFIBOT_AUTO_DREAM_REVIEW === '1', baseEnv.LOFIBOT_AUTO_DREAM_FOCUS,
       )
       : undefined
+    const tracing = createAgentTracing(baseEnv, redact, undefined, status => {
+      if (baseEnv.LOFIBOT_TRACE_ENABLED === '1') log.info(`[tracing] state=${status.state}${status.reason ? ` reason=${status.reason}` : ''}`)
+    })
     const tools = new ToolRegistry({
+      tracing,
       restrictedToolPermissions: restrictedTools,
       assertCurrentToolPermissions,
       store,
@@ -2077,6 +2084,11 @@ export class Runtime {
       metrics,
       redact,
       log: line => log.info(line),
+      childJobsEnabled: Boolean(env.discardIsolated),
+      cancelJob: (jobId, owner) => {
+        if (!late.harness) throw new Error('harness is not ready')
+        return late.harness.cancelJob(jobId, owner)
+      },
       scheduleJob: job => {
         if (!late.harness) throw new Error('harness is not ready')
         late.harness.scheduleJob(job)
@@ -2150,8 +2162,8 @@ export class Runtime {
               : undefined
       return { current, latest, skipReason }
     }
-    const tracing = createAgentTracing(baseEnv, redact)
     const harness = new Harness({
+      childToolExecutor: new ToolExecutor(),
       tracing,
       model,
       models,
@@ -2169,6 +2181,7 @@ export class Runtime {
       redact,
       log: line => log.info(line),
       jobDelayMs: opts.jobDelayMs ?? 40,
+      env,
       prompts: promptFiles,
       ...(localAgents ? { localAgents: localAgents.list() } : {}),
       ...(skills.size ? { skills: skills.list() } : {}),
@@ -2780,6 +2793,15 @@ export class Runtime {
     if (runId === undefined) return
     try {
       this.armResidentRouters()
+      // Make abandoned claims visible in the parent journal before recovery
+      // launches a replacement assignment that reads that journal.
+      for (const job of this.store.pendingJobDeliveries()) this.harness.reconcileJobClaim(job)
+      // Cleanup has no model dependency and must not disappear behind a
+      // terminal job row, ended ticket, missing Inbox link or MockModel gate.
+      for (const job of this.store.pendingJobCleanups()) this.harness.scheduleJob(job)
+      // Completion claims must be reconciled even when the original job was
+      // created outside an Inbox run and no recovery event links to it.
+      for (const job of this.store.pendingJobDeliveries()) this.harness.scheduleJob(job)
       this.recoverInterrupted()
       this.store.withInboxRun(runId, () => this.workflowDispatch?.recover())
       this.cleanupDirectConversationThreads()
@@ -4032,6 +4054,7 @@ export class Runtime {
       // process group, so they would outlive this process. Kill them before
       // draining: shutdown must not block on a slow child, and no child may
       // survive finish().
+      this.harness.stopChildJobs()
       this.localAgents?.killAll()
       this.browserErrands?.killAll()
       await this.inboxDrain

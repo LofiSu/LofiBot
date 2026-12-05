@@ -14,7 +14,10 @@ import {
   seedWorkspaceCheckout,
 } from './git-workspace.ts'
 import { enforceRequiredSandbox } from './sandbox-probe.ts'
+import { BoundedOutput } from './bounded-output.ts'
 import { readIsolationFromEnv, sandboxEnabledFromEnv, wrapBashCommand, type SandboxPolicy } from './seccomp.ts'
+
+const MAX_FILE_READ_BYTES = 1024 * 1024
 
 function unsharePidRequiredFromEnv(env: NodeJS.ProcessEnv): boolean {
   const raw = env.LOFIBOT_SANDBOX_REQUIRED?.trim()
@@ -24,7 +27,7 @@ function unsharePidRequiredFromEnv(env: NodeJS.ProcessEnv): boolean {
 
 export interface LocalEnvOptions {
   timeoutMs?: number
-  /** Cap for one command's stdout/stderr. Excess is truncated, not buffered forever. */
+  /** UTF-8 byte cap per returned stream, including truncation/timeout diagnostics. */
   maxOutputBytes?: number
   /** Parent environment. Only allowlisted names are copied into the child. */
   env?: NodeJS.ProcessEnv
@@ -198,16 +201,10 @@ export class LocalEnv implements EnvPort {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: this.shellEnv(cwd, isolated),
       })
-      let stdout = ''
-      let stderr = ''
+      const stdout = new BoundedOutput(this.maxOutputBytes)
+      const stderr = new BoundedOutput(this.maxOutputBytes)
       let timedOut = false
       let settled = false
-      const append = (current: string, chunk: Buffer): string => {
-        if (current.length >= this.maxOutputBytes) return current
-        const next = current + String(chunk)
-        if (next.length <= this.maxOutputBytes) return next
-        return `${next.slice(0, this.maxOutputBytes)}\n[truncated]`
-      }
       const killGroup = (): void => {
         if (!child.pid) return
         try {
@@ -231,25 +228,21 @@ export class LocalEnv implements EnvPort {
         clearTimeout(timer)
         fn()
       }
-      child.stdout.on('data', chunk => { stdout = append(stdout, chunk) })
-      child.stderr.on('data', chunk => { stderr = append(stderr, chunk) })
+      child.stdout.on('data', chunk => { stdout.append(chunk) })
+      child.stderr.on('data', chunk => { stderr.append(chunk) })
       child.on('error', error => {
         killGroup()
         finish(() => reject(error))
       })
       child.on('close', code => finish(() => resolve({
         code: timedOut ? 124 : (code ?? 1),
-        stdout,
-        stderr: timedOut
-          ? `${stderr}\n[timeout] killed process group after ${this.timeoutMs}ms`
-          : stderr,
+        stdout: stdout.finish(text => this.redact(text)),
+        stderr: stderr.finish(text => this.redact(text), timedOut
+          ? `\n[timeout] killed process group after ${this.timeoutMs}ms`
+          : ''),
       })))
     })
-    return {
-      code: result.code,
-      stdout: this.redact(result.stdout),
-      stderr: this.redact(result.stderr),
-    }
+    return result
   }
 
   private redact(text: string): string {
@@ -287,15 +280,36 @@ export class LocalEnv implements EnvPort {
   async readFile(workerId: string, relativePath: string, opts?: EnvRunOptions): Promise<string> {
     const { cwd, full } = this.safe(workerId, relativePath, opts?.isolated === true)
     this.assertNoSymlink(cwd, full)
+    const requestedLimit = opts?.maxReadBytes ?? MAX_FILE_READ_BYTES
+    if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 0) throw new UserError('invalid read byte limit')
+    const limit = Math.min(requestedLimit, MAX_FILE_READ_BYTES)
+    // Reject known special files early. NONBLOCK plus the descriptor check also
+    // covers a regular path replaced by a FIFO between lstat and open.
+    if (!fs.lstatSync(full).isFile()) throw new UserError('read requires a regular file')
     let fd: number
     try {
-      fd = fs.openSync(full, fs.constants.O_RDONLY | NO_FOLLOW)
+      fd = fs.openSync(full, fs.constants.O_RDONLY | NO_FOLLOW | fs.constants.O_NONBLOCK)
     } catch (error) {
       throw mapPathError(error)
     }
     try {
       this.assertFdContained(fd, cwd, full)
-      return this.redact(fs.readFileSync(fd, 'utf8'))
+      const opened = fs.fstatSync(fd)
+      if (!opened.isFile()) throw new UserError('read requires a regular file')
+      if (opened.size > limit) throw new UserError('file exceeds read byte limit')
+      // A file can grow after fstat. Read at most limit+1 bytes from the same
+      // validated descriptor, rather than trusting its earlier size.
+      const chunks: Buffer[] = []
+      let total = 0
+      while (total <= limit) {
+        const chunk = Buffer.alloc(Math.min(64 * 1024, limit - total + 1))
+        const bytes = fs.readSync(fd, chunk, 0, chunk.length, null)
+        if (bytes === 0) break
+        total += bytes
+        if (total > limit) throw new UserError('file exceeds read byte limit')
+        chunks.push(chunk.subarray(0, bytes))
+      }
+      return this.redact(Buffer.concat(chunks, total).toString('utf8'))
     } finally {
       fs.closeSync(fd)
     }

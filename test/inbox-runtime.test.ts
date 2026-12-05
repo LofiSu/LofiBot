@@ -292,7 +292,11 @@ it('delivers a persisted job completion even after the job is already succeeded'
   const completions: string[] = []
   const model = new ScriptedModel(request => {
     const prompt = lastPrompt(request)
-    if (prompt.startsWith('JOB_DONE')) completions.push(prompt)
+    if (prompt.startsWith('JOB_DONE')) {
+      expect(request.messages.some(message => message.role === 'user'
+        && message.content.startsWith('LEGACY_RESULT_UNVERIFIED\n'))).toBe(true)
+      completions.push(prompt)
+    }
     return { text: 'Done' }
   })
   const runtime = Runtime.create({ home, model, jobDelayMs: 0 })

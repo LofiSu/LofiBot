@@ -109,6 +109,25 @@ it('preserves the OpenAI-compatible tool format and hides native error response 
   await expect(new HttpAnthropic(base, 'fixture', 'model').complete(request)).rejects.toThrow(/^HttpAnthropic HTTP 400$/)
 })
 
+it('marks structured tool failures as native errors without misclassifying ordinary result objects', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ content: [{ type: 'text', text: 'done' }] }))
+  vi.stubGlobal('fetch', fetcher)
+  const structured = { error: 'Permission denied', code: 'PERMISSION_DENIED', retryable: false }
+  const results = [{ error: 'Legacy failure' }, structured, { error: 'An observed application field', value: 42 }]
+  await new HttpAnthropic('https://fixture.invalid/v1', 'fixture', 'model').complete({
+    role: 'worker', tools: [], messages: [
+      { role: 'assistant', content: '', toolCalls: results.map((_, index) => ({ id: `call_${index}`, name: 'read_file', args: { path: 'a' } })) },
+      ...results.map((result, index) => ({ role: 'tool' as const, toolCallId: `call_${index}`, content: JSON.stringify(result) })),
+    ],
+  })
+  const body = JSON.parse(String(fetcher.mock.calls[0]![1]?.body))
+  expect(body.messages.at(-1).content).toEqual([
+    { type: 'tool_result', tool_use_id: 'call_0', content: 'Legacy failure', is_error: true },
+    { type: 'tool_result', tool_use_id: 'call_1', content: JSON.stringify(structured), is_error: true },
+    { type: 'tool_result', tool_use_id: 'call_2', content: JSON.stringify(results[2]) },
+  ])
+})
+
 it('runs automatic Dreaming through the selected native provider without tools', async () => {
   const fetcher = vi.fn<typeof fetch>()
     .mockResolvedValue(Response.json({ content: [{

@@ -13,6 +13,8 @@ export interface SpillPort {
 export interface EnvRunOptions {
   /** Speculative sessions execute under a scratch workdir that can be rolled back. */
   isolated?: boolean
+  /** Optional strict byte limit for a text read, enforced before full allocation. */
+  maxReadBytes?: number
 }
 
 /** Where a future cloud worker would plug in beside LocalEnv. */
