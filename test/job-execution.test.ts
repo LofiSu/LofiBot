@@ -164,6 +164,47 @@ it('delivers a durable successful result after restart without reexecuting the c
  expect(childCalls).toBe(0);expect(parentCalls).toBe(1)
  expect(f.runtime.store.getDoc('job_execution',job.id)).toMatchObject({state:'succeeded',delivery:'delivered'})
 })
+it('does not replay a claimed parent completion after its owner process dies',async()=>{
+ let parentCalls=0
+ const f=fixture(async request=>{if(!child(request))parentCalls++;return{text:'fixture'}})
+ const job=f.runtime.store.createJob({sessionId:f.sessionId,ticketId:f.ticketId,name:'claimed-before-crash'})
+ f.runtime.store.completeJob(job.id,'succeeded')
+ f.runtime.store.putDoc('job_execution',job.id,{version:1,jobId:job.id,ownerSessionId:f.sessionId,ticketId:f.ticketId,executorSessionId:'child_11111111-1111-4111-8111-111111111111',leaseId:'22222222-2222-4222-8222-222222222222',task:'already completed',inputs:[],state:'succeeded',delivery:'pending',artifacts:[],summary:'retained result'})
+ f.runtime.store.putDoc('job_completion',job.id,{prompt:`JOB_DONE jobId=${job.id}`,phase:'claimed',processId:2147483000})
+ f.runtime.harness.scheduleJob(job);await f.runtime.jobsSettled()
+ expect(parentCalls).toBe(0)
+ expect(f.runtime.store.getDoc('job_execution',job.id)).toMatchObject({state:'succeeded',delivery:'unknown'})
+ expect(f.runtime.store.getDoc('job_completion',job.id)).toBeUndefined()
+ expect(f.runtime.store.listMessages().map(row=>row.body).join('\n')).toContain(`JOB_RESULT_DELIVERY_UNKNOWN jobId=${job.id}`)
+ f.runtime.harness.scheduleJob(job);await f.runtime.jobsSettled()
+ expect(parentCalls).toBe(0)
+ expect(f.runtime.store.listMessages().map(row=>row.body).join('\n').match(/JOB_RESULT_DELIVERY_UNKNOWN/g)).toHaveLength(1)
+})
+it('marks delivery unknown when finalizing a completed parent turn fails',async()=>{
+ let parentCalls=0
+ const f=fixture(async request=>{if(!child(request))parentCalls++;return{text:'fixture'}})
+ const job=f.runtime.store.createJob({sessionId:f.sessionId,ticketId:f.ticketId,name:'finalization-fault'})
+ f.runtime.store.completeJob(job.id,'succeeded')
+ f.runtime.store.putDoc('job_execution',job.id,{version:1,jobId:job.id,ownerSessionId:f.sessionId,ticketId:f.ticketId,executorSessionId:'child_11111111-1111-4111-8111-111111111111',leaseId:'22222222-2222-4222-8222-222222222222',task:'completed child',inputs:[],state:'succeeded',delivery:'pending',artifacts:[],summary:'retained result'})
+ const original=f.runtime.store.deleteDoc.bind(f.runtime.store)
+ let fault=true
+ const remove=vi.spyOn(f.runtime.store,'deleteDoc').mockImplementation((kind,id)=>{
+  if(kind==='job_completion'&&id===job.id&&fault){fault=false;throw new Error('fixture finalization fault')}
+  return original(kind,id)
+ })
+ try {
+  f.runtime.harness.scheduleJob(job)
+  await expect(f.runtime.jobsSettled()).rejects.toThrow('fixture finalization fault')
+ } finally { remove.mockRestore() }
+ await expect(f.runtime.harness.jobsSettled()).rejects.toThrow('fixture finalization fault')
+ await f.runtime.harness.jobsSettled()
+ expect(parentCalls).toBe(1)
+ expect(f.runtime.store.getDoc('job_execution',job.id)).toMatchObject({state:'succeeded',delivery:'unknown'})
+ expect(f.runtime.store.getDoc('job_completion',job.id)).toBeUndefined()
+ f.runtime.harness.scheduleJob(job);await f.runtime.jobsSettled()
+ expect(parentCalls).toBe(1)
+ expect(f.runtime.store.listMessages().map(row=>row.body).join('\n').match(/JOB_RESULT_DELIVERY_UNKNOWN/g)).toHaveLength(1)
+})
 it('redacts direct team task and labels before durable execution records are created',async()=>{
  const secret='sk-direct-team-fixture-1234567890'
  const runtime=Runtime.create({home:tempHome(),env:{LOFIBOT_API_KEY:secret,LOFIBOT_AUTO_DREAM:'0'},model:{name:'team-secret-fixture',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete:async()=>({text:'done'})},jobDelayMs:0});runtimes.push(runtime)

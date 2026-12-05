@@ -1,5 +1,6 @@
 import { controlledToolError } from './tools/executor.ts'
 import { randomUUID } from 'node:crypto'
+import { isLocalProcessAlive } from '../shared/process-alive.ts'
 import { ChildJobRunner, cancelOwnedJob, jobDeliveryCancelled, jobCleanupPending, type JobExecution, type ChildToolExecutor } from './jobs.ts'
 import type { EnvPort } from '../shared/ports.ts'
 import { buildContext, ContextBudgetError } from '../context/builder.ts'
@@ -878,14 +879,29 @@ export class Harness {
     this.scheduledJobIds.add(job.id)
     this.childJobs?.register(job.id)
     const store=this.opts.store
+    const markClaimUnknown = (force = false): void => {
+      if (!store.isOpen) return
+      store.atomic(() => {
+        const completion=store.getDoc<{prompt:string;phase?:string;processId?:number}>('job_completion',job.id)
+        if (completion?.phase !== 'claimed' || (!force && typeof completion.processId === 'number' && isLocalProcessAlive(completion.processId))) return
+        const execution=store.getDoc<JobExecution>('job_execution',job.id)
+        if(execution?.version===1 && execution.delivery==='pending')store.putDoc('job_execution',job.id,{...execution,delivery:'unknown'})
+        this.opts.journal.append(job.sessionId,{role:'user',kind:'message',content:`JOB_RESULT_DELIVERY_UNKNOWN jobId=${job.id}\nThe child result is retained. Use read_job_result to verify it; do not repeat previous parent actions.`})
+        store.deleteDoc('job_completion',job.id)
+      })
+    }
     const done=new Promise<void>(resolve=>setTimeout(resolve,this.opts.jobDelayMs)).then(async()=>{
       if(!store.isOpen)return
       const row=store.getJob(job.id)
-      const pending=store.getDoc<{prompt:string}>('job_completion',job.id)
+      const pending=store.getDoc<{prompt:string;phase?:string;processId?:number}>('job_completion',job.id)
       // Cleanup is independent of execution and notification eligibility. An
       // ended ticket, cancelled delivery or terminal row must not strand it.
       if(row&&jobCleanupPending(store.getDoc<JobExecution>('job_execution',job.id))){
         await this.childJobs?.run(row)
+        return
+      }
+      if(pending?.phase==='claimed'){
+        markClaimUnknown()
         return
       }
       if(!row||row.status==='stopped'||jobDeliveryCancelled(store,job.id)){
@@ -930,12 +946,24 @@ export class Harness {
         if(!store.isOpen||jobDeliveryCancelled(store,job.id)||store.getJob(job.id)?.status==='stopped'||!store.getDoc('job_completion',job.id))return
         const current=store.getDoc<Ticket>('ticket',job.ticketId)
         if(!current||current.ended||current.collab?.paused||current.collab?.approvals?.some(approval=>approval.status==='pending'))return
-        if(legacyCompletion)this.opts.journal.append(job.sessionId,{role:'user',kind:'message',content:'LEGACY_RESULT_UNVERIFIED\nHistorical timer result has no real execution evidence; do not claim this work ran.'})
-        await this.run(job.sessionId,'worker',job.ticketId,completion,undefined,[],undefined,job.id)
-        if(store.isOpen){
-          store.deleteDoc('job_completion',job.id)
-          const execution=store.getDoc<JobExecution>('job_execution',job.id)
-          if(execution?.version===1&&!jobDeliveryCancelled(store,job.id))store.putDoc('job_execution',job.id,{...execution,delivery:'delivered'})
+        const claimed=store.atomic(()=>{
+          const pending=store.getDoc<{prompt:string;phase?:string}>('job_completion',job.id)
+          if(!pending||pending.phase==='claimed'||jobDeliveryCancelled(store,job.id))return false
+          store.putDoc('job_completion',job.id,{...pending,phase:'claimed',processId:process.pid,claimedAt:new Date().toISOString()})
+          return true
+        })
+        if(!claimed)return
+        try {
+          if(legacyCompletion)this.opts.journal.append(job.sessionId,{role:'user',kind:'message',content:'LEGACY_RESULT_UNVERIFIED\nHistorical timer result has no real execution evidence; do not claim this work ran.'})
+          await this.run(job.sessionId,'worker',job.ticketId,completion,undefined,[],undefined,job.id)
+          if(store.isOpen)store.atomic(()=>{
+            store.deleteDoc('job_completion',job.id)
+            const execution=store.getDoc<JobExecution>('job_execution',job.id)
+            if(execution?.version===1&&!jobDeliveryCancelled(store,job.id))store.putDoc('job_execution',job.id,{...execution,delivery:'delivered'})
+          })
+        } catch(error) {
+          try { markClaimUnknown(true) } catch { /* A restart will reconcile the durable claim. */ }
+          throw error
         }
       }))
       this.track(turn)

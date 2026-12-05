@@ -71,7 +71,7 @@ export interface JobExecution {
   task: string
   inputs: string[]
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown'
-  delivery: 'pending' | 'delivered' | 'cancelled'
+  delivery: 'pending' | 'delivered' | 'cancelled' | 'unknown'
   summary?: string
   errorCode?: string
   artifacts: JobArtifact[]
