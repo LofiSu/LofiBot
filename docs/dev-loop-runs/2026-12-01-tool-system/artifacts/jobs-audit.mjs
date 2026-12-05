@@ -1,9 +1,9 @@
 import {mkdtempSync,rmSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';import {tmpdir} from 'node:os';import {join} from 'node:path';
-const root=fileURLToPath(new URL('../../../../',import.meta.url));
-const {Runtime}=await import(`${root}/src/runtime.ts`);
-const {HttpOpenAI,HttpAnthropic}=await import(`${root}/src/harness/model.ts`);
-const {runTurn}=await import(`${root}/src/harness/loop.ts`);
+import {tmpdir} from 'node:os';import {join} from 'node:path';
+const root=new URL('../../../../',import.meta.url);
+const {Runtime}=await import(new URL('src/runtime.ts',root).href);
+const {HttpOpenAI,HttpAnthropic}=await import(new URL('src/harness/model.ts',root).href);
+const {runTurn}=await import(new URL('src/harness/loop.ts',root).href);
 const results={};
 const originalLog=console.log; console.log=()=>{};
 const delay=ms=>new Promise(r=>setTimeout(r,ms));

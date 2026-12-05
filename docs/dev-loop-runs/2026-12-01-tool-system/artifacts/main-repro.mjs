@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import { pathToFileURL } from 'node:url'
 const repo = process.argv[2]
 const mod = p => import(pathToFileURL(path.join(repo, p)).href)
 const { ToolRegistry } = await mod('src/harness/tools.ts')
 const { Store } = await mod('src/store/sqlite.ts')
 const { HttpOpenAI } = await mod('src/harness/model.ts')
-const home = fs.mkdtempSync('/private/tmp/lofibot-audit-main-')
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-audit-main-'))
 const store = new Store(home)
 const actual = []
 const registry = new ToolRegistry({
