@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { LocalEnv } from '/Users/sulin/deepseek-super-agent/.worktrees/tool-system-redesign/src/env/local-env.ts';
-import { assertAllowedUrl } from '/Users/sulin/deepseek-super-agent/.worktrees/tool-system-redesign/src/env/browser-errands.ts';
+import { LocalEnv } from '../../../../src/env/local-env.ts';
+import { assertAllowedUrl } from '../../../../src/env/browser-errands.ts';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'lofibot-boundary-'));
 const env = new LocalEnv(root,{maxOutputBytes:10,timeoutMs:3000,sandbox:{enabled:false},env:{PATH:process.env.PATH}});
 const cmd = code => `${JSON.stringify(process.execPath)} -e '${code.replace(/'/g,"'\\''")}'`;

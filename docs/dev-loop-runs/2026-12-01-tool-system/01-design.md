@@ -106,7 +106,7 @@ MCP支持明确的schema方言；拒绝/标不可用不支持的方言或远程r
 
 父ticket级动作（report_to_router、request_approval、订阅、发布）由父worker处理；成员通过执行结果向父返回，不可用共享ticket直接冒充父发报告/授权发布。确需审批时，成员blocked结果由父创建绑定于实际操作的请求。
 
-Job持久记录区分ownerSession、executorSession、ticket、task、attempt/lease、执行终态与completion delivery状态。利用M2事务实现CAS：running→succeeded/failed/cancelled/unknown；completion pending→claimed→delivered/cancelled。回调dequeue时重查lease、取消和ticket状态。
+Job持久记录区分ownerSession、executorSession、ticket、task、attempt/lease、执行终态与completion delivery状态。利用M2事务实现CAS：running→succeeded/failed/cancelled/unknown；completion pending→claimed→delivered/cancelled/unknown。claim记录owner进程和父turn ID；回调dequeue时重查lease、取消和ticket状态。重启时仅当claim进程已死且没有父turn开始记录或工具执行回执，才将claim恢复pending；若父turn已开始，保留结果并标记通知结果unknown，向父session登记一次带jobId的恢复提示，由父通过read_job_result核实。恢复提示以jobId去重，不重新执行可能已产生副作用的父turn。
 
 stop_job只允许owner或明确授权父控制自己的成员。queued/pending原子取消并清除待投递；running传播AbortSignal。只有合作执行器确认停止才能返回cancelled，否则cancel_requested/unknown。停止不能把已经成功的结果改写为从未发生；返回already_terminal及真实状态。
 

@@ -250,7 +250,7 @@ SDK span OK 可以仅表示函数正常返回，但当前没有额外业务 outc
 - follow-up：NaN、过去、未来1秒均被 Runtime 拒绝；未来2分钟可调度。
 - Anthropic：null/array/string tool input 拒绝；同响应重复ID只保留一条。
 - LocalEnv：`../outside` 与 symlink 文件读取拒绝；不能把MCP artifact写路径问题套到LocalEnv。
-- PR/fill：已有精确绑定、一次性消费和unknown拒绝重放；相关37项现有测试通过，未发现绕过。这不是对任意攻击的形式证明。
+- PR/fill：已有精确绑定、一次性消费和unknown拒绝重放；相关30项现有测试通过（另有7项LocalEnv symlink测试），未发现绕过。这不是对任意攻击的形式证明。
 - restricted：invoke会重新检查持久权限，现有定向测试覆盖并通过；保留这一点。
 
 ## 已运行检查
@@ -258,7 +258,7 @@ SDK span OK 可以仅表示函数正常返回，但当前没有额外业务 outc
 新增安全契约复现命令：
 
 ```sh
-node --import tsx /private/tmp/lofibot-tool-audit/main-contracts.mjs "$PWD"
+node --import tsx docs/dev-loop-runs/2026-12-01-tool-system/artifacts/main-contracts.mjs "$PWD"
 ```
 
 实跑 exit 1：5项契约全部失败，包含非法bash参数、缺body写入、跨worker停止、未知MCP执行和无依赖仍公开工具；stub执行器实际被调用2次，MCP stub被调用1次。`artifacts/main-contracts.txt` 保存红灯结果。这是预期在修复前失败、修复后通过的反馈环，不是把漏洞复现exit0误当成回归通过。
