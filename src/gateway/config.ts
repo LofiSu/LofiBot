@@ -8,7 +8,7 @@
  * `auth` / `apiKeyEnv` fields) — the gateway just forwards it.
  */
 
-import { PROVIDER_PRESETS } from '../harness/providers.ts'
+import { findProviderPreset } from '../harness/providers.ts'
 
 /** How the gateway presents a credential to an upstream. */
 export type GatewayAuth = 'bearer' | 'x-api-key' | 'header' | 'none'
@@ -83,11 +83,6 @@ export function upstreamUrl(provider: GatewayProvider, path: string): string {
   return `${providerBaseUrl(provider.baseUrl)}${path.startsWith('/') ? path : `/${path}`}`
 }
 
-function findPreset(name: string) {
-  const id = name.toLowerCase()
-  return PROVIDER_PRESETS.find(preset => preset.id === id || preset.aliases.includes(id))
-}
-
 function presetKey(env: NodeJS.ProcessEnv, preset: { keyEnv: readonly string[] }): string {
   for (const name of preset.keyEnv) {
     const value = env[name]?.trim()
@@ -100,7 +95,7 @@ function normalizeProvider(input: GatewayProviderInput, env: NodeJS.ProcessEnv, 
   if (!input || typeof input !== 'object') throw new Error(`provider ${index} must be an object`)
   const id = String(input.id ?? input.preset ?? `p${index}`).trim()
   if (!id) throw new Error(`provider ${index} needs an id`)
-  const preset = input.preset ? findPreset(input.preset) : undefined
+  const preset = input.preset ? findProviderPreset(input.preset) : undefined
   if (input.preset && !preset) throw new Error(`provider ${id} references unknown preset "${input.preset}"`)
   const baseUrl = String(input.baseUrl ?? preset?.base ?? '').trim()
   if (!baseUrl) throw new Error(`provider ${id} needs baseUrl or a known preset`)

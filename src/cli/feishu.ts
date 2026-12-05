@@ -1,3 +1,4 @@
+import { option } from './args.ts'
 /**
  * Opt-in inbound Feishu poll loop for `lofibot serve --feishu`.
  *
@@ -8,6 +9,7 @@
  * sleep abortably. It never closes the Runtime; the caller owns it.
  */
 
+import { abortableSleep } from './abortable-sleep.ts'
 import {
   FeishuOutboxAdapter,
   feishuConfigFromEnv,
@@ -43,10 +45,6 @@ export interface FeishuCliConfig {
   once: boolean
 }
 
-function flag(argv: readonly string[], name: string): string | undefined {
-  const index = argv.indexOf(`--${name}`)
-  return index < 0 ? undefined : argv[index + 1]
-}
 
 function has(argv: readonly string[], name: string): boolean {
   return argv.includes(`--${name}`)
@@ -73,7 +71,7 @@ export function resolveFeishuCliConfig(
 
   let chatId: string
   if (has(argv, 'chat')) {
-    const raw = flag(argv, 'chat')?.trim()
+    const raw = option('chat', argv)?.trim()
     if (!raw || raw.startsWith('--')) {
       throw new Error('Feishu --chat needs a non-empty chat id (for example oc_...); a missing value or another flag is not valid.')
     }
@@ -88,14 +86,14 @@ export function resolveFeishuCliConfig(
 
   const intervalMs = Math.max(
     1_000,
-    Number(flag(argv, 'interval') ?? env.FEISHU_INTERVAL_MS) || DEFAULT_FEISHU_INTERVAL_MS,
+    Number(option('interval', argv) ?? env.FEISHU_INTERVAL_MS) || DEFAULT_FEISHU_INTERVAL_MS,
   )
 
   return {
     config: { ...config, chatId },
     chatId,
     intervalMs,
-    since: Number(flag(argv, 'since') ?? env.FEISHU_SINCE),
+    since: Number(option('since', argv) ?? env.FEISHU_SINCE),
     once: has(argv, 'once'),
   }
 }
@@ -145,24 +143,6 @@ export type FeishuLoopStopReason = 'once' | 'aborted'
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-/** Sleep that resolves immediately when aborted; clears its timer on abort. */
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.resolve()
-  return new Promise(resolve => {
-    let settled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const done = (): void => {
-      if (settled) return
-      settled = true
-      if (timer) clearTimeout(timer)
-      signal?.removeEventListener('abort', done)
-      resolve()
-    }
-    timer = setTimeout(done, ms)
-    signal?.addEventListener('abort', done, { once: true })
-  })
 }
 
 function storedCursor(runtime: Runtime, chatId: string): number | undefined {
@@ -295,7 +275,7 @@ export async function runFeishuLoop(options: FeishuLoopOptions): Promise<FeishuL
       const delay = failures === 0
         ? intervalMs
         : Math.min(intervalMs * 2 ** Math.min(failures, 8), maxBackoffMs)
-      await sleep(delay, options.signal)
+      await abortableSleep(delay, options.signal)
     }
   } finally {
     outbox.stop()

@@ -623,3 +623,5 @@ Context release gate1494e40: full offline suite2320passed/68skipped (229passedfi
 Owner priority: concise/lightweight code; explicitly remove disconnected dispatch/RSI despite open #177/#187. Adopt the pinned layered-code-review skill, remove proven unused entry points, consolidate equivalent repeated logic, and verify without weakening tests. Audit and deferred items: [CODE_SIMPLIFICATION_REVIEW.md](CODE_SIMPLIFICATION_REVIEW.md). Current branch: `codex/layered-review-cleanup`, base `36663f6`. No implementation is marked integrated until normal PR/CI/owner gates complete.
 
 - Remote-runtime simplification (base `49aad78`, code `712c122`): two equivalent consolidations, source −30 lines; local full gate and independent reviews passed; PR/CI next.
+
+- Duplicate implementation audit (base `b24bb6b`): consolidate confirmed equivalents across core, channels, environment, CLI, transport and fixtures. Full offline gate: 231 files / 2,327 tests passed, 68 skipped; typecheck/lint/build passed; code/security independently approved; source −144 lines, no distinct test scenario lost. PR/CI next; inventory in CODE_SIMPLIFICATION_REVIEW.md.

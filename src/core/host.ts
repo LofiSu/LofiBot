@@ -34,3 +34,14 @@ export interface Host {
   /** Infrastructure cleanup for a speculative ticket that ends without delivering. */
   discardScratch?: (ticketId: string) => void
 }
+
+/** A Decision is Router global memory; observers never abort the transaction. */
+export function notifyDecision(host: Host, decision: Decision): void {
+  const hook = host.onDecision
+  if (!hook) return
+  try {
+    hook(decision)
+  } catch (error) {
+    host.log(`[hook] hook=decision decisionId=${decision.id} error=${error instanceof Error ? error.message : String(error)}`)
+  }
+}

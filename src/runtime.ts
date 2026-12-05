@@ -2147,6 +2147,21 @@ export class Runtime {
       publishFeaturePr,
       ...(browserErrands ? { browserErrands } : {}),
     })
+    const remoteDispatchState = (ticketId: string, assignmentId: string) => {
+      const current = store.getDoc<Ticket>('ticket', ticketId)
+      const armed = current?.assignments.find(item => item.id === assignmentId)
+      const latest = current?.assignments.at(-1)
+      const skipReason = !current
+        ? 'missing-ticket'
+        : current.ended
+          ? 'ticket-ended'
+          : latest?.id !== assignmentId
+            ? 'assignment-replaced'
+            : armed?.state === 'ended'
+              ? 'assignment-ended'
+              : undefined
+      return { current, latest, skipReason }
+    }
     const harness = new Harness({
       childToolExecutor: new ToolExecutor(),
       tracing,
@@ -2290,18 +2305,7 @@ export class Runtime {
           // was awaiting, or recovery may have replaced the Assignment.
           // `Assignments.report` always mutates the *latest* Assignment, so a
           // late failure for a replaced Assignment must not report at all.
-          const current = store.getDoc<Ticket>('ticket', ticket.id)
-          const armed = current?.assignments.find(item => item.id === assignment.id)
-          const latest = current?.assignments.at(-1)
-          const skipReason = !current
-            ? 'missing-ticket'
-            : current.ended
-              ? 'ticket-ended'
-              : latest?.id !== assignment.id
-                ? 'assignment-replaced'
-                : armed?.state === 'ended'
-                  ? 'assignment-ended'
-                  : undefined
+          const { current, latest, skipReason } = remoteDispatchState(ticket.id, assignment.id)
           if (skipReason) {
             // A newer Assignment may already own this ticket's remote
             // reservation: sticky placement keeps the slot, so a replacement
@@ -2357,18 +2361,7 @@ export class Runtime {
         // send was awaiting, or recovery may have replaced the Assignment.
         // Arming now would later time out work that already finished (or a
         // different, later Assignment), so re-read the committed state first.
-        const current = store.getDoc<Ticket>('ticket', ticket.id)
-        const armed = current?.assignments.find(item => item.id === assignment.id)
-        const latest = current?.assignments.at(-1)
-        const skipReason = !current
-          ? 'missing-ticket'
-          : current.ended
-            ? 'ticket-ended'
-            : latest?.id !== assignment.id
-              ? 'assignment-replaced'
-              : armed?.state === 'ended'
-                ? 'assignment-ended'
-                : undefined
+        const { current, latest, skipReason } = remoteDispatchState(ticket.id, assignment.id)
         if (skipReason) {
           log.info(
             `[mesh] remote result wait skipped ticketId=${ticket.id} assignmentId=${assignment.id} reason=${skipReason}`,

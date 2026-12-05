@@ -53,16 +53,7 @@ export function escapeHtml(value: unknown): string {
 
 /** Render all snapshot sections with one implementation for SSR and SSE updates. */
 export function renderSnapshotContent(snapshot: UiSnapshot): string {
-  const escape = (value: unknown): string => String(value ?? '').replace(/[&<>"']/gu, char => {
-    switch (char) {
-      case '&': return '&amp;'
-      case '<': return '&lt;'
-      case '>': return '&gt;'
-      case '"': return '&quot;'
-      case "'": return '&#39;'
-      default: return char
-    }
-  })
+  const escape = escapeHtml
   const code = (value: unknown): string => `<code>${escape(value)}</code>`
   const table = (headers: readonly string[], rows: readonly (readonly string[])[], empty: string): string => {
     if (rows.length === 0) return `<p class="empty">${escape(empty)}</p>`
