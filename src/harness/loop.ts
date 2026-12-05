@@ -874,22 +874,24 @@ export class Harness {
 
   stopChildJobs(): void { this.childJobs?.stop() }
 
+  reconcileJobClaim(job: {id:string;sessionId:string}, force = false): void {
+    const store=this.opts.store
+    if (!store.isOpen) return
+    store.atomic(() => {
+      const completion=store.getDoc<{prompt:string;phase?:string;processId?:number}>('job_completion',job.id)
+      if (completion?.phase !== 'claimed' || (!force && typeof completion.processId === 'number' && isLocalProcessAlive(completion.processId))) return
+      const execution=store.getDoc<JobExecution>('job_execution',job.id)
+      if(execution?.version===1 && execution.delivery==='pending')store.putDoc('job_execution',job.id,{...execution,delivery:'unknown'})
+      this.opts.journal.append(job.sessionId,{role:'user',kind:'message',content:`JOB_RESULT_DELIVERY_UNKNOWN jobId=${job.id}\nThe child result is retained. Use read_job_result to verify it; do not repeat previous parent actions.`})
+      store.deleteDoc('job_completion',job.id)
+    })
+  }
+
   scheduleJob(job: { id: string; sessionId: string; ticketId: string }): void {
     if (this.scheduledJobIds.has(job.id)) return
     this.scheduledJobIds.add(job.id)
     this.childJobs?.register(job.id)
     const store=this.opts.store
-    const markClaimUnknown = (force = false): void => {
-      if (!store.isOpen) return
-      store.atomic(() => {
-        const completion=store.getDoc<{prompt:string;phase?:string;processId?:number}>('job_completion',job.id)
-        if (completion?.phase !== 'claimed' || (!force && typeof completion.processId === 'number' && isLocalProcessAlive(completion.processId))) return
-        const execution=store.getDoc<JobExecution>('job_execution',job.id)
-        if(execution?.version===1 && execution.delivery==='pending')store.putDoc('job_execution',job.id,{...execution,delivery:'unknown'})
-        this.opts.journal.append(job.sessionId,{role:'user',kind:'message',content:`JOB_RESULT_DELIVERY_UNKNOWN jobId=${job.id}\nThe child result is retained. Use read_job_result to verify it; do not repeat previous parent actions.`})
-        store.deleteDoc('job_completion',job.id)
-      })
-    }
     const done=new Promise<void>(resolve=>setTimeout(resolve,this.opts.jobDelayMs)).then(async()=>{
       if(!store.isOpen)return
       const row=store.getJob(job.id)
@@ -901,7 +903,7 @@ export class Harness {
         return
       }
       if(pending?.phase==='claimed'){
-        markClaimUnknown()
+        this.reconcileJobClaim(job)
         return
       }
       if(!row||row.status==='stopped'||jobDeliveryCancelled(store,job.id)){
@@ -962,7 +964,7 @@ export class Harness {
             if(execution?.version===1&&!jobDeliveryCancelled(store,job.id))store.putDoc('job_execution',job.id,{...execution,delivery:'delivered'})
           })
         } catch(error) {
-          try { markClaimUnknown(true) } catch { /* A restart will reconcile the durable claim. */ }
+          try { this.reconcileJobClaim(job,true) } catch { /* A restart will reconcile the durable claim. */ }
           throw error
         }
       }))

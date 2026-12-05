@@ -196,6 +196,21 @@ it('reconciles an orphaned completion claim on startup without an inbox job link
  expect(restored.store.listMessages().map(row=>row.body).join('\n')).toContain(`JOB_RESULT_DELIVERY_UNKNOWN jobId=${job.id}`)
  expect(parent).not.toHaveBeenCalled()
 })
+it('places the unknown delivery hint before the recovered parent turn',async()=>{
+ const f=fixture(async()=>({text:'fixture'}))
+ const job=f.runtime.store.createJob({sessionId:f.sessionId,ticketId:f.ticketId,name:'claimed-recovery-order'})
+ f.runtime.store.completeJob(job.id,'succeeded')
+ f.runtime.store.putDoc('job_execution',job.id,{version:1,jobId:job.id,ownerSessionId:f.sessionId,ticketId:f.ticketId,executorSessionId:'child_11111111-1111-4111-8111-111111111111',leaseId:'22222222-2222-4222-8222-222222222222',task:'completed child',inputs:[],state:'succeeded',delivery:'pending',artifacts:[],summary:'retained result'})
+ f.runtime.store.putDoc('job_completion',job.id,{prompt:`JOB_DONE jobId=${job.id}`,phase:'claimed',processId:2147483000})
+ await f.runtime.finish();runtimes.splice(runtimes.indexOf(f.runtime),1)
+ const requests:CompletionRequest[]=[]
+ const restored=Runtime.create({home:f.runtime.home,model:{name:'recovery-fixture',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete:async request=>{requests.push(request);return{text:'observed'}}},jobDelayMs:0,env:{LOFIBOT_AUTO_DREAM:'0'}})
+ runtimes.push(restored)
+ restored.start({assessPending:false});await restored.jobsSettled()
+ expect(restored.store.getDoc('job_execution',job.id)).toMatchObject({delivery:'unknown'})
+ expect(requests.some(request=>request.messages.some(message=>message.content.includes(`JOB_RESULT_DELIVERY_UNKNOWN jobId=${job.id}`)))).toBe(true)
+ expect(requests.some(request=>request.messages.some(message=>message.content.includes(`JOB_DONE jobId=${job.id}`)))).toBe(false)
+})
 it('marks delivery unknown when finalizing a completed parent turn fails',async()=>{
  let parentCalls=0
  const f=fixture(async request=>{if(!child(request))parentCalls++;return{text:'fixture'}})

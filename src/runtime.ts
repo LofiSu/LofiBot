@@ -2793,6 +2793,9 @@ export class Runtime {
     if (runId === undefined) return
     try {
       this.armResidentRouters()
+      // Make abandoned claims visible in the parent journal before recovery
+      // launches a replacement assignment that reads that journal.
+      for (const job of this.store.pendingJobDeliveries()) this.harness.reconcileJobClaim(job)
       // Cleanup has no model dependency and must not disappear behind a
       // terminal job row, ended ticket, missing Inbox link or MockModel gate.
       for (const job of this.store.pendingJobCleanups()) this.harness.scheduleJob(job)
