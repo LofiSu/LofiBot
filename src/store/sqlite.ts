@@ -1437,6 +1437,15 @@ export class Store {
     })
   }
 
+  /** Reconcile completion delivery independently of an Inbox event/run link. */
+  pendingJobDeliveries(): JobRow[] {
+    const rows = this.db.prepare(`
+      SELECT j.id FROM jobs j JOIN documents d ON d.id = j.id AND d.kind = 'job_completion'
+      ORDER BY j.id
+    `).all() as Array<{id:string}>
+    return rows.flatMap(row => { const job = this.getJob(row.id); return job ? [job] : [] })
+  }
+
   /** Private scratch cleanup survives independently of an Inbox event/run link. */
   pendingJobCleanups(): JobRow[] {
     const rows = this.db.prepare(`

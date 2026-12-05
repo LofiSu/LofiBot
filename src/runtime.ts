@@ -2796,6 +2796,9 @@ export class Runtime {
       // Cleanup has no model dependency and must not disappear behind a
       // terminal job row, ended ticket, missing Inbox link or MockModel gate.
       for (const job of this.store.pendingJobCleanups()) this.harness.scheduleJob(job)
+      // Completion claims must be reconciled even when the original job was
+      // created outside an Inbox run and no recovery event links to it.
+      for (const job of this.store.pendingJobDeliveries()) this.harness.scheduleJob(job)
       this.recoverInterrupted()
       this.store.withInboxRun(runId, () => this.workflowDispatch?.recover())
       this.cleanupDirectConversationThreads()
