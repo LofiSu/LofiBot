@@ -6,20 +6,20 @@
 
 例外是 `main-contracts.mjs`：它断言应有的安全契约，修复前实跑 exit 1、5项失败，日志为 `main-contracts.txt`。此脚本可直接作为红灯反馈环。
 
-原始脚本按执行时内容保留，绝对导入指向 `/Users/sulin/deepseek-super-agent/.worktrees/tool-system-redesign`。本次证据不依赖源码被改写后的输出。
+原始运行输出按执行时内容保留。复现脚本的源码导入现指向运行脚本所在的checkout；历史输出仍绑定审计时的基线SHA。
 
-从上述工作区运行：
+从仓库根目录运行（Node.js 22+，已执行 `pnpm install --frozen-lockfile`）：
 
 ```sh
-node --import tsx /private/tmp/lofibot-tool-audit/main-repro.mjs "$PWD"
-node --import tsx /private/tmp/lofibot-tool-audit/main-contracts.mjs "$PWD"
-node --import tsx /private/tmp/lofibot-tool-audit/main-trace-repro.mjs "$PWD"
-node --import tsx /private/tmp/lofibot-tool-audit/jobs-audit.mjs
-node --import tsx /private/tmp/lofibot-tool-audit/boundaries.mjs
-node --import tsx /private/tmp/lofibot-tool-audit/mcp-audit.mjs
+node --import tsx docs/dev-loop-runs/2026-12-01-tool-system/artifacts/main-repro.mjs "$PWD"
+node --import tsx docs/dev-loop-runs/2026-12-01-tool-system/artifacts/main-contracts.mjs "$PWD"
+node --import tsx docs/dev-loop-runs/2026-12-01-tool-system/artifacts/main-trace-repro.mjs "$PWD"
+node --import tsx docs/dev-loop-runs/2026-12-01-tool-system/artifacts/jobs-audit.mjs
+node --import tsx docs/dev-loop-runs/2026-12-01-tool-system/artifacts/boundaries.mjs
+node --import tsx docs/dev-loop-runs/2026-12-01-tool-system/artifacts/mcp-audit.mjs
 ```
 
-临时目录不存在时，可以把此目录中的对应脚本和 server.mjs 复制到新建的 `/private/tmp/lofibot-tool-audit/`；迁移到其他 checkout 时需修改脚本中的固定源路径。MCP 脚本会清理并重建自己命名的 mcp-case-* 子目录，然后写入临时二进制资源和协议日志；不要指向用户数据目录。jobs 脚本用20ms等待fixture timer，再以同session队列barrier控制竞争窗口，输出必须检查pending确实存在，不能只看exit状态。
+`jobs-audit.mjs` 和 `mcp-audit.mjs` 在系统临时目录创建各自的运行目录；MCP服务脚本使用本目录提交的 `server.mjs`。MCP脚本会清理并重建自己命名的mcp-case-*子目录，然后写入临时二进制资源和协议日志；不要指向用户数据目录。jobs脚本用20ms等待fixture timer，再以同session队列barrier控制竞争窗口，输出必须检查pending确实存在，不能只看exit状态。历史复现脚本面向审计基线；当前修复版可能产生不同结果，应以对应SHA和测试断言解释差异。
 
 - `main-repro.*`：真实 registry 分发、stub executor、副作用计数和OpenAI解析。
 - `main-trace-repro.*`：真实 SDK、内存exporter、runTurn和原始capture函数。

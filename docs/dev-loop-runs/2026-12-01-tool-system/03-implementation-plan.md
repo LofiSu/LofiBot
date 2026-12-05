@@ -52,7 +52,7 @@ Interfaces: durable Job execution identity/task/owner/executor, lifecycle outcom
 - [ ] Port jobs-audit queue barriers to deterministic Vitest (wait for pending condition, no fixed sleep as proof); foreign stop, pending stop, restarted stopped pending, team/job mismatch all RED.
 - [ ] Implement cancellation/receipt CAS and dequeue checks; preserve normal succeeded pending recovery. Stop returns actual terminal or cancel_requested status.
 - [ ] Add schema migration for real child attempts; legacy timer-only running records become unavailable, never auto-success; preserve historical rows.
-- [ ] Implement bounded child model turn task with own session/workspace; at least two tasks produce distinct real outputs. Parent termination revokes leases and cancels; restart yields unknown without unsafe retry.
+- [ ] Implement bounded child model turn task with own session/workspace; at least two tasks produce distinct real outputs. Parent termination revokes leases and cancels. On restart, interrupted child turns are unknown unless an explicit durable checkpoint proves safe continuation; the current text-only executor has no such checkpoint, so it must not replay them. The parent can inspect the retained result/unknown state before starting a new task.
 - [ ] Team aggregates job facts; complete_team refuses running members. Add failure/budget/cancel/sandbox/artifact/memory denial tests.
 - [ ] Run full gates, independent code/security/QA; small PRs for ownership, state machine, child execution, team aggregation.
 
