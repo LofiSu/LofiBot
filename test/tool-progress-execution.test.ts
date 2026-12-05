@@ -34,6 +34,16 @@ it.each([{code:0,status:'pending',expected:'approval_wait',phase:'hold'},{code:1
  expect(events.map(e=>[e.phase,e.outcome])).toEqual([['start','running'],[phase,expected]])
  expect(JSON.stringify(events)).not.toContain('PRIVATE_RESULT')
 })
+it('records a held reply as blocked without inventing an approval request',async()=>{
+ const {store}=fixture(),events:ToolProgressEvent[]=[]
+ await withToolEvents(e=>events.push(e),()=>new ToolExecutor().execute({
+  call:{id:'held-reply',name:'reply_user',args:{}},
+  resolve:async()=>({name:'reply_user',description:'fixture',parameters:{type:'object'}}),
+  authorize:()=>{},invoke:async()=>({sent:false,held:true}),scope,store,
+ }))
+ expect(events.map(e=>[e.phase,e.outcome])).toEqual([['start','running'],['hold','blocked']])
+ expect(store.listDocs<{outcome:string}>('tool_execution')[0]?.outcome).toBe('blocked')
+})
 it.each([{unknown:false,expected:'failed'},{unknown:true,expected:'unknown'}])('emits controlled failure outcomes without exception text: %j',async({unknown,expected})=>{
  const {store}=fixture(),events:ToolProgressEvent[]=[]
  await withToolEvents(e=>events.push(e),async()=>{await expect(new ToolExecutor().execute({call:{id:'failed-one',name:'fixture',args:{}},resolve:async()=>({name:'fixture',description:'fixture',parameters:{type:'object'}}),authorize:()=>{},invoke:async()=>{throw unknown?new ToolBoundaryError('OUTCOME_UNKNOWN','PRIVATE_EXCEPTION'):new Error('PRIVATE_EXCEPTION')},scope,store})).rejects.toThrow()})

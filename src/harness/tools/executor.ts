@@ -98,7 +98,7 @@ export class ToolExecutor {
       }
       const record = data && typeof data === 'object' ? data as Record<string,unknown> : undefined
       const outcome = typeof record?.code === 'number' && record.code !== 0 ? 'execution_failed'
-        : record?.held === true || record?.status === 'pending' ? 'approval_wait' : 'succeeded'
+        : record?.held === true ? 'blocked' : record?.status === 'pending' ? 'approval_wait' : 'succeeded'
       if (input.store && !input.store.isOpen) throw new ToolBoundaryError('OUTCOME_UNKNOWN','execution returned after its receipt store closed; verify before retry')
       if (input.store?.isOpen) {
         try { input.store.putDoc('tool_execution',executionId,{...receipt,outcome,durationMs:performance.now()-started,finishedAt:new Date().toISOString()}) }
@@ -110,7 +110,7 @@ export class ToolExecutor {
         }
       }
       progressOutcome = outcome
-      progress(outcome === 'approval_wait' ? 'hold' : 'result', outcome)
+      progress(outcome === 'approval_wait' || outcome === 'blocked' ? 'hold' : 'result', outcome)
       progressFinished = true
       return {outcome,result:data}
     }
