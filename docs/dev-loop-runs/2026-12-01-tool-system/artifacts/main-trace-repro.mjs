@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 const repo=process.argv[2], require=createRequire(path.join(repo,'package.json'))
@@ -12,7 +13,7 @@ const {ToolRegistry}=await mod('src/harness/tools.ts')
 const {SessionJournal}=await mod('src/harness/session.ts')
 const {Store}=await mod('src/store/sqlite.ts')
 const {Metrics}=await mod('src/metrics/metrics.ts')
-const home=fs.mkdtempSync('/private/tmp/lofibot-audit-trace-'),store=new Store(home),metrics=new Metrics(home)
+const home=fs.mkdtempSync(path.join(os.tmpdir(),'lofibot-audit-trace-')),store=new Store(home),metrics=new Metrics(home)
 const exporter=new InMemorySpanExporter(),tracing=createAgentTracing({LOFIBOT_TRACE_ENABLED:'1'},x=>x,exporter)
 assert.ok(tracing,'locked SDK must initialize')
 const tools=new ToolRegistry({store,metrics,ports:{router:{},worker:{},watchdog:{}},env:{bash:async()=>({code:1,stdout:'',stderr:'fixture failed'})},redact:x=>x,log:()=>{},scheduleJob:()=>{},routerTurn:async()=>{}})

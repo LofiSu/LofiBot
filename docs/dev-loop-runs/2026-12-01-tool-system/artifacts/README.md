@@ -8,7 +8,7 @@
 
 原始运行输出按执行时内容保留。复现脚本的源码导入现指向运行脚本所在的checkout；历史输出仍绑定审计时的基线SHA。
 
-从仓库根目录运行（Node.js 22+，已执行 `pnpm install --frozen-lockfile`）：
+从仓库根目录运行（Node.js 22.15.0+，已执行 `pnpm install --frozen-lockfile`）：
 
 ```sh
 node --import tsx docs/dev-loop-runs/2026-12-01-tool-system/artifacts/main-repro.mjs "$PWD"
