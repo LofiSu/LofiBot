@@ -96,7 +96,7 @@ function modelInput(input: unknown): { value: unknown; current?: unknown; omitte
 }
 
 const FAILURE_OUTCOMES = new Set(['model_failed','execution_failed','failed','unknown','budget_exhausted'])
-const SAFE_OUTCOMES = new Set([...FAILURE_OUTCOMES,'completed','succeeded','paused','approval_wait','cancelled','cancel_requested'])
+const SAFE_OUTCOMES = new Set([...FAILURE_OUTCOMES,'completed','succeeded','paused','approval_wait','blocked','cancelled','cancel_requested'])
 function resultOutcome(result: unknown): string | undefined {
   const value = result && typeof result === 'object' ? Object.getOwnPropertyDescriptor(result,'outcome')?.value : undefined
   return typeof value === 'string' && SAFE_OUTCOMES.has(value) ? value : undefined

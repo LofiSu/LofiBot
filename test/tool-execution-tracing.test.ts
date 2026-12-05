@@ -25,6 +25,18 @@ it('traces direct executor calls once and marks nonzero shell outcomes without c
  await f.tracing.flush();const spans=f.exporter.getFinishedSpans();expect(spans).toHaveLength(1);expect(spans[0].name).toBe('tool.bash');expect(spans[0].status.code).toBe(2);expect(spans[0].attributes['lofibot.outcome']).toBe('execution_failed')
  expect(f.store.listDocs('tool_execution')).toHaveLength(1)
 })
+it('keeps a held reply outcome aligned across receipt and trace',async()=>{
+ const f=fixture()
+ await new ToolExecutor().execute({call:{id:'held-reply',name:'reply_user',args:{}},
+  resolve:async()=>({name:'reply_user',description:'fixture',parameters:{type:'object'}}),
+  authorize:()=>{},invoke:async()=>({sent:false,held:true}),
+  tracing:f.tracing,store:f.store,scope:{role:'router',sessionId:'router_fixture'}})
+ await f.tracing.flush()
+ expect(f.store.listDocs<{outcome:string}>('tool_execution')[0]?.outcome).toBe('blocked')
+ const span=f.exporter.getFinishedSpans()[0]
+ expect(span.attributes['lofibot.outcome']).toBe('blocked')
+ expect(span.status.code).toBe(1)
+})
 it('records a failed model turn as model_failed rather than an unexplained successful return',async()=>{
  const f=fixture();await runTurn({model:{name:'fixture',classify:()=>({pass:true,strength:'explicit',reason:'fixture'}),complete:async()=>{throw new Error('private-exception')}},tools:f.tools,tracing:f.tracing,metrics:f.metrics,redact:(x:string)=>x,journal:new SessionJournal(path.join(f.home,'sessions'),f.store,()=>{}),log:()=>{},session:{id:'worker_fixture',role:'worker'},prompt:'fixture'})
  await f.tracing.flush();const root=f.exporter.getFinishedSpans().find(s=>s.name==='agent.turn')!;expect(root.status.code).toBe(2);expect(root.attributes['lofibot.outcome']).toBe('model_failed');expect(JSON.stringify(root.attributes)).not.toContain('private-exception')
