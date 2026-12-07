@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="LofiBot 架构设计：从 Ingress、Engine 到 Harness、Worker、SQLite 与 Outbox。">
+<title>LofiBot · Architecture</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#121b30;--line:#263451;--ink:#edf3ff;--muted:#a2b0ca;--blue:#9bb8ff;--mint:#9be4d2;--gold:#f0d39a}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% -10%,#263d68 0,transparent 42%),var(--bg);color:var(--ink);font:16px/1.7 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}.wrap{width:min(1120px,calc(100% - 40px));margin:auto}
+header{padding:76px 0 48px;border-bottom:1px solid var(--line)}.eyebrow{font:700 12px ui-monospace,monospace;letter-spacing:.16em;color:var(--mint)}h1{font-size:clamp(42px,7vw,76px);line-height:1.03;letter-spacing:-.055em;max-width:850px;margin:18px 0}header p,.intro{color:var(--muted);max-width:780px;font-size:18px}
+.pills{display:flex;gap:10px;flex-wrap:wrap;margin-top:24px}.pill{border:1px solid var(--line);border-radius:99px;padding:6px 12px;color:var(--muted);font-size:13px}
+section{padding:48px 0;border-bottom:1px solid var(--line)}h2{font-size:30px;letter-spacing:-.035em;margin:0 0 8px}h3{font-size:18px;margin:0 0 8px}.intro{font-size:16px}
+.diagram{background:#0e172a;border:1px solid var(--line);border-radius:20px;padding:22px;margin-top:22px}.lane-label{font:700 11px ui-monospace,monospace;letter-spacing:.14em;color:var(--muted);margin:8px 0}.lane{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}.node{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 10px;text-align:center}.node b{display:block}.node small{display:block;color:var(--muted);font-size:12px;line-height:1.5;margin-top:5px}.input{border-color:#805c7a;background:#251c31}.control{border-color:#506ca9}.exec{border-color:#397d78}.state{border-color:#777046}.down{text-align:center;color:var(--blue);font-size:24px;line-height:1.6}.twocol{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:20px}.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px}.card p{margin:4px 0 0;color:var(--muted)}.tag{font:700 11px ui-monospace,monospace;letter-spacing:.1em;color:var(--mint);margin-bottom:8px}
+.steps{counter-reset:s;display:grid;gap:10px;margin-top:20px}.step{counter-increment:s;display:grid;grid-template-columns:42px 1fr;gap:12px;padding:16px;background:var(--panel);border:1px solid var(--line);border-radius:14px}.step:before{content:counter(s,decimal-leading-zero);color:var(--mint);font:700 13px ui-monospace,monospace;padding-top:3px}.step p{margin:3px 0 0;color:var(--muted)}
+table{width:100%;border-collapse:collapse;margin-top:20px}th,td{text-align:left;padding:13px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--muted)}td{font-size:14px}
+.callout{border-left:3px solid var(--mint);background:#12252b;padding:16px 18px;border-radius:0 12px 12px 0;margin-top:20px}
+footer{padding:30px 0 55px;color:var(--muted);font-size:13px}
+@media(max-width:720px){.lane{grid-template-columns:1fr}.twocol{grid-template-columns:1fr}.down{transform:rotate(90deg);height:25px}header{padding-top:52px}.wrap{width:min(100% - 28px,1120px)}table{font-size:13px}th,td{padding:9px 7px}}
+</style>
+</head>
+<body><div class="wrap">
+<header><div class="eyebrow">LOFIBOT / SYSTEM ARCHITECTURE</div><h1>一个会记住、会执行，<br>也知道何时停下的 Agent。</h1>
+<p>LofiBot 是一个 local-first 的个人 AI 助手。架构重点不只是把模型接上工具，而是把事件准入、任务编排、异步执行、状态持久化与可靠交付拆成明确的责任边界。</p>
+<div class="pills"><span class="pill">Router / Worker</span><span class="pill">Control Plane / Execution Plane</span><span class="pill">Async ReAct</span><span class="pill">SQLite + Outbox</span></div></header>
+<section><div class="eyebrow">01 / SYSTEM MAP</div><h2>整体架构</h2><p class="intro">从多种入口进入统一 Ingress，经 Engine 决策与任务分配，由 Harness 驱动 Worker 执行；Store 保存状态，Router 与 Outbox 负责对外回复。</p>
+<div class="diagram"><div class="lane-label">INPUT · 事件入口</div><div class="lane">
+<div class="node input"><b>Channels</b><small>CLI · Feishu<br>iMessage · GitHub · A2A</small></div><div class="node input"><b>Routines</b><small>定时例程<br>Daemon tick</small></div><div class="node control"><b>Ingress</b><small>过滤 · Admission<br>Thread key · Shards</small></div><div class="node control"><b>Engine</b><small>Intake · Eval<br>路由与批处理</small></div><div class="node control"><b>Ticket</b><small>Decision · Policy<br>任务状态</small></div></div>
+<div class="down">↓</div><div class="lane-label">EXECUTION · 执行平面</div><div class="lane"><div class="node control"><b>Assignment</b><small>分配与生命周期<br>容量 / Placement</small></div><div class="node exec"><b>Harness</b><small>Session · Context<br>任务运行时</small></div><div class="node exec"><b>Worker</b><small>Async ReAct<br>独立执行会话</small></div><div class="node exec"><b>Tools</b><small>Model · Bash<br>MCP · Local Agents</small></div><div class="node state"><b>Result</b><small>状态与执行结果<br>回报 Router</small></div></div>
+<div class="twocol"><div class="node state"><b>SQLite Store</b><small>Tickets · Sessions · Memory<br>Journals · Outbox · Routines</small></div><div class="node state"><b>Env / Watchdog</b><small>工作区与沙箱<br>停滞检测 · Nudge / Fail</small></div></div>
+<div class="callout"><b>核心不变量：</b>Worker 不直接向信道发送消息。Worker 回报执行结果，Router 决定如何表达，再由持久化 Outbox 负责交付。生成回复不等于消息已送达。</div></div></section>
+<section><div class="eyebrow">02 / RESPONSIBILITY</div><h2>两个角色，两个平面</h2><div class="twocol">
+<div class="card"><div class="tag">CONTROL PLANE</div><h3>Router · 协调与对话</h3><p>按 Thread / Shard 组织常驻 Session，接收事件、参与 Eval、分派任务，并负责面向用户的回复。它是入站协调与出站表达的序点。</p><p><a href="https://github.com/LofiSu/LofiBot/tree/main/src/core">src/core/</a> · <a href="https://github.com/LofiSu/LofiBot/tree/main/src/ingress">src/ingress/</a></p></div>
+<div class="card"><div class="tag">EXECUTION PLANE</div><h3>Worker · 执行任务</h3><p>每个任务在独立 async ReAct Session 中运行，读取上下文、调用模型与工具、观察结果并继续迭代。Worker 不拥有信道发送权，也不能自行批准敏感操作。</p><p><a href="https://github.com/LofiSu/LofiBot/tree/main/src/harness">src/harness/</a> · <a href="https://github.com/LofiSu/LofiBot/tree/main/src/context">src/context/</a></p></div></div></section>
+<section><div class="eyebrow">03 / REQUEST LIFECYCLE</div><h2>一条消息如何变成一次任务</h2><div class="steps">
+<div class="step"><div><h3>Channel Adapter 归一化事件</h3><p>各渠道把消息映射为统一 Trigger，保留来源、Thread、Actor 等可信地址信息。</p></div></div>
+<div class="step"><div><h3>Ingress 过滤与准入</h3><p>执行 allowlist、drop-self、mention / keyword 等规则；按 shard predicate 路由到 Router Session。未通过的 Trigger 被标记为 filtered。</p></div></div>
+<div class="step"><div><h3>Engine Intake / Eval</h3><p>同一 Thread 的事件经过路由与批处理。确定性 Gate 先判断，需要语义理解时再交给 Agent assessment，产生 accept / ignore / stop 等决定。</p></div></div>
+<div class="step"><div><h3>Ticket → Assignment</h3><p>被接受的工作形成 Ticket，再创建 Assignment。Engine 拥有领域状态写入权，Harness 提供执行能力。</p></div></div>
+<div class="step"><div><h3>Harness 启动 Worker Session</h3><p>Worker 在独立会话中运行 ReAct 循环；Context Engine 为每次模型调用控制上下文预算。</p></div></div>
+<div class="step"><div><h3>Worker 回报，Router 组织回复</h3><p>任务状态与结果回到 Engine / Router，由 Router 结合会话上下文决定是否回复、回复什么以及目标 Thread。</p></div></div>
+<div class="step"><div><h3>Reply + Outbox 可靠交付</h3><p>Reply 与 Outbox 在同一个 Engine transaction 中写入。Dispatcher 调用渠道 API，成功后记录 provider message id；失败保留状态并按策略重试。</p></div></div></div></section>
+<section><div class="eyebrow">04 / MODULE MAP</div><h2>模块边界与代码入口</h2><div class="twocol">
+<div class="card"><div class="tag">M0 · FOUNDATION</div><h3>Shared Contracts</h3><p>领域类型、Ports、Errors、Events 与边界约束。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/shared">src/shared/</a></p></div>
+<div class="card"><div class="tag">M1 · EXECUTION</div><h3>Harness</h3><p>Session、异步任务、Context 注入、Worker mesh 与 MCP 生命周期。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/harness">src/harness/</a></p></div>
+<div class="card"><div class="tag">M2 · PERSISTENCE</div><h3>Store</h3><p>SQLite schema、原子文档与 spill 操作。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/store">src/store/</a></p></div>
+<div class="card"><div class="tag">M3 · ORCHESTRATION</div><h3>Engine</h3><p>Intake → Eval → Ticket → Assignment → Reply；拥有领域状态变更。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/core">src/core/</a></p></div>
+<div class="card"><div class="tag">M4–M5 · ROUTING</div><h3>Ingress & Subscribe</h3><p>Trigger 过滤、Admission、Router Shards、Thread 订阅与 handback。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/ingress">src/ingress/</a></p></div>
+<div class="card"><div class="tag">M6 · KNOWLEDGE</div><h3>Memory</h3><p>作用域记忆、Transcript 证据、主题页与 Dreaming 整理。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/memory">src/memory/</a></p></div>
+<div class="card"><div class="tag">M7–M8 · INTEGRATION</div><h3>Speculate & Channels</h3><p>静默任务交付判定与多渠道适配，出站统一走 Outbox。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/channels">src/channels/</a></p></div>
+<div class="card"><div class="tag">M9 · CAPABILITIES</div><h3>Env & Tools</h3><p>工作区、受限 Bash、Local Agents、Browser Errands、Skills 与 Vault。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/env">src/env/</a></p></div>
+<div class="card"><div class="tag">M10 · RESILIENCE</div><h3>Watchdog & Daemon</h3><p>定时例程、follow-up、连接器唤醒与停滞任务检测。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/watchdog">src/watchdog/</a></p></div>
+<div class="card"><div class="tag">M11 · INTERFACE</div><h3>CLI & Desktop</h3><p>运行时装配、命令入口与原生客户端；桌面端复用 TypeScript Agent Runtime。<br><a href="https://github.com/LofiSu/LofiBot/tree/main/src/cli">src/cli/</a> · <a href="https://github.com/LofiSu/LofiBot/tree/main/desktop">desktop/</a></p></div></div></section>
+<section><div class="eyebrow">05 / STATE & SAFETY</div><h2>状态、记忆与安全边界</h2><table><thead><tr><th>边界</th><th>机制</th><th>架构意义</th></tr></thead><tbody>
+<tr><td>任务状态</td><td>Trigger、Thread、Decision、Ticket、Assignment、Session</td><td>Engine 管理状态转换，避免执行器越权修改领域状态。</td></tr>
+<tr><td>执行证据</td><td>Journal、spill、稳定 handle</td><td>有界、可追溯，并在读取时校验 Thread 范围。</td></tr>
+<tr><td>长期记忆</td><td>Memory 工具、主题页、Dreaming</td><td>基于 transcript 证据整理；索引与长期记忆分离。</td></tr>
+<tr><td>高风险动作</td><td>Approval hold、精确 action id、Owner 决策</td><td>模型可以申请，但不能伪造用户批准。</td></tr>
+<tr><td>工具执行</td><td>Worker workspace、受限 Bash、超时与输出限制</td><td>模型决策与宿主能力之间存在执行约束层。</td></tr>
+<tr><td>外部发送</td><td>Router-only outbound、持久化 Outbox</td><td>发送成功与否有独立状态，不把生成误报为送达。</td></tr>
+<tr><td>后台健康</td><td>Daemon、Watchdog、stale assignment 检查</td><td>主链路外观察停滞任务并执行 nudge / fail。</td></tr></tbody></table>
+<div class="callout"><b>安全提示：</b>本地运行不等于天然安全。Worker 沙箱主要约束写入和网络；底层文件读取隔离仍依赖外部容器或宿主策略。</div></section>
+<section><div class="eyebrow">06 / SOURCE TOUR</div><h2>推荐源码阅读顺序</h2><ol><li><a href="https://github.com/LofiSu/LofiBot/blob/main/README.zh-CN.md">README.zh-CN.md</a> — 项目能力与整体架构</li><li><a href="https://github.com/LofiSu/LofiBot/blob/main/src/runtime.ts">src/runtime.ts</a> — Runtime 装配与服务生命周期</li><li><a href="https://github.com/LofiSu/LofiBot/blob/main/docs/MODULES.md">docs/MODULES.md</a> — M0–M11 模块边界</li><li><a href="https://github.com/LofiSu/LofiBot/tree/main/src/core">src/core/</a> 与 <a href="https://github.com/LofiSu/LofiBot/tree/main/src/ingress">src/ingress/</a> — 任务状态流</li><li><a href="https://github.com/LofiSu/LofiBot/tree/main/src/harness">src/harness/</a> 与 <a href="https://github.com/LofiSu/LofiBot/tree/main/src/context">src/context/</a> — Worker 与上下文</li><li><a href="https://github.com/LofiSu/LofiBot/blob/main/docs/APPROVALS.md">APPROVALS.md</a> 与 <a href="https://github.com/LofiSu/LofiBot/blob/main/docs/ANTHROPIC_AGENT_MEMORY.md">Memory design</a> — 人类审批与记忆机制</li></ol></section>
+<footer>基于 LofiBot 仓库的 README、模块参考与架构文档整理。部分能力受运行配置及 operator mounting 条件约束。<br><a href="https://github.com/LofiSu/LofiBot">GitHub Repository ↗</a> · <a href="https://github.com/LofiSu/LofiBot/blob/main/docs/MODULES.md">Module reference ↗</a></footer>
+</div></body></html>
