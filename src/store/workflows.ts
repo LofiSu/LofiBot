@@ -327,6 +327,25 @@ export class WorkflowStore {
     }))
   }
 
+  stepAttemptsForTrace(ownerId: string, ticketId: string, stepId: string) {
+    if (this.schemaVersion < WORKFLOW_SCHEMA_VERSION) return
+    return this.snapshot(() => {
+      const step = this.db.prepare(`SELECT s.run_id AS runId, s.status, s.attempt_count AS attemptCount
+        FROM workflow_steps s JOIN workflow_runs w ON w.id = s.run_id
+        WHERE w.owner_id = ? AND w.ticket_id = ? AND s.id = ?`).get(ownerId, ticketId, stepId) as
+        { runId: string; status: WorkflowStepStatus; attemptCount: number } | undefined
+      if (!step) return
+      if (step.attemptCount > 500) throw new Error('workflow step exceeds the statechart trace limit')
+      const attempts = this.db.prepare(`SELECT attempt, status FROM workflow_attempts
+        WHERE run_id = ? AND step_id = ? ORDER BY attempt LIMIT 501`)
+        .all(step.runId, stepId) as Array<{ attempt: number; status: WorkflowAttemptStatus }>
+      if (attempts.length !== step.attemptCount || attempts.some((row, index) => row.attempt !== index + 1)) {
+        throw new Error('workflow step attempt history is incomplete')
+      }
+      return { status: step.status, attempts }
+    })
+  }
+
   private find(ownerId: string, runId: string): RunRow | undefined {
     return this.db.prepare(`${SELECT_RUN} WHERE owner_id = ? AND id = ?`).get(ownerId, runId) as RunRow | undefined
   }

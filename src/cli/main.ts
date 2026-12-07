@@ -4,6 +4,7 @@ import { resolveContextBudget } from '../context/budget.ts'
 import { SessionJournal } from '../harness/session.ts'
 import { randomUUID } from 'node:crypto'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
+import { MAX_STATECHART_BYTES, verifyStatechart, workflowStepStatechartTrace } from '../core/workflow-statechart.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
@@ -102,6 +103,40 @@ function readLocalMemoryImage(filename: string): Buffer {
     return bytes
   } finally {
     fs.closeSync(fd)
+  }
+}
+
+function readStatechartFile(file: string): Buffer {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile() || stat.size < 1 || stat.size > MAX_STATECHART_BYTES) {
+      throw new Error(`statechart input must be a regular file between 1 and ${MAX_STATECHART_BYTES} bytes`)
+    }
+    const buffer = Buffer.alloc(stat.size)
+    let size = 0
+    while (size < buffer.length) {
+      const count = fs.readSync(fd, buffer, size, buffer.length - size, null)
+      if (!count) throw new Error('statechart input changed while reading')
+      size += count
+    }
+    if (fs.readSync(fd, Buffer.alloc(1), 0, 1, null) !== 0) throw new Error('statechart input changed while reading')
+    return buffer
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+function readOwnerStepTrace(home: string, ticketId: string, stepId: string) {
+  const store = openInspectStore(home)
+  try {
+    const ticket = store.getDoc<Ticket>('ticket', ticketId)
+    const history = ticket?.mandate?.actor?.source === 'cli' && ticket.mandate.actor.id === 'you'
+      ? store.workflows.stepAttemptsForTrace('cli:you', ticket.id, stepId) : undefined
+    if (!history) throw new Error('no owner workflow step for that Ticket')
+    return JSON.stringify(workflowStepStatechartTrace(history), null, 2) + '\n'
+  } finally {
+    store.close()
   }
 }
 
@@ -209,6 +244,8 @@ function help(): void {
   pnpm lofibot init
   pnpm lofibot tasks
   pnpm lofibot panel            # Panel · Execution (tickets, mandate, executor, outbox)
+  pnpm lofibot workflow statechart <model.json> [--trace <trace.json> | --step <ticketId> <stepId>]
+  pnpm lofibot workflow step-trace <ticketId> <stepId> # export a step’s attempt trace for statechart
   pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
   pnpm lofibot receipt <ticketId> [--json] # read-only execution evidence from local state
   pnpm lofibot retry <ticketId> # new Assignment on the same Ticket
@@ -1179,6 +1216,31 @@ async function main(): Promise<void> {
   }
   if (cmd === 'desktop-bridge') {
     await runWithEmbeddedGateway(home, () => runDesktopChat(home))
+    return
+  }
+  if (cmd === 'workflow' && sub === 'statechart') {
+    const [file, flag, first, second] = process.argv.slice(4)
+    const argc = process.argv.length
+    const trace = flag === '--trace' && argc === 7 ? first : undefined
+    const step = flag === '--step' && argc === 8 && first && second ? { ticketId: first, stepId: second } : undefined
+    if (!file || (argc !== 5 && !trace && !step)) {
+      throw new Error('usage: lofibot workflow statechart <model.json> [--trace <trace.json> | --step <ticketId> <stepId>]')
+    }
+    const model = readStatechartFile(file)
+    const recorded = step ? Buffer.from(readOwnerStepTrace(home, step.ticketId, step.stepId))
+      : trace ? readStatechartFile(trace) : undefined
+    const result = verifyStatechart(model, recorded)
+    console.log(JSON.stringify({ ...result, ...(step && { observedStep: step }) }, null, 2))
+    if (!result.ok) process.exitCode = 1
+    return
+  }
+  if (cmd === 'workflow' && sub === 'step-trace') {
+    const ticketId = process.argv[4]
+    const stepId = process.argv[5]
+    if (!ticketId || !stepId || process.argv.length !== 6) {
+      throw new Error('usage: lofibot workflow step-trace <ticketId> <stepId>')
+    }
+    process.stdout.write(readOwnerStepTrace(home, ticketId, stepId))
     return
   }
   if (cmd === 'workflow') {
