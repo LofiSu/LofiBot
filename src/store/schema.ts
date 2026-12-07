@@ -97,7 +97,10 @@ CREATE TABLE IF NOT EXISTS events (
 
 /** The schema version this build writes and understands. */
 export const WORKFLOW_SCHEMA_VERSION = 14
-export const LATEST_SCHEMA_VERSION = WORKFLOW_SCHEMA_VERSION
+export const WORKFLOW_WAKE_SCHEMA_VERSION = 15
+export const WORKFLOW_GRAPH_SCHEMA_VERSION = 16
+export const WORKFLOW_REPLAY_SCHEMA_VERSION = 17
+export const LATEST_SCHEMA_VERSION = WORKFLOW_REPLAY_SCHEMA_VERSION
 
 const SCHEMA_MIGRATIONS_DDL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -336,6 +339,43 @@ CREATE TABLE workflow_attempts (
 );
 CREATE UNIQUE INDEX workflow_step_running_attempt_idx
   ON workflow_attempts(run_id, step_id) WHERE status = 'running';
+`),
+  },
+  {
+    version: WORKFLOW_WAKE_SCHEMA_VERSION,
+    up: db => db.exec(`
+ALTER TABLE workflow_runs ADD COLUMN max_polls INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workflow_steps ADD COLUMN poll_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workflow_steps ADD COLUMN next_wake_at INTEGER;
+CREATE INDEX workflow_steps_next_wake_idx ON workflow_steps(next_wake_at) WHERE next_wake_at IS NOT NULL;
+`),
+  },
+  {
+    version: WORKFLOW_GRAPH_SCHEMA_VERSION,
+    up: db => db.exec(`
+ALTER TABLE workflow_runs ADD COLUMN max_parallel INTEGER NOT NULL DEFAULT 1 CHECK(max_parallel BETWEEN 1 AND 64);
+CREATE TABLE workflow_step_dependencies (
+  run_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  dependency_id TEXT NOT NULL CHECK(dependency_id <> step_id),
+  PRIMARY KEY(run_id, step_id, dependency_id),
+  FOREIGN KEY(run_id, step_id) REFERENCES workflow_steps(run_id, id),
+  FOREIGN KEY(run_id, dependency_id) REFERENCES workflow_steps(run_id, id)
+);
+INSERT INTO workflow_step_dependencies(run_id, step_id, dependency_id)
+SELECT step.run_id, step.id, prior.id FROM workflow_steps step
+JOIN workflow_steps prior ON prior.run_id = step.run_id AND prior.position = step.position - 1;
+`),
+  },
+  {
+    version: WORKFLOW_REPLAY_SCHEMA_VERSION,
+    up: db => db.exec(`
+ALTER TABLE workflow_attempts ADD COLUMN replayable INTEGER NOT NULL DEFAULT 1 CHECK(replayable IN (0, 1));
+UPDATE workflow_attempts AS attempt SET replayable = 0 WHERE EXISTS (
+  SELECT 1 FROM workflow_runs run WHERE run.id = attempt.run_id AND
+    (run.workflow_id = 'swarm' OR (attempt.step_id = 'implement'
+      AND run.workflow_id IN ('bug-fix', 'feature', 'refactor', 'perf-issue')))
+);
 `),
   },
 ]
