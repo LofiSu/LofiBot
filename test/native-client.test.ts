@@ -14,7 +14,7 @@ async function until(predicate: () => boolean) {
   while (!predicate()) { if (Date.now() > deadline) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 5)) }
 }
 
-test('existing Rune wire uses one shared backend and accepts cancellation while chat is streaming', async () => {
+test('native desktop wire uses one shared backend and accepts cancellation while chat is streaming', async () => {
   const calls: string[] = []; let finish!: () => void
   const running = new Promise<void>(resolve => { finish = resolve })
   const server = await startClientServer({ token: 't'.repeat(32), service: { async dispatch(conversationId, request, emit) {
@@ -58,8 +58,34 @@ test('wrong-scope backend frames are rejected without leaking credentials or pay
   try {
     await runNativeBridge({ home: '/unused', connect: async () => ({ version: 1, address: server.address, token }), input, output: out.stream })
     expect(out.text()).not.toContain(token)
-    expect(out.frames().at(-1)).toEqual({ type: 'error', text: 'Cannot connect to the shared backend. Build the CLI and retry.' })
+    expect(out.frames().at(-1)).toEqual({ type: 'error', text: '无法连接统一后台。请检查模型配置和 client-runtime.log。' })
   } finally { input.destroy(); await server.close() }
+})
+
+test('native library browses and previews through the shared project API', async () => {
+  const server = await startClientServer({ token: 'p'.repeat(32), service: { async dispatch(conversationId, request, emit) {
+    const command = request as { type: string; requestId: string }
+    emit({ version: 1, conversationId, requestId: command.requestId, type: command.type === 'history.list' ? 'history' : 'catalog', text: command.type === 'history.list' ? [] : [{ id: 'local', title: 'LofiBot' }] })
+  } }, handleRequest: async request => {
+    const url = new URL(request.url)
+    if (url.pathname.endsWith('/register')) return Response.json({ project: { id: 'project_1' } })
+    if (url.pathname.endsWith('/open')) return Response.json({ project: { id: 'project_1' } })
+    if (url.pathname.endsWith('/files')) return Response.json({ files: [{ name: 'notes.txt', path: 'notes.txt', type: 'file' }] })
+    if (url.pathname.endsWith('/preview')) return Response.json({ text: 'file contents' })
+    return Response.json({ error: 'unknown' }, { status: 404 })
+  } })
+  const input = new PassThrough(); const out = output()
+  const work = runNativeBridge({ home: '/unused', project: '/tmp/project', connect: async () => ({ version: 1, address: server.address, token: 'p'.repeat(32) }), input, output: out.stream })
+  try {
+    await until(() => out.frames().some(frame => frame.type === 'status'))
+    expect(out.frames()).toContainEqual({ type: 'project', text: { id: 'project_1', root: '/tmp/project' } })
+    input.write('{"type":"workspace.files","path":""}\n')
+    await until(() => out.frames().some(frame => frame.type === 'workspace.files'))
+    input.write('{"type":"workspace.preview","path":"notes.txt"}\n')
+    await until(() => out.frames().some(frame => frame.type === 'workspace.preview'))
+    expect(out.frames().find(frame => frame.type === 'workspace.files')?.text).toEqual({ files: [{ name: 'notes.txt', path: 'notes.txt', type: 'file' }] })
+    expect(out.frames().find(frame => frame.type === 'workspace.preview')?.text).toEqual({ text: 'file contents' })
+  } finally { input.end('{"shutdown":true}\n'); await work; await server.close() }
 })
 
 test('native state request is bounded to the authenticated workspace/Bot API', async () => {
@@ -74,6 +100,37 @@ test('native state request is bounded to the authenticated workspace/Bot API', a
     }
     expect(calls).toBe(1)
   } finally { await server.close() }
+})
+
+test('native layout writes shared presets and independently resized panes', async () => {
+  const changes: unknown[] = []
+  let preferences = { sidebarWidth: 240, inspectorWidth: 320, audio: true }
+  const server = await startClientServer({ token: 'l'.repeat(32), service: { async dispatch() {} }, handleRequest: async request => {
+    expect(new URL(request.url).pathname).toBe('/api/workspace/preferences')
+    if (request.method === 'POST') {
+      const update = await request.json() as typeof preferences
+      changes.push(update)
+      preferences = { ...preferences, ...update }
+    }
+    return Response.json(preferences)
+  } })
+  const input = new PassThrough(); const out = output()
+  const work = runNativeBridge({ home: '/unused', connect: async () => ({ version: 1, address: server.address, token: 'l'.repeat(32) }), input, output: out.stream })
+  try {
+    await until(() => out.frames().some(frame => frame.type === 'status'))
+    for (const patch of [{ layout: 'compact' }, { sidebarWidth: 251 }, { inspectorWidth: 345 }, { layout: 'unknown' }, { sidebarWidth: 600 }]) {
+      input.write(JSON.stringify({ type: 'workspace.layout', ...patch }) + '\n')
+    }
+    await until(() => out.frames().filter(frame => frame.type === 'workspace.layout.error').length === 2)
+    expect(changes).toEqual([{ version: 1, sidebarWidth: 200, inspectorWidth: 280 }, { version: 1, sidebarWidth: 251 }, { version: 1, inspectorWidth: 345 }])
+    expect(out.frames().slice(-5)).toEqual([
+      { type: 'workspace.layout', sidebarWidth: 200, inspectorWidth: 280 },
+      { type: 'workspace.layout', sidebarWidth: 251, inspectorWidth: 280 },
+      { type: 'workspace.layout', sidebarWidth: 251, inspectorWidth: 345 },
+      { type: 'workspace.layout.error' },
+      { type: 'workspace.layout.error' },
+    ])
+  } finally { input.end('{"shutdown":true}\n'); await work; await server.close() }
 })
 
 test('oversized input and backend errors produce stable native errors only', async () => {

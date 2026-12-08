@@ -13,6 +13,7 @@ pub(crate) enum EntryKind {
 pub(crate) struct DirectoryEntry {
     pub(crate) name: OsString,
     pub(crate) kind: EntryKind,
+    pub(crate) modified_at: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -61,12 +62,18 @@ mod unix {
         pub(crate) fn open(root: &Path) -> io::Result<Self> {
             let mut components = root.components();
             if components.next() != Some(Component::RootDir) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected an absolute project root"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Expected an absolute project root",
+                ));
             }
             let mut folder = fs::open("/", DIRECTORY_FLAGS, Mode::empty())?;
             for component in components {
                 let Component::Normal(name) = component else {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid project root"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Invalid project root",
+                    ));
                 };
                 folder = open_folder(folder, name)?;
             }
@@ -77,7 +84,8 @@ mod unix {
             let parts = relative_parts(relative)?;
             let folder = self.open_directory(&parts)?;
             Ok(ProjectDirectory {
-                dir: Dir::read_from(folder)?,
+                dir: Dir::read_from(&folder)?,
+                folder,
                 pending: None,
             })
         }
@@ -112,7 +120,10 @@ mod unix {
                     return Ok(bytes);
                 }
             }
-            Err(io::Error::new(io::ErrorKind::InvalidData, "Git metadata link is too large"))
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Git metadata link is too large",
+            ))
         }
 
         fn open_regular_file(&self, parts: &[&OsStr]) -> io::Result<(File, u64)> {
@@ -122,13 +133,21 @@ mod unix {
             let folder = self.open_directory(parents)?;
             let before = fs::statat(&folder, *name, AtFlags::SYMLINK_NOFOLLOW)?;
             if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile {
-                return Err(io::Error::new(io::ErrorKind::Unsupported, "Only regular project files can be previewed"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Only regular project files can be previewed",
+                ));
             }
             // NONBLOCK prevents a replacement FIFO from blocking. Verify identity and type on the
             // opened handle before reading, so a leaf exchanged after stat is never previewed.
             let fd = fs::openat(
-                &folder, *name,
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+                &folder,
+                *name,
+                OFlags::RDONLY
+                    | OFlags::NOFOLLOW
+                    | OFlags::CLOEXEC
+                    | OFlags::NONBLOCK
+                    | OFlags::NOCTTY,
                 Mode::empty(),
             )?;
             let opened = fs::fstat(&fd)?;
@@ -151,6 +170,7 @@ mod unix {
 
     pub(crate) struct ProjectDirectory {
         dir: Dir,
+        folder: OwnedFd,
         pending: Option<DirectoryEntry>,
     }
 
@@ -162,12 +182,18 @@ mod unix {
             }
             while entries.len() < PAGE_SIZE {
                 let Some(entry) = self.read_entry()? else {
-                    return Ok(DirectoryPage { entries, has_more: false });
+                    return Ok(DirectoryPage {
+                        entries,
+                        has_more: false,
+                    });
                 };
                 entries.push(entry);
             }
             self.pending = self.read_entry()?;
-            Ok(DirectoryPage { entries, has_more: self.pending.is_some() })
+            Ok(DirectoryPage {
+                entries,
+                has_more: self.pending.is_some(),
+            })
         }
 
         fn read_entry(&mut self) -> io::Result<Option<DirectoryEntry>> {
@@ -182,9 +208,22 @@ mod unix {
                     FileType::RegularFile if valid_part(name) => EntryKind::File,
                     _ => EntryKind::Unsupported,
                 };
+                let modified_at = (kind == EntryKind::File)
+                    .then(|| {
+                        fs::statat(
+                            &self.folder,
+                            OsStr::from_bytes(name),
+                            AtFlags::SYMLINK_NOFOLLOW,
+                        )
+                        .ok()
+                    })
+                    .flatten()
+                    .filter(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
+                    .map(|stat| stat.st_mtime);
                 return Ok(Some(DirectoryEntry {
                     name: OsString::from_vec(name.to_vec()),
                     kind,
+                    modified_at,
                 }));
             }
             Ok(None)
@@ -200,12 +239,18 @@ mod unix {
         if bytes.is_empty() {
             return Ok(Vec::new());
         }
-        bytes.split(|byte| *byte == b'/').map(|part| {
-            if !valid_part(part) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid project-relative path"));
-            }
-            Ok(OsStr::from_bytes(part))
-        }).collect()
+        bytes
+            .split(|byte| *byte == b'/')
+            .map(|part| {
+                if !valid_part(part) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Invalid project-relative path",
+                    ));
+                }
+                Ok(OsStr::from_bytes(part))
+            })
+            .collect()
     }
 
     fn valid_part(bytes: &[u8]) -> bool {
@@ -228,7 +273,9 @@ mod unix {
             fn new() -> Self {
                 static NEXT: AtomicU64 = AtomicU64::new(0);
                 let path = env::temp_dir().join(format!(
-                    "lofibot-files-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+                    "lofibot-files-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
                 ));
                 fs::create_dir(&path).unwrap();
                 Self(path.canonicalize().unwrap())
@@ -266,12 +313,24 @@ mod unix {
             fs::write(dir.0.join("src/chat.txt"), "聊天").unwrap();
             fs::write(dir.0.join("invalid-utf8"), [0xff, 0xfe]).unwrap();
             fs::write(dir.0.join("nul"), b"a\0b").unwrap();
-            File::create(dir.0.join("large")).unwrap().set_len(PREVIEW_LIMIT + 1).unwrap();
+            File::create(dir.0.join("large"))
+                .unwrap()
+                .set_len(PREVIEW_LIMIT + 1)
+                .unwrap();
             let files = ProjectFiles::open(&dir.0).unwrap();
-            assert_eq!(files.preview(Path::new("src/chat.txt")).unwrap(), Preview::Text("聊天".into()));
-            assert_eq!(files.preview(Path::new("invalid-utf8")).unwrap(), Preview::Binary);
+            assert_eq!(
+                files.preview(Path::new("src/chat.txt")).unwrap(),
+                Preview::Text("聊天".into())
+            );
+            assert_eq!(
+                files.preview(Path::new("invalid-utf8")).unwrap(),
+                Preview::Binary
+            );
             assert_eq!(files.preview(Path::new("nul")).unwrap(), Preview::Binary);
-            assert_eq!(files.preview(Path::new("large")).unwrap(), Preview::TooLarge);
+            assert_eq!(
+                files.preview(Path::new("large")).unwrap(),
+                Preview::TooLarge
+            );
         }
 
         #[test]
@@ -282,9 +341,22 @@ mod unix {
             symlink(&outside.0, root.0.join("directory-link")).unwrap();
             symlink(outside.0.join("secret"), root.0.join("file-link")).unwrap();
             let _socket = UnixListener::bind(root.0.join("socket")).unwrap();
+            fs::write(root.0.join("regular"), b"regular").unwrap();
             let files = ProjectFiles::open(&root.0).unwrap();
-            for name in ["", "/secret", "directory/../secret", "directory/./secret", "directory//secret", "directory/secret/", "C:secret", "C:\\secret"] {
-                assert_eq!(files.preview(Path::new(name)).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            for name in [
+                "",
+                "/secret",
+                "directory/../secret",
+                "directory/./secret",
+                "directory//secret",
+                "directory/secret/",
+                "C:secret",
+                "C:\\secret",
+            ] {
+                assert_eq!(
+                    files.preview(Path::new(name)).unwrap_err().kind(),
+                    io::ErrorKind::InvalidInput
+                );
             }
             for name in ["directory-link/secret", "file-link", "socket"] {
                 assert!(files.preview(Path::new(name)).is_err());
@@ -292,8 +364,16 @@ mod unix {
             assert!(files.directory(Path::new("directory-link")).is_err());
             assert!(ProjectFiles::open(&root.0.join("directory-link")).is_err());
             let page = files.directory(Path::new("")).unwrap().next_page().unwrap();
-            assert_eq!(page.entries.len(), 3);
-            assert!(page.entries.iter().all(|entry| entry.kind == EntryKind::Unsupported));
+            assert_eq!(page.entries.len(), 4);
+            for entry in page.entries {
+                if entry.name == "regular" {
+                    assert_eq!(entry.kind, EntryKind::File);
+                    assert!(entry.modified_at.is_some());
+                } else {
+                    assert_eq!(entry.kind, EntryKind::Unsupported);
+                    assert_eq!(entry.modified_at, None);
+                }
+            }
         }
 
         #[test]
@@ -308,7 +388,10 @@ mod unix {
             let files = ProjectFiles::open(&root).unwrap();
             fs::rename(&root, moved).unwrap();
             symlink(&outside.0, &root).unwrap();
-            assert_eq!(files.preview(Path::new("file")).unwrap(), Preview::Text("original".into()));
+            assert_eq!(
+                files.preview(Path::new("file")).unwrap(),
+                Preview::Text("original".into())
+            );
             assert!(ProjectFiles::open(&root).is_err());
         }
     }
@@ -344,5 +427,8 @@ impl ProjectDirectory {
 
 #[cfg(not(unix))]
 fn unsupported() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "Project files are unavailable on this platform")
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Project files are unavailable on this platform",
+    )
 }

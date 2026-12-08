@@ -11,7 +11,7 @@ LofiBot is a personal AI agent that runs locally. It remembers context across se
 - **Conversation and execution:** the Router receives messages and assigns work. Workers run tasks in separate async ReAct sessions and report back to the Router, which delivers visible replies through a persistent Outbox.
 - **Memory across sessions:** LofiBot stores scoped transcripts, editable notes, linked topic pages, and a limited startup context. Its consolidation process checks source evidence before publishing a new memory version.
 - **Scheduled work:** a resident daemon handles routines and channel events. The Watchdog detects assignments that stop making progress.
-- **Native desktop:** the Rust/Rune client keeps conversations and drafts, streams replies, shows tasks and approvals, and includes project terminals.
+- **Native desktop:** the Rust/NSH client connects to the shared backend and shows conversations, streamed replies, tasks, and project files.
 - **Tools and controls:** tasks can use sandboxed tools, optional MCP servers, local specialist agents, and owner approval flows.
 - **Local debugging:** optional OpenTelemetry traces record Harness model and tool calls in a local Phoenix collector.
 
@@ -35,7 +35,7 @@ The package, executable, and source command are named `lofibot`. Configuration v
 
 See [installation](docs/install.md) for other providers or to migrate an existing checkout. For Feishu and iMessage, run `pnpm lofibot channels check` before `pnpm lofibot serve --imessage --feishu`. See [channel setup](docs/REAL_CHANNELS.md) for details and GitHub.
 
-The [Rune desktop client](desktop/README.md) and [dsh plugin](integrations/deepseek-harness/README.md) share one backend, profile and lofibot.db; the desktop retains its native Rune renderer.
+The [NSH native desktop client](native-client/README.md) and [dsh plugin](integrations/deepseek-harness/README.md) share one backend, profile and lofibot.db.
 For local model and tool traces, see [Phoenix debugging](docs/PHOENIX.md). Tracing is optional, and Agent execution does not depend on the collector.
 
 ## Architecture

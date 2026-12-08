@@ -25,10 +25,10 @@ When installed separately from the owning checkout, install the matching `lofibo
 Chat, settings and business state use Node only. Project registration, files, Git and PTY require the protected native helper; the npm package does not contain a native executable. For a plugin-only checkout installation, build it without launching the desktop window:
 
 ```sh
-cargo build --locked --manifest-path desktop/Cargo.toml
+cargo build --locked --manifest-path native-client/Cargo.toml --bin lofibot-native-worker
 ```
 
-The shared backend discovers `desktop/target/debug/lofibot-desktop` in the checkout. With an installed npm package, set `LOFIBOT_NATIVE_WORKER_BIN` to the absolute native executable from a matching LofiBot desktop distribution before starting the backend. A backend already running must be stopped and restarted to pick up this host capability. Linux also needs GTK3/WebKitGTK 4.1 libraries to build the helper; confined Git inspection currently reports unsupported there. Without the helper, project operations return an explicit unavailable message; chat remains usable.
+The shared backend discovers `native-client/target/debug/lofibot-native-worker` in the checkout. With an installed npm package, set `LOFIBOT_NATIVE_WORKER_BIN` to the absolute helper executable before starting the backend. Restart a running backend to pick up this capability. Without the helper, project operations report that they are unavailable; chat remains usable.
 
 ## Connection and trust boundary
 

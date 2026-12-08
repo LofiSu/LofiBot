@@ -4,7 +4,11 @@
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::Duration;
 
 use filedescriptor::FileDescriptor;
@@ -38,11 +42,17 @@ pub(crate) struct LocalPty {
 
 impl LocalPty {
     /// Open only in response to a user opening a local terminal tab.
-    pub(crate) fn open(cwd: PathBuf, size: PtySize, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+    pub(crate) fn open(
+        cwd: PathBuf,
+        size: PtySize,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
         let shell = CommandBuilder::new_default_prog().get_shell();
         let mut command = command_at(&cwd, Path::new(&shell))?;
         command.arg("-l");
-        for name in ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"] {
+        for name in [
+            "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+        ] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }
@@ -51,34 +61,58 @@ impl LocalPty {
         Self::start(cwd, size, command, wake)
     }
 
-    pub(crate) fn start(cwd: PathBuf, size: PtySize, command: CommandBuilder, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+    pub(crate) fn start(
+        cwd: PathBuf,
+        size: PtySize,
+        command: CommandBuilder,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
         validate_size(size)?;
         #[cfg(target_os = "linux")]
         {
             // Fail before creating a shell if the kernel/sandbox cannot provide
             // stable signal handles or the process identity checks we require.
-            let handle = rustix::process::pidfd_open(rustix::process::getpid(), rustix::process::PidfdFlags::empty())?;
+            let handle = rustix::process::pidfd_open(
+                rustix::process::getpid(),
+                rustix::process::PidfdFlags::empty(),
+            )?;
             rustix::process::pidfd_send_signal(&handle, Signal::CONT)?;
             TerminalSession::identity(rustix::process::getpid())?;
         }
         if !cwd.is_absolute() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected an absolute terminal directory"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected an absolute terminal directory",
+            ));
         }
         let (requests, pending) = mpsc::sync_channel(QUEUE);
         let (output, events) = mpsc::sync_channel(QUEUE);
         let (finished, done) = mpsc::channel();
         let closing = Arc::new(AtomicBool::new(false));
         let cancelled = closing.clone();
-        std::thread::Builder::new().name("lofibot-local-pty".into()).spawn(move || {
-            if !cancelled.load(Ordering::Acquire)
-                && let Err(error) = run(&cwd, size, command, &pending, &output, &cancelled, &wake)
-            {
-                deliver(PtyEvent::Error(error.to_string()), &output, &cancelled, &wake);
-            }
-            let _ = finished.send(());
-            wake();
-        })?;
-        Ok(Self { requests, events, closing, done })
+        std::thread::Builder::new()
+            .name("lofibot-local-pty".into())
+            .spawn(move || {
+                if !cancelled.load(Ordering::Acquire)
+                    && let Err(error) =
+                        run(&cwd, size, command, &pending, &output, &cancelled, &wake)
+                {
+                    deliver(
+                        PtyEvent::Error(error.to_string()),
+                        &output,
+                        &cancelled,
+                        &wake,
+                    );
+                }
+                let _ = finished.send(());
+                wake();
+            })?;
+        Ok(Self {
+            requests,
+            events,
+            closing,
+            done,
+        })
     }
 
     pub(crate) fn close(&self) {
@@ -86,7 +120,10 @@ impl LocalPty {
     }
 
     pub(crate) fn wait_closed(&self, timeout: Duration) -> bool {
-        !matches!(self.done.recv_timeout(timeout), Err(mpsc::RecvTimeoutError::Timeout))
+        !matches!(
+            self.done.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        )
     }
 
     pub(crate) fn try_event(&self) -> Result<PtyEvent, mpsc::TryRecvError> {
@@ -95,7 +132,10 @@ impl LocalPty {
 
     pub(crate) fn write(&self, bytes: Vec<u8>) -> io::Result<()> {
         if bytes.len() > MAX_INPUT {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Terminal input exceeds 64 KiB"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Terminal input exceeds 64 KiB",
+            ));
         }
         if bytes.is_empty() {
             return Ok(());
@@ -109,10 +149,16 @@ impl LocalPty {
     }
 
     fn request(&self, request: Request) -> io::Result<()> {
-        self.requests.try_send(request).map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => io::Error::new(io::ErrorKind::WouldBlock, "Terminal input queue is full"),
-            mpsc::TrySendError::Disconnected(_) => io::Error::new(io::ErrorKind::BrokenPipe, "Terminal has closed"),
-        })
+        self.requests
+            .try_send(request)
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => {
+                    io::Error::new(io::ErrorKind::WouldBlock, "Terminal input queue is full")
+                }
+                mpsc::TrySendError::Disconnected(_) => {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "Terminal has closed")
+                }
+            })
     }
 }
 
@@ -124,7 +170,10 @@ impl Drop for LocalPty {
 
 pub(crate) fn command_at(cwd: &Path, program: &Path) -> io::Result<CommandBuilder> {
     if !program.is_absolute() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected an absolute terminal program"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected an absolute terminal program",
+        ));
     }
     // portable-pty falls back to the home directory if its cwd disappears.
     // Enforce the selected path again before executing the user's shell.
@@ -138,7 +187,10 @@ pub(crate) fn command_at(cwd: &Path, program: &Path) -> io::Result<CommandBuilde
 
 fn validate_size(size: PtySize) -> io::Result<()> {
     if size.rows == 0 || size.cols == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Terminal must have nonzero rows and columns"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Terminal must have nonzero rows and columns",
+        ));
     }
     Ok(())
 }
@@ -160,11 +212,16 @@ struct OwnedChild {
 }
 #[cfg(any(target_os = "linux", test))]
 fn peek_exit(pid: Pid) -> io::Result<Option<portable_pty::ExitStatus>> {
-    use rustix::process::{waitid, WaitId, WaitIdOptions};
-    let result = waitid(WaitId::Pid(pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT)?;
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+    let result = waitid(
+        WaitId::Pid(pid),
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+    )?;
     Ok(result.map(|status| match status.exit_status() {
         Some(code) => portable_pty::ExitStatus::with_exit_code(code as u32),
-        None => portable_pty::ExitStatus::with_signal(&status.terminating_signal().unwrap_or(0).to_string()),
+        None => portable_pty::ExitStatus::with_signal(
+            &status.terminating_signal().unwrap_or(0).to_string(),
+        ),
     }))
 }
 
@@ -172,21 +229,32 @@ impl OwnedChild {
     fn try_wait(&mut self) -> io::Result<Option<portable_pty::ExitStatus>> {
         #[cfg(target_os = "linux")]
         {
-            let pid = self.child.process_id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw)
+            let pid = self
+                .child
+                .process_id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(Pid::from_raw)
                 .ok_or_else(|| io::Error::other("Missing terminal child identity"))?;
             // Keep the zombie leader waitable until all session members are
             // cleaned. Its reserved PID/start-time anchors every SID check.
             peek_exit(pid)
         }
         #[cfg(target_os = "macos")]
-        { self.child.try_wait() }
+        {
+            self.child.try_wait()
+        }
     }
 
     fn new(child: Box<dyn Child + Send + Sync>) -> io::Result<Self> {
         #[cfg(target_os = "linux")]
-        let pid = child.process_id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
+        let pid = child
+            .process_id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw);
         #[cfg(target_os = "linux")]
-        let handle = pid.and_then(|pid| rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok());
+        let handle = pid.and_then(|pid| {
+            rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()
+        });
         #[cfg(target_os = "linux")]
         let session = pid.and_then(TerminalSession::capture);
         let owned = Self {
@@ -199,7 +267,9 @@ impl OwnedChild {
         #[cfg(target_os = "linux")]
         if owned.handle.is_none() || owned.session.is_none() {
             // Drop still closes the PTY and safely signals any acquired handle.
-            return Err(io::Error::other("Terminal process isolation is unavailable"));
+            return Err(io::Error::other(
+                "Terminal process isolation is unavailable",
+            ));
         }
         Ok(owned)
     }
@@ -245,10 +315,16 @@ impl TerminalSession {
     fn signal_pid(&self, pid: Pid, signal: Signal) -> bool {
         // Bind delivery before checking authority; PID recycling cannot redirect
         // the signal to a later process. Never use a numeric-signal fallback.
-        let Ok(handle) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) else { return false; };
+        let Ok(handle) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
+        else {
+            return false;
+        };
         // /proc reports SID 0 for some system processes. Do not pass those to
         // rustix::getsid, whose positive-Pid wrapper cannot represent zero.
-        self.original_session() && Self::identity(pid).ok().is_some_and(|(session, _)| session == self.leader.as_raw_nonzero().get())
+        self.original_session()
+            && Self::identity(pid)
+                .ok()
+                .is_some_and(|(session, _)| session == self.leader.as_raw_nonzero().get())
             && rustix::process::pidfd_send_signal(&handle, signal).is_ok()
     }
     fn signal(&self, signal: Signal) -> usize {
@@ -271,7 +347,9 @@ impl TerminalSession {
             };
             // Never infer authority from ancestry or a shared job PGID. Recheck
             // the original session identity and kernel SID before EVERY signal.
-            if self.signal_pid(pid, signal) { signalled += 1; }
+            if self.signal_pid(pid, signal) {
+                signalled += 1;
+            }
         }
         signalled
     }
@@ -339,7 +417,9 @@ impl Drop for OwnedChild {
                     let _ = self.child.wait();
                     break;
                 }
-                if std::time::Instant::now() >= deadline { break; }
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -358,14 +438,26 @@ fn run(
     wake: &impl Fn(),
 ) -> io::Result<()> {
     if cwd.canonicalize()? != cwd || !cwd.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected a canonical terminal directory"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a canonical terminal directory",
+        ));
     }
     command.cwd(cwd);
-    let pair = native_pty_system().openpty(size).map_err(io::Error::other)?;
-    let raw = pair.master.as_raw_fd().ok_or_else(|| io::Error::other("PTY has no native descriptor"))?;
+    let pair = native_pty_system()
+        .openpty(size)
+        .map_err(io::Error::other)?;
+    let raw = pair
+        .master
+        .as_raw_fd()
+        .ok_or_else(|| io::Error::other("PTY has no native descriptor"))?;
     let mut pipe = FileDescriptor::dup(&MasterDescriptor(raw)).map_err(io::Error::other)?;
     pipe.set_non_blocking(true).map_err(io::Error::other)?;
-    let mut child = OwnedChild::new(pair.slave.spawn_command(command).map_err(io::Error::other)?)?;
+    let mut child = OwnedChild::new(
+        pair.slave
+            .spawn_command(command)
+            .map_err(io::Error::other)?,
+    )?;
     drop(pair.slave);
     let mut read = [0; CHUNK];
     let mut input = Vec::new();
@@ -377,14 +469,21 @@ fn run(
             Ok(0) => true,
             Ok(bytes) => {
                 progress = true;
-                if !deliver(PtyEvent::Output(read[..bytes].to_vec()), output, closed, wake) {
+                if !deliver(
+                    PtyEvent::Output(read[..bytes].to_vec()),
+                    output,
+                    closed,
+                    wake,
+                ) {
                     return Ok(());
                 }
                 false
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => true,
             // Linux reports EIO when the final slave handle closes.
-            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => true,
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => {
+                true
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => false,
             Err(error) => return Err(error),
         };
@@ -424,7 +523,11 @@ fn run(
                     offset += written;
                     progress |= written != 0;
                 }
-                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -435,7 +538,12 @@ fn run(
     Ok(())
 }
 
-fn deliver(mut event: PtyEvent, output: &mpsc::SyncSender<PtyEvent>, closed: &AtomicBool, wake: &impl Fn()) -> bool {
+fn deliver(
+    mut event: PtyEvent,
+    output: &mpsc::SyncSender<PtyEvent>,
+    closed: &AtomicBool,
+    wake: &impl Fn(),
+) -> bool {
     while !closed.load(Ordering::Acquire) {
         match output.try_send(event) {
             Ok(()) => {
@@ -464,9 +572,15 @@ mod tests {
 
     impl Temp {
         fn new() -> Self {
-            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
             let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("lofibot-pty-{}-{stamp}-{sequence}", std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "lofibot-pty-{}-{stamp}-{sequence}",
+                std::process::id()
+            ));
             std::fs::create_dir(&root).unwrap();
             Self(root.canonicalize().unwrap())
         }
@@ -479,7 +593,13 @@ mod tests {
     }
 
     fn fixture(cwd: &Path, program: &str) -> LocalPty {
-        LocalPty::start(cwd.to_owned(), PtySize::default(), command_at(cwd, Path::new(program)).unwrap(), || {}).unwrap()
+        LocalPty::start(
+            cwd.to_owned(),
+            PtySize::default(),
+            command_at(cwd, Path::new(program)).unwrap(),
+            || {},
+        )
+        .unwrap()
     }
 
     fn output_and_exit(pty: &LocalPty) -> String {
@@ -500,10 +620,17 @@ mod tests {
     fn child_has_a_terminal_and_exact_working_directory() {
         let temp = Temp::new();
         assert!(output_and_exit(&fixture(&temp.0, "/usr/bin/tty")).starts_with("/dev/"));
-        assert_eq!(output_and_exit(&fixture(&temp.0, "/bin/pwd")).trim_end(), temp.0.to_str().unwrap());
+        assert_eq!(
+            output_and_exit(&fixture(&temp.0, "/bin/pwd")).trim_end(),
+            temp.0.to_str().unwrap()
+        );
         let mut command = command_at(&temp.0, Path::new("/bin/stty")).unwrap();
         command.arg("size");
-        let size = PtySize { rows: 31, cols: 97, ..PtySize::default() };
+        let size = PtySize {
+            rows: 31,
+            cols: 97,
+            ..PtySize::default()
+        };
         let pty = LocalPty::start(temp.0.clone(), size, command, || {}).unwrap();
         assert_eq!(output_and_exit(&pty).trim_end(), "31 97");
     }
@@ -512,8 +639,16 @@ mod tests {
     fn bounds_input_accepts_resize_and_drains_output_before_exit() {
         let temp = Temp::new();
         let pty = fixture(&temp.0, "/bin/cat");
-        assert_eq!(pty.write(vec![b'a'; MAX_INPUT + 1]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
-        pty.resize(PtySize { rows: 30, cols: 90, ..PtySize::default() }).unwrap();
+        assert_eq!(
+            pty.write(vec![b'a'; MAX_INPUT + 1]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        pty.resize(PtySize {
+            rows: 30,
+            cols: 90,
+            ..PtySize::default()
+        })
+        .unwrap();
         pty.write(b"terminal fixture\n\x04".to_vec()).unwrap();
         assert_eq!(output_and_exit(&pty).matches("terminal fixture").count(), 2);
     }
@@ -522,8 +657,14 @@ mod tests {
     fn missing_project_cannot_fall_back_to_home() {
         let temp = Temp::new();
         let pty = fixture(&temp.0.join("missing"), "/bin/pwd");
-        assert!(matches!(pty.events.recv_timeout(Duration::from_secs(3)).unwrap(), PtyEvent::Error(_)));
-        assert!(matches!(pty.try_event(), Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected)));
+        assert!(matches!(
+            pty.events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            PtyEvent::Error(_)
+        ));
+        assert!(matches!(
+            pty.try_event(),
+            Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected)
+        ));
         assert!(LocalPty::open("relative-project".into(), PtySize::default(), || {}).is_err());
     }
 
@@ -532,9 +673,15 @@ mod tests {
         let temp = Temp::new();
         let pty = fixture(&temp.0, "/bin/cat");
         pty.write(b"fixed fixture\n".to_vec()).unwrap();
-        assert!(matches!(pty.events.recv_timeout(Duration::from_secs(3)).unwrap(), PtyEvent::Output(_)));
+        assert!(matches!(
+            pty.events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            PtyEvent::Output(_)
+        ));
         pty.close();
-        assert!(pty.wait_closed(Duration::from_secs(1)), "PTY worker did not reap its shell");
+        assert!(
+            pty.wait_closed(Duration::from_secs(1)),
+            "PTY worker did not reap its shell"
+        );
     }
     #[test]
     fn saturated_output_queue_can_close_without_a_reader() {
@@ -547,19 +694,32 @@ mod tests {
         let cancelled = closed.clone();
         let (done, done_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let result = run(&temp.0, PtySize::default(), command, &pending, &output, &cancelled, &|| {
-                let _ = wakes.send(());
-            });
+            let result = run(
+                &temp.0,
+                PtySize::default(),
+                command,
+                &pending,
+                &output,
+                &cancelled,
+                &|| {
+                    let _ = wakes.send(());
+                },
+            );
             done.send(result).unwrap();
         });
         wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(wake_rx.recv_timeout(Duration::from_millis(50)), Err(mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(
+            wake_rx.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
         closed.store(true, Ordering::Release);
-        done_rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
         worker.join().unwrap();
         assert!(matches!(events.try_recv(), Ok(PtyEvent::Output(bytes)) if bytes.len() <= CHUNK));
     }
-
 }
 
 #[cfg(test)]
@@ -569,10 +729,15 @@ mod hangup_tests {
 
     #[test]
     fn exit_observation_does_not_reap_the_terminal_identity() {
-        let mut child = std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
         let pid = Pid::from_raw(child.id() as i32).unwrap();
         for _ in 0..100 {
-            if peek_exit(pid).unwrap().is_some() { break; }
+            if peek_exit(pid).unwrap().is_some() {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(peek_exit(pid).unwrap().unwrap().exit_code(), 0);
@@ -695,7 +860,9 @@ input()
             if exited {
                 input.write_all(b"exit\n").unwrap();
                 for _ in 0..100 {
-                    if owned.try_wait().unwrap().is_some() { break; }
+                    if owned.try_wait().unwrap().is_some() {
+                        break;
+                    }
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 assert!(owned.try_wait().unwrap().is_some());

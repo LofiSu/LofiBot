@@ -56,7 +56,7 @@ export async function runNativeRequest({ home, connect = connector, input = proc
   } catch { await write(output, { ok: false, error: 'Shared backend request failed.' }) }
 }
 
-/** Compatibility wire adapter for the existing Rune client. The resident backend
+/** JSONL wire adapter for the NSH client. The resident backend
  * owns Runtime, work claiming, configuration and persistence. EOF only detaches. */
 export async function runNativeBridge({ home, connect = connector, input = process.stdin, output = process.stdout, conversation = process.env.LOFIBOT_DESKTOP_CONVERSATION ?? 'local', project = process.env.LOFIBOT_DESKTOP_PROJECT_ROOT }: Options): Promise<void> {
   const lifetime = new AbortController()
@@ -93,12 +93,15 @@ export async function runNativeBridge({ home, connect = connector, input = proce
         if (pending.trim()) throw unavailable()
       } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
     }
+    let projectId: string | undefined
     if (project) {
       const call = async (path: string, body: unknown) => boundedJson(await fetch(connection.address + path, { method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) }))
       const registered = await call('/api/workspace/projects/register', { root: project }) as { project?: { id?: string } }
       const id = registered.project?.id
       if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) throw unavailable()
       await call('/api/workspace/projects/' + id + '/open', { conversationId: conversation })
+      projectId = id
+      await emit({ type: 'project', text: { id, root: project } })
     }
     await emit({ type: 'hello', text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'history.page', 'chat.receipt', 'approvals', 'tasks.catalog', 'task.cancel', ...(project ? ['project.workspace'] : [])] } })
     await emit({ type: 'model', text: 'Shared backend' })
@@ -106,7 +109,46 @@ export async function runNativeBridge({ home, connect = connector, input = proce
       await request(type, { requestId: randomUUID() }, async frame => { if (frame.type === 'request.error') throw unavailable(); await emit(frame) })
     }
     await emit({ type: 'status', text: 'Ready' })
+    let layoutRequest = Promise.resolve()
     const dispatch = async (raw: Record<string, unknown>) => {
+      if (raw.type === 'workspace.layout') {
+        layoutRequest = layoutRequest.then(async () => {
+          try {
+            const { layout, sidebarWidth, inspectorWidth } = raw
+            const hasWidths = sidebarWidth !== undefined || inspectorWidth !== undefined
+            let patch: { sidebarWidth?: number; inspectorWidth?: number } | undefined
+            if (hasWidths) {
+              if (layout !== undefined || (sidebarWidth !== undefined && (typeof sidebarWidth !== 'number' || !Number.isFinite(sidebarWidth) || sidebarWidth < 200 || sidebarWidth > 328))
+                || (inspectorWidth !== undefined && (typeof inspectorWidth !== 'number' || !Number.isFinite(inspectorWidth) || inspectorWidth < 224 || inspectorWidth > 400))) throw unavailable()
+              patch = { ...(sidebarWidth === undefined ? {} : { sidebarWidth }), ...(inspectorWidth === undefined ? {} : { inspectorWidth }) }
+            } else if (layout === 'compact') patch = { sidebarWidth: 200, inspectorWidth: 280 }
+            else if (layout === 'standard') patch = { sidebarWidth: 240, inspectorWidth: 320 }
+            else if (layout !== undefined) throw unavailable()
+            const response = await fetch(connection.address + '/api/workspace/preferences', {
+              method: patch ? 'POST' : 'GET', redirect: 'error',
+              headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' },
+              ...(patch ? { body: JSON.stringify({ version: 1, ...patch }) } : {}),
+              signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]),
+            })
+            const config = await boundedJson(response) as Record<string, unknown>
+            await emit({ type: 'workspace.layout', sidebarWidth: config.sidebarWidth, inspectorWidth: config.inspectorWidth })
+          } catch { await emit({ type: 'workspace.layout.error' }) }
+        })
+        await layoutRequest
+        return
+      }
+      if (raw.type === 'workspace.files' || raw.type === 'workspace.preview') {
+        try {
+          if (!projectId || typeof raw.path !== 'string') throw unavailable()
+          const route = '/api/workspace/projects/' + projectId
+          const url = new URL(connection.address + route + (raw.type === 'workspace.files' ? '/files' : '/preview'))
+          if (raw.type === 'workspace.files') url.searchParams.set('path', raw.path)
+          const response = await fetch(url, { method: raw.type === 'workspace.files' ? 'GET' : 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' }, ...(raw.type === 'workspace.preview' ? { body: JSON.stringify({ path: raw.path }) } : {}), signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) })
+          const result = await boundedJson(response)
+          await emit({ type: raw.type === 'workspace.files' ? 'workspace.files' : 'workspace.preview', path: raw.path, text: result })
+        } catch { await emit({ type: 'workspace.error', text: '无法读取项目文件。' }) }
+        return
+      }
       const chat = raw.type === undefined && typeof raw.text === 'string'
       const type = chat ? 'chat.send' : String(raw.type)
       const { type: _type, ...payload } = raw
@@ -143,7 +185,7 @@ export async function runNativeBridge({ home, connect = connector, input = proce
     pending += decoder.decode()
     if (pending.trim()) throw unavailable()
   } catch {
-    if (!lifetime.signal.aborted) await emit({ type: 'error', text: 'Cannot connect to the shared backend. Build the CLI and retry.' })
+    if (!lifetime.signal.aborted) await emit({ type: 'error', text: '无法连接统一后台。请检查模型配置和 client-runtime.log。' })
   } finally {
     lifetime.abort()
     await Promise.allSettled([...inFlight]); await writing

@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - desktop/**
+      - native-client/**
       - src/**
       - package.json
       - pnpm-lock.yaml
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   macos:
-    name: Native Rune desktop
+    name: Native NSH desktop
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -40,25 +40,15 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
       - name: Run desktop tests
-        run: cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml
-      - name: Verify the native bridge against the built Node backend
+        run: cargo +1.99.1 test --locked --manifest-path native-client/Cargo.toml
+      - name: Verify the native bridge and project API
+        run: LOFIBOT_ALLOW_MOCK_FIXTURE=1 pnpm exec vitest run test/native-client.test.ts test/client-native.test.ts test/client-workspace-routes.test.ts
+      - name: Verify the macOS app bundle
         run: |
-          export LOFIBOT_HOME="$(mktemp -d)"
-          trap 'rm -rf "$LOFIBOT_HOME"' EXIT
-          export LOFIBOT_ALLOW_MOCK_FIXTURE=1
-          cargo +1.99.1 test --locked --manifest-path desktop/Cargo.toml -- exchanges_catalog_and_reply_with_the_built_node_backend --ignored
-      - name: Verify the native workspace
-        run: |
-          cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --snap /tmp/lofibot.png --tree /tmp/lofibot.json
-          cargo +1.99.1 run --locked --manifest-path desktop/Cargo.toml -- --scene example --script desktop/scripts/chat-smoke.json --at 0.5 --tree /tmp/lofibot-chat.json
-          grep -F 'Conversations' /tmp/lofibot.json
-          grep -F 'Hello from Rune!' /tmp/lofibot.json
-          grep -F 'Message LofiBot' /tmp/lofibot-chat.json
-          grep -F '2 tasks completed, 1 pending' /tmp/lofibot-chat.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lofibot-native-workspace
-          path: |
-            /tmp/lofibot.png
-            /tmp/lofibot.json
-            /tmp/lofibot-chat.json
+          RUSTUP_TOOLCHAIN=1.99.1 native-client/scripts/bundle-macos.sh
+          app=native-client/target/macos/LofiBot.app
+          plutil -lint "$app/Contents/Info.plist"
+          test -x "$app/Contents/MacOS/launch"
+          test -x "$app/Contents/MacOS/lofibot"
+          test -x "$app/Contents/MacOS/lofibot-native-worker"
+          test -s "$app/Contents/Resources/lofibot.png"

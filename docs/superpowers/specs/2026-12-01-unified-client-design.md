@@ -1,3 +1,5 @@
+> Superseded on 2026-12-07 by [NSH client design](2026-12-07-nsh-client-design.md). Earlier architecture choices below are historical.
+
 # LofiBot 统一客户端、配置和业务状态清理方案
 
 状态：2026-12-01 所有者授权按方案开启 goal 实施；2026-12-02 所有者修订为保留旧 Rune 原生客户端，直接调整布局并连接统一后台。

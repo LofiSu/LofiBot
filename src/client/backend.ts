@@ -59,7 +59,7 @@ export async function startClientBackend({ home, model, env = process.env, asset
     const registry = new ClientBotRegistry(runtime.store, () => execution?.inventory() ?? [])
     registry.interruptRunningTurns()
     ensureConversationProfiles(runtime.store)
-    const builtWorker = [resolve(moduleDirectory, '../../desktop/target/debug/lofibot-desktop'), resolve(moduleDirectory, '../../../../MacOS/lofibot-desktop')].find(candidate => existsSync(candidate))
+    const builtWorker = [resolve(moduleDirectory, '../../native-client/target/debug/lofibot-native-worker'), resolve(moduleDirectory, '../../../../MacOS/lofibot-native-worker')].find(candidate => existsSync(candidate))
     native = createNativeClient({ store: runtime.store, executable: runtimeEnv.LOFIBOT_NATIVE_WORKER_BIN ?? builtWorker })
     service = createClientService({ runtime, home, workspaceRootForConversation: async conversationId => {
       const project = state.projectForConversation(conversationId)

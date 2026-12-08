@@ -55,7 +55,7 @@ impl Worker {
             .ok_or_else(|| io::Error::other("No directory is open"))?
             .next_page()?;
         Ok(
-            json!({"entries":page.entries.into_iter().map(|entry| json!({"name":entry.name.to_str(), "kind": match entry.kind { EntryKind::Directory => "directory", EntryKind::File => "file", EntryKind::Unsupported => "unsupported" }})).collect::<Vec<_>>(), "has_more":page.has_more}),
+            json!({"entries":page.entries.into_iter().map(|entry| json!({"name":entry.name.to_str(), "modified_at":entry.modified_at, "kind": match entry.kind { EntryKind::Directory => "directory", EntryKind::File => "file", EntryKind::Unsupported => "unsupported" }})).collect::<Vec<_>>(), "has_more":page.has_more}),
         )
     }
     fn close_terminal(&mut self) {

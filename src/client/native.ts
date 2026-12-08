@@ -109,7 +109,7 @@ class Worker {
   }
 }
 
-export interface NativeFile { path: string; name: string; type: 'file' | 'directory' | 'unsupported' }
+export interface NativeFile { path: string; name: string; type: 'file' | 'directory' | 'unsupported'; modifiedAt?: number }
 interface Listing { projectId: string; root: string; path: string; worker: Worker; timer: NodeJS.Timeout }
 interface Terminal { projectId: string; root: string; worker: Worker; timer?: NodeJS.Timeout }
 function record(input: unknown): Record<string, unknown> {
@@ -211,7 +211,7 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
       // Non-UTF8 names are deliberately unaddressable in this string protocol.
       if (file.name === null) return []
       if (typeof file.name !== 'string' || !file.name || file.name.includes('/') || file.name.includes('\\') || file.name === '.' || file.name === '..' || !['file', 'directory', 'unsupported'].includes(String(file.kind))) throw new NativeClientError('Invalid directory entry.', 502)
-      return [{ path: entry.path ? entry.path + '/' + file.name : file.name, name: file.name, type: file.kind as NativeFile['type'] }]
+      return [{ path: entry.path ? entry.path + '/' + file.name : file.name, name: file.name, type: file.kind as NativeFile['type'], ...(typeof file.modified_at === 'number' && Number.isSafeInteger(file.modified_at) ? { modifiedAt: file.modified_at } : {}) }]
     })
     if (!result.has_more) { void entry.worker.close(); return { files } }
     const cursor = randomUUID()
