@@ -1221,6 +1221,8 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

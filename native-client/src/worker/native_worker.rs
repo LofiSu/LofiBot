@@ -65,7 +65,7 @@ impl Worker {
             };
             let path = self.directory_path.join(&entry.name);
             let thumbnail = if kind == "file" && thumbnail_budget > 0
-                && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+                && path.extension().is_some_and(|extension| ["png", "jpg", "jpeg"].iter().any(|format| extension.eq_ignore_ascii_case(format)))
             {
                 thumbnail_budget -= 1;
                 self.files.thumbnail(&path)

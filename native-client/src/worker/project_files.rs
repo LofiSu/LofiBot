@@ -113,9 +113,7 @@ mod unix {
         pub(crate) fn thumbnail(&self, path: &Path) -> Option<String> {
             const INPUT_LIMIT: u64 = 2 * 1024 * 1024;
             const SIDE: usize = 32;
-            if !path.extension()?.to_str()?.eq_ignore_ascii_case("png") {
-                return None;
-            }
+            let extension = path.extension()?.to_str()?.to_ascii_lowercase();
             let (file, size) = self.open_regular_file(&relative_parts(path).ok()?).ok()?;
             if size > INPUT_LIMIT {
                 return None;
@@ -125,28 +123,18 @@ mod unix {
             if encoded.len() as u64 > INPUT_LIMIT {
                 return None;
             }
-            let mut decoder = png::Decoder::new(std::io::Cursor::new(encoded));
-            decoder.set_limits(png::Limits {
-                bytes: 16 * 1024 * 1024,
-            });
-            decoder.set_transformations(png::Transformations::normalize_to_color8());
-            let mut reader = decoder.read_info().ok()?;
-            let size = reader.output_buffer_size()?;
-            if size > 16 * 1024 * 1024 {
-                return None;
-            }
-            let mut decoded = vec![0; size];
-            let frame = reader.next_frame(&mut decoded).ok()?;
-            let width = frame.width as usize;
-            let height = frame.height as usize;
+            let (decoded, width, height, line_size, channels) = match extension.as_str() {
+                "png" => Self::decode_png(encoded)?,
+                "jpg" | "jpeg" => Self::decode_jpeg(&encoded)?,
+                _ => return None,
+            };
             let crop = width.min(height);
             let mut rgba = Vec::with_capacity(SIDE * SIDE * 4);
             for y in 0..SIDE {
                 for x in 0..SIDE {
                     let x = (width - crop) / 2 + x * crop / SIDE;
                     let y = (height - crop) / 2 + y * crop / SIDE;
-                    let channels = frame.color_type.samples();
-                    let offset = y * frame.line_size + x * channels;
+                    let offset = y * line_size + x * channels;
                     let pixel = decoded.get(offset..offset + channels)?;
                     rgba.extend_from_slice(&match pixel {
                         [gray] => [*gray, *gray, *gray, 255],
@@ -159,6 +147,43 @@ mod unix {
             }
             use base64::Engine as _;
             Some(base64::engine::general_purpose::STANDARD.encode(rgba))
+        }
+
+        fn decode_png(encoded: Vec<u8>) -> Option<(Vec<u8>, usize, usize, usize, usize)> {
+            let mut decoder = png::Decoder::new(std::io::Cursor::new(encoded));
+            decoder.set_limits(png::Limits {
+                bytes: 16 * 1024 * 1024,
+            });
+            decoder.set_transformations(png::Transformations::normalize_to_color8());
+            let mut reader = decoder.read_info().ok()?;
+            let size = reader.output_buffer_size()?;
+            if size > 16 * 1024 * 1024 {
+                return None;
+            }
+            let mut decoded = vec![0; size];
+            let frame = reader.next_frame(&mut decoded).ok()?;
+            Some((
+                decoded,
+                frame.width as usize,
+                frame.height as usize,
+                frame.line_size,
+                frame.color_type.samples(),
+            ))
+        }
+
+        fn decode_jpeg(encoded: &[u8]) -> Option<(Vec<u8>, usize, usize, usize, usize)> {
+            use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+            let options = DecoderOptions::default()
+                .set_max_width(2048)
+                .set_max_height(2048)
+                .jpeg_set_out_colorspace(ColorSpace::RGBA);
+            let mut decoder =
+                zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(encoded), options);
+            decoder.decode_headers().ok()?;
+            let info = decoder.info()?;
+            let (width, height) = (usize::from(info.width), usize::from(info.height));
+            let pixels = decoder.decode().ok()?;
+            (pixels.len() == width * height * 4).then_some((pixels, width, height, width * 4, 4))
         }
 
         pub(crate) fn read_git_link(&self, parts: &[&OsStr]) -> io::Result<Vec<u8>> {

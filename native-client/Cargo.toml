@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 base64 = "0.23"
 png = "0.18"
+zune-core = "0.5"
+zune-jpeg = "0.5"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 nsh-core = "0.8.1"
 nsh-base = { version = "0.8.1", default-features = false }
