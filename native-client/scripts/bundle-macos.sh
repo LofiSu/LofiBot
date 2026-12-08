@@ -10,6 +10,12 @@ node --import tsx scripts/copy-assets.ts
 node scripts/build-client.mjs
 cd "$client_dir"
 cargo build --locked --bins
+for binary in target/debug/nsh-app-lofibot target/debug/lofibot-native-worker; do
+    if ! file -b "$binary" | grep -q 'Mach-O.*executable'; then
+        printf 'Invalid macOS executable: %s\n' "$binary" >&2
+        exit 1
+    fi
+done
 app="$client_dir/target/macos/LofiBot.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 target/debug/nsh-app-lofibot "$app/Contents/MacOS/lofibot.new"
