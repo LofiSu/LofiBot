@@ -110,6 +110,57 @@ mod unix {
             })
         }
 
+        pub(crate) fn thumbnail(&self, path: &Path) -> Option<String> {
+            const INPUT_LIMIT: u64 = 2 * 1024 * 1024;
+            const SIDE: usize = 32;
+            if !path.extension()?.to_str()?.eq_ignore_ascii_case("png") {
+                return None;
+            }
+            let (file, size) = self.open_regular_file(&relative_parts(path).ok()?).ok()?;
+            if size > INPUT_LIMIT {
+                return None;
+            }
+            let mut encoded = Vec::new();
+            file.take(INPUT_LIMIT + 1).read_to_end(&mut encoded).ok()?;
+            if encoded.len() as u64 > INPUT_LIMIT {
+                return None;
+            }
+            let mut decoder = png::Decoder::new(std::io::Cursor::new(encoded));
+            decoder.set_limits(png::Limits {
+                bytes: 16 * 1024 * 1024,
+            });
+            decoder.set_transformations(png::Transformations::normalize_to_color8());
+            let mut reader = decoder.read_info().ok()?;
+            let size = reader.output_buffer_size()?;
+            if size > 16 * 1024 * 1024 {
+                return None;
+            }
+            let mut decoded = vec![0; size];
+            let frame = reader.next_frame(&mut decoded).ok()?;
+            let width = frame.width as usize;
+            let height = frame.height as usize;
+            let crop = width.min(height);
+            let mut rgba = Vec::with_capacity(SIDE * SIDE * 4);
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    let x = (width - crop) / 2 + x * crop / SIDE;
+                    let y = (height - crop) / 2 + y * crop / SIDE;
+                    let channels = frame.color_type.samples();
+                    let offset = y * frame.line_size + x * channels;
+                    let pixel = decoded.get(offset..offset + channels)?;
+                    rgba.extend_from_slice(&match pixel {
+                        [gray] => [*gray, *gray, *gray, 255],
+                        [gray, alpha] => [*gray, *gray, *gray, *alpha],
+                        [r, g, b] => [*r, *g, *b, 255],
+                        [r, g, b, a] => [*r, *g, *b, *a],
+                        _ => return None,
+                    });
+                }
+            }
+            use base64::Engine as _;
+            Some(base64::engine::general_purpose::STANDARD.encode(rgba))
+        }
+
         pub(crate) fn read_git_link(&self, parts: &[&OsStr]) -> io::Result<Vec<u8>> {
             const LINK_LIMIT: u64 = 16 * 1024;
             let (file, size) = self.open_regular_file(parts)?;
@@ -377,6 +428,20 @@ mod unix {
         }
 
         #[test]
+        fn thumbnails_are_bounded_and_stay_inside_the_project() {
+            let root = TempDir::new();
+            let png = include_bytes!("../../assets/lofibot.png");
+            fs::write(root.0.join("sample.png"), png).unwrap();
+            symlink(root.0.join("sample.png"), root.0.join("link.png")).unwrap();
+            let files = ProjectFiles::open(&root.0).unwrap();
+            assert_eq!(
+                files.thumbnail(Path::new("sample.png")).unwrap().len(),
+                5464
+            );
+            assert!(files.thumbnail(Path::new("link.png")).is_none());
+        }
+
+        #[test]
         fn keeps_the_original_handle_when_the_project_path_is_replaced() {
             let parent = TempDir::new();
             let root = parent.0.join("project");
@@ -411,6 +476,10 @@ impl ProjectFiles {
 
     pub(crate) fn directory(&self, _: &Path) -> io::Result<ProjectDirectory> {
         Err(unsupported())
+    }
+
+    pub(crate) fn thumbnail(&self, _: &Path) -> Option<String> {
+        None
     }
 
     pub(crate) fn preview(&self, _: &Path) -> io::Result<Preview> {

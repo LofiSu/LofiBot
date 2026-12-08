@@ -1208,12 +1208,14 @@ dependencies = [
 name = "nsh-app-lofibot"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chrono",
  "env_logger",
  "filedescriptor",
  "nsh-base",
  "nsh-core",
  "nsh-platform-macos",
+ "png",
  "portable-pty",
  "rustix",
  "serde",

@@ -1453,13 +1453,18 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
                                                     || ui::icon(ui::Icon::File, 18.0),
                                                 ))
                                                 .child(when(
+                                                    move || entry.with(|file| file.kind == "file" && LibraryFilter::is_media(file)),
                                                     move || {
-                                                        entry.with(|file| {
-                                                            file.kind == "file"
-                                                                && LibraryFilter::is_media(file)
-                                                        })
+                                                        use base64::Engine as _;
+                                                        let pixels = entry.with(|file| file.thumbnail.as_deref().and_then(|source| {
+                                                            base64::engine::general_purpose::STANDARD.decode(source).ok()
+                                                        }));
+                                                        match pixels {
+                                                            Some(pixels) if pixels.len() == 32 * 32 * 4 => image(nsh_core::element::ImageSrc::rgba(32, 32, pixels))
+                                                                .w(px(20.0)).h(px(20.0)).rounded(px(4.0)).flex_shrink_0().into_element(),
+                                                            _ => ui::icon(ui::Icon::Media, 18.0).into_element(),
+                                                        }
                                                     },
-                                                    || ui::icon(ui::Icon::Media, 18.0),
                                                 ))
                                                 .child(
                                                     text(move || {

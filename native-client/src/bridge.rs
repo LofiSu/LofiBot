@@ -39,6 +39,7 @@ pub(crate) struct FileEntry {
     pub kind: String,
     #[serde(rename = "modifiedAt")]
     pub modified_at: Option<i64>,
+    pub thumbnail: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]

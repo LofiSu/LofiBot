@@ -34,6 +34,7 @@ struct Worker {
     files: ProjectFiles,
     terminal: Option<LocalPty>,
     directory: Option<ProjectDirectory>,
+    directory_path: PathBuf,
 }
 impl Worker {
     fn open(root: &Path, approved: &[PathBuf]) -> io::Result<Self> {
@@ -46,6 +47,7 @@ impl Worker {
             files: ProjectFiles::open(root)?,
             terminal: None,
             directory: None,
+            directory_path: PathBuf::new(),
         })
     }
     fn next_page(&mut self) -> io::Result<Value> {
@@ -54,9 +56,25 @@ impl Worker {
             .as_mut()
             .ok_or_else(|| io::Error::other("No directory is open"))?
             .next_page()?;
-        Ok(
-            json!({"entries":page.entries.into_iter().map(|entry| json!({"name":entry.name.to_str(), "modified_at":entry.modified_at, "kind": match entry.kind { EntryKind::Directory => "directory", EntryKind::File => "file", EntryKind::Unsupported => "unsupported" }})).collect::<Vec<_>>(), "has_more":page.has_more}),
-        )
+        let mut thumbnail_budget = 8;
+        let entries: Vec<_> = page.entries.into_iter().map(|entry| {
+            let kind = match entry.kind {
+                EntryKind::Directory => "directory",
+                EntryKind::File => "file",
+                EntryKind::Unsupported => "unsupported",
+            };
+            let path = self.directory_path.join(&entry.name);
+            let thumbnail = if kind == "file" && thumbnail_budget > 0
+                && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+            {
+                thumbnail_budget -= 1;
+                self.files.thumbnail(&path)
+            } else {
+                None
+            };
+            json!({"name":entry.name.to_str(), "modified_at":entry.modified_at, "kind":kind, "thumbnail":thumbnail})
+        }).collect();
+        Ok(json!({"entries":entries,"has_more":page.has_more}))
     }
     fn close_terminal(&mut self) {
         if let Some(terminal) = self.terminal.take() {
@@ -77,6 +95,7 @@ impl Worker {
             }
             Request::Files { path } => {
                 self.directory = Some(self.files.directory(&path)?);
+                self.directory_path = path;
                 self.next_page()?
             }
             Request::FilesNext {} => self.next_page()?,
