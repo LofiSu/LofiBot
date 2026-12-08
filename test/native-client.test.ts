@@ -70,7 +70,10 @@ test('native library browses and previews through the shared project API', async
     const url = new URL(request.url)
     if (url.pathname.endsWith('/register')) return Response.json({ project: { id: 'project_1' } })
     if (url.pathname.endsWith('/open')) return Response.json({ project: { id: 'project_1' } })
-    if (url.pathname.endsWith('/files')) return Response.json({ files: [{ name: 'notes.txt', path: 'notes.txt', type: 'file' }] })
+    if (url.pathname.endsWith('/files')) {
+      if (url.searchParams.get('cursor') === 'next-page') return Response.json({ files: [{ name: 'second.txt', path: 'second.txt', type: 'file' }] })
+      return Response.json({ files: [{ name: 'notes.txt', path: 'notes.txt', type: 'file' }], nextCursor: 'next-page' })
+    }
     if (url.pathname.endsWith('/preview')) return Response.json({ text: 'file contents' })
     return Response.json({ error: 'unknown' }, { status: 404 })
   } })
@@ -81,9 +84,12 @@ test('native library browses and previews through the shared project API', async
     expect(out.frames()).toContainEqual({ type: 'project', text: { id: 'project_1', root: '/tmp/project' } })
     input.write('{"type":"workspace.files","path":""}\n')
     await until(() => out.frames().some(frame => frame.type === 'workspace.files'))
+    input.write('{"type":"workspace.files","path":"","cursor":"next-page"}\n')
+    await until(() => out.frames().some(frame => frame.type === 'workspace.files' && frame.cursor === 'next-page'))
+    expect(out.frames().find(frame => frame.cursor === 'next-page')?.text).toEqual({ files: [{ name: 'second.txt', path: 'second.txt', type: 'file' }] })
     input.write('{"type":"workspace.preview","path":"notes.txt"}\n')
     await until(() => out.frames().some(frame => frame.type === 'workspace.preview'))
-    expect(out.frames().find(frame => frame.type === 'workspace.files')?.text).toEqual({ files: [{ name: 'notes.txt', path: 'notes.txt', type: 'file' }] })
+    expect(out.frames().find(frame => frame.type === 'workspace.files')?.text).toEqual({ files: [{ name: 'notes.txt', path: 'notes.txt', type: 'file' }], nextCursor: 'next-page' })
     expect(out.frames().find(frame => frame.type === 'workspace.preview')?.text).toEqual({ text: 'file contents' })
   } finally { input.end('{"shutdown":true}\n'); await work; await server.close() }
 })

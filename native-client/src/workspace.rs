@@ -1257,6 +1257,7 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
     let has_entries = computed(move || entries.with(|entries| !entries.is_empty()));
     let choose_project = commands.clone();
     let parent = commands.clone();
+    let more = commands.clone();
     let search = ui::card()
         .h(px(36.0))
         .flex_shrink_0()
@@ -1464,6 +1465,21 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
                             }
                         },
                     )))
+            },
+        ))
+        .child(when(
+            move || state.with(|s| s.library_cursor.is_some()),
+            move || {
+                let more = more.clone();
+                ui::pill("加载更多", move || {
+                    if let Some(request) = state.with_untracked(|s| {
+                        s.library_cursor
+                            .clone()
+                            .map(|cursor| Request::BrowseMore(s.library_path.clone(), cursor))
+                    }) {
+                        let _ = more.send(request);
+                    }
+                })
             },
         ))
         .child(when(

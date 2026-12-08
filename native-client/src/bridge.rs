@@ -56,6 +56,7 @@ pub(crate) struct ClientState {
     pub project: Option<String>,
     pub files: Vec<FileEntry>,
     pub library_path: String,
+    pub library_cursor: Option<String>,
     pub file_preview: Option<String>,
     pub preview: Option<String>,
     pub busy: bool,
@@ -77,6 +78,7 @@ impl Default for ClientState {
             project: None,
             files: Vec::new(),
             library_path: String::new(),
+            library_cursor: None,
             file_preview: None,
             preview: None,
             busy: false,
@@ -101,6 +103,7 @@ impl ClientState {
                 self.files.clear();
                 self.file_preview = None;
                 self.library_path.clear();
+                self.library_cursor = None;
                 self.project = None;
                 self.busy = false;
                 self.ready = false;
@@ -115,6 +118,7 @@ impl ClientState {
                 self.project = Some(path);
                 self.files.clear();
                 self.library_path.clear();
+                self.library_cursor = None;
                 self.file_preview = None;
             }
             Event::Frame {
@@ -170,10 +174,24 @@ impl ClientState {
                         }
                     }
                     Some("workspace.files") => {
-                        if let Ok(items) = serde_json::from_value(value["text"]["files"].clone()) {
-                            self.files = items;
-                            self.library_path = value["path"].as_str().unwrap_or_default().into();
-                            self.file_preview = None;
+                        if let Ok(items) =
+                            serde_json::from_value::<Vec<FileEntry>>(value["text"]["files"].clone())
+                        {
+                            let path = value["path"].as_str().unwrap_or_default();
+                            if let Some(cursor) = value["cursor"].as_str() {
+                                if self.library_path != path
+                                    || self.library_cursor.as_deref() != Some(cursor)
+                                {
+                                    return;
+                                }
+                                self.files.extend(items);
+                            } else {
+                                self.files = items;
+                                self.library_path = path.into();
+                                self.file_preview = None;
+                            }
+                            self.library_cursor =
+                                value["text"]["nextCursor"].as_str().map(str::to_owned);
                         }
                     }
                     Some("workspace.layout") => {
@@ -204,6 +222,7 @@ impl ClientState {
                         self.project = value["text"]["root"].as_str().map(str::to_owned);
                         self.files.clear();
                         self.library_path.clear();
+                        self.library_cursor = None;
                         self.file_preview = None;
                     }
                     Some("model") => self.model = value["text"].as_str().unwrap_or_default().into(),
@@ -238,6 +257,7 @@ pub(crate) enum Request {
     ResizeSidebar(u16),
     ResizeInspector(u16),
     Browse(String),
+    BrowseMore(String, String),
     PreviewFile(String),
     Reconnect,
 }
@@ -393,6 +413,14 @@ pub(crate) fn start() -> (Sender<Request>, Receiver<Event>) {
                         let _ = write(input, json!({"type":"workspace.files","path":path}));
                     }
                 }
+                Request::BrowseMore(path, cursor) => {
+                    if let Some((_, input)) = &mut session {
+                        let _ = write(
+                            input,
+                            json!({"type":"workspace.files","path":path,"cursor":cursor}),
+                        );
+                    }
+                }
                 Request::PreviewFile(path) => {
                     if let Some((_, input)) = &mut session {
                         let _ = write(input, json!({"type":"workspace.preview","path":path}));
@@ -417,6 +445,33 @@ fn stop(session: &mut Option<(Child, ChildStdin)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_appends_only_the_current_directory_page() {
+        let mut state = ClientState::default();
+        let page = |path: &str, cursor: Option<&str>, name: &str, next: Option<&str>| {
+            Event::Frame {
+                conversation: "local".into(),
+                value: json!({
+                    "type": "workspace.files", "path": path, "cursor": cursor,
+                    "text": { "files": [{ "path": name, "name": name, "type": "file" }], "nextCursor": next }
+                }),
+            }
+        };
+        state.apply(page("", None, "first", Some("next")));
+        state.apply(page("old", Some("next"), "stale", None));
+        state.apply(page("", Some("next"), "second", None));
+        state.apply(page("", Some("next"), "second", None));
+        assert_eq!(
+            state
+                .files
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(state.library_cursor, None);
+    }
 
     #[test]
     fn rejected_resize_restores_saved_pane_widths() {
