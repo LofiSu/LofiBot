@@ -52,3 +52,4 @@ jobs:
           test -x "$app/Contents/MacOS/lofibot"
           test -x "$app/Contents/MacOS/lofibot-native-worker"
           test -s "$app/Contents/Resources/lofibot.png"
+          test -s "$app/Contents/Resources/LofiBot.icns"

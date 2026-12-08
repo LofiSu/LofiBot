@@ -16,6 +16,7 @@ install -m 755 target/debug/nsh-app-lofibot "$app/Contents/MacOS/lofibot.new"
 mv -f "$app/Contents/MacOS/lofibot.new" "$app/Contents/MacOS/lofibot"
 cp target/debug/lofibot-native-worker "$app/Contents/MacOS/lofibot-native-worker"
 cp assets/lofibot.png "$app/Contents/Resources/lofibot.png"
+sips -s format icns -z 512 512 assets/app-icon.png --out "$app/Contents/Resources/LofiBot.icns" >/dev/null
 # A development bundle uses this checkout's backend and installed Node.
 # It resolves exactly the same profile as the CLI and dsh plugin.
 cat > "$app/Contents/Resources/launch-cli" <<CLI
@@ -37,6 +38,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>launch</string>
 <key>CFBundleIdentifier</key><string>com.lofisu.lofibot.desktop</string>
 <key>CFBundleName</key><string>LofiBot</string>
+<key>CFBundleIconFile</key><string>LofiBot.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 </dict></plist>
