@@ -409,6 +409,9 @@ fn timeline_rows(messages: &[Message]) -> Vec<(Message, Option<String>)> {
                 }
                 let weekdays = ["一", "二", "三", "四", "五", "六", "日"];
                 let weekday = weekdays[date.weekday().num_days_from_monday() as usize];
+                if day == Local::now().date_naive() {
+                    return Some(format!("今天 {}", date.format("%-H:%M")));
+                }
                 Some(format!(
                     "{}月{}日周{} {}",
                     date.month(),
@@ -1238,6 +1241,7 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
                 .then_with(|| a.name.cmp(&b.name))
             });
             let today = Local::now().date_naive();
+            let current_week = today.iso_week();
             let mut groups: Vec<(&str, Vec<_>)> = Vec::new();
             for file in files {
                 let group = match file
@@ -1245,6 +1249,7 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
                     .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0))
                 {
                     Some(date) if date.with_timezone(&Local).date_naive() >= today => "今天",
+                    Some(date) if date.with_timezone(&Local).iso_week() == current_week => "本周",
                     Some(_) => "更早",
                     None => "文件",
                 };
