@@ -1,0 +1,753 @@
+
+> lofibot@0.1.0 test /Users/sulin/deepseek-super-agent/.worktrees/tool-system-redesign
+> LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run test/mcp-config.test.ts test/mcp-registry.test.ts test/mcp-invoke.test.ts test/mcp-source.test.ts test/mcp-runtime.test.ts test/restricted-tool-permissions.test.ts test/fill-tools.test.ts test/publish-feature-pr-tool.test.ts test/tool-spec-schema.test.ts test/job.test.ts test/team-harness.test.ts test/phoenix-tracing.test.ts test/phoenix-harness.test.ts --no-file-parallelism
+
+
+ RUN  v3.2.7 /Users/sulin/deepseek-super-agent/.worktrees/tool-system-redesign
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > is unavailable without publisher
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > is unavailable without publisher
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses publishing without an owner approval before publisher or gh calls
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses publishing without an owner approval before publisher or gh calls
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > does not publish while the bound owner approval is pending
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-approval approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > does not publish while the bound owner approval is pending
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > records exact host-computed publish metadata in the pending owner approval
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > records exact host-computed publish metadata in the pending owner approval
+[approval] requested ticketId=ticket-approval approvalId=appr_1 actionId=act_e92d10e671e641c3 action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"} | (commit summary unavailable)
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > records exact host-computed publish metadata in the pending owner approval
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > shows a bounded commit summary in the owner approval action text
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > shows a bounded commit summary in the owner approval action text
+[approval] requested ticketId=ticket-summary approvalId=appr_1 actionId=act_8cb3ddd2c5e3567f action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"} | 3 files changed, 12 insertions(+) README.md | 2 ++ notes.txt | 10 ++++++++++
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > shows a bounded commit summary in the owner approval action text
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses an approved publish after its ticket has ended
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-ended approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-ended approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses an approved publish after its ticket has ended
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > rechecks ticket lifecycle after asynchronous approval preparation
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-ending-during-prepare approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-ending-during-prepare approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > rechecks ticket lifecycle after asynchronous approval preparation
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > consumes one approved publish request after its first publication
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-single-use approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-single-use approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > consumes one approved publish request after its first publication
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > admits only one of two overlapping calls on separate SQLite connections
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-overlapping approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-overlapping approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > admits only one of two overlapping calls on separate SQLite connections
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > does not replay approval after local push succeeds but confirmation fails
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-uncertain approvalId=appr_1 actionId=act_ba84277b4734876a action=publish_feature_pr {"repo":"o/r","head":"436680ea47140c0dcab84babec25f6697838bb86","branch":"peanut/uncertain","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-uncertain approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > does not replay approval after local push succeeds but confirmation fails
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > keeps admission consumed when the process stops before publisher entry
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-stopped-before-publisher approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-stopped-before-publisher approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > keeps admission consumed when the process stops before publisher entry
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > resumes only the matching deferred publish in default mode
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-deferred-admitted approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-deferred-admitted approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > resumes only the matching deferred publish in default mode
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > resumes only the matching deferred publish in restricted mode
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-deferred-admitted approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-deferred-admitted approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > resumes only the matching deferred publish in restricted mode
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > leaves an unconfirmed publisher boundary when result persistence fails
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-confirmation-write-fails approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-confirmation-write-fails approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > leaves an unconfirmed publisher boundary when result persistence fails
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses an approved request bound to different metadata
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[approval] requested ticketId=ticket-approval approvalId=appr_1 actionId=act_6e49b7f1e6fcb57b action=publish_feature_pr {"repo":"o/r","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"peanut/feature","base":"main","title":"Approved title","body":"Approved body"}
+[approval] approved ticketId=ticket-approval approvalId=appr_1 by=human
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > refuses an approved request bound to different metadata
+[daemon] stop
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > is not exposed to router or watchdog
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/publish-feature-pr-tool.test.ts > publish_feature_pr tool > is not exposed to router or watchdog
+[daemon] stop
+
+ ✓ test/publish-feature-pr-tool.test.ts (16 tests) 638ms
+stdout | test/fill-tools.test.ts > fill vault tools > loads an owner-only vault file into the Runtime and never logs a value
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=entries=1 target=browser:checkout.example
+[ingress] slow-path mode=rules timeoutMs=3000
+
+ ✓ test/fill-tools.test.ts (14 tests) 116ms
+ ✓ test/phoenix-tracing.test.ts (12 tests) 1176ms
+   ✓ bounds shutdown with an exporter that never completes  1001ms
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > filters the advertised tools and rejects direct credentials, Bash, and sends
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > filters the advertised tools and rejects direct credentials, Bash, and sends
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > filters the advertised tools and rejects direct credentials, Bash, and sends
+[daemon] stop
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > filters the advertised tools and rejects direct credentials, Bash, and sends
+[daemon] stop
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > enforces the memory and MCP fast paths before dispatch
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > enforces the memory and MCP fast paths before dispatch
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > enforces the memory and MCP fast paths before dispatch
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > refuses remote configuration before opening state and rejects late registration
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > refuses remote configuration before opening state and rejects late registration
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > refuses remote configuration before opening state and rejects late registration
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > refuses resident messaging before channel adapters open
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > refuses resident messaging before channel adapters open
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > refuses resident messaging before channel adapters open
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > persists the restriction for a separate process without the opt-in environment
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > persists the restriction for a separate process without the opt-in environment
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > persists the restriction for a separate process without the opt-in environment
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > persists the restriction for a separate process without the opt-in environment
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > stops an already-open default registry after another Runtime enables the restriction
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > stops an already-open default registry after another Runtime enables the restriction
+[daemon] stop
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > stops an already-open default registry after another Runtime enables the restriction
+[daemon] stop
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > keeps a pre-existing Outbox from claiming external sends after restrictions are saved
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > keeps a pre-existing Outbox from claiming external sends after restrictions are saved
+[daemon] stop
+[daemon] stop
+
+stdout | test/restricted-tool-permissions.test.ts > restricted tool permissions > keeps a pre-existing Outbox from claiming external sends after restrictions are saved
+[daemon] stop
+[daemon] stop
+
+ ✓ test/restricted-tool-permissions.test.ts (8 tests) 972ms
+   ✓ restricted tool permissions > persists the restriction for a separate process without the opt-in environment  728ms
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=TeamHarnessScript
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[ingress] two-level fast=pass:mention-or-direct semantic=pass:explicit model=TeamHarnessScript action=pass layer=semantic
+[routing] shards=default triggerId=team_harness_trigger
+[ingress] batch-hook thread=cli:local triggerId=team_harness_trigger pending=1
+[engine] Intake.receive id=team_harness_trigger result=stored
+[engine] Evals.batch thread=cli:local size=1 triggerIds=team_harness_trigger
+[engine] subscribe ticketId=ticket_1 thread=cli:local
+[engine] Tickets.create ticketId=ticket_1 title=please investigate the login timeout speculative=false
+[engine] Evals.accept thread=cli:local ticketId=ticket_1 strength=explicit
+[channel] norm=cli ticketId=ticket_1 purpose=acknowledgement local-sent
+[reply] purpose=acknowledgement ticketId=ticket_1 channel=cli thread=local text=Acknowledged “please investigate the login timeout”. Working on it.
+[harness] session journal jsonl dir=/var/folders/hb/d5qrt86d36s3jlpw46lr9zj40000gn/T/lofibot-nRFWH8/sessions
+[harness] MainSession start session=router role=router resident=true
+[harness] dual-layer routers=router ExecutorSession=worker_ticket_1 ticketId=ticket_1
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[harness] MainSession turn session=router
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[harness] async-react step=0 session=router role=router
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[mesh] place ticketId=ticket_1 node=local
+[harness] ExecutorSession start session=worker_ticket_1 ticketId=ticket_1 role=worker
+[engine] Assignments.start ticketId=ticket_1 assignmentId=asg_1 session=worker_ticket_1
+[engine] Assignments.placed ticketId=ticket_1 assignmentId=asg_1 node=local
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[harness] ExecutorSession turn session=worker_ticket_1
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[harness] async-react step=0 session=worker_ticket_1 role=worker
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[team] member done teamId=team_mx3vlb5m_6h5fm6 jobId=job_1
+[job] completion trigger session=worker_ticket_1 jobId=job_1
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[harness] ExecutorSession turn session=worker_ticket_1
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[harness] async-react step=0 session=worker_ticket_1 role=worker
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[team] member done teamId=team_mx3vlb5m_6h5fm6 jobId=job_2
+[job] completion trigger session=worker_ticket_1 jobId=job_2
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[harness] ExecutorSession turn session=worker_ticket_1
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[harness] async-react step=0 session=worker_ticket_1 role=worker
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team path: member jobs settle into a completed team without Router events
+[daemon] stop
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team path finishes a team without waiting for member jobs
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=TeamHarnessScript
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team path finishes a team without waiting for member jobs
+[daemon] stop
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team after scheduling member jobs suppresses late member turns
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=TeamHarnessScript
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[ingress] two-level fast=pass:mention-or-direct semantic=pass:explicit model=TeamHarnessScript action=pass layer=semantic
+[routing] shards=default triggerId=team_complete_scheduled
+[ingress] batch-hook thread=cli:local triggerId=team_complete_scheduled pending=1
+[engine] Intake.receive id=team_complete_scheduled result=stored
+[engine] Evals.batch thread=cli:local size=1 triggerIds=team_complete_scheduled
+[engine] subscribe ticketId=ticket_1 thread=cli:local
+[engine] Tickets.create ticketId=ticket_1 title=please investigate the login timeout speculative=false
+[engine] Evals.accept thread=cli:local ticketId=ticket_1 strength=explicit
+[channel] norm=cli ticketId=ticket_1 purpose=acknowledgement local-sent
+[reply] purpose=acknowledgement ticketId=ticket_1 channel=cli thread=local text=Acknowledged “please investigate the login timeout”. Working on it.
+[harness] session journal jsonl dir=/var/folders/hb/d5qrt86d36s3jlpw46lr9zj40000gn/T/lofibot-T2GLz7/sessions
+[harness] MainSession start session=router role=router resident=true
+[harness] dual-layer routers=router ExecutorSession=worker_ticket_1 ticketId=ticket_1
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team after scheduling member jobs suppresses late member turns
+[harness] MainSession turn session=router
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team after scheduling member jobs suppresses late member turns
+[harness] async-react step=0 session=router role=router
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team after scheduling member jobs suppresses late member turns
+[mesh] place ticketId=ticket_1 node=local
+[harness] ExecutorSession start session=worker_ticket_1 ticketId=ticket_1 role=worker
+[engine] Assignments.start ticketId=ticket_1 assignmentId=asg_1 session=worker_ticket_1
+[engine] Assignments.placed ticketId=ticket_1 assignmentId=asg_1 node=local
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team after scheduling member jobs suppresses late member turns
+[harness] ExecutorSession turn session=worker_ticket_1
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team after scheduling member jobs suppresses late member turns
+[harness] async-react step=0 session=worker_ticket_1 role=worker
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team after scheduling member jobs suppresses late member turns
+[job] async job skipped jobId=job_1 status=succeeded
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team after scheduling member jobs suppresses late member turns
+[job] async job skipped jobId=job_2 status=succeeded
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > complete_team after scheduling member jobs suppresses late member turns
+[daemon] stop
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team rejects malformed member payloads with clear errors
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=TeamHarnessScript
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > spawn_team rejects malformed member payloads with clear errors
+[daemon] stop
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > scopes team_status and complete_team to the owning worker session
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=TeamHarnessScript
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/team-harness.test.ts > T14 Team harness integration > scopes team_status and complete_team to the owning worker session
+[daemon] stop
+
+ ✓ test/team-harness.test.ts (5 tests) 142ms
+ ✓ test/phoenix-harness.test.ts (5 tests) 80ms
+ ✓ test/mcp-source.test.ts (6 tests) 2876ms
+   ✓ McpToolSource > omits a server that never finishes initialize without stalling the listing  2505ms
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=ScriptedModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[ingress] two-level fast=pass:mention-or-direct semantic=pass:explicit model=ScriptedModel action=pass layer=semantic
+[routing] shards=default triggerId=trg_login
+[ingress] batch-hook thread=im:topic/bug-login triggerId=trg_login pending=1
+[engine] Intake.receive id=trg_login result=stored
+[engine] Evals.batch thread=im:topic/bug-login size=1 triggerIds=trg_login
+[engine] subscribe ticketId=ticket_1 thread=im:topic/bug-login
+[engine] Tickets.create ticketId=ticket_1 title=@lofibot please fix the login timeout on checkout speculative=false
+[engine] Evals.accept thread=im:topic/bug-login ticketId=ticket_1 strength=explicit
+[reply] ack-suppressed ticketId=ticket_1 channel=im reason=conversational
+[harness] session journal jsonl dir=/var/folders/hb/d5qrt86d36s3jlpw46lr9zj40000gn/T/lofibot-Z8ZJNc/sessions
+[harness] MainSession start session=router role=router resident=true
+[harness] dual-layer routers=router ExecutorSession=worker_ticket_1 ticketId=ticket_1
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[harness] MainSession turn session=router
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[harness] async-react step=0 session=router role=router
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[mesh] place ticketId=ticket_1 node=local
+[harness] ExecutorSession start session=worker_ticket_1 ticketId=ticket_1 role=worker
+[engine] Assignments.start ticketId=ticket_1 assignmentId=asg_1 session=worker_ticket_1
+[engine] Assignments.placed ticketId=ticket_1 assignmentId=asg_1 node=local
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[harness] ExecutorSession turn session=worker_ticket_1
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[harness] async-react step=0 session=worker_ticket_1 role=worker
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[job] async job started jobId=job_1 status=started
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[harness] async-react step=1 session=worker_ticket_1 role=worker
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[job] async job finished jobId=job_1 status=succeeded
+[job] completion trigger session=worker_ticket_1 jobId=job_1
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[harness] ExecutorSession turn session=worker_ticket_1
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[harness] async-react step=0 session=worker_ticket_1 role=worker
+
+stdout | test/job.test.ts > async job > returns started immediately and later marks the job succeeded
+[daemon] stop
+
+stdout | test/job.test.ts > async job > does not throw if the store closes before the worker turn runs
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[ingress] two-level fast=pass:mention-or-direct semantic=pass:explicit model=MockModel action=pass layer=semantic
+[routing] shards=default triggerId=trg_login
+[ingress] batch-hook thread=im:topic/bug-login triggerId=trg_login pending=1
+[engine] Intake.receive id=trg_login result=stored
+[engine] Evals.batch thread=im:topic/bug-login size=1 triggerIds=trg_login
+[engine] subscribe ticketId=ticket_1 thread=im:topic/bug-login
+[engine] Tickets.create ticketId=ticket_1 title=@lofibot please fix the login timeout on checkout speculative=false
+[engine] Evals.accept thread=im:topic/bug-login ticketId=ticket_1 strength=explicit
+[reply] ack-suppressed ticketId=ticket_1 channel=im reason=conversational
+[harness] session journal jsonl dir=/var/folders/hb/d5qrt86d36s3jlpw46lr9zj40000gn/T/lofibot-PuOrI3/sessions
+[harness] MainSession start session=router role=router resident=true
+[harness] dual-layer routers=router ExecutorSession=worker_ticket_1 ticketId=ticket_1
+[daemon] stop
+
+stdout | test/job.test.ts > async job > does not throw if the store closes before the worker turn runs
+[harness] worker skipped ticketId=ticket_1 ticket-missing
+
+ ✓ test/job.test.ts (3 tests) 320ms
+ ✓ test/mcp-invoke.test.ts (6 tests) 610ms
+stdout | test/mcp-registry.test.ts > ToolRegistry with an MCP source > exposes namespaced MCP tools to workers only and routes their calls
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/mcp-registry.test.ts > ToolRegistry with an MCP source > exposes namespaced MCP tools to workers only and routes their calls
+[daemon] stop
+
+stdout | test/mcp-registry.test.ts > ToolRegistry with an MCP source > refuses MCP tool calls from the router role
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/mcp-registry.test.ts > ToolRegistry with an MCP source > refuses MCP tool calls from the router role
+[daemon] stop
+
+ ✓ test/mcp-registry.test.ts (2 tests) 53ms
+ ✓ test/mcp-config.test.ts (9 tests) 3ms
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+[ingress] two-level fast=pass:mention-or-direct semantic=pass:explicit model=MockModel action=pass layer=semantic
+[routing] shards=default triggerId=trg_secret
+[ingress] batch-hook thread=im:topic/secret triggerId=trg_secret pending=1
+[engine] Intake.receive id=trg_secret result=stored
+[engine] Evals.batch thread=im:topic/secret size=1 triggerIds=trg_secret
+[engine] subscribe ticketId=ticket_1 thread=im:topic/secret
+[engine] Tickets.create ticketId=ticket_1 title=leaked [redacted] here speculative=false
+[engine] Evals.accept thread=im:topic/secret ticketId=ticket_1 strength=explicit
+[reply] ack-suppressed ticketId=ticket_1 channel=im reason=conversational
+[harness] session journal jsonl dir=/var/folders/hb/d5qrt86d36s3jlpw46lr9zj40000gn/T/lofibot-87WyYC/sessions
+[harness] MainSession start session=router role=router resident=true
+[harness] dual-layer routers=router ExecutorSession=worker_ticket_1 ticketId=ticket_1
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] MainSession turn session=router
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] async-react step=0 session=router role=router
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[daemon] stop
+[harness] async-react step=1 session=router role=router
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[mesh] place ticketId=ticket_1 node=local
+[harness] ExecutorSession start session=worker_ticket_1 ticketId=ticket_1 role=worker
+[engine] Assignments.start ticketId=ticket_1 assignmentId=asg_1 session=worker_ticket_1
+[engine] Assignments.placed ticketId=ticket_1 assignmentId=asg_1 node=local
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] ExecutorSession turn session=worker_ticket_1
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[mcp] connect failed server=krene error=spawn /definitely/not/krene-mcp ENOENT
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[mcp] skipping server=krene reason=not-connected
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] async-react step=0 session=worker_ticket_1 role=worker
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[env] bash session=worker_ticket_1 isolated=false code=71
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] async-react step=1 session=worker_ticket_1 role=worker
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[env] write_file session=worker_ticket_1 isolated=false path=notes.txt
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] async-react step=2 session=worker_ticket_1 role=worker
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[job] async job started jobId=job_1 status=started
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] async-react step=3 session=worker_ticket_1 role=worker
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+deliver=true ticketId=ticket_1
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] MainSession turn session=router
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] async-react step=0 session=router role=router
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[channel] norm=im ticketId=ticket_1 purpose=result
+[reply] purpose=result ticketId=ticket_1 channel=im thread=topic/secret text=ready: investigation recorded
+[outbox] enqueue outboxId=outbox_1 replyId=reply_1 channel=im thread=topic/secret ticketId=ticket_1
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[harness] async-react step=1 session=router role=router
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[collab] turn paused session=worker_ticket_1 role=worker ticketId=ticket_1 step=4 reason=ticket ended
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > redacts credentials supplied through an MCP server env
+[job] async job skipped jobId=job_1 ticket=ended
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > starts when the MCP configuration is unreadable
+[mcp] LOFIBOT_MCP_SERVERS ignored: Unexpected token 'o', "not json" is not valid JSON
+[connector] enabled=false services=calendar,gmail,drive,docs,sheets,slides,tasks pollIntervalMinutes=15 indexMaxRecords=5000 indexMaxAgeDays=180
+[connector] wake enabled=false services=gmail,calendar target=cli:local minIntervalMinutes=120 maxPerDay=3
+[proactive] enabled=false intervalMinutes=30 tz=Asia/Shanghai quiet=23:00-08:00 minIntervalMinutes=180 maxPerDay=2
+[runtime] instance=local meshCapacity=4 meshQueue=100 shards=1
+[runtime] model=MockModel
+[fill] vault=missing target=none
+[ingress] slow-path mode=rules timeoutMs=3000
+
+stdout | test/mcp-runtime.test.ts > Runtime MCP configuration > starts when the MCP configuration is unreadable
+[daemon] stop
+
+ ✓ test/mcp-runtime.test.ts (2 tests) 1523ms
+   ✓ Runtime MCP configuration > redacts credentials supplied through an MCP server env  1481ms
+ ✓ test/tool-spec-schema.test.ts (1 test) 1ms
+
+ Test Files  13 passed (13)
+      Tests  89 passed (89)
+   Start at  07:04:43
+   Duration  11.80s (transform 481ms, setup 0ms, collect 1.87s, tests 8.51s, environment 1ms, prepare 418ms)
