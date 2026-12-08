@@ -363,28 +363,33 @@ fn conversation_title(state: Signal<ClientState>) -> String {
 fn message_bubble(mine: bool, body: impl Fn() -> String + 'static) -> impl IntoElement {
     let row = nsh_core::element::view().w_full().flex_row();
     let row = if mine { row.justify_end() } else { row };
-    row.child(
-        nsh_core::element::view()
-            .max_w(nsh_core::geometry::relative(0.8))
-            .px_3()
-            .py(px(7.0))
-            .rounded(px(18.0))
-            .bg(if mine { ui::accent() } else { ui::muted() })
-            .child(if mine {
-                text(body)
-                    .text_size(px(15.0))
-                    .line_height(px(22.0))
-                    .text_color(ui::surface())
-                    .into_element()
-            } else {
+    let bubble = nsh_core::element::view()
+        .max_w(nsh_core::geometry::relative(0.8))
+        .px_3()
+        .rounded(px(18.0));
+    let bubble = if mine {
+        bubble.py(px(7.0)).bg(ui::accent()).child(
+            text(body)
+                .text_size(px(15.0))
+                .line_height(px(22.0))
+                .text_color(ui::surface()),
+        )
+    } else {
+        bubble
+            .px(px(11.0))
+            .py(px(6.0))
+            .bg(ui::muted())
+            .border_1()
+            .border_color(ui::border())
+            .child(
                 text_view()
                     .markdown(move || Some(body().into()))
                     .text_size(px(15.0))
                     .line_height(px(22.0))
-                    .text_color(ui::foreground())
-                    .into_element()
-            }),
-    )
+                    .text_color(ui::foreground()),
+            )
+    };
+    row.child(bubble)
 }
 
 fn timeline_rows(messages: &[Message]) -> Vec<(Message, Option<String>)> {
