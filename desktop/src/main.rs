@@ -1434,8 +1434,8 @@ impl Chat {
         if awaiting_github_code && self.github.code.is_some() {
             self.open_github_login(tx);
         }
-        if let (Some(avatars), Some(bytes)) = (&mut self.avatars, avatar) {
-            avatars.load_github(&bytes);
+        if let (Some(avatars), Some(avatar)) = (&mut self.avatars, avatar) {
+            avatars.load_github(avatar);
         }
         let mut changed = false;
         if let Some(saved) = self.settings_writer.as_ref().and_then(settings::Writer::result) {

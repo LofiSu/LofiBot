@@ -82,8 +82,9 @@ impl Avatars {
         Self { cache, bot, states, github: None }
     }
 
-    pub(crate) fn load_github(&mut self, bytes: &[u8]) {
-        self.github = Some(self.cache.load(bytes));
+    pub(crate) fn load_github(&mut self, avatar: image::RgbaImage) {
+        let (width, height) = avatar.dimensions();
+        self.github = Some(self.cache.rgba(width, height, avatar.into_raw()));
     }
 }
 
@@ -139,7 +140,8 @@ fn github_settings(chat: &Chat, theme: Theme) -> El {
     let mut panel = col().key("github-account").w_full().gap(8.0)
         .child(text("GitHub account").font(type_::LABEL).color(theme.text));
     if let Some(login) = &chat.github.login {
-        let image = chat.avatars.as_ref().and_then(|avatars| avatars.github.as_ref());
+        let image = chat.avatars.as_ref().and_then(|avatars| avatars.github.as_ref())
+            .filter(|image| image.is_ready() && image.error().is_none());
         let badge = match image {
             Some(image) => avatar(Some(image), "GitHub profile photo", 32.0),
             None => el().w(32.0).h(32.0).radius(8.0).center()

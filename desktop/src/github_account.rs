@@ -36,7 +36,7 @@ enum Event {
 
 struct Profile {
     login: String,
-    avatar: Option<Vec<u8>>,
+    avatar: Option<image::RgbaImage>,
 }
 
 impl Account {
@@ -98,7 +98,7 @@ impl Account {
     }
 
     // A successful profile update carries optional avatar bytes to the UI.
-    pub(crate) fn poll(&mut self) -> (bool, Option<Vec<u8>>) {
+    pub(crate) fn poll(&mut self) -> (bool, Option<image::RgbaImage>) {
         let Some(attempt) = &self.attempt else {
             return (false, None);
         };
@@ -290,7 +290,7 @@ fn avatar_uri(url: &str) -> Option<Uri> {
     .then_some(uri)
 }
 
-fn load_avatar(agent: &Agent, url: &str) -> Option<Vec<u8>> {
+fn load_avatar(agent: &Agent, url: &str) -> Option<image::RgbaImage> {
     let mut response = agent
         .get(avatar_uri(url)?)
         .query("s", "128")
@@ -309,7 +309,7 @@ fn load_avatar(agent: &Agent, url: &str) -> Option<Vec<u8>> {
     checked_avatar(bytes)
 }
 
-fn checked_avatar(bytes: Vec<u8>) -> Option<Vec<u8>> {
+fn checked_avatar(bytes: Vec<u8>) -> Option<image::RgbaImage> {
     let mut reader = ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?;
@@ -324,9 +324,8 @@ fn checked_avatar(bytes: Vec<u8>) -> Option<Vec<u8>> {
     limits.max_image_height = Some(1024);
     limits.max_alloc = Some(8 * 1024 * 1024);
     reader.limits(limits);
-    // Reject corrupt images and oversized dimensions before the UI queues a decode.
-    reader.decode().ok()?;
-    Some(bytes)
+    // Send a single bounded thumbnail to the UI, including for animated PNG input.
+    Some(reader.decode().ok()?.thumbnail(128, 128).into_rgba8())
 }
 
 #[cfg(test)]
@@ -414,7 +413,8 @@ mod tests {
                 .unwrap();
             png.into_inner()
         };
-        assert!(checked_avatar(encode(40, 40)).is_some());
+        let avatar = checked_avatar(encode(320, 160)).unwrap();
+        assert_eq!(avatar.dimensions(), (128, 64));
         assert!(checked_avatar(encode(1025, 1)).is_none());
         assert!(checked_avatar(vec![0; 128]).is_none());
     }
@@ -433,11 +433,17 @@ mod tests {
         send.send(Event::Code("TEST-CODE".into())).unwrap();
         send.send(Event::Finished(Ok(Profile {
             login: "test".into(),
-            avatar: Some(vec![1, 2, 3]),
+            avatar: Some(image::RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([1, 2, 3, 255]),
+            )),
         })))
         .unwrap();
 
-        assert_eq!(account.poll(), (true, Some(vec![1, 2, 3])));
+        let (changed, avatar) = account.poll();
+        assert!(changed);
+        assert_eq!(avatar.unwrap().into_raw(), [1, 2, 3, 255]);
         assert_eq!(account.login.as_deref(), Some("test"));
         assert!(account.code.is_none());
         assert!(!account.pending());
