@@ -103,7 +103,27 @@ export async function runNativeBridge({ home, connect = connector, input = proce
       projectId = id
       await emit({ type: 'project', text: { id, root: project } })
     }
-    await emit({ type: 'hello', text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'history.page', 'chat.receipt', 'approvals', 'tasks.catalog', 'task.cancel', ...(project ? ['project.workspace'] : [])] } })
+    if (!project) {
+      let catalog: { projects?: unknown; assignments?: Record<string, unknown> } | undefined
+      try {
+        catalog = await boundedJson(await fetch(connection.address + '/api/workspace/projects', {
+          redirect: 'error',
+          headers: { authorization: 'Bearer ' + connection.token },
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]),
+        })) as typeof catalog
+      } catch {
+        // Workspace discovery is optional for a bridge attached to a chat-only backend.
+      }
+      const assigned = catalog?.assignments?.[conversation]
+      if (typeof assigned === 'string' && /^[A-Za-z0-9_-]+$/.test(assigned) && Array.isArray(catalog?.projects)) {
+        const entry = catalog.projects.find(item => item?.id === assigned && item.status === 'ready')
+        if (typeof entry?.root === 'string' && entry.root) {
+          projectId = assigned
+          await emit({ type: 'project', text: { id: assigned, root: entry.root } })
+        }
+      }
+    }
+    await emit({ type: 'hello', text: { version: 1, capabilities: ['chat', 'history', 'catalog', 'history.page', 'chat.receipt', 'approvals', 'tasks.catalog', 'task.cancel', ...(projectId ? ['project.workspace'] : [])] } })
     await emit({ type: 'model', text: 'Shared backend' })
     for (const type of ['history.list', 'catalog.list']) {
       await request(type, { requestId: randomUUID() }, async frame => { if (frame.type === 'request.error') throw unavailable(); await emit(frame) })

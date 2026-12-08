@@ -62,12 +62,15 @@ test('wrong-scope backend frames are rejected without leaking credentials or pay
   } finally { input.destroy(); await server.close() }
 })
 
-test('native library browses and previews through the shared project API', async () => {
+test.each(['explicit', 'restored'])('native library browses and previews a %s project', async mode => {
+  const mutations: string[] = []
   const server = await startClientServer({ token: 'p'.repeat(32), service: { async dispatch(conversationId, request, emit) {
     const command = request as { type: string; requestId: string }
     emit({ version: 1, conversationId, requestId: command.requestId, type: command.type === 'history.list' ? 'history' : 'catalog', text: command.type === 'history.list' ? [] : [{ id: 'local', title: 'LofiBot' }] })
   } }, handleRequest: async request => {
     const url = new URL(request.url)
+    if (request.method === 'POST') mutations.push(url.pathname)
+    if (url.pathname === '/api/workspace/projects') return Response.json({ projects: [{ id: 'project_1', root: '/tmp/project', status: 'ready' }], assignments: { local: 'project_1' } })
     if (url.pathname.endsWith('/register')) return Response.json({ project: { id: 'project_1' } })
     if (url.pathname.endsWith('/open')) return Response.json({ project: { id: 'project_1' } })
     if (url.pathname.endsWith('/files')) {
@@ -78,10 +81,11 @@ test('native library browses and previews through the shared project API', async
     return Response.json({ error: 'unknown' }, { status: 404 })
   } })
   const input = new PassThrough(); const out = output()
-  const work = runNativeBridge({ home: '/unused', project: '/tmp/project', connect: async () => ({ version: 1, address: server.address, token: 'p'.repeat(32) }), input, output: out.stream })
+  const work = runNativeBridge({ home: '/unused', project: mode === 'explicit' ? '/tmp/project' : '', connect: async () => ({ version: 1, address: server.address, token: 'p'.repeat(32) }), input, output: out.stream })
   try {
     await until(() => out.frames().some(frame => frame.type === 'status'))
     expect(out.frames()).toContainEqual({ type: 'project', text: { id: 'project_1', root: '/tmp/project' } })
+    expect(mutations).toEqual(mode === 'explicit' ? ['/api/workspace/projects/register', '/api/workspace/projects/project_1/open'] : [])
     input.write('{"type":"workspace.files","path":""}\n')
     await until(() => out.frames().some(frame => frame.type === 'workspace.files'))
     input.write('{"type":"workspace.files","path":"","cursor":"next-page"}\n')
