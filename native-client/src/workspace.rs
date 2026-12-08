@@ -393,6 +393,8 @@ fn message_bubble(mine: bool, body: impl Fn() -> String + 'static) -> impl IntoE
 }
 
 fn timeline_rows(messages: &[Message]) -> Vec<(Message, Option<String>)> {
+    let today = Local::now().date_naive();
+    let yesterday = today.pred_opt();
     let mut previous_day = None;
     messages
         .iter()
@@ -409,8 +411,11 @@ fn timeline_rows(messages: &[Message]) -> Vec<(Message, Option<String>)> {
                 }
                 let weekdays = ["一", "二", "三", "四", "五", "六", "日"];
                 let weekday = weekdays[date.weekday().num_days_from_monday() as usize];
-                if day == Local::now().date_naive() {
+                if day == today {
                     return Some(format!("今天 {}", date.format("%-H:%M")));
+                }
+                if Some(day) == yesterday {
+                    return Some(format!("昨天 {}", date.format("%-H:%M")));
                 }
                 Some(format!(
                     "{}月{}日周{} {}",
