@@ -1831,6 +1831,7 @@ name = "lofibot-desktop"
 version = "0.1.0"
 dependencies = [
  "filedescriptor",
+ "image",
  "opencode-code-view",
  "opencode-kit",
  "portable-pty",
@@ -1843,6 +1844,7 @@ dependencies = [
  "serde_json",
  "session-view",
  "terminal",
+ "ureq",
  "uuid",
 ]
 

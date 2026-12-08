@@ -32,6 +32,12 @@ Select a project, open **Terminal**, then choose **New shell** to start a shell 
 
 Composer drafts are stored per conversation in the active Agent profile. If another window saved a newer version, **Recovered drafts** keeps the conflicting text available to copy. Quitting gives pending draft writes a short flush window.
 
+## Sign in to GitHub
+
+In **Workspace details → Settings**, select **Sign in with GitHub**. Enter the displayed code on the GitHub page that opens in your browser. If it does not open automatically, select **Open GitHub in browser**. Once you authorize LofiBot, Settings shows your GitHub username and profile picture. **Sign out of GitHub** clears your desktop profile. The sign-in lasts until you quit the desktop app.
+
+To enable sign-in in a build, register a [GitHub OAuth app](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) with **Enable Device Flow** selected. Pass the public **Client ID** as `LOFIBOT_GITHUB_CLIENT_ID` when running Cargo or `desktop/scripts/bundle-macos.sh`. The bundle embeds the build-time client ID so signing in works when launched from Finder. Source builds can also read the client ID from the launch environment. LofiBot uses the authorization token in memory to fetch your public profile. You can revoke the authorization from GitHub's account settings.
+
 ## Headless preview
 
 The example scene runs offline and renders the same view as the desktop window.

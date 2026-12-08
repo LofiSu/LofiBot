@@ -57,7 +57,8 @@ pub(crate) enum InspectorTab {
 }
 
 pub(crate) struct Avatars {
-    _cache: ImageCache,
+    cache: ImageCache,
+    pub(crate) github: Option<Image>,
     bot: Image,
     states: [Image; 4],
 }
@@ -78,7 +79,12 @@ impl Avatars {
                 let _ = image.wait();
             }
         }
-        Self { _cache: cache, bot, states }
+        Self { cache, bot, states, github: None }
+    }
+
+    pub(crate) fn load_github(&mut self, avatar: image::RgbaImage) {
+        let (width, height) = avatar.dimensions();
+        self.github = Some(self.cache.rgba(width, height, avatar.into_raw()));
     }
 }
 
@@ -128,6 +134,53 @@ fn control(
         .hover(tone("#343434"))
         .child(text(title).font(type_::LABEL).color(theme.text))
         .on_press(action)
+}
+
+fn github_settings(chat: &Chat, theme: Theme) -> El {
+    let mut panel = col().key("github-account").w_full().gap(8.0)
+        .child(text("GitHub account").font(type_::LABEL).color(theme.text));
+    if let Some(login) = &chat.github.login {
+        let image = chat.avatars.as_ref().and_then(|avatars| avatars.github.as_ref())
+            .filter(|image| image.is_ready() && image.error().is_none());
+        let badge = match image {
+            Some(image) => avatar(Some(image), "GitHub profile photo", 32.0),
+            None => el().w(32.0).h(32.0).radius(8.0).center()
+                .fill(tone("#272735"))
+                .child(text(login.chars().take(1).collect::<String>().to_uppercase())
+                    .font(type_::LABEL).color(theme.text)),
+        };
+        return panel
+            .child(row().gap(8.0).child(badge).child(text(format!("@{login}"))
+                .font(type_::LABEL).color(theme.text)))
+            .child(control("github-logout", "Sign out of GitHub", theme, false, Chat::reset_github_login));
+    }
+    if let Some(code) = &chat.github.code {
+        panel = panel
+            .child(text("Enter this code in your browser.").font(type_::LABEL).color(theme.text_secondary).w_full())
+            .child(text(code.clone()).font(type_::LABEL).color(theme.text))
+            .child(el().key("github-open-browser").role("button").label("Open GitHub in browser")
+                .focusable(true).h(38.0).px(12.0).center().radius(18.0)
+                .fill(tone("#2c51bd")).hover(tone("#343434"))
+                .child(text("Open GitHub in browser").font(type_::LABEL).color(theme.text))
+                .on_press_tx(Chat::open_github_login))
+            .child(text(crate::github_account::VERIFICATION_URL)
+                .font(type_::LABEL).color(theme.text_secondary).w_full());
+    } else if chat.github.pending() {
+        panel = panel.child(text("Requesting a GitHub code…")
+            .font(type_::LABEL).color(theme.text_secondary));
+    }
+    if chat.github.pending() {
+        return panel.child(control("github-cancel", "Cancel sign-in", theme, false, Chat::reset_github_login));
+    }
+    if let Some(notice) = chat.github.notice {
+        panel = panel.child(text(notice).font(type_::LABEL).color(theme.text_secondary).w_full());
+    }
+    if chat.github.configured() {
+        panel.child(control("github-login", "Sign in with GitHub", theme, true, Chat::start_github_login))
+    } else {
+        panel.child(text("GitHub sign-in requires a configured OAuth app.")
+            .font(type_::LABEL).color(theme.text_secondary).w_full())
+    }
 }
 
 fn sidebar(chat: &Chat, theme: Theme) -> El {
@@ -691,7 +744,8 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         InspectorTab::Settings => {
             let panel = col().w_full().gap(9.0)
                 .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" },
-                    theme, chat.audio, Chat::toggle_audio));
+                    theme, chat.audio, Chat::toggle_audio))
+                .children((!chat.fixture).then(|| github_settings(chat, theme)));
             #[cfg(target_os = "macos")]
             let panel = panel.child(control("system-notifications",
                 if chat.notifications { "Notifications on" } else { "Notifications off" },
