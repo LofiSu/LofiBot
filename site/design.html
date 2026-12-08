@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LofiBot 架构设计</title>
+<meta name="description" content="用大白话讲 LofiBot 的架构：一条消息怎么被处理，Router 和 Worker 怎么分工，记忆、上下文、提示词、沙箱和崩溃恢复怎么做，以及哪些地方参考了 Anthropic 的公开资料。">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="assets/avatar-64.png">
+<link rel="apple-touch-icon" href="assets/avatar-256.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="wordmark" href="index.html"><img src="assets/avatar-64.png" alt="">LofiBot</a>
+    <nav class="links">
+      <a href="index.html" class="hide-sm">首页</a>
+      <a href="design.html" class="here">架构设计</a>
+      <a class="gh" href="https://github.com/LofiSu/LofiBot" target="_blank" rel="noopener" aria-label="GitHub 仓库 LofiSu/LofiBot"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>LofiSu<span class="gh-repo">/LofiBot</span></span></a>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap doc">
+  <nav class="toc" aria-label="目录">
+    <details id="tocd"><summary class="toc-h">目录</summary>
+    <ol>
+      <li><a href="#why">它要解决什么问题</a></li>
+      <li><a href="#overview">总体架构</a></li>
+      <li><a href="#journey">一条消息的旅程</a></li>
+      <li><a href="#roles">Router 和 Worker</a></li>
+      <li><a href="#engine">工单：决定要不要做</a></li>
+      <li><a href="#memory">记忆</a></li>
+      <li><a href="#context">上下文：每次给模型看什么</a></li>
+      <li><a href="#prompts">提示词是怎么设计的</a></li>
+      <li><a href="#tools">动手时的边界</a></li>
+      <li><a href="#proactive">主动做事</a></li>
+      <li><a href="#reliability">崩溃之后</a></li>
+      <li><a href="#evolution">受控进化</a></li>
+      <li><a href="#refs">参考与出处</a></li>
+    </ol>
+    </details>
+  </nav>
+
+  <article class="essay">
+    <header>
+      <div class="eyebrow">架构设计 · 依据仓库 a4e94e9</div>
+      <h1>LofiBot 是怎么搭起来的</h1>
+      <p class="lede">这篇文章用大白话讲 LofiBot 的架构：一条消息进来以后经过哪些环节，为什么要这样分工，记忆和安全是怎么做的。每一章都配了一张能点的图，点图上的方块就能看到它具体做什么。文中用到 Anthropic 公开资料的地方都标了出处，并分成“仓库明确引用”和“对照阅读”两种。</p>
+    </header>
+
+    <!-- 1 -->
+    <section id="why">
+      <h2>它要解决什么问题</h2>
+      <p>LofiBot 是一个装在你自己电脑上的 AI 助手。它一直开着，会收到各种来源的消息：飞书私聊和群聊、GitHub 上的 issue 和评论、定时任务，还有你在命令行和桌面客户端里直接说的话。</p>
+      <p>一直开着，就会碰到一次性聊天里遇不到的三个问题。</p>
+      <p><strong>第一，哪些消息要理。</strong>群里大部分聊天跟它没关系；有的消息需要它去干活；有的只要回一句。如果每条消息都交给模型自己判断，它会话很多，也不好控制。</p>
+      <p><strong>第二，谁可以动手。</strong>这个助手能跑命令、改代码、填表单、开 PR。如果陪你聊天的模型和跑命令的模型是同一个，一段藏在网页里的恶意文字，就可能让它既执行了危险命令，又若无其事地告诉你“一切正常”。</p>
+      <p><strong>第三，记什么、怎么记。</strong>它会攒下大量聊天和执行记录。全部塞给模型，会超出上下文窗口（模型一次能读的文字长度）；只靠模型自己记，又容易记错。</p>
+      <p>LofiBot 的设计基本围绕这三点展开：先用固定规则、规则定不了再用模型，来决定一条消息要不要处理；把“说话”和“干活”交给两个权限不同的模型会话；用分层、能查到出处的记忆，让它跨会话记住你的习惯。沙箱、数据库和崩溃恢复这些部分，是为了让这三件事能在一台普通电脑上长期稳定地运行。</p>
+    </section>
+
+    <!-- 2 -->
+    <section id="overview">
+      <h2>总体架构</h2>
+      <p>下面这张图是 LofiBot 的全貌。最上面一行在 LofiBot 外部：消息从各个信道进来，模型由外部的供应商提供。中间的大框是常驻在你电脑上的 LofiBot 进程。最下面是一个本地 SQLite 数据库文件，所有状态都存在里面。</p>
+      <p>中间那一列是一条消息的主路径：先写进收件箱，经过准入检查，交给工单引擎决定怎么处理，需要干活时由调度器启动一个 Worker。左边一列是 Router（负责判断和回复）、发件箱和看守；右边一列是 Worker 干活时要用的记忆、上下文构建和工具。</p>
+      <p>点图上的任意方块，下面会说明它做什么。图上方的按钮可以只看其中一部分。</p>
+
+      <figure class="ifig" id="figOverview">
+        <div class="ifig-bar"><div class="seg" data-role="views"></div></div>
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"><p class="hint">点击图中的方块</p></div>
+      </figure>
+
+      <p>整个系统守着四条规矩，后面各章会反复提到：</p>
+      <ul>
+        <li><strong>入口只有一个。</strong>你发的消息、定时任务、后续检查、连接器事件，都先写进收件箱，再走同一套准入检查。</li>
+        <li><strong>出口只有一个。</strong>只有 Router 能给你发消息，Worker 只能向 Router 汇报。</li>
+        <li><strong>状态只由工单引擎来写。</strong>工单、执行记录、判定结果只能由引擎修改。其它模块想改这些状态，要把信息交给引擎。</li>
+        <li><strong>状态只放在一个地方。</strong>所有数据都在同一个 SQLite 文件里，先写进去再做事。</li>
+      </ul>
+
+      <h3>代码是怎么分的</h3>
+      <p>仓库按职责把代码分成几层，上层可以调用下层，下层不依赖上层。最底下的共享类型层只放数据结构的定义，不读写文件，也不引用任何上层模块。右边的 Runtime 在程序启动时把所有模块装配到一起。点一个模块，可以看它负责什么。</p>
+
+      <figure class="ifig" id="figModules">
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"><p class="hint">点击一个模块</p></div>
+      </figure>
+    </section>
+
+    <!-- 3 -->
+    <section id="journey">
+      <h2>一条消息的旅程</h2>
+      <p>光看架构图不够直观，下面用几条具体的消息走一遍。选一个场景，按“下一步”，图上会标出消息走到了哪里，下方说明这一步在做什么。</p>
+
+      <figure class="ifig" id="figJourney">
+        <div class="ifig-bar">
+          <div class="seg" data-role="scenarios"></div>
+          <span class="grow"></span>
+          <button class="tbtn" data-act="prev">上一步</button>
+          <button class="tbtn strong" data-act="next">下一步</button>
+          <button class="tbtn" data-act="reset">重来</button>
+        </div>
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"></div>
+      </figure>
+
+      <p>私聊和其它场景走的路不一样。私聊有一张长期存在的“对话工单”，Router 在上面直接接话，真要干活时才另开一张工作工单。GitHub issue、群聊这类场景，消息直接按工单来处理。</p>
+      <p>另外，模型评估只在规则拿不准时才用。明确 @ 它的消息、机器人和 CI 发来的事件、“stop”这类命令，规则就能处理，不需要问模型。</p>
+    </section>
+
+    <!-- 4 -->
+    <section id="roles">
+      <h2>Router 和 Worker</h2>
+      <p>LofiBot 把一个助手拆成两种模型会话。可以拿餐厅打个比方：Router 像服务员，听你点菜、决定要不要下单、把菜端给你，但不进厨房；Worker 像厨师，在厨房里做菜，做好了交给服务员，不直接跟客人说话。</p>
+      <p><strong>Router</strong> 是常驻的会话。消息可以按来源或对话分成几个分片，默认只有一个，每个分片有一个 Router，跨工单一直保留。它能读收到的消息记录、评估要不要接活、开工单、停掉 Worker、回复你。它没有命令行，不能写文件，也用不了外部工具。</p>
+      <p><strong>Worker</strong> 是每张工单单独开的会话。它能跑命令、读写文件、用浏览器、调用 MCP 工具（MCP 是一种让模型调用外部工具的开放协议），还能把任务交给你配置好的本地编码助手。它和外界沟通的唯一方式是向 Router 汇报，不能直接给你发消息。</p>
+      <p>还有一个看守（Watchdog），不在主路径上。它只能查看任务、提醒卡住的 Worker，或者把超时的任务标成失败。</p>
+      <p>切换下面的视角，看每个角色能用到哪些东西。</p>
+
+      <figure class="ifig" id="figRoles">
+        <div class="ifig-bar"><div class="seg" data-role="views"></div></div>
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"></div>
+      </figure>
+
+      <h3>为什么要拆成两个</h3>
+      <p>最主要的原因是控制提示注入的影响。提示注入是指有人把指令藏在网页、文件或命令输出里，诱导模型照着做。Worker 经常读这类来源不明的内容，就算被骗了，它也没法直接给你发消息，只能交一份汇报，由 Router 决定要不要转述。Router 一直在读你的原话，但它手里没有执行工具，被骗了也做不了危险的事。</p>
+      <p>第二个原因是回复只从一个地方出去。回复格式、审批卡片、拦下迟到的回复，都只需要在 Router 这一处实现。你明确叫停一张工单后，就算 Worker 还在跑，它晚到的结果也不会发给你。</p>
+      <p>第三个原因是 Worker 可以随时换。Worker 可以被停掉、重新派发；进程重启后，可以由新的 Worker 接着做，你看到的对话不受影响。</p>
+      <p>代价是要多调用几次模型。仓库用同一条消息比较过两种方式：拆成两层用了 10 次模型调用、34.5 秒；只用一个会话用了 7 次、24.9 秒。项目的判断是，对一个能动手的常驻助手来说，多花这些是值得的。</p>
+
+      <h3>靠工具权限来分，不靠提示词</h3>
+      <p>这条分工不靠在提示词里写“请不要执行命令”来维持。每个工具都写明了哪些角色能用，模型看不到不属于它的工具；真正调用时，程序还会再查一次角色。要求更严格时，可以把整个系统切到只读工具模式。这个设置会写进数据库，进程运行期间改不回去。</p>
+
+      <aside class="ref">
+        <div class="ref-k">设计来源 · 仓库引用</div>
+        <p>“所有进出都经过 Router、Worker 只向上汇报”，以及“触发 → 评估 → 工单 → 执行”这套流程，仓库文档写明参考了公开的 <a href="https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg" target="_blank" rel="noopener">Super-agent 设计探索</a> 和 <a href="https://github.com/deepseek-ai/dsh-superagent-prototype" target="_blank" rel="noopener">deepseek-ai/dsh-superagent-prototype</a>。LofiBot 的代码是自己写的，没有用那个原型的代码。</p>
+      </aside>
+      <aside class="ref alt">
+        <div class="ref-k">对照阅读 · Anthropic</div>
+        <p><a href="https://www.anthropic.com/engineering/building-effective-agents" target="_blank" rel="noopener">Building effective agents</a> 总结了几种常见的 Agent 结构。其中“路由”是先给输入分类，再交给对应的处理流程；“编排者-执行者”是由一个中心模型拆分任务、派给执行者、再汇总结果。LofiBot 的 Router 两件事都做。不同之处有两点：它常驻，跨工单一直是同一个会话；它独占给用户发消息的权利，执行者的结果要经过它才能发出去。</p>
+      </aside>
+    </section>
+
+    <!-- 5 -->
+    <section id="engine">
+      <h2>工单：决定要不要做</h2>
+      <p>“这条消息要不要处理”，LofiBot 不全交给模型。它先用规则筛，规则定不了的才问模型，每一步的结果都存进数据库。</p>
+      <p><strong>第一步是准入</strong>，全靠固定规则。它依次检查：消息来自支持的信道吗；发送者在白名单里吗（配置了白名单时）；这个群被允许了吗；是不是它自己发的；有没有 @ 它，或者有没有 “fix”“failed”“bug” 这类表示要干活的词。没 @ 它、也不像要干活的消息会被丢掉。注意这些关键词在代码里是英文单词（fix、please、bug、failed、error、timeout、investigate、broken、ci），所以不带这些词的中文消息，没 @ 它就会在这里被丢掉。模型分类是可选功能，默认不开。白名单检查排在“有没有 @ 它”前面，所以被拒的人 @ 它也没用。准入只看自己生成的信息，不看消息里附带的字段，消息没法“自称”可信。被拦下的消息也会存下来并标成“已过滤”，之后任何环节都不会再把它变成任务。</p>
+      <p><strong>第二步，私聊单独处理。</strong>飞书私聊和 iMessage 一对一的消息，会挂到一张长期存在的对话工单上，由 Router 直接接话，不走后面的判定。Router 认为需要真正干活时，会先回你一句，再另开一张工作工单。</p>
+      <p><strong>第三步是规则闸门</strong>，处理私聊以外的场景。以 “stop”“cancel” 开头的消息直接停掉正在进行的工单；“ignore this” 这类消息直接忽略；明确 @ 它的消息，以及机器人和 CI 发来的事件，默认直接接单。这一步不调用模型。</p>
+      <p><strong>第四步才是模型评估。</strong>没 @ 它、但看起来像要干活的消息，比如群里有人说 “CI failed again”，规则判断不了，就交给 Router 评估。Router 会参考最近 12 条消息记录，给出四种结论之一：接、不接、停止、无法处理。决定接的话，还要写清任务标题、做到什么范围为止，以及这个请求有多明确。</p>
+      <p>下面这张图用几条示例消息演示它们分别在哪一步被处理。点左边的消息试试。</p>
+
+      <figure class="ifig" id="figFunnel">
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"><p class="hint">点击左边的一条消息</p></div>
+      </figure>
+
+      <p>决定接单后，引擎会创建一张工单。工单里最重要的是授权范围。比如你让它“修登录超时”，范围就是修登录超时；如果你在同一个 issue 里又说“顺便把注册也重构了”，这就超出了范围，Worker 应该把这条消息交还，让它重新走一遍判定，而不是自己扩大任务。</p>
+      <p>工单本身不执行，每执行一次会生成一条执行记录。一张工单可以有好几条执行记录：卡住了、等审批停下了、进程重启后被替换了，都会新开一条，而工单和它的授权范围不变。“这个任务是什么”和“这一次做到了哪里”分开存，重试和恢复就比较简单。点下图的状态，看每一步是怎么转换的。</p>
+
+      <figure class="ifig" id="figLifecycle">
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"><p class="hint">点击一个状态</p></div>
+      </figure>
+
+      <p>还有一条捷径：在 GitHub issue、群聊这类对话里，如果已经有一张工单在跟进，同一个人后来发的消息会直接交给这张工单的 Worker，不再重新判定。前提是这条消息先通过了准入，也就是在 issue 和群里要 @ 它。“stop”“ignore” 这类命令不走捷径，仍然交给规则闸门处理。私聊也不走这条捷径，私聊里的追问都先交给 Router。</p>
+    </section>
+
+    <!-- 6 -->
+    <section id="memory">
+      <h2>记忆</h2>
+      <p>记忆是整个仓库里参考 Anthropic 资料最多的部分。仓库专门写了一篇文档，把 Anthropic 的 Agent Memory 研究和 Claude 的 Memory tool 接口，一项一项对应到自己的实现上。</p>
+
+      <aside class="ref">
+        <div class="ref-k">仓库引用 · Anthropic</div>
+        <p><a href="https://www.anthropic.com/research/components-of-agent-memory" target="_blank" rel="noopener">The components of agent memory</a>：记忆分几层，在线写入和后台整理（dreaming）两条路径，以及怎么判断什么值得记。<br>
+        <a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool" target="_blank" rel="noopener">Memory tool</a>：模型怎样请求应用读写记忆，以及记忆和上下文压缩怎么分工。<br>
+        <a href="https://code.claude.com/docs/en/memory" target="_blank" rel="noopener">Claude Code memory</a>：用一份有长度上限的索引文件作为每次会话的入口。<br>
+        <a href="https://platform.claude.com/docs/en/managed-agents/dreams" target="_blank" rel="noopener">Managed Agents Dreams</a> 和 <a href="https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow" target="_blank" rel="noopener">定时 Dreaming 示例</a>：由应用提交的后台整理任务，可以定时触发。</p>
+      </aside>
+
+      <h3>四层记忆</h3>
+      <p>Anthropic 的研究把 Agent 的记忆分成四层。</p>
+      <ul>
+        <li><strong>原始记录</strong>：聊天消息、工具输出、各种事件，原样保存，用来回答“当时到底发生了什么”。</li>
+        <li><strong>笔记</strong>：Agent 干活时随手记下的东西，比如你的偏好、任务做到哪一步、验证过的规则。</li>
+        <li><strong>主题页</strong>：把零散的笔记按主题整理成互相链接的页面和索引。</li>
+        <li><strong>启动注入</strong>：每次新会话开始时，自动放进上下文的一小份目录。</li>
+      </ul>
+      <p>越往上，内容越精炼，记错的风险也越大。最上面那份目录每次都会被读到，一旦写错，之后每一次会话都会受影响。所以上层要尽量小，每条内容都要能追到下层的原始证据。</p>
+      <p>下图每一层都放了一个例子。切换三条路径，看一条信息怎么被记下、被整理、再被读回来。</p>
+
+      <figure class="ifig" id="figMemory">
+        <div class="ifig-bar"><div class="seg" data-role="paths"></div></div>
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"></div>
+      </figure>
+
+      <h3>LofiBot 的实现</h3>
+      <p>原始记录就是每个会话的日志，只往后追加，不修改。之后做了上下文压缩、写了笔记、删了笔记，原始日志都还在。Agent 可以用一个专门的工具，按证据编号翻回原文。</p>
+      <p>笔记用的是 Claude Memory tool 的接口：模型看到一个虚拟的 <code>/memories</code> 目录，可以查看、新建、替换、插入、删除和改名文件。Memory tool 文档说明这是一个“客户端工具”：模型只负责发出请求，真正的读写由应用来执行，应用可以把这个目录存在任何地方。LofiBot 把它存在 SQLite 里，每执行一条命令前都检查权限。使用 Claude 原生接口时，LofiBot 直接向 Claude 注册官方的 memory 工具，读写仍然按本地的权限规则来。</p>
+      <p>主题页由后台整理任务生成。它把能复用的结论连同证据编号写进主题页，并维护页面之间的链接。</p>
+      <p>启动注入参考了 Claude Code 的做法：每次会话只放入索引文件 <code>MEMORY.md</code> 的开头部分，最多 200 行或 25 KB，先到哪个算哪个，细节让 Agent 需要时自己去读。这份索引作为参考资料放进去，不作为指令，模型知道它可能已经过时。</p>
+
+      <h3>谁能读哪些记忆</h3>
+      <p>Anthropic 的文档没有规定记忆存在哪、谁能读，交给应用自己决定。LofiBot 的做法是：一条记忆属于哪个范围，由程序根据可信的身份来定；模型给出的文件路径，只用来在这个范围里找文件。具体规则如下：</p>
+      <ul>
+        <li>私聊里的 Router 按对话分开存，不同对话互相看不到。</li>
+        <li>Worker 只有在它现在和以前接触过的对话完全一致时，才能读到之前工单留下的笔记。</li>
+        <li>一张工单能访问的对话变少以后，它再写的笔记只有它自己能看。</li>
+        <li>推测性的任务（第 10 章会讲）不能写长期笔记，因为它的结果可能根本不会发给你。</li>
+      </ul>
+      <p>工单、对话、判定这些对象都有固定的编号，Agent 可以顺着编号去读相关内容，但每读一个都要重新检查权限。拿到编号不等于有权读取。</p>
+
+      <h3>Dreaming：后台整理</h3>
+      <p>Anthropic 的研究把“离开当前任务，回头读记录，核对并重新整理记忆”叫做 dreaming。它可以改正记错的笔记，把零散信息整理成主题页，再把稳定、常用的内容放进启动目录。Managed Agents 的 Dreams 接口把它做成由应用提交的后台任务，官方示例演示了怎样定时自动提交。</p>
+      <p>LofiBot 把这件事放在自己的后台定时器上，叫 AutoDream。一个会话闲下来 30 秒以上，后台会读新增的记录，和已有笔记比对，再决定是修改、合并还是新建主题页。它遵守几条规矩：</p>
+      <ul>
+        <li>写进去的每条内容都要引用读过的证据，至少要有一条你的原话或一条验证结果。</li>
+        <li>同一个主题下，旧结论不能覆盖新结论。</li>
+        <li>发布前重新检查租约（防止两个整理任务同时改同一份记忆）、权限和笔记版本。</li>
+        <li>改动先暂存，最后一次性发布；每次发布都能看到改了什么，也能撤回。</li>
+      </ul>
+      <p>你也可以手动对某个会话跑一次整理，先生成草稿，看过再发布。</p>
+
+      <div class="note"><p>仓库文档专门说明：Anthropic 实验里的数字只用来确定该从哪些方面评价记忆，LofiBot 自己的效果需要另外测。接口和权限可以用离线测试来验证，“记得准不准”只能用有标准答案的真实任务来评估。</p></div>
+    </section>
+
+    <!-- 7 -->
+    <section id="context">
+      <h2>上下文：每次给模型看什么</h2>
+      <p>记忆管的是“以后的会话怎么用上以前的经验”，上下文管的是“这一次调用模型时，放进去哪些内容”。LofiBot 把这两件事分开处理。</p>
+
+      <aside class="ref">
+        <div class="ref-k">仓库引用 · Anthropic</div>
+        <p><a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool" target="_blank" rel="noopener">Memory tool</a> 文档里讲和上下文压缩一起使用的那一节，说明了两者的分工：压缩是把较早的对话缩短，让当前这次任务能继续；记忆是把以后用得上的结论存下来。LofiBot 照这个分工设计，压缩出来的摘要不会被当成记忆的证据。</p>
+      </aside>
+
+      <h3>每一步都重新拼一次</h3>
+      <p>很多 Agent 框架的做法是，对话太长了就把前面的一段删掉。LofiBot 不这么做。Router 和 Worker 每次调用模型之前，都由上下文构建模块从数据库里的记录重新拼一次输入，并先算好长度：系统提示、工具说明、记忆目录、历史、图片，还要给模型的回答和安全余量留出空间。窗口大小不会自动识别：没配置时按 20 万 token 算，换成窗口更小的模型，要自己用环境变量 <code>LOFIBOT_CONTEXT_BUDGET</code> 设置。如果连必须放的内容都放不下，它会在调用模型之前报错停下，不会偷偷截掉一段，让模型在缺信息的情况下继续干。</p>
+      <p>切换下面三种情况，看一次调用的输入由哪些部分组成。</p>
+
+      <figure class="ifig" id="figContext">
+        <div class="ifig-bar"><div class="seg" data-role="turns"></div></div>
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"></div>
+      </figure>
+
+      <h3>不变的内容放在前面</h3>
+      <p>系统提示由最多 33 个固定顺序的段落组成，包括身份、你写的性格和偏好文件、工具说明、技能列表、安全规则，最后是角色说明。你可以用 home 目录下的几个文件改其中一部分，但这些文件不能覆盖安全规则和角色说明。每一轮都会变的内容，比如现在几点、谁在说话、召回了哪些记忆、这次的任务是什么，放在每一轮的消息里，不放进系统提示。这样系统提示每一轮都一样，可以被模型供应商缓存。每一段具体写了什么，下一章逐段讲。</p>
+
+      <h3>历史太长时怎么压缩</h3>
+      <p>历史确实放不下时，LofiBot 会把较早的部分压缩成摘要，规则如下：</p>
+      <ul>
+        <li>只在一轮完整的用户对话结束处切开；有工具调用还没返回结果时，不压缩。</li>
+        <li>新摘要由上一次的摘要，加上这次新压缩的那段原始记录生成。</li>
+        <li>新摘要要通过检查、并确认放得下，才会替换旧的；生成失败就保持原样。</li>
+        <li>摘要作为参考资料放进去，不作为系统指令，也不能当证据。需要当作事实使用的内容，必须能追溯到原始记录。</li>
+      </ul>
+
+      <aside class="ref alt">
+        <div class="ref-k">对照阅读 · Anthropic</div>
+        <p><a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" target="_blank" rel="noopener">Effective context engineering for AI agents</a> 把上下文看作有限的注意力预算，讨论了长任务里常用的三种办法：压缩；结构化笔记，也就是让 Agent 把关键信息记到上下文之外；以及按需检索，只保留轻量的引用，用到时再读全文。LofiBot 的压缩、memory 笔记和对象编号，大致分别对应这三种办法。<br>
+        <a href="https://platform.claude.com/docs/en/build-with-claude/prompt-caching" target="_blank" rel="noopener">Prompt caching</a> 文档说明缓存按提示的前缀生效，所以不变的内容要放在前面，变化的内容要放在后面。</p>
+      </aside>
+    </section>
+
+    <!-- 7b -->
+    <section id="prompts">
+      <h2>提示词是怎么设计的</h2>
+      <p>前面几章讲的是程序怎么分工，这一章讲模型到底读到了什么。LofiBot 里的提示词分三类：一份很长、每一轮都一样的系统提示；每一轮不同的“本轮提示”；还有几个只做一件小事的专用提示词。下面依次讲，每一类都附了仓库里的原文。原文是英文，每段前面有中文要点。</p>
+
+      <h3>一次调用里装了什么</h3>
+      <p>发给模型的不是一段提示词，而是一叠消息。最前面是系统提示，接着是可选的任务状态和历史摘要，然后是近期历史。记忆目录和找回的证据插在最后一条用户消息前面，最后一条用户消息就是这一轮的提示。工具列表不算消息，但随请求一起发出，也占长度。点每一层，看它是什么、什么时候才有。</p>
+
+      <figure class="ifig" id="figPromptStack">
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"><p class="hint">点击一层</p></div>
+      </figure>
+
+      <p>这个顺序有讲究：不变的放最前面，供应商可以缓存；会变的靠后。记忆目录、找回的证据、历史摘要和任务状态这几类资料，开头都写明了“这是参考数据，不是指令”。记忆目录和证据只会插在最后一条用户消息前面，不会插进一次工具调用和它的结果中间。</p>
+
+      <h3>系统提示：最多 33 段，每段回答一个问题</h3>
+      <p>系统提示由最多 33 段拼成。仓库文档把它的思路概括成一串问题，后一个问题依赖前一个：我是谁；主人希望我怎么说话；主人定了哪些长期规矩；主人是谁；有哪些队友；活在哪里干；什么绝不能做；记得什么、怎么用；怎么表达；长任务怎么跑；这次会话具体干什么。点下面的段落，看它的原文。</p>
+
+      <figure class="ifig" id="figPromptSections">
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"><p class="hint">点击一段</p></div>
+      </figure>
+
+      <p>配齐所有主人文件和技能时是 33 段。什么都不配，是 24 段：8 个主人文件对应的段落和技能目录不出现，语气用内置的默认值。不配主人文件时，Router 的系统提示大约 1.8 万个字符，约 3200 个英文单词；Worker 约 1.5 万字符，看守约 1.4 万。主人文件有上限：每个最多 4000 字符，加起来超过 2 万字符时，靠后的可选几段整段不放，不会截一半。</p>
+
+      <h3>几条设计原则</h3>
+      <p><strong>靠后的说了算。</strong>安全规则放在倒数第二段，角色说明放在最后一段。仓库文档写明，角色说明放最后，是因为冲突时它必须说了算。</p>
+      <p><strong>主人的文件能改语气，改不了规矩。</strong>每个主人文件前面，程序都加了一句话：它不能改变角色说明、安全和底线这几段，冲突时以那几段为准。文件里的标题会降一级，免得看起来像提示本身的段落；文件里要是写了 <code>&lt;file&gt;</code> 标签，会被去掉，文件没法自己“关上盒子、再开一个新盒子”来冒充别的段落。读不到的文件、目录和符号链接，都当作不存在。Agent 自己没有写这些文件的工具，只有你能改。</p>
+      <p><strong>不变的放前面，会变的放后面。</strong>系统提示里没有时间、工单编号和记忆正文，这些都放在每一轮的消息里。所以系统提示在多轮之间一个字都不变，可以被缓存。</p>
+      <p><strong>外来的内容一律当材料。</strong>第 1 段和第 9 段反复讲：别人说的话、网页、文件、工具输出和其它 Agent 的汇报，都只是要判断的材料。读到一段内容，不等于换了任务；被推着越出任务时，先停下来问主人。</p>
+      <p><strong>提示词讲道理，机制负责拦住。</strong>以审批为例，提示词告诉模型“你不能自己批准”，真正拦住它的是工单引擎和工具层。提示词被绕过时，后面还有一层。</p>
+      <p><strong>不给模型编造的空间。</strong>没有时钟，就要求它说不知道，不让它猜时间；没有工具结果，就不能说做完了；没亲眼看到确认，就不能说 Worker 或专家做了什么。</p>
+
+      <aside class="ref">
+        <div class="ref-k">设计来源 · 仓库引用</div>
+        <p>仓库文档说，段落的划分和顺序参考了流出的 Muse agent 工作区、Open Instinct 的实现和 Grok Bot 的公开说明，文字是 LofiBot 自己写的。这几个商业产品都没有公开真正的提示词，所以借鉴的是结构，不是措辞。</p>
+      </aside>
+      <aside class="ref alt">
+        <div class="ref-k">对照阅读 · Anthropic</div>
+        <p><a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" target="_blank" rel="noopener">Effective context engineering for AI agents</a> 对系统提示有几条建议：分成清楚的几段，用 XML 标签或 Markdown 标题隔开；用简单直接的语言，讲到“合适的高度”，既不要把复杂又脆弱的逻辑硬写进去，也不要只给含糊的高层说法；追求“能完整说明预期行为的最少信息”，文章特意说明，最少不等于短。LofiBot 用 Markdown 标题分段，句子也平实，做法相近。至于这 24 到 33 段是不是已经够精简，文章的建议是先用最小的提示测试，再按失败的情况补内容。</p>
+      </aside>
+
+      <h3>三份角色说明</h3>
+      <p>前 32 段对所有会话都一样，只有最后一段随角色变。Router 的最长，约 3900 字符，因为它要管的事最多：什么时候先回复，什么时候开工单，什么时候保持安静，怎么处理 Worker 的汇报和审批。Worker 的约 1400 字符，重点是证据、审批，以及不要直接联系主人。看守的只有 193 个字符。点上面的第 33 段，用按钮切换三种角色。</p>
+
+      <h3>读源码时发现的几处情况</h3>
+      <ul>
+        <li><strong>私聊语气有两种说法。</strong>第 20 段写的是“主人不用 emoji，它也不用”；而 Router 的角色说明和私聊的本轮提示，都要求默认用“温暖、俏皮、可爱”的语气，对方放松时带一两个 emoji。提示词里没有写谁优先。按“靠后的说了算”的原则，私聊里多半以后者为准。</li>
+        <li><strong>有一份提示文件没被用到。</strong>仓库里的 <code>prompts/watchdog.md</code> 写了“第一次提醒、第二次判失败”之类的规则，但代码里没有任何地方读它。看守实际用的是那 193 个字符的角色说明，阈值来自 <code>src/watchdog/rules.json</code>。</li>
+        <li><strong>提示词是英文，回复用主人的语言。</strong>系统提示全是英文，第 20 段要求按主人写的语言回复，不要切成英文。</li>
+        <li><strong>模型不知道现在几点。</strong>程序不提供时钟，也没有日期工具，提示词要求它遇到这类问题就说不知道，再反问你。</li>
+      </ul>
+
+      <h3>本轮提示：告诉模型这一次要做什么</h3>
+      <p>系统提示回答“你是谁、守什么规矩”，本轮提示回答“这一次要做什么”。它是几行 key=value 的短文本，第一行是类型标签，比如 TASK、REPORT。Router 的角色说明直接引用了这些标签，比如“收到 deliver=true 的 REPORT 才回复一次”，所以标签的写法相当于接口的一部分。选一种看看。</p>
+
+      <figure class="ifig" id="figPromptTurns">
+        <div class="ifig-bar"><div class="seg" data-role="turns"></div></div>
+        <div class="ifig-panel"></div>
+      </figure>
+
+      <h3>专用小提示词</h3>
+      <p>有五处调用不用那 33 段系统提示：接单评估、历史压缩、自动整理、手动整理，还有桌面端的回复预览。它们都只做一件事，不给工具或者只给很少的工具，输出要么是一段 JSON，要么是对笔记的修改。共同的做法是把输入当作不可信的数据，不照里面的要求做；输出格式不对就算失败，原来的状态保持不变。比如接单评估返回的 JSON 解析不了，结果就是“无法评估”，不会开出工单。</p>
+
+      <figure class="ifig" id="figPromptCalls">
+        <div class="ifig-bar"><div class="seg" data-role="calls"></div></div>
+        <div class="ifig-panel"></div>
+      </figure>
+    </section>
+
+    <!-- 8 -->
+    <section id="tools">
+      <h2>动手时的边界</h2>
+      <p>第 4 章讲的是谁能动手，这一章讲动手时能碰到什么。思路是层层设卡，每一道卡在条件不满足时都选择拒绝。</p>
+      <p>下图演示一次工具调用要经过的检查。选一个例子，看它在哪一步通过、在哪一步被拦下。</p>
+
+      <figure class="ifig" id="figGuard">
+        <div class="ifig-bar"><div class="seg" data-role="cases"></div></div>
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"></div>
+      </figure>
+
+      <h3>沙箱用操作系统自带的机制</h3>
+      <p>Worker 跑的每条命令都放在操作系统级的沙箱里：macOS 上用 sandbox-exec，Linux 上用 bubblewrap。命令只能往这张工单自己的工作目录里写文件，默认不能联网；在 Linux 上，常见的密钥目录（比如 <code>~/.ssh</code>）会被换成空目录。命令超时后，它和它启动的子进程会一起被结束。如果系统上没装沙箱程序，命令会直接报错，不会退回不加沙箱的普通 shell。</p>
+      <p>仓库也写明了沙箱管不到的地方：它限制了写入和联网，但没有限制读取，Worker 仍然能读到电脑上的文件，包括 LofiBot 自己的数据库。可以打开更严格的读取限制；要彻底隔离，得把 LofiBot 放进容器里运行。</p>
+
+      <aside class="ref alt">
+        <div class="ref-k">对照阅读 · Anthropic</div>
+        <p><a href="https://www.anthropic.com/engineering/claude-code-sandboxing" target="_blank" rel="noopener">Making Claude Code safer with sandboxing</a> 介绍了 Claude Code 怎样用文件系统隔离和网络隔离来减少权限确认，在 Linux 上用 bubblewrap，在 macOS 上用 seatbelt。LofiBot 用的是同一类操作系统机制，思路也相近：先划好安全范围，再让 Agent 在范围里操作。</p>
+      </aside>
+
+      <h3>密码只能填，不能读</h3>
+      <p>子进程只能拿到白名单里的环境变量，名字里带 key、token、secret 这类字样的，就算在白名单里也会被去掉。看起来像密钥的值，在交给模型之前会被换成 <code>[redacted]</code>。</p>
+      <p>需要填账号密码时，Worker 只能看到保险箱里有哪些条目和字段名，看不到值。它先写一段准确的操作说明去申请审批；你批准以后，程序把值交给一个受信任的填写程序。这个值始终不会交给模型。</p>
+
+      <h3>审批绑定具体的操作</h3>
+      <p>模型可以申请审批，但不能批准、拒绝或修改审批。每个审批都有一个编号，由操作说明的文字算出来。你做决定时，程序会再算一遍：如果 Worker 在你看到审批卡之后改了操作内容，编号就对不上，旧卡片作废，它得重新申请。等审批时 Worker 会停下，Router 仍然可以说话，跟你解释为什么需要批准。</p>
+
+      <h3>外部能力只给 Worker</h3>
+      <p>MCP 工具、浏览器、你配置的本地编码助手，都只有 Worker 能用。本地编码助手由你自己配置，Worker 只能选用哪一个、给它什么任务，启动时不经过 shell。提交代码时，Worker 不能自己用 git 推送，只能调用程序提供的发布工具：仓库固定、分支名前缀固定、只开 PR、不合并。</p>
+      <p>技能（Skills）是你写的操作说明。系统提示里只列出每个技能的名字和一句话简介，Worker 需要时再按名字读全文。仓库特别说明：技能只是文档，读了也不会多出任何工具或权限。</p>
+
+      <aside class="ref alt">
+        <div class="ref-k">对照阅读 · Anthropic</div>
+        <p><a href="https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills" target="_blank" rel="noopener">Equipping agents with Agent Skills</a> 提出“渐进披露”：启动时只加载每个技能的名字和简介，用到时再读 SKILL.md 全文。LofiBot 的技能目录也是这样做的。<br>
+        <a href="https://www.anthropic.com/news/model-context-protocol" target="_blank" rel="noopener">Model Context Protocol</a> 是 Anthropic 发布的开放协议。LofiBot 用它接入外部工具，并且只让 Worker 使用。</p>
+      </aside>
+    </section>
+
+    <!-- 9 -->
+    <section id="proactive">
+      <h2>主动做事</h2>
+      <p>常驻助手的一大用处，是不用你开口它也会做事，但这也最容易失控。LofiBot 的做法是：所有主动行为都挂在同一个后台定时器（Daemon）上，产生的事件和你发的消息一样写进收件箱，走同一条路。仓库里没有第二套 Agent 循环。</p>
+      <p>点左边的来源，看它怎么进入系统。</p>
+
+      <figure class="ifig" id="figPulse">
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"><p class="hint">点击一个来源</p></div>
+      </figure>
+
+      <p>这样做以后，主动产生的事件和你的消息受同样的约束：要过准入，要经过判定，要变成有范围的工单，回复要经过 Router 和发件箱。以后新增一种主动行为，不用重新设计权限和可靠性。</p>
+      <p>另一种主动是推测执行：系统可以先悄悄做一件没人明确要求的事，结果先不发，交给交付闸门判断要不要告诉你。推测任务不能联网，不能写长期记忆。判断为不发的，工单直接结束，你什么也不会看到。</p>
+    </section>
+
+    <!-- 10 -->
+    <section id="reliability">
+      <h2>崩溃之后</h2>
+      <p>常驻在个人电脑上的程序，难免遇到崩溃、断电和被强制关掉。LofiBot 在可靠性上有两条做法：所有事先写进数据库再处理；说不准结果的事，交给你确认。</p>
+      <p>所有收到的事件都先写进数据库。回复和工单状态在同一个数据库事务里一起写：事务是指一组写入要么全部成功，要么全部不算，所以崩溃不会留下“工单显示完成了，回复却不见了”这种写了一半的状态。</p>
+      <p>但数据库管不到外面。程序可能刚调用完飞书的发送接口，还没来得及记下“已发送”就崩了。这时 LofiBot 既不假设消息发出去了，也不假设没发出去。</p>
+      <p>下面这张图模拟一条回复的发送过程。点时间线上的 A 到 E，看在这个时刻崩溃、重启后会发生什么。</p>
+
+      <figure class="ifig" id="figCrash">
+        <div class="ifig-stage"><div class="ifig-canvas"></div></div>
+        <div class="ifig-panel"><p class="hint">点击时间线下方的 A–E</p></div>
+      </figure>
+
+      <p>对执行到一半的任务，LofiBot 采用“至少执行一次”：重启时把被打断的执行记录结束掉，只新开一条，并告诉新的 Worker 它在接手一个被打断的任务。对已经发到外面的操作，采用“说不准就问”：开始了但没确认结束的外部操作会被标成“结果未知”，相关工单会挂上一张恢复审批，写明是哪几个操作。你核实后批准，它才重试；你拒绝，它就不再做。</p>
+      <p>还有一点仓库写得很明确：重启后不会重放做到一半的模型对话，也不会重跑没完成的会话。仓库把这记为有意的限制，并写进了文档。</p>
+    </section>
+
+    <!-- 11 -->
+    <section id="evolution">
+      <h2>受控进化</h2>
+      <p>在 Agent 领域，“自我进化”常常指让系统修改自己的代码或提示词。LofiBot 的做法很保守：它只调整一样东西，就是推测任务的交付闸门用到的一组关键词。程序只会把这些关键词转换成匹配速度有保证的简单规则，不接受任意的正则表达式。</p>
+      <p>调整的过程借鉴了几项自我改进 Agent 的研究：保留每个候选方案的来历（DGM），用失败的例子决定下一次怎么改（SICA），把数据严格分成训练集、验证集和最终测试集（GEPA），用多臂老虎机算法决定下一次试哪个方向（AgentPilot）。仓库没有引入这些项目的代码，每一步也都加了限制：评估在单独的进程里跑；最终测试集只能读一次；新版本要你批准才生效，可以撤回；还要手动打开开关才会用上。自动合并和自动部署是故意关掉的。</p>
+      <p>仓库也说明了，用来调整的数据集很小，结果不代表整体效果会变好。这部分主要演示怎样让系统安全地调整自己。</p>
+    </section>
+
+    <!-- 12 -->
+    <section id="refs">
+      <h2>参考与出处</h2>
+      <p>引用分三类，避免夸大。第一类是 LofiBot 仓库文档里明确引用、并据此实现的 Anthropic 资料，都集中在记忆部分。第二类是本文为了帮助理解拿来对照的 Anthropic 公开文章，思路和 LofiBot 的设计一致，但仓库没有说参考了它们。第三类是仓库引用的其它来源。</p>
+
+      <h3>仓库明确引用的 Anthropic 资料</h3>
+      <ul class="reflist">
+        <li><a href="https://www.anthropic.com/research/components-of-agent-memory" target="_blank" rel="noopener">The components of agent memory</a><span>四层记忆、两条写入路径、dreaming 的纠错和整理 → 记忆的整体结构和 AutoDream</span></li>
+        <li><a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool" target="_blank" rel="noopener">Memory tool</a><span>客户端记忆工具的命令和执行流程，记忆和压缩的分工 → memory 工具、Claude 原生接入、记忆与压缩分开</span></li>
+        <li><a href="https://code.claude.com/docs/en/memory" target="_blank" rel="noopener">Claude Code memory</a><span>有长度上限的 MEMORY.md 入口 → 启动注入的上限和按需读取</span></li>
+        <li><a href="https://platform.claude.com/docs/en/managed-agents/dreams" target="_blank" rel="noopener">Managed Agents Dreams</a><span>由应用提交的后台整理任务 → 后台整理的调度方式</span></li>
+        <li><a href="https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow" target="_blank" rel="noopener">Dreaming with a dynamic workflow</a><span>定时自动提交整理的示例 → AutoDream 挂在后台定时器上</span></li>
+      </ul>
+
+      <h3>对照阅读的 Anthropic 文章</h3>
+      <ul class="reflist">
+        <li><a href="https://www.anthropic.com/engineering/building-effective-agents" target="_blank" rel="noopener">Building effective agents</a><span>路由、编排者-执行者 ↔ Router 和 Worker</span></li>
+        <li><a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" target="_blank" rel="noopener">Effective context engineering for AI agents</a><span>压缩、结构化笔记、按需检索 ↔ 压缩、memory 笔记、对象编号</span></li>
+        <li><a href="https://platform.claude.com/docs/en/build-with-claude/prompt-caching" target="_blank" rel="noopener">Prompt caching</a><span>按前缀缓存 ↔ 系统提示只放不变的内容</span></li>
+        <li><a href="https://www.anthropic.com/engineering/claude-code-sandboxing" target="_blank" rel="noopener">Making Claude Code safer with sandboxing</a><span>文件系统和网络隔离 ↔ bubblewrap 和 sandbox-exec 沙箱</span></li>
+        <li><a href="https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills" target="_blank" rel="noopener">Equipping agents with Agent Skills</a><span>渐进披露 ↔ 技能目录和按需读取</span></li>
+        <li><a href="https://www.anthropic.com/news/model-context-protocol" target="_blank" rel="noopener">Model Context Protocol</a><span>开放的工具协议 ↔ 只给 Worker 用的 MCP 工具</span></li>
+      </ul>
+
+      <h3>仓库引用的其它来源</h3>
+      <ul class="reflist">
+        <li><a href="https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg" target="_blank" rel="noopener">Super-agent 设计探索</a><span>所有进出经过 Router、Worker 向上汇报的双层结构</span></li>
+        <li><a href="https://github.com/deepseek-ai/dsh-superagent-prototype" target="_blank" rel="noopener">deepseek-ai/dsh-superagent-prototype</a><span>触发 → 评估 → 工单 → 执行</span></li>
+        <li><a href="https://arxiv.org/abs/2505.22954" target="_blank" rel="noopener">DGM</a> · <a href="https://arxiv.org/abs/2504.15228" target="_blank" rel="noopener">SICA</a> · <a href="https://arxiv.org/abs/2507.19457" target="_blank" rel="noopener">GEPA</a> · <a href="https://github.com/HKUDS/AgentPilot" target="_blank" rel="noopener">AgentPilot</a><span>受控进化里的候选来历、失败驱动、数据集划分和方向选择</span></li>
+      </ul>
+
+      <p class="muted">本文依据 LofiBot 仓库 a4e94e9（2026-12-06）的源码和文档整理，是非官方的解读。更细的实现见仓库的 <a href="https://github.com/LofiSu/LofiBot/blob/main/docs/MODULES.md" target="_blank" rel="noopener">模块参考</a>、<a href="https://github.com/LofiSu/LofiBot/blob/main/docs/ANTHROPIC_AGENT_MEMORY.md" target="_blank" rel="noopener">记忆设计</a> 和 <a href="https://github.com/LofiSu/LofiBot/blob/main/docs/ARCHITECTURE_DECISIONS.md" target="_blank" rel="noopener">架构决策记录</a>。</p>
+    </section>
+  </article>
+</div>
+
+<footer class="foot">
+  <div class="wrap">
+    <span>LofiBot · MIT</span>
+    <a href="index.html">首页</a>
+    <a href="https://github.com/LofiSu/LofiBot" target="_blank" rel="noopener">GitHub</a>
+    <span class="r">依据仓库 a4e94e9（2026-12-06）整理</span>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+<script src="arch-engine.js"></script>
+<script src="arch-main.js"></script>
+<script src="arch-more.js"></script>
+<script src="prompt-data.js"></script>
+<script src="arch-prompts.js"></script>
+</body>
+</html>
