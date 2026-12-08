@@ -3,6 +3,7 @@
 mod bridge;
 mod file_browser;
 mod git_browser;
+mod github_account;
 mod inspection_preview;
 mod project_files;
 mod project_git;
@@ -151,6 +152,7 @@ struct Chat {
     cancellation: Cancellation,
     state: workspace::BotState,
     avatars: Option<workspace::Avatars>,
+    github: github_account::Account,
     waker: Option<Waker>,
     conversation: String,
     conversations: Vec<bridge::Conversation>,
@@ -215,6 +217,7 @@ impl Default for Chat {
             cancellation: Cancellation::default(),
             state: workspace::BotState::Idle,
             avatars: None,
+            github: github_account::Account::default(),
             waker: None,
             conversation: std::env::var("LOFIBOT_DESKTOP_CONVERSATION").unwrap_or_else(|_| "local".into()),
             conversations: Vec::new(),
@@ -1337,6 +1340,25 @@ impl Chat {
         let _ = (event, message);
     }
 
+    fn start_github_login(&mut self) {
+        if let Some(waker) = self.waker.clone() {
+            self.github.start(move || waker());
+        }
+    }
+
+    fn open_github_login(&mut self, tx: &mut Tx) {
+        if self.github.code.is_some() {
+            let _ = tx.open_url(github_account::VERIFICATION_URL);
+        }
+    }
+
+    fn reset_github_login(&mut self) {
+        self.github.reset();
+        if let Some(avatars) = &mut self.avatars {
+            avatars.github = None;
+        }
+    }
+
     fn toggle_audio(&mut self) {
         self.audio = !self.audio;
         self.save_setting(settings::Change::Audio(self.audio));
@@ -1388,6 +1410,7 @@ impl Chat {
     }
 
     fn close(&mut self, _: &mut Tx) {
+        self.reset_github_login();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.terminal.shutdown();
         if let Some(drafts) = self.drafts.take()
@@ -1406,6 +1429,14 @@ impl Chat {
         let files_changed = self.files.as_mut().is_some_and(file_browser::FileBrowser::poll);
         let git_changed = self.git.as_mut().is_some_and(git_browser::GitBrowser::poll);
         let drafts_changed = self.poll_drafts();
+        let awaiting_github_code = self.github.pending() && self.github.code.is_none();
+        let (github_changed, avatar) = self.github.poll();
+        if awaiting_github_code && self.github.code.is_some() {
+            self.open_github_login(tx);
+        }
+        if let (Some(avatars), Some(bytes)) = (&mut self.avatars, avatar) {
+            avatars.load_github(&bytes);
+        }
         let mut changed = false;
         if let Some(saved) = self.settings_writer.as_ref().and_then(settings::Writer::result) {
             let was_error = self.settings_error;
@@ -1480,7 +1511,7 @@ impl Chat {
         }
         self.poll_approvals(now, tx);
         self.timeline.clock = now;
-        changed | terminal_changed | files_changed | git_changed | drafts_changed | session_view::poll(self, now, tx)
+        changed | terminal_changed | files_changed | git_changed | drafts_changed | github_changed | session_view::poll(self, now, tx)
     }
 }
 
@@ -1499,6 +1530,7 @@ fn main() {
             chat.timeline_view.setup(waker.clone(), chat.fixture);
             chat.avatars = Some(workspace::Avatars::load(waker.clone(), chat.fixture));
             if !chat.fixture {
+                chat.github.configure();
                 match bridge::agent_home() {
                     Ok(home) => chat.restore_desktop_profile(
                         home,
