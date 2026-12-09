@@ -39,6 +39,27 @@ checks.
 
 ## GitHub Source + Outbox
 
+For a read-only owner account inventory in Worker tasks, configure all three
+settings alongside an authenticated `gh` CLI:
+
+```bash
+LOFIBOT_GH_OWNER_LOGIN=LofiSu
+LOFIBOT_GH_OWNER_THREAD=local
+LOFIBOT_GH_ALLOWED_OWNERS=LofiSu,loomlab-ai
+```
+
+`inspect_github_account` is then visible only to a Worker on the configured
+CLI thread with an admitted human CLI origin Trigger. It verifies the current `gh` login before returning public
+repositories belonging to the allowed owners with basic metrics. Private
+repository metadata stays in the host process and is omitted from the Worker
+tool result and model Trace.
+`inspect_public_github_repository` accepts one configured owner’s public
+`owner/repo` and separates current open issues from pull requests using
+GitHub's `pull_request` marker. It returns counts and up to 30 recently updated
+open items; a private repository or visibility change aborts the read.
+This tool performs GET requests only; it does not change repository settings,
+open PRs, comment, or publish. If any setting is absent, the tool is disabled.
+
 The GitHub adapter uses the authenticated `gh` CLI:
 
 ```bash

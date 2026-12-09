@@ -169,12 +169,12 @@ describe('resident Router Session', () => {
     expect(replay).toContain('SECOND_TURN')
   })
 
-  it('gives the report turn the resident observations', async () => {
+  it('retains a report and resident observations for the next Router turn without rewriting it', async () => {
     const routerPrompts: string[] = []
     const model = new ScriptedModel(request => {
       const prompt = lastPrompt(request)
       if (request.role === 'router') {
-        routerPrompts.push(prompt)
+        routerPrompts.push(...request.messages.filter(message => message.role === 'user').map(message => message.content))
         return { text: 'router-ok' }
       }
       const reported = request.messages.some(message =>
@@ -203,6 +203,7 @@ describe('resident Router Session', () => {
     }))
     await runtime.jobsSettled()
 
+    await runtime.harness.routerTurn('AFTER_REPORT')
     const report = routerPrompts.find(prompt => prompt.startsWith('REPORT'))
     expect(report).toBeTruthy()
     expect(report).toContain('observed=event=trigger.stored')

@@ -43,7 +43,7 @@ const tempDirs: string[] = []
 let publishedRoot = ''
 
 function makeTemp(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)))
   tempDirs.push(dir)
   return dir
 }

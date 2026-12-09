@@ -1,4 +1,5 @@
 import type { AgentTracing } from './tracing.ts'
+import { randomUUID } from 'node:crypto'
 import type { MemoryImage } from '../memory/image.ts'
 import { withSessionRole } from '../core/session-role.ts'
 import { redactRecord } from '../env/sanitize.ts'
@@ -6,7 +7,7 @@ import type { Metrics } from '../metrics/metrics.ts'
 import { formatRefs, triggerRef } from '../memory/graph.ts'
 import type { VerificationRecord } from '../memory/verification.ts'
 import type { Assignment, Role, Ticket, Trigger } from '../shared/types.ts'
-import { HttpAnthropic, type Model, type ModelMessage } from './model.ts'
+import { HttpAnthropic, HttpOpenAI, type Model, type ModelMessage } from './model.ts'
 import type { SkillInfo } from '../env/skills.ts'
 import { systemPrompt, type PromptFiles } from './prompts.ts'
 import type { LocalAgentInfo } from '../env/local-agents.ts'
@@ -17,6 +18,7 @@ import { CONNECTOR_TRIGGER_PREFIX, isConnectorWakeTicket } from '../connectors/w
 import { TeamRegistry } from './team.ts'
 import { ToolRegistry } from './tools.ts'
 import type { Store } from '../store/sqlite.ts'
+import type { ReportDelivery, ReportDispatch } from './report-delivery.ts'
 
 function scheduledTrigger(id: string | undefined): boolean {
   return id !== undefined && (id.startsWith(PROACTIVE_TRIGGER_PREFIX)
@@ -136,6 +138,9 @@ export function routerPromptFor(ticket: Ticket, extraLines: readonly string[] = 
     ] : []),
     `mode=${mode}`,
     'decision=accepted-by-gate',
+    ...(!directChat && !proactive && !connector ? [
+      'This ticket already has an assigned Worker. For requested recurring setup, let that Worker use manage_routine, verify the saved schedule and report its receipt. Do not use stop_worker to avoid the Worker; reserve it for owner cancellation or unsafe continuation. Plain Router text is internal: use reply_user for any owner-facing message.',
+    ] : []),
     ...(proactive ? [
       'proactive=true',
       'This is an idle self-wake in an existing private thread. There is no Worker follow-up.',
@@ -287,14 +292,17 @@ export class Harness {
       return Promise.resolve()
     }
     const shard = directChatRouterShard(envelope) ?? 'default'
-    const prompt = conversationPromptFor(envelope, trigger)
+    // Intake stores the complete owner text in its own validated spill.
+    // Journal evidence alone does not reach the current model prompt.
+    const evidence = humanEvidence(this.opts.store, trigger)
+    const prompt = conversationPromptFor(envelope, evidence === undefined ? trigger : { ...trigger, text: evidence })
     this.opts.log(`[harness] conversation turn ticketId=${envelope.id} triggerId=${trigger.id} shard=${shard}`)
     return this.track(this.routerExclusive(shard, () => this.run(
       routerSessionId(shard),
       'router',
-      undefined,
+      envelope.id,
       `${this.withRouterHistory(shard, prompt)}\nshard=${shard}`,
-      humanEvidence(this.opts.store, trigger),
+      evidence,
     )))
   }
 
@@ -305,6 +313,10 @@ export class Harness {
   }
 
   launch(ticket: Ticket): Promise<void> {
+    if (this.running.has(ticket.id)) {
+      this.opts.log(`[harness] launch skipped ticketId=${ticket.id} already-running`)
+      return Promise.resolve()
+    }
     const held = this.pauseReason(ticket.id)
     if (held) {
       this.opts.log(`[collab] launch held ticketId=${ticket.id} reason=${held}`)
@@ -365,7 +377,7 @@ export class Harness {
         chain = chain.then(() => this.enqueue(session, () => this.run(
           session,
           'router',
-          undefined,
+          ticket.id,
           `${this.withRouterHistory(shard, routerPrompt)}\nshard=${shard}`,
         )))
       }
@@ -397,8 +409,17 @@ export class Harness {
       this.opts.log(`[harness] worker skipped ticketId=${ticketId} paused reason=${paused}`)
       return
     }
-    if (!latest.assignments.at(-1)) {
+    const assignment = latest.assignments.at(-1)
+    if (!assignment) {
       this.opts.log(`[harness] worker skipped ticketId=${ticketId} no-assignment`)
+      return
+    }
+    if (assignment.state === 'ended') {
+      this.opts.log(`[harness] worker skipped ticketId=${ticketId} assignment-ended`)
+      return
+    }
+    if (assignment.report?.kind === 'failed' || assignment.report?.kind === 'blocked') {
+      this.opts.log(`[harness] worker skipped ticketId=${ticketId} assignment-${assignment.report.kind}`)
       return
     }
     // No mesh configured: keep the original no-placement behavior.
@@ -898,13 +919,15 @@ export class Harness {
     this.pendingJobs.push(done)
   }
 
-  routerTurn(prompt: string): Promise<void> {
+  routerTurn(prompt: string, report?: ReportDispatch): Promise<void> {
     if (this.opts.singleSession) {
       this.opts.log('[harness] single-session router turn skipped')
       return Promise.resolve()
     }
     // A report belongs to the ticket's shard, not always the default Router.
-    const ticketId = /^ticketId=(\S+)$/m.exec(prompt)?.[1]
+    const delivery = report?.deliveryId && this.opts.store.isOpen
+      ? this.opts.store.getDoc<ReportDelivery>('report_delivery', report.deliveryId) : undefined
+    const ticketId = delivery?.ticketId ?? /^ticketId=(\S+)$/m.exec(prompt)?.[1]
     const ticket = ticketId && this.opts.store.isOpen
       ? this.opts.store.getDoc<Ticket>('ticket', ticketId)
       : undefined
@@ -916,12 +939,49 @@ export class Harness {
     // Report turns decide delivery, so they need the same resident timeline as
     // launch and assessment turns. Without it the busiest Router path sees no
     // observed Trigger, decision, or ticket lifecycle.
-    return this.enqueue(session, () => this.run(
-      session,
-      'router',
-      undefined,
-      this.withRouterHistory(shard, prompt),
-    ))
+    return this.enqueue(session, async () => {
+      if (report) {
+        // The report gate already chose whether this text may reach the owner.
+        // Keep it in the resident history, but do not ask another model to
+        // rewrite identifiers, amounts, links, or the delivery decision.
+        this.opts.journal.append(session, { role: 'user', kind: 'report', content: this.opts.redact(this.withRouterHistory(shard, prompt)) })
+        if (!report.deliveryId) return
+        if (!delivery) throw new Error('Approved report delivery record is missing')
+        const call = { id: `report_delivery_${delivery.id}`, name: 'reply_user', args: { ticketId: delivery.ticketId, text: delivery.text, purpose: 'result' } }
+        const invoke = () => withSessionRole('router', () => this.opts.tools.invoke(call, { sessionId: session, role: 'router', reportDeliveryId: delivery.id }))
+        if (this.opts.tracing) await this.opts.tracing.run('tool.invoke', 'TOOL', { 'tool.name': 'reply_user', 'lofibot.report_delivery_id': delivery.id }, call.args, invoke)
+        else await invoke()
+        const state = this.opts.store.getDoc<ReportDelivery>('report_delivery', delivery.id)?.state ?? 'pending'
+        this.opts.journal.append(session, {
+          role: 'assistant', kind: 'report',
+          content: `REPORT_DELIVERY_COMPLETE ticketId=${delivery.ticketId} deliveryId=${delivery.id} state=${state}. The host handled this report; use its persisted delivery state for any recovery.`,
+        })
+        return
+      }
+      const prior = new Set(this.opts.store.listReplies().map(reply => reply.id))
+      await this.run(session, 'router', undefined, this.withRouterHistory(shard, prompt))
+      // REPORT is a trusted host envelope after the report gate, not model
+      // prose. A Router's plain assistant text is internal, so never use it
+      // as a delivery receipt or forward its possible reasoning to the owner.
+      if (!ticketId || !/^REPORT\n/.test(prompt) || !/^deliver=true$/m.test(prompt) || !this.opts.store.isOpen) return
+      const sent = this.opts.store.listReplies().some(reply => reply.ticketId === ticketId && !prior.has(reply.id))
+      const text = /^reportText=(.*)$/m.exec(prompt)?.[1]
+      if (sent || !text) return
+      const call = { id: `report_delivery_${ticketId}`, name: 'reply_user', args: { ticketId, text, purpose: 'result' } }
+      const invoke = () => withSessionRole('router', () => this.opts.tools.invoke(call, { sessionId: session, role: 'router' }))
+      if (this.opts.tracing) await this.opts.tracing.run('tool.invoke', 'TOOL', { 'tool.name': 'reply_user', 'lofibot.delivery_fallback': true }, call.args, invoke)
+      else await invoke()
+    })
+  }
+
+  /** The report gate and pending receipt commit together, so no Worker rerun is needed. */
+  recoverReportDeliveries(ticketId?: string): void {
+    if (!this.opts.store.isOpen || this.opts.singleSession) return
+    const pending = this.opts.store.listDocs<ReportDelivery>('report_delivery')
+      .filter(record => record.state === 'pending' && (!ticketId || record.ticketId === ticketId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    for (const delivery of pending) {
+      this.track(this.routerTurn(`REPORT\ndeliver=true\nticketId=${delivery.ticketId}\nreportText=${delivery.text.replace(/\n/g, ' ')}`, { deliveryId: delivery.id }))
+    }
   }
 
   async watchdogTurn(): Promise<void> {
@@ -1053,6 +1113,7 @@ export class Harness {
     // reset it like a per-Ticket Worker session.
     const existing = this.opts.store.listSessions().find(row => row.id === sessionId)
     const createdAt = existing?.createdAt ?? new Date().toISOString()
+    const turnAssignmentId = ticketId ? this.opts.store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)?.id : undefined
     this.opts.store.startInboxSession({
       id: sessionId,
       role,
@@ -1063,6 +1124,7 @@ export class Harness {
     })
     try {
       this.appendEvidence(sessionId, pendingEvidence)
+      let modelFailure: string | undefined
       await runTurn({
         model: this.modelFor(role),
         tracing: this.opts.tracing,
@@ -1071,15 +1133,38 @@ export class Harness {
         log: this.opts.log,
         metrics: this.opts.metrics,
         redact: this.opts.redact,
-        session: { id: sessionId, role, ticketId, assignmentId: this.opts.tracing && ticketId ? this.opts.store.getDoc<Ticket>('ticket', ticketId)?.assignments.at(-1)?.id : undefined },
+        session: { id: sessionId, role, ticketId, assignmentId: turnAssignmentId },
         prompt,
         evidenceText: evidenceText ?? null,
         prompts: this.opts.prompts,
         localAgents: this.opts.localAgents,
         skills: this.opts.skills,
         pause: () => this.pauseReason(ticketId, prompt, role === 'worker'),
-        onModelFailure,
+        onModelFailure: reason => { modelFailure = reason; onModelFailure?.() },
       })
+      if (modelFailure && role === 'worker' && ticketId && this.opts.store.isOpen) {
+        const ticket = this.opts.store.getDoc<Ticket>('ticket', ticketId)
+        const assignment = ticket?.assignments.at(-1)
+        if (ticket && !ticket.ended && !ticket.speculative && !this.pauseReason(ticketId)
+          && assignment?.state === 'running' && assignment.id === turnAssignmentId) {
+          const text = `任务执行失败：模型请求未成功。原因：${this.opts.redact(modelFailure).slice(0, 1200)}\n任务已保留，可在模型服务恢复后重试。`
+          try {
+            const call = {
+              id: `host-model-failure-${assignment.id}`, name: 'report_to_router',
+              args: { text, kind: 'failed', deliver: true, marketOutcome: 'source-failure' },
+            }
+            const invoke = () => withSessionRole('worker', () => this.opts.tools.invoke(call,
+              { sessionId, role: 'worker', ticketId, assignmentId: assignment.id }))
+            if (this.opts.tracing) await this.opts.tracing.run('tool.invoke', 'TOOL',
+              { 'tool.name': call.name, 'lofibot.host_generated': true }, call.args, invoke)
+            else await invoke()
+          } catch (error) {
+            // A committed pending report is recovered by the existing delivery
+            // mechanism. Never retry the failed model to compose an error.
+            this.opts.journal.append(sessionId, { kind: 'error', content: `failure receipt delivery: ${this.opts.redact(error instanceof Error ? error.message : String(error))}` })
+          }
+        }
+      }
     } finally {
       if (this.opts.store.isOpen) {
         this.opts.store.upsertSession({
@@ -1112,7 +1197,7 @@ export async function runTurn(input: {
   maxSteps?: number
   /** Return a reason to stop this turn before the next model call or tool call. */
   pause?: () => string | undefined
-  onModelFailure?: () => void
+  onModelFailure?: (reason: string) => void
 }): Promise<void> {
   return withSessionRole(input.session.role, () => input.tracing
     ? input.tracing.run('agent.turn', 'CHAIN', {
@@ -1140,7 +1225,7 @@ async function runTurnBody(input: {
   skills?: readonly SkillInfo[]
   maxSteps?: number
   pause?: () => string | undefined
-  onModelFailure?: () => void
+  onModelFailure?: (reason: string) => void
 }): Promise<void> {
   const label = input.session.role === 'router'
     ? 'MainSession'
@@ -1177,8 +1262,14 @@ async function runTurnBody(input: {
       : { evidenceText: input.evidenceText === null ? null : redact(input.evidenceText) }),
   })
   const tools = await input.tools.specsFor(input.session.role, input.session.id)
-  const maxSteps = input.maxSteps ?? 10
+  // A Router may need several dependent management calls before its final
+  // receipt (create, update, pause, resume, cancel, verify, remember, reply).
+  // Keep an explicit caller budget authoritative for tests and bounded runs.
+  const maxSteps = input.maxSteps ?? 32
   const imageReads = new Map<ModelMessage, () => MemoryImage | undefined>()
+  let failedDispatch: string | undefined
+  let dispatchRecoveryPrompted = false
+  let malformedRecoveryPrompted = false
   for (let step = 0; step < maxSteps; step += 1) {
     const paused = input.pause?.()
     if (paused) {
@@ -1209,7 +1300,8 @@ async function runTurnBody(input: {
       input.log(`[harness] model error session=${input.session.id} role=${input.session.role} error=${message}`)
       input.metrics.increment('model.error')
       input.journal.append(input.session.id, { kind: 'error', content: `model error: ${message}` })
-      input.onModelFailure?.()
+      input.tracing?.outcome(`Model request failed: ${message}`, true)
+      input.onModelFailure?.(message)
       return
     }
     input.metrics.observeModelLatency(performance.now() - started)
@@ -1219,8 +1311,29 @@ async function runTurnBody(input: {
       args: redactRecord(toolCall.args, redact),
     }))
     messages.push({ role: 'assistant', content: text, toolCalls: calls })
-    input.journal.append(input.session.id, { role: 'assistant', kind: 'message', content: text, toolCalls: calls })
-    if (calls.length === 0) break
+    const modelResponseId = randomUUID()
+    input.journal.append(input.session.id, { role: 'assistant', kind: 'message', content: text, toolCalls: calls, modelResponseId })
+    if (out.malformedToolCalls) {
+      if (malformedRecoveryPrompted) throw new Error('Model returned malformed tool arguments after recovery')
+      malformedRecoveryPrompted = true
+      const recovery = 'MALFORMED_TOOL_ARGUMENTS: Your last tool arguments were invalid JSON and were not executed. Regenerate the intended call with valid JSON. Keep previous successful actions intact.'
+      messages.push({ role: 'user', content: recovery })
+      input.journal.append(input.session.id, { role: 'user', kind: 'nudge', content: recovery })
+      continue
+    }
+    if (calls.length === 0) {
+      if (!failedDispatch) return
+      if (dispatchRecoveryPrompted) {
+        const error = `dispatch_work remains unfinished after a failed call: ${failedDispatch}`
+        input.journal.append(input.session.id, { kind: 'error', content: error })
+        throw new Error(error)
+      }
+      dispatchRecoveryPrompted = true
+      const recovery = `TOOL_RECOVERY_REQUIRED\nThe dispatch_work call failed: ${failedDispatch}\nNo work was dispatched by that failed call. A promise to retry is not execution. Correct the arguments and invoke dispatch_work if still authorized. Do not repeat unrelated successful actions. If dispatch cannot safely proceed, use reply_user to explain the concrete failure to the owner. Do not claim success.`
+      messages.push({ role: 'user', content: recovery })
+      input.journal.append(input.session.id, { role: 'user', kind: 'nudge', content: recovery })
+      continue
+    }
     for (let index = 0; index < calls.length; index += 1) {
       const toolCall = calls[index]!
       const pausedBeforeTool = input.pause?.()
@@ -1260,15 +1373,33 @@ async function runTurnBody(input: {
           sessionId: input.session.id,
           role: input.session.role,
           ticketId: input.session.ticketId,
+          assignmentId: input.session.assignmentId,
+          modelResponseId,
           captureVerification: record => { verification = record },
-        }, input.model instanceof HttpAnthropic && imageReads.size < 4 ? read => { readImage = read } : undefined)
+        }, imageReads.size < 4 && (input.model instanceof HttpAnthropic
+          || (input.model instanceof HttpOpenAI && toolCall.name === 'read_imessage_attachment'))
+          ? read => { readImage = read } : undefined)
         const result = input.tracing
-          ? await input.tracing.run('tool.invoke', 'TOOL', { 'tool.name': toolCall.name, 'lofibot.tool_call_id': toolCall.id }, toolCall.args, invoke)
+          ? await input.tracing.run('tool.invoke', 'TOOL', { 'tool.name': toolCall.name, 'lofibot.tool_call_id': toolCall.id }, toolCall.args, async () => {
+            const value = await invoke()
+            if (toolCall.name === 'bash' && value && typeof value === 'object' && 'code' in value
+              && typeof value.code === 'number' && value.code !== 0) {
+              input.tracing?.outcome(`Shell command exited with code ${value.code}`, true)
+            }
+            return value
+          })
           : await invoke()
         content = redact(JSON.stringify(result))
+        if (toolCall.name === 'dispatch_work') {
+          const dispatched = result && typeof result === 'object' && 'decision' in result && result.decision === 'accept'
+            && 'ticketId' in result && typeof result.ticketId === 'string' && result.ticketId.length > 0
+          failedDispatch = dispatched ? undefined : 'dispatch_work returned without accepting a work Ticket'
+        }
+        if (toolCall.name === 'reply_user' && dispatchRecoveryPrompted && result && typeof result === 'object' && 'sent' in result && result.sent === true) failedDispatch = undefined
       } catch (error) {
         readImage = undefined
         content = redact(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+        if (toolCall.name === 'dispatch_work') failedDispatch = redact(error instanceof Error ? error.message : String(error))
       }
       const message: ModelMessage = { role: 'tool', name: toolCall.name, toolCallId: toolCall.id, content }
       messages.push(message)
@@ -1283,6 +1414,10 @@ async function runTurnBody(input: {
       if (verification) input.journal.append(input.session.id, { ...verification })
     }
   }
+  const exhausted = `Agent step limit reached (${maxSteps}) for session ${input.session.id}; task remains unfinished. Resume from the retained journal.`
+  input.metrics.increment('agent.step_limit')
+  input.journal.append(input.session.id, { kind: 'error', content: exhausted })
+  throw new Error(exhausted)
 }
 
 /** Bound the replayed transcript. The full journal stays on disk. */

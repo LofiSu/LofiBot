@@ -350,3 +350,24 @@ describe('prompt honesty', () => {
     expect(loadPromptsFromIndex(tempHome())).toHaveProperty('files')
   })
 })
+
+it('distinguishes persisted one-shot follow-ups from owner-file recurring routines', () => {
+  const prompt = systemPrompt('worker')
+  expect(prompt).toContain('schedule_follow_up')
+  expect(prompt).toContain('before lengthy work')
+  expect(prompt).toContain('returned timer')
+})
+
+it('instructs Agents to persist owner-requested standing work through manage_routine', () => {
+  for (const role of ['worker', 'router'] as const) {
+    const prompt = systemPrompt(role)
+    expect(prompt).toContain('manage_routine')
+    expect(prompt).not.toContain('The model cannot create, edit, or delete a recurring routine')
+  }
+})
+
+it('requires actual file-read evidence before claiming a memory file was read', () => {
+  for (const role of ['worker', 'router'] as const) {
+    expect(systemPrompt(role)).toContain('A loaded memory index is not evidence that a linked file was read')
+  }
+})

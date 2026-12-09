@@ -71,11 +71,41 @@ describe('iMessage date + body decoding', () => {
   })
 
   it('falls back to attributedBody when text is null', () => {
+    const body = Buffer.from('book a table for two')
     const blob = Buffer.concat([
-      Buffer.from('\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@\x84\x84\x84\x12NSAttributedString\x00\x84\x84\x08NSObject\x00\x85\x92\x84\x84\x84\x08NSString\x01\x94\x84\x01+'),
-      Buffer.from('book a table for two'),
+      Buffer.from('040b73747265616d747970656481e803840140848484124e5341747472696275746564537472696e67008484084e534f626a656374008592848484084e53537472696e67019484012b', 'hex'),
+      Buffer.from([body.length]), body, Buffer.from([0x86]),
     ])
-    expect(decodeAttributedBody(blob)).toContain('book a table for two')
+    expect(decodeAttributedBody(blob)).toBe('book a table for two')
+  })
+
+  function archived(text: string, size: 'byte' | 'short' | 'int' = 'byte'): Buffer {
+    const body = Buffer.from(text)
+    const length = size === 'byte' ? Buffer.from([body.length]) : Buffer.alloc(size === 'short' ? 3 : 5)
+    if (size !== 'byte') {
+      length[0] = size === 'short' ? 0x81 : 0x82
+      if (size === 'short') length.writeInt16LE(body.length, 1)
+      else length.writeInt32LE(body.length, 1)
+    }
+    return Buffer.concat([Buffer.from('040b73747265616d747970656481e803840140', 'hex'), Buffer.from('NSAttributedString\0NSMutableString\0NSString'),
+      Buffer.from('019584012b', 'hex'), length, body, Buffer.from('8684026949010292', 'hex'), Buffer.from('__kIMMessagePartAttributeName: rich formatting metadata is not the owner message')])
+  }
+
+  it('reads the literal NSString byte length instead of returning longer archive metadata', () => {
+    expect(decodeAttributedBody(archived('hi'))).toBe('hi')
+    const text = '  +请监控股票收盘，并保留 NSString 这个词。🙂\n'.repeat(8)
+    expect(decodeAttributedBody(archived(text, 'short'))).toBe(text)
+    const long = '完整任务，保留原文\n'.repeat(4000)
+    expect(decodeAttributedBody(archived(long, 'int'))).toBe(long)
+  })
+
+  it('does not promote malformed archives, broken UTF-8 or trailing metadata to message text', () => {
+    expect(decodeAttributedBody(archived('hello').subarray(0, 60))).toBe('')
+    const invalid = archived('hello')
+    const literal = invalid.indexOf(Buffer.from('84012b', 'hex')) + 4
+    invalid[literal] = 0xff
+    expect(decodeAttributedBody(invalid)).toBe('')
+    expect(decodeAttributedBody(Buffer.from('bplist00_NSKeyedArchiver_metadata_only'))).toBe('')
   })
 })
 
@@ -543,6 +573,10 @@ describe('ChatDbImessageApi pull', () => {
 
   it('turns an attachment-only bubble into a placeholder trigger', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-imessage-attachment-'))
+    const attachmentDir = path.join(dir, 'Attachments')
+    fs.mkdirSync(attachmentDir)
+    const cat = path.join(attachmentDir, 'cat.png')
+    fs.writeFileSync(cat, Buffer.from([1, 2, 3]))
     const dbPath = path.join(dir, 'chat.db')
     const db = new DatabaseSync(dbPath)
     db.exec(`
@@ -554,7 +588,7 @@ describe('ChatDbImessageApi pull', () => {
       );
       CREATE TABLE chat_message_join (message_id INTEGER, chat_id INTEGER);
       CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-      CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, mime_type TEXT, transfer_name TEXT, is_sticker INTEGER);
+      CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, mime_type TEXT, transfer_name TEXT, is_sticker INTEGER, filename TEXT);
     `)
     db.exec(`
       INSERT INTO handle (ROWID, id) VALUES (1, '+15550000000');
@@ -563,9 +597,9 @@ describe('ChatDbImessageApi pull', () => {
       INSERT INTO message VALUES (2, 'G2', 'look', NULL, 0, 'iMessage', 1, 0);
       INSERT INTO chat_message_join VALUES (1, 1), (2, 1), (3, 1);
       INSERT INTO message_attachment_join VALUES (1, 1), (3, 2);
-      INSERT INTO attachment VALUES (1, 'image/png', 'cat.png', 0);
-      INSERT INTO attachment VALUES (2, 'image/jpeg', 'dog.jpg', 0);
     `)
+    db.prepare('INSERT INTO attachment VALUES (1, ?, ?, 0, ?)').run('image/png', 'cat.png', cat)
+    db.prepare('INSERT INTO attachment VALUES (2, ?, ?, 0, ?)').run('image/jpeg', 'dog.jpg', cat)
     // Some attachment bubbles store the object replacement character as text
     // instead of NULL; it must not be sent to the Router as an invisible reply.
     db.prepare('INSERT INTO message VALUES (3, ?, ?, NULL, 0, ?, 1, 0)')
@@ -576,6 +610,10 @@ describe('ChatDbImessageApi pull', () => {
       expect(rows.map(row => row.text)).toEqual(['[图片]', 'look', '[图片]'])
       const pulled = await new ImessageSource(api).pull(0)
       expect(pulled.triggers.map(trigger => trigger.id)).toEqual(['imessage_G1', 'imessage_G2', 'imessage_G3'])
+      expect(pulled.triggers.map(trigger => trigger.meta.attachmentCount)).toEqual([1, undefined, 1])
+      expect(coalesceTriggers(pulled.triggers).map(trigger => trigger.id)).toEqual(['imessage_G1', 'imessage_G2', 'imessage_G3'])
+      await expect(api.readAttachment('G1', '+15550000000', 0)).resolves.toMatchObject({ name: 'cat.png', mimeType: 'image/png', bytes: Buffer.from([1, 2, 3]) })
+      await expect(api.readAttachment('G1', '+15550000001', 0)).rejects.toThrow(/not found/)
     } finally {
       api.close()
       db.close()

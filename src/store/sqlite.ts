@@ -1,3 +1,4 @@
+import { normalizeTraceCarrier, traceEvent, type TraceCarrier, type TracePort, type TraceAttributes, type TraceOutcome } from '../shared/trace.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -187,6 +188,16 @@ export interface FollowUpTimer {
   instruction: string
 }
 
+export interface FollowUpRecord extends FollowUpTimer { state: 'pending' | 'fired' | 'canceled'; handledAt: number | null }
+
+// The event may already be committed while its worker has not consumed it.
+// Completed legacy rows are identified through their finished inbox run.
+const OUTSTANDING_FOLLOW_UP = `(t.state='pending' OR (t.state='fired' AND t.last_run_at IS NULL AND EXISTS (
+  SELECT 1 FROM inbox_events e LEFT JOIN inbox_runs r ON r.id=e.run_id
+  WHERE e.source='follow-up' AND e.source_event_id=json_array(t.scope_id,t.id,t.due_at)
+    AND e.failed_at IS NULL AND (e.run_id IS NULL OR r.finished_at IS NULL)
+)))`
+
 export const OWNER_INBOX_ID = 'owner'
 
 export interface AlwaysOnStatus {
@@ -232,6 +243,7 @@ export interface InboxRun {
 
 export class Store {
   readonly path: string
+  readonly tracing?: TracePort
   readonly workflows: WorkflowStore
   private readonly db: DatabaseSync
   private readonly readOnly: boolean
@@ -240,6 +252,7 @@ export class Store {
   private closed = false
   private schemaVersionValue = 0
   private readonly activeInboxRun = new AsyncLocalStorage<number>()
+  private readonly activeFollowUp = new AsyncLocalStorage<{ ticketId: string; id: string }>()
   private readonly desktopReplyListeners = new Map<string, Set<() => void>>()
   private readonly activeApprovalContinuation = new AsyncLocalStorage<{ ticketId: string; approvalId: string } | undefined>()
   private readonly ownedRecoveryRuns = new Set<number>()
@@ -248,7 +261,8 @@ export class Store {
     return new Store(home, { readOnly: true })
   }
 
-  constructor(home: string, options: { readOnly?: boolean } = {}) {
+  constructor(home: string, options: { readOnly?: boolean; tracing?: TracePort } = {}) {
+    this.tracing = options.tracing
     this.path = path.join(home, 'lofibot.db')
     this.readOnly = options.readOnly === true
     if (this.readOnly) {
@@ -314,11 +328,23 @@ export class Store {
       INSERT INTO timers (kind, scope_id, id, last_run_at, due_at, spec)
       VALUES ('routine', ?, ?, ?, ?, ?)
       ON CONFLICT (kind, scope_id, id) DO UPDATE SET
-        last_run_at = excluded.last_run_at, due_at = excluded.due_at, spec = excluded.spec
+        last_run_at = excluded.last_run_at, due_at = excluded.due_at, spec = excluded.spec,
+        state = 'pending'
     `).run(OWNER_INBOX_ID, id, lastRunAt, dueAt, spec)
   }
 
   scheduleFollowUp(timer: FollowUpTimer): boolean {
+    const result = this.atomic(() => {
+      const committed = this.scheduleFollowUpBody(timer)
+      const parent = this.traceCarrier()
+      if (committed && parent) this.putDoc('follow_up_trace_parent', JSON.stringify([timer.ticketId, timer.id]), parent)
+      return committed
+    })
+    this.traceCommitted('timer.schedule', { 'lofibot.ticket_id': timer.ticketId, 'lofibot.timer_id': timer.id }, timer, { status: result ? 'committed' : 'not-scheduled' })
+    return result
+  }
+
+  private scheduleFollowUpBody(timer: FollowUpTimer): boolean {
     this.assertWritable()
     const result = this.db.prepare(`
       INSERT INTO timers (kind, scope_id, id, due_at, instruction)
@@ -330,12 +356,66 @@ export class Store {
     return result.changes === 1
   }
 
+  listFollowUps(ticketId: string): FollowUpRecord[] {
+    return this.db.prepare(`
+      SELECT t.id,t.scope_id AS ticketId,t.due_at AS dueAt,t.instruction,t.state,t.last_run_at AS handledAt FROM timers t
+      WHERE t.kind='follow-up' AND t.scope_id=?
+      ORDER BY CASE WHEN t.state='pending' THEN 0 WHEN ${OUTSTANDING_FOLLOW_UP} THEN 1 ELSE 2 END,t.due_at,t.id LIMIT 100
+    `).all(ticketId) as unknown as FollowUpRecord[]
+  }
+
+  getFollowUp(ticketId: string, id: string): FollowUpRecord | undefined {
+    return this.db.prepare(`
+      SELECT id,scope_id AS ticketId,due_at AS dueAt,instruction,state,last_run_at AS handledAt FROM timers
+      WHERE kind='follow-up' AND scope_id=? AND id=?
+    `).get(ticketId, id) as unknown as FollowUpRecord | undefined
+  }
+
+  cancelFollowUp(ticketId: string, id: string): boolean {
+    return this.atomic(() => {
+      this.assertWritable()
+      const timer = this.getFollowUp(ticketId, id)
+      if (!timer || timer.state === 'canceled') return false
+      if (timer.state === 'fired') {
+        const identity = JSON.stringify([ticketId, id, timer.dueAt])
+        const claimed = this.db.prepare("SELECT 1 FROM inbox_events WHERE source='follow-up' AND source_event_id=? AND run_id IS NOT NULL").get(identity)
+        if (claimed) throw new UserError('follow-up was already claimed; cancel cannot undo work that has started')
+      }
+      this.db.prepare("UPDATE timers SET state='canceled',check_after=NULL WHERE kind='follow-up' AND scope_id=? AND id=?").run(ticketId, id)
+      this.traceCommitted('timer.cancel', { 'lofibot.ticket_id': ticketId, 'lofibot.timer_id': id }, undefined, { status: 'canceled' })
+      return true
+    }, 'immediate')
+  }
+
+  hasOutstandingFollowUp(ticketId: string): boolean {
+    const current = this.activeFollowUp.getStore()
+    const executingId = current?.ticketId === ticketId ? current.id : null
+    return !!this.db.prepare(`SELECT 1 FROM timers t WHERE t.kind='follow-up' AND t.scope_id=?
+      AND ${OUTSTANDING_FOLLOW_UP} AND (t.state='pending' OR ? IS NULL OR t.id<>?) LIMIT 1`).get(ticketId, executingId, executingId)
+  }
+
+  withFollowUpExecution<T>(ticketId: string, id: string, work: () => T): T {
+    return this.activeFollowUp.run({ ticketId, id }, work)
+  }
+
+  finishFollowUp(timer: FollowUpTimer, at: number): void {
+    this.assertWritable()
+    const result = this.db.prepare(`UPDATE timers SET last_run_at=? WHERE kind='follow-up'
+      AND scope_id=? AND id=? AND due_at=? AND state='fired' AND last_run_at IS NULL`).run(at, timer.ticketId, timer.id, timer.dueAt)
+    if (result.changes) this.traceCommitted('timer.handled', { 'lofibot.ticket_id': timer.ticketId, 'lofibot.timer_id': timer.id }, { at }, { status: 'handled' })
+  }
+
+  hasPendingFollowUp(ticketId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM timers WHERE kind='follow-up' AND scope_id=? AND state='pending' LIMIT 1").get(ticketId)
+  }
+
   cancelFollowUps(ticketId: string): void {
     this.assertWritable()
-    this.db.prepare(`
+    const result = this.db.prepare(`
       UPDATE timers SET state = 'canceled'
       WHERE kind = 'follow-up' AND scope_id = ? AND state = 'pending'
     `).run(ticketId)
+    if (result.changes) this.traceCommitted('timer.cancel', { 'lofibot.ticket_id': ticketId, count: Number(result.changes) }, undefined, { status: 'canceled' })
   }
 
   fireDueFollowUps(now: number, ticketState: (ticketId: string) => boolean | 'held'): number {
@@ -351,31 +431,48 @@ export class Store {
       `).all(now, now) as unknown as FollowUpTimer[]
       let fired = 0
       for (const timer of timers) {
-        const state = ticketState(timer.ticketId)
-        if (state !== true) {
-          this.db.prepare(`
-            UPDATE timers SET state = ?, check_after = ?
-            WHERE kind = 'follow-up' AND scope_id = ? AND id = ?
-          `).run(state === 'held' ? 'pending' : 'canceled', state === 'held' ? now + 15_000 : null,
-            timer.ticketId, timer.id)
-          continue
+        const dispatch = () => {
+          const state = ticketState(timer.ticketId)
+          this.traceCommitted('timer.due', { 'lofibot.ticket_id': timer.ticketId, 'lofibot.timer_id': timer.id }, { dueAt: timer.dueAt }, { status: 'due' })
+          if (state !== true) {
+            this.db.prepare(`
+              UPDATE timers SET state = ?, check_after = ?
+              WHERE kind = 'follow-up' AND scope_id = ? AND id = ?
+            `).run(state === 'held' ? 'pending' : 'canceled', state === 'held' ? now + 15_000 : null,
+              timer.ticketId, timer.id)
+            this.traceCommitted(state === 'held' ? 'timer.held' : 'timer.cancel', { 'lofibot.ticket_id': timer.ticketId, 'lofibot.timer_id': timer.id }, undefined, { status: state === 'held' ? 'held' : 'canceled' })
+            return
+          }
+          const result = this.appendInboxEvent({
+            inboxId: OWNER_INBOX_ID,
+            source: 'follow-up',
+            sourceEventId: JSON.stringify([timer.ticketId, timer.id, timer.dueAt]),
+            route: JSON.stringify(['ticket', timer.ticketId]),
+            payload: JSON.stringify({ version: 1, ...timer }),
+            readyAt: timer.dueAt,
+          })
+          if (result === 'conflict') throw new Error('follow-up inbox identity conflict')
+          const context = this.traceCarrier()
+          if (result === 'accepted' && context) this.putDoc('inbox_trace_parent', JSON.stringify(['follow-up', JSON.stringify([timer.ticketId, timer.id, timer.dueAt])]), context)
+          fired += 1
+          this.traceCommitted('timer.fire', { 'lofibot.ticket_id': timer.ticketId, 'lofibot.timer_id': timer.id }, { dueAt: timer.dueAt }, { status: 'fired' })
         }
-        const result = this.appendInboxEvent({
-          inboxId: OWNER_INBOX_ID,
-          source: 'follow-up',
-          sourceEventId: JSON.stringify([timer.ticketId, timer.id, timer.dueAt]),
-          route: JSON.stringify(['ticket', timer.ticketId]),
-          payload: JSON.stringify({ version: 1, ...timer }),
-          readyAt: timer.dueAt,
-        })
-        if (result === 'conflict') throw new Error('follow-up inbox identity conflict')
-        fired += 1
+        const parent = normalizeTraceCarrier(this.getDoc('follow_up_trace_parent', JSON.stringify([timer.ticketId, timer.id])))
+        if (this.tracing) this.tracing.runSync('timer.dispatch', 'CHAIN', { 'lofibot.ticket_id': timer.ticketId, 'lofibot.timer_id': timer.id }, timer, dispatch, parent)
+        else dispatch()
+
       }
       return fired
     })
   }
 
   appendInboxEvent(event: InboxEventInput): 'accepted' | 'duplicate' | 'conflict' {
+    const result = this.appendInboxEventBody(event)
+    this.traceCommitted('inbox.' + (result === 'accepted' ? 'accept' : result), { 'lofibot.source': event.source, 'lofibot.source_event_id': event.sourceEventId }, { payload: event.payload }, { status: result, failed: result === 'conflict' })
+    return result
+  }
+
+  private appendInboxEventBody(event: InboxEventInput): 'accepted' | 'duplicate' | 'conflict' {
     return this.atomic(() => {
       const route = event.route ?? ''
       const digest = createHash('sha256').update(event.payload).digest('hex')
@@ -459,6 +556,16 @@ export class Store {
   }
 
   claimInboxRun(inboxId: string, now: number, limit: number, pid = process.pid, target?: InboxEventKey): InboxRun | undefined {
+    const result = this.claimInboxRunBody(inboxId, now, limit, pid, target)
+    if (result) {
+      const attributes = { 'lofibot.inbox_run_id': result.id, 'lofibot.inbox_id': inboxId, 'lofibot.event_count': result.events.length }
+      this.traceCommitted('inbox.claim', attributes, undefined, { status: 'claimed' })
+      this.traceCommitted('inbox.run.begin', attributes, undefined, { status: 'running' })
+    }
+    return result
+  }
+
+  private claimInboxRunBody(inboxId: string, now: number, limit: number, pid = process.pid, target?: InboxEventKey): InboxRun | undefined {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('inbox batch limit must be positive')
     const targetSource = target?.source ?? null
     const targetId = target?.sourceEventId ?? null
@@ -500,6 +607,12 @@ export class Store {
   }
 
   finishInboxRun(id: number, now: number): boolean {
+    const result = this.finishInboxRunBody(id, now)
+    if (result) this.traceCommitted('inbox.run.end', { 'lofibot.inbox_run_id': id }, undefined, { status: 'finished' })
+    return result
+  }
+
+  private finishInboxRunBody(id: number, now: number): boolean {
     return this.atomic(() => {
       if (!this.closeInboxRun(id, now)) return false
       this.pruneInboxPayloads(id)
@@ -558,6 +671,7 @@ export class Store {
       `).run(readyAt, MAX_INBOX_ATTEMPTS, now, id, eventIds === undefined ? null : 1,
         eventIds === undefined ? null : JSON.stringify(eventIds))
       this.pruneInboxPayloads(id)
+      this.traceCommitted('inbox.run.' + (deferredIds.length && eventIds?.length === 0 ? 'held' : 'retry'), { 'lofibot.inbox_run_id': id, 'lofibot.retry_count': eventIds?.length, 'lofibot.held_count': deferredIds.length }, undefined, { status: deferredIds.length && eventIds?.length === 0 ? 'held' : 'retry', failed: !(deferredIds.length && eventIds?.length === 0) })
       return true
     })
   }
@@ -650,6 +764,26 @@ export class Store {
       this.afterCommitEffects = []
       if (committed) for (const effect of effects) effect()
     }
+  }
+
+  private traceCarrier(): TraceCarrier | undefined {
+    try { return normalizeTraceCarrier(this.tracing?.carrier()) } catch { return undefined }
+  }
+
+  private traceCommitted(name: string, attributes: TraceAttributes, data?: unknown, outcome?: TraceOutcome): void {
+    const parent = this.traceCarrier()
+    if (this.tracing) this.afterCommit(() => traceEvent(this.tracing, name, attributes, data, outcome, parent))
+  }
+
+  private traceOutbox(name: string, id: string, status: string, failed = false): void {
+    if (!this.tracing) return
+    const parent = this.traceCarrier()
+    this.afterCommit(() => {
+      try {
+        const row = this.db.prepare('SELECT status, ticket_id AS ticketId, channel FROM outbox WHERE id = ?').get(id) as { status: string; ticketId: string; channel: string } | undefined
+        if (row?.status === status) traceEvent(this.tracing, name, { 'lofibot.outbox_id': id, 'lofibot.ticket_id': row.ticketId, 'lofibot.channel': row.channel }, undefined, { status, failed }, parent)
+      } catch { /* Observation cannot invalidate the committed delivery. */ }
+    })
   }
 
   /** Run an in-memory side effect only if the outermost transaction commits. */
@@ -878,6 +1012,22 @@ export class Store {
     this.db.prepare(
       'INSERT INTO events(type, payload, created_at) VALUES(?, ?, ?)',
     ).run(type, JSON.stringify(payload), new Date().toISOString())
+    if (type === 'approval.requested' && payload && typeof payload === 'object') {
+      const request = payload as { ticketId?: unknown; approvalId?: unknown }
+      const parent = this.traceCarrier()
+      if (typeof request.ticketId === 'string' && typeof request.approvalId === 'string' && parent) {
+        this.putDoc('approval_trace_parent', JSON.stringify([request.ticketId, request.approvalId]), parent)
+      }
+    }
+    if (this.tracing) this.afterCommit(() => {
+      try {
+        const data = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+        const outcome = Object.getOwnPropertyDescriptor(data, 'outcome')?.value
+        const kind = Object.getOwnPropertyDescriptor(data, 'kind')?.value
+        const status = typeof outcome === 'string' ? outcome : typeof kind === 'string' ? kind : 'committed'
+        traceEvent(this.tracing, 'domain.' + type, {}, payload, { status, failed: status === 'failed' })
+      } catch { /* Best effort after commit. */ }
+    })
   }
 
   listEvents(): { type: DomainEventName; payload: unknown; createdAt: string }[] {
@@ -1054,26 +1204,41 @@ export class Store {
     return result.changes === 1
   }
 
-  enqueueOutbox(row: OutboxRow): void {
+  claimMarketReport(key: string): boolean {
     this.assertWritable()
-    this.db.prepare(
-      `INSERT INTO outbox(
-         id, reply_id, ticket_id, channel, thread, target, text, status,
-         idempotency_key, attempts, next_attempt_at, external_id, error, created_at, sent_at
-       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL)`,
-    ).run(
-      row.id,
-      row.replyId,
-      row.ticketId,
-      row.channel,
-      row.thread,
-      JSON.stringify(row.target),
-      row.text,
-      row.status,
-      row.idempotencyKey ?? row.replyId,
-      row.attempts ?? 0,
-      row.createdAt,
-    )
+    const result = this.db.prepare(`
+      INSERT INTO documents (kind, id, payload) VALUES ('market_report_claim', ?, '{}')
+      ON CONFLICT (kind, id) DO NOTHING
+    `).run(key)
+    return result.changes === 1
+  }
+
+  enqueueOutbox(row: OutboxRow): void {
+    this.atomic(() => {
+      this.assertWritable()
+      this.db.prepare(
+        `INSERT INTO outbox(
+           id, reply_id, ticket_id, channel, thread, target, text, status,
+           idempotency_key, attempts, next_attempt_at, external_id, error, created_at, sent_at
+         ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL)`,
+      ).run(
+        row.id,
+        row.replyId,
+        row.ticketId,
+        row.channel,
+        row.thread,
+        JSON.stringify(row.target),
+        row.text,
+        row.status,
+        row.idempotencyKey ?? row.replyId,
+        row.attempts ?? 0,
+        row.createdAt,
+      )
+      let parent
+      try { parent = normalizeTraceCarrier(this.tracing?.carrier()) } catch { /* Optional observation. */ }
+      if (parent) this.putDoc('outbox_trace_parent', row.id, parent)
+      this.traceOutbox('outbox.enqueue', row.id, row.status)
+    })
   }
 
   listOutbox(status?: OutboxRow['status']): OutboxRow[] {
@@ -1124,6 +1289,7 @@ export class Store {
     const result = this.db.prepare(
       `UPDATE outbox SET status = 'sending', sending_pid = ? WHERE id = ? AND status = 'pending'`,
     ).run(process.pid, id)
+    if (Number(result.changes ?? 0) > 0) this.traceOutbox('outbox.claim', id, 'sending')
     return Number(result.changes ?? 0) > 0
   }
 
@@ -1132,6 +1298,7 @@ export class Store {
     this.db.prepare(
       `UPDATE outbox SET status = 'sent', sending_pid = NULL, external_id = ?, sent_at = ?, next_attempt_at = NULL WHERE id = ?`,
     ).run(externalId ?? null, new Date().toISOString(), id)
+    this.traceOutbox('outbox.receipt', id, 'sent')
   }
 
   /** Persist adapter progress without releasing the row while its send is active. */
@@ -1148,6 +1315,7 @@ export class Store {
     this.db.prepare(
       `UPDATE outbox SET status = 'pending', sending_pid = NULL, error = ?, next_attempt_at = ?, attempts = ? WHERE id = ?`,
     ).run(error, nextAttemptAt, attempts, id)
+    this.traceOutbox('outbox.retry', id, 'pending', true)
   }
 
   markOutboxFailed(id: string, error: string): void {
@@ -1155,6 +1323,7 @@ export class Store {
     this.db.prepare(
       `UPDATE outbox SET status = 'failed', sending_pid = NULL, error = ?, next_attempt_at = NULL WHERE id = ?`,
     ).run(error, id)
+    this.traceOutbox('outbox.failed', id, 'failed', true)
   }
 
   markOwnedOutboxUnknownOutcome(id: string, externalId?: string): void {
@@ -1165,6 +1334,7 @@ export class Store {
         external_id = COALESCE(external_id, ?)
       WHERE id = ? AND status = 'sending' AND sending_pid = ?
     `).run(externalId ?? null, id, process.pid)
+    this.traceOutbox('outbox.unknown_outcome', id, 'unknown_outcome', true)
   }
 
   /** Mid-send rows after a crash: unknown outcome until the owner releases retry. */

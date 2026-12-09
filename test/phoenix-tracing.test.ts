@@ -33,7 +33,7 @@ it('exports nested OpenInference spans with redacted bounded payloads and origin
   expect(String(model.attributes['input.value']).length).toBeLessThanOrEqual(16_384)
 })
 
-it('isolates overlapping turn parents and preserves thrown error identity without exception text', async () => {
+it('isolates overlapping turn parents and preserves thrown error identity and exports actionable exception details', async () => {
   const { exporter, tracing } = setup()
   const error = new Error('unknown-private-value')
   await Promise.all(['a', 'b'].map(id => tracing.run(id, 'CHAIN', {}, undefined, async () => {
@@ -45,8 +45,12 @@ it('isolates overlapping turn parents and preserves thrown error identity withou
   for (const child of spans.filter(span => span.name === 'tool.invoke')) {
     expect(spans.some(root => ['a', 'b'].includes(root.name) && root.spanContext().spanId === child.parentSpanContext?.spanId && root.spanContext().traceId === child.spanContext().traceId)).toBe(true)
     expect(child.status.code).toBe(2)
+    expect(child.status.message).toBe('unknown-private-value')
+    expect(child.attributes['error.type']).toBe('Error')
+    expect(child.attributes['error.message']).toBe('unknown-private-value')
+    expect(child.attributes['error.stack']).toContain('unknown-private-value')
   }
-  expect(JSON.stringify(spans.map(span => ({ attributes: span.attributes, status: span.status, events: span.events })))).not.toContain('unknown-private-value')
+
 })
 
 it('does not initialize tracing by default or for unsafe endpoints', () => {
@@ -169,4 +173,14 @@ it('redacts known boolean credentials while retaining benign primitive types', a
   const attributes = exporter.getFinishedSpans()[0]!.attributes
   expect(JSON.parse(String(attributes['input.value']))).toEqual({ flag: '[redacted]', text: '[redacted]', benign: true, ordinary: 42 })
   expect(JSON.parse(String(attributes['output.value']))).toBe('[redacted]')
+})
+
+it('exports measured model usage as OpenInference counters without guessing missing usage', async () => {
+  const { tracing, exporter } = setup()
+  await tracing.run('model.complete', 'LLM', {}, {}, async () => ({ text: 'done', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }))
+  await tracing.run('model.complete', 'LLM', {}, {}, async () => ({ text: 'unknown' }))
+  await tracing.flush()
+  const [measured, unknown] = exporter.getFinishedSpans()
+  expect(measured?.attributes).toMatchObject({ 'llm.token_count.prompt': 100, 'llm.token_count.completion': 20, 'llm.token_count.total': 120 })
+  expect(unknown?.attributes).not.toHaveProperty('llm.token_count.total')
 })

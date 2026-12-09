@@ -543,10 +543,11 @@ describe('Runtime service integration', () => {
     expect(launch[0]!.text).toContain('launch reply from ci')
     const result = replies.filter(reply => reply.purpose === 'result')
     expect(result).toHaveLength(1)
-    expect(result[0]!.text).toContain('result from owner')
+    expect(result[0]!.text).toBe('ready: login timeout fixed')
     expect(runtime.store.listOutbox().filter(row => row.replyId === result[0]!.id)).toHaveLength(1)
 
-    // The follow-up after the Worker report went to the first shard only.
+    // The immutable report is retained only by its owner shard, without a
+    // second Router model turn rewriting the approved result.
     const journal = (session: string) => runtime.store
       .listMessages(session)
       .map(row => row.body)
@@ -555,7 +556,7 @@ describe('Runtime service integration', () => {
     expect(journal('router:topic')).not.toContain('REPORT')
     expect(journal('router')).not.toContain('REPORT')
     expect(journal('router:topic')).toContain('does not own ticket')
-    expect(routerTurns.at(-1)).toBe('router:ci')
+    expect(routerTurns).toEqual(['router:ci', 'router:topic', 'router:later'])
   })
 
   it('rejects non-owner shard replies and terminal calls without side effects', async () => {

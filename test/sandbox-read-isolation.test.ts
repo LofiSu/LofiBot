@@ -188,6 +188,37 @@ const REAL_DARWIN_SANDBOX = process.platform === 'darwin'
  * the real macOS sandbox with strict mode and skips where it is unavailable.
  */
 describe.skipIf(!REAL_DARWIN_SANDBOX)('strict read isolation smoke (macOS)', () => {
+  it('reads and writes its workspace through a symlinked root without exposing siblings', async () => {
+    const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'lofibot-alias-'))
+    const alias = `${base}-alias`
+    fs.symlinkSync(base, alias, 'dir')
+    const outside = path.join(base, 'outside.txt')
+    fs.writeFileSync(outside, 'outside-marker')
+    try {
+      const env = new LocalEnv(path.join(alias, 'state'), {
+        timeoutMs: 15_000,
+        sandbox: { enabled: true, readIsolation: true, allowNetwork: false },
+        env: { PATH: process.env.PATH, HOME: os.homedir() },
+        allowlist: ['PATH', 'HOME'],
+      })
+      const result = await env.bash('alias', 'pwd && printf workspace-ok > probe.txt && cat probe.txt')
+      expect(result.code, result.stderr).toBe(0)
+      expect(result.stdout).toContain('workspace-ok')
+      expect(result.stderr).not.toContain('getcwd')
+      await env.writeFile('alias', 'probe.cjs', "console.log(require('./input.json').value)")
+      await env.writeFile('alias', 'input.json', '{"value":"module-ok"}')
+      const node = await env.bash('alias', `${JSON.stringify(process.execPath)} probe.cjs`)
+      expect(node.code, node.stderr).toBe(0)
+      expect(node.stdout).toContain('module-ok')
+      const denied = await env.bash('alias', `cat ${JSON.stringify(outside)}`)
+      expect(denied.code).not.toBe(0)
+      expect(denied.stdout).not.toContain('outside-marker')
+    } finally {
+      fs.rmSync(alias, { force: true })
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('non-strict mode still denies reads of configured credential hide paths', async () => {
     const secretDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-hide-darwin-'))
     const secretFile = path.join(secretDir, 'hosts.yml')

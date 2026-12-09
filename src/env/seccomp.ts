@@ -194,14 +194,29 @@ function darwinProfile(policy: SandboxPolicy, execPath: string): string {
     // macOS aborts even `/bin/echo` under the strict subpath allowlist.
     lines.push('(allow file-read* (literal "/"))')
     for (const dir of darwinReadPaths(policy, execPath)) {
-      lines.push(`(allow file-read* (subpath ${sbplString(dir)}))`)
+      // Seatbelt matches canonical filesystem paths. Retain the lexical rule
+      // for resolving aliases, and grant the same root's actual target.
+      for (const root of new Set([dir, canonicalRoot(dir)])) {
+        lines.push(`(allow file-read* (subpath ${sbplString(root)}))`)
+        // Node resolves workspace modules by lstat-ing each ancestor. Permit
+        // metadata on those directories, not their listings or file contents.
+        let ancestor = path.dirname(root)
+        while (ancestor !== path.dirname(ancestor)) {
+          lines.push(`(allow file-read-metadata (literal ${sbplString(ancestor)}))`)
+          ancestor = path.dirname(ancestor)
+        }
+      }
     }
   } else {
     // Compatibility default: today's sandbox allows all host reads.
     lines.push('(allow file-read*)')
   }
   lines.push(...hideDenies)
-  for (const dir of new Set(writes)) lines.push(`(allow file-write* (subpath ${sbplString(dir)}))`)
+  for (const dir of new Set(writes)) {
+    for (const root of new Set([dir, canonicalRoot(dir)])) {
+      lines.push(`(allow file-write* (subpath ${sbplString(root)}))`)
+    }
+  }
   lines.push('(allow file-write* (literal "/dev/null"))')
   lines.push(policy.allowNetwork ? '(allow network*)' : '(deny network*)')
   return `${lines.join('\n')}\n`

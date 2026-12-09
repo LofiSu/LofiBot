@@ -53,6 +53,7 @@ export interface ConnectorDraft {
   url?: string
   participants?: string[]
   labels?: string[]
+  attachments?: { id: string; filename: string; mimeType: string; size: number }[]
   /**
    * The provider adapter's deterministic usefulness signal. The wake policy
    * still applies admission, quiet hours, caps, and a target-thread check.

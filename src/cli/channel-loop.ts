@@ -91,6 +91,8 @@ export function coalesceTriggers(triggers: readonly Trigger[]): Trigger[] {
       && trigger.actor.id === previous.actor.id
       && trigger.channel?.thread === previous.channel?.thread
       && trigger.channel?.address?.group == null
+      && !previous.meta.attachmentCount
+      && !trigger.meta.attachmentCount
     ) {
       previous.text = `${previous.text}\n${trigger.text}`
       previous.at = trigger.at
@@ -140,6 +142,7 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
   const maxBackoffMs = Math.max(intervalMs, options.maxBackoffMs ?? 30_000)
   const ingressLimit = residentIngressLimitFromEnv(process.env)
   const log = (line: string): void => runtime.log.info(line)
+  runtime.setImessageAttachmentApi(api)
 
   const outbox = new Outbox(
     runtime.store,
@@ -235,6 +238,7 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
       }
       if (options.once === true) {
         if (runtime.usesDurableInbox) await runtime.drainInbox()
+        else await runtime.jobsSettled()
         reason = 'once'
         break
       }
@@ -245,6 +249,7 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
       await sleep(delay, options.signal)
     }
   } finally {
+    runtime.setImessageAttachmentApi(undefined)
     outbox.stop()
     try {
       await outbox.flush()

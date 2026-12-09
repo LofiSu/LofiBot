@@ -52,6 +52,9 @@ export class GoogleInvalidPageTokenError extends Error {
 export interface GoogleWorkspaceApi {
   fetch(service: GoogleService, query: GoogleFetchQuery): Promise<ConnectorDraft[]>
   fetchPage?(service: GoogleService, query: GoogleFetchQuery): Promise<GoogleFetchPage>
+  readGmailAttachment?(messageId: string, attachmentId: string): Promise<{ data: string; size: number }>
+  readDriveFile?(fileId: string): Promise<{ data: Uint8Array; mimeType: string }>
+  findDriveFiles?(name: string): Promise<ConnectorDraft[]>
 }
 
 export interface HttpGoogleWorkspaceApiOptions {
@@ -63,6 +66,7 @@ export interface HttpGoogleWorkspaceApiOptions {
 }
 
 const API_BASE = 'https://www.googleapis.com'
+const DRIVE_READ_LIMIT = 100_000_000
 const DRIVE_FIELDS = [
   'nextPageToken',
   'files(id,name,description,mimeType,modifiedTime,createdTime,webViewLink,shared,trashed',
@@ -92,6 +96,78 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
 
   async fetch(service: GoogleService, query: GoogleFetchQuery): Promise<ConnectorDraft[]> {
     return (await this.fetchPage(service, query)).drafts
+  }
+
+  async readGmailAttachment(messageId: string, attachmentId: string): Promise<{ data: string; size: number }> {
+    const path = `/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`
+    const result = record(await this.get(path, {}))
+    const data = str(result.data)
+    const size = Number(result.size)
+    if (!data || !Number.isSafeInteger(size) || size < 0 || size > 1_000_000 || data.length > 1_400_000) {
+      throw new Error('Gmail attachment is empty, malformed, or exceeds the 1 MB read limit')
+    }
+    return { data, size }
+  }
+
+  async readDriveFile(fileId: string): Promise<{ data: Uint8Array; mimeType: string }> {
+    const path = `/drive/v3/files/${encodeURIComponent(fileId)}`
+    const url = new URL(`${this.apiBase}${path}`)
+    url.searchParams.set('alt', 'media')
+    url.searchParams.set('supportsAllDrives', 'true')
+    let response = await this.request(url, undefined, true)
+    if (response.status === 401) {
+      this.tokenProvider.invalidate()
+      response = await this.request(url, undefined, false)
+    }
+    if (!response.ok) throw new Error(`google api ${path} failed status=${response.status}`)
+    const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim() ?? 'application/octet-stream'
+    if (mimeType.startsWith('application/vnd.google-apps.')) {
+      throw new Error('Google Workspace native files require export; direct Drive download is unavailable')
+    }
+    const declared = Number(response.headers.get('content-length'))
+    if (Number.isFinite(declared) && declared > DRIVE_READ_LIMIT) {
+      await response.body?.cancel()
+      throw new Error('Drive file exceeds the 100 MB read limit')
+    }
+    if (!response.body) throw new Error('Drive file response has no body')
+    const chunks: Uint8Array[] = []
+    let size = 0
+    for await (const chunk of response.body) {
+      size += chunk.length
+      if (size > DRIVE_READ_LIMIT) {
+        await response.body.cancel().catch(() => {})
+        throw new Error('Drive file exceeds the 100 MB read limit')
+      }
+      chunks.push(chunk)
+    }
+    if (size === 0) throw new Error('Drive file is empty')
+    return { data: Buffer.concat(chunks, size), mimeType }
+  }
+
+  async findDriveFiles(name: string): Promise<ConnectorDraft[]> {
+    const term = name.trim()
+    if (term.length < 2 || term.length > 120) throw new Error('Drive file search needs 2 to 120 characters')
+    const escaped = term.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+    const data = await this.get('/drive/v3/files', {
+      q: `name contains '${escaped}' and trashed = false`,
+      orderBy: 'modifiedTime desc',
+      pageSize: '50',
+      fields: DRIVE_FIELDS,
+      includeItemsFromAllDrives: 'true',
+      supportsAllDrives: 'true',
+    })
+    return arrayOf(data, 'files').slice(0, 50).flatMap(item => {
+      const file = record(item)
+      const id = str(file.id)
+      const modifiedAt = str(file.modifiedTime)
+      if (!id || !modifiedAt) return []
+      return [{ service: 'drive' as const, kind: 'file' as const, externalId: id,
+        title: oneLine(str(file.name) ?? 'Untitled file', 180),
+        text: oneLine(str(file.description) ?? '', 600),
+        occurredAt: modifiedAt, updatedAt: modifiedAt,
+        ...(str(file.webViewLink) ? { url: str(file.webViewLink)! } : {}),
+        labels: [str(file.mimeType) ?? 'file'], wake: false }]
+    })
   }
 
   async fetchPage(service: GoogleService, query: GoogleFetchQuery): Promise<GoogleFetchPage> {
@@ -205,8 +281,7 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
       const id = str(record(stub).id)
       if (!id) continue
       const message = record(await this.get(`/gmail/v1/users/me/messages/${encodeURIComponent(id)}`, {
-        format: 'metadata',
-        metadataHeaders: ['Subject', 'From', 'To', 'Date'],
+        format: 'full',
       }, query.signal))
       const headers = headerMap(message)
       const labels = arrayOf(message, 'labelIds')
@@ -223,11 +298,13 @@ export class HttpGoogleWorkspaceApi implements GoogleWorkspaceApi {
         kind: 'message',
         externalId: str(message.id) ?? id,
         title: subject,
-        text: oneLine([from ? `from=${from}` : '', str(message.snippet) ?? ''].filter(Boolean).join(' '), 600),
+        text: [from ? `from=${from}` : '', gmailBody(message.payload), gmailAttachments(message.payload),
+          str(message.snippet) ?? ''].filter(Boolean).join('\n').slice(0, 32_000),
         occurredAt,
         updatedAt: occurredAt,
         participants: splitAddresses(`${from},${to}`),
         labels,
+        attachments: gmailAttachmentMetadata(message.payload),
         wake: wanted,
         ...(wanted ? { wakeReason: 'unread important mail' } : {}),
       })
@@ -429,6 +506,44 @@ function headerMap(message: Record<string, unknown>): Record<string, string> {
     if (name && value) headers[name] = value
   }
   return headers
+}
+
+function gmailParts(payload: unknown): Record<string, unknown>[] {
+  const root = record(payload)
+  return [root, ...arrayOf(root, 'parts').flatMap(gmailParts)]
+}
+
+function gmailBody(payload: unknown): string {
+  const parts = gmailParts(payload)
+  const preferred = parts.filter(part => str(part.mimeType)?.toLowerCase() === 'text/plain'
+    && !str(part.filename))
+  const selected = preferred.length ? preferred : parts.filter(part =>
+    str(part.mimeType)?.toLowerCase() === 'text/html' && !str(part.filename))
+  return selected.map(part => {
+    const data = str(record(part.body).data)
+    if (!data || data.length > 48_000) return ''
+    const decoded = Buffer.from(data, 'base64url').toString('utf8')
+    return str(part.mimeType)?.toLowerCase() === 'text/html'
+      ? decoded.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+      : decoded
+  }).filter(Boolean).join('\n').slice(0, 30_000)
+}
+
+function gmailAttachments(payload: unknown): string {
+  return gmailAttachmentMetadata(payload).map(part =>
+    `attachment=${part.filename} mime=${part.mimeType} size=${part.size}`)
+    .join('\n')
+}
+
+function gmailAttachmentMetadata(payload: unknown): NonNullable<ConnectorDraft['attachments']> {
+  return gmailParts(payload).flatMap(part => {
+    const filename = str(part.filename)
+    const body = record(part.body)
+    const id = str(body.attachmentId)
+    if (!filename || !id) return []
+    return [{ id, filename, mimeType: str(part.mimeType) ?? 'application/octet-stream',
+      size: Number(body.size) || 0 }]
+  })
 }
 
 function splitAddresses(value: string): string[] {

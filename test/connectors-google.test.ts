@@ -87,6 +87,22 @@ describe('Google OAuth token provider', () => {
 })
 
 describe('Google Workspace mapping', () => {
+  it('searches older Drive files by escaped name without a modified-time filter', async () => {
+    let searched: URL | undefined
+    const api = new HttpGoogleWorkspaceApi(fixedToken, {
+      apiBase: 'https://example.test',
+      fetch: async input => {
+        searched = new URL(String(input))
+        return new Response(JSON.stringify({ files: [{ id: 'old-1', name: "Owner's video.mp4",
+          mimeType: 'video/mp4', modifiedTime: '2020-01-01T00:00:00.000Z' }] }))
+      },
+    })
+    const found = await api.findDriveFiles("Owner's video")
+    expect(searched?.searchParams.get('q')).toBe("name contains 'Owner\\'s video' and trashed = false")
+    expect(found).toMatchObject([{ externalId: 'old-1', labels: ['video/mp4'] }])
+    await expect(api.findDriveFiles('x')).rejects.toThrow(/2 to 120/)
+  })
+
   it('sends continuation tokens for Gmail, Drive, Calendar, and Tasks pages', async () => {
     const services = ['gmail', 'drive', 'calendar', 'tasks'] as const
     for (const service of services) {
@@ -221,6 +237,10 @@ describe('Google Workspace mapping', () => {
               { name: 'From', value: 'Billing <billing@example.com>' },
               { name: 'To', value: 'owner@example.com' },
             ],
+            parts: [
+              { mimeType: 'text/plain', body: { data: Buffer.from('Please review the full invoice by Friday.').toString('base64url') } },
+              { mimeType: 'application/pdf', filename: 'invoice.pdf', body: { attachmentId: 'a1', size: 2048 } },
+            ],
           },
         }), { status: 200 })
       }
@@ -241,8 +261,11 @@ describe('Google Workspace mapping', () => {
       wakeReason: 'unread important mail',
     })
     expect(record?.participants).toEqual(['billing@example.com', 'owner@example.com'])
+    expect(record?.attachments).toMatchObject([{ id: 'a1', filename: 'invoice.pdf', size: 2048 }])
+    expect(record?.text).toContain('Please review the full invoice by Friday.')
+    expect(record?.text).toContain('attachment=invoice.pdf mime=application/pdf size=2048')
     expect(seen.some(url => url.includes('/gmail/v1/users/me/messages?q=after'))).toBe(true)
-    expect(seen.some(url => url.includes('format=metadata'))).toBe(true)
+    expect(seen.some(url => url.includes('format=full'))).toBe(true)
   })
 
   it('maps an imminent calendar event and leaves a distant event without a wake', async () => {

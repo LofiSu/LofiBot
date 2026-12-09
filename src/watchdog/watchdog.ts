@@ -189,7 +189,15 @@ export class Watchdog {
 
   private fail(hit: StuckAssignment): void {
     this.nudged.delete(hit.assignmentId)
-    const text = hit.reason === 'failed-jobs' ? this.rules.reasons['failed-jobs'] : this.rules.reasons.stale
+    const fallback = hit.reason === 'failed-jobs' ? this.rules.reasons['failed-jobs'] : this.rules.reasons.stale
+    const assignment = this.opts.store.getDoc<Ticket>('ticket', hit.ticketId)?.assignments
+      .find(item => item.id === hit.assignmentId)
+    const startedAt = Date.parse(assignment?.startedAt ?? '')
+    const modelFailure = this.opts.journal.history(hit.sessionId).reverse().find(entry =>
+      entry.kind === 'error' && entry.content?.startsWith('model error: ')
+      && Number.isFinite(startedAt) && Number.isFinite(Date.parse(entry.t ?? ''))
+      && Date.parse(entry.t!) >= startedAt)?.content
+    const text = modelFailure ? `${fallback}; ${modelFailure.slice(0, 1200)}` : fallback
     const result = this.opts.engine.watchdogFail(hit.ticketId, text)
     // A watchdog fail is a terminal path: roll back the speculative workdir too.
     this.opts.settle?.(hit.sessionId, result.verdict)

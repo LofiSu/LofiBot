@@ -297,7 +297,9 @@ it('records a failed approval continuation when the resumed worker model fails',
     expect(drain).toHaveBeenCalled()
     expect(frames).toEqual([expect.objectContaining({
       type: 'approval.decided',
-      continuations: [expect.objectContaining({ approvalId, state: 'failed', replies: [] })],
+      continuations: [expect.objectContaining({ approvalId, state: 'failed', replies: [expect.objectContaining({
+        text: expect.stringContaining('fixture provider unavailable'),
+      })] })],
     })])
     expect(runtime.store.getDoc<Ticket>('ticket', id)?.collab?.approvals?.[0]?.status).toBe('approved')
   } finally {

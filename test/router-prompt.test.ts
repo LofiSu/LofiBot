@@ -63,8 +63,9 @@ describe('router prompt', () => {
 
   it('tells the Router to deliver only reports authorized by the harness', () => {
     const prompt = systemPrompt('router')
-    expect(prompt).toContain('For a REPORT marked deliver=true by the harness, call reply_user once')
-    expect(prompt).toContain('For a REPORT marked deliver=false, keep it internal.')
+    expect(prompt).toContain('Gate-approved Worker reports are delivered unchanged through your authority')
+    expect(prompt).toContain('Reports marked deliver=false remain internal.')
+    expect(prompt).toContain('Market-close occurrences deliver only through structured Worker reports.')
     expect(prompt).toContain('Handle separately issued owner clarification requests through the existing approval flow.')
     expect(systemPrompt('worker')).toContain('call request_approval with clarification=true and the exact question before ending the task')
     expect(systemPrompt('worker')).toContain('If a normal (non-speculative) ticket is blocked')

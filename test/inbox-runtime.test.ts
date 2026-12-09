@@ -422,3 +422,88 @@ it('leaves a deferred inbox trigger for its event claim during startup recovery'
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('does not execute a canceled follow-up that was durably queued before cancellation', async () => {
+  const home = tempHome()
+  let checks = 0
+  const runtime = Runtime.create({ home, jobDelayMs: 0, model: new ScriptedModel(request => {
+    if (lastPrompt(request).includes('must-not-run-after-cancel')) checks += 1
+    return { text: 'Done' }
+  }) })
+  try {
+    runtime.start({ inbox: true })
+    const at = new Date().toISOString()
+    runtime.store.putDoc('ticket', 'canceled-check', {
+      id: 'canceled-check', title: 'A canceled reminder', brief: 'check later',
+      mandate: { strength: 'explicit', policyVersion: 'policy-v1', scope: 'check later', actor: { source: 'cli', id: 'you' }, basis: 'addressed' },
+      threadKeys: ['cli:local'], channels: [{ source: 'cli', thread: 'local' }], inputs: [],
+      assignments: [{ id: 'old', state: 'ended', speculative: false, report: { kind: 'waiting', text: 'waiting' } }],
+      speculative: false, originTriggerId: 'initial', createdAt: at,
+    })
+    runtime.store.scheduleFollowUp({ id: 'cancel-this', ticketId: 'canceled-check', dueAt: Date.now(), instruction: 'must-not-run-after-cancel' })
+    runtime.store.fireDueFollowUps(Date.now(), () => true)
+    expect(runtime.store.cancelFollowUp('canceled-check', 'cancel-this')).toBe(true)
+    await runtime.drainInbox()
+    expect(checks).toBe(0)
+    expect(runtime.store.getFollowUp('canceled-check', 'cancel-this')?.state).toBe('canceled')
+  } finally { await runtime.finish(); rmSync(home, { recursive: true, force: true }) }
+})
+
+it.each([1, 2])('allows the last of %s claimed follow-ups to complete its ticket', async count => {
+  const home = tempHome()
+  const reported = new Set<string>()
+  const runtime = Runtime.create({ home, jobDelayMs: 0, model: new ScriptedModel(request => {
+    const prompt = lastPrompt(request)
+    if (request.role === 'worker' && !reported.has(prompt)) {
+      reported.add(prompt)
+      return { toolCalls: [{ id: 'finish-current-check', name: 'report_to_router', args: { kind: 'ready', deliver: false, text: 'Current one-shot check completed' } }] }
+    }
+    return { text: 'Done' }
+  }) })
+  try {
+    runtime.start({ inbox: true })
+    runtime.store.putDoc('ticket', 'final-check', {
+      id: 'final-check', title: 'Final check', brief: 'Check once',
+      mandate: { strength: 'explicit', policyVersion: 'policy-v1', scope: 'Check once', actor: { source: 'cli', id: 'you' }, basis: 'addressed' },
+      threadKeys: ['cli:local'], channels: [{ source: 'cli', thread: 'local' }], inputs: [],
+      assignments: [{ id: 'prior', state: 'ended', speculative: false, report: { kind: 'waiting', text: 'waiting' } }],
+      speculative: false, originTriggerId: 'initial', createdAt: new Date().toISOString(),
+    })
+    for (let index = 0; index < count; index++) runtime.store.scheduleFollowUp({ id: `final-${index}`, ticketId: 'final-check', dueAt: Date.now() - count + index, instruction: `Finish one-shot check ${index}` })
+    await runtime.drainInbox()
+    expect(reported.size).toBe(count)
+    expect(runtime.store.getDoc<{ ended?: { outcome: string } }>('ticket', 'final-check')?.ended?.outcome).toBe('ready')
+    expect(runtime.store.hasOutstandingFollowUp('final-check')).toBe(false)
+  } finally { await runtime.finish(); rmSync(home, { recursive: true, force: true }) }
+})
+
+it('does not replay a handled occurrence recovered before inbox run completion', async () => {
+  const home = tempHome()
+  let repeated = 0
+  const runtime = Runtime.create({ home, jobDelayMs: 0, model: new ScriptedModel(request => {
+    if (lastPrompt(request).includes('already-handled-occurrence')) repeated += 1
+    return { text: 'Done' }
+  }) })
+  try {
+    runtime.start({ inbox: true })
+    await runtime.drainInbox()
+    runtime.store.putDoc('ticket', 'crash-after-handled', {
+      id: 'crash-after-handled', title: 'Two checks', brief: 'Check twice',
+      mandate: { strength: 'explicit', policyVersion: 'policy-v1', scope: 'Check twice', actor: { source: 'cli', id: 'you' }, basis: 'addressed' },
+      threadKeys: ['cli:local'], channels: [{ source: 'cli', thread: 'local' }], inputs: [],
+      assignments: [{ id: 'prior', state: 'ended', speculative: false, report: { kind: 'waiting', text: 'waiting' } }],
+      speculative: false, originTriggerId: 'initial', createdAt: new Date().toISOString(),
+    })
+    const completed = { id: 'handled', ticketId: 'crash-after-handled', dueAt: Date.now() - 1, instruction: 'already-handled-occurrence' }
+    runtime.store.scheduleFollowUp(completed)
+    runtime.store.scheduleFollowUp({ id: 'future', ticketId: completed.ticketId, dueAt: Date.now() + 180_000, instruction: 'Still pending' })
+    runtime.store.fireDueFollowUps(Date.now(), () => true)
+    const interrupted = runtime.store.claimInboxRun('owner', Date.now(), 1, 99_999_999)!
+    expect(interrupted.events).toHaveLength(1)
+    runtime.store.finishFollowUp(completed, Date.now())
+    expect(runtime.store.recoverInboxRuns(pid => pid !== 99_999_999, Date.now())).toBe(1)
+    await runtime.drainInbox()
+    expect(repeated).toBe(0)
+    expect(runtime.store.getFollowUp(completed.ticketId, 'future')?.state).toBe('pending')
+  } finally { await runtime.finish(); rmSync(home, { recursive: true, force: true }) }
+})

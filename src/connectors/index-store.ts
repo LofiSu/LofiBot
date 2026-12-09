@@ -202,6 +202,12 @@ export class ConnectorIndex {
         ? { participants: draft.participants.map(value => this.redact(value)) }
         : {}),
       ...(draft.labels?.length ? { labels: [...draft.labels] } : {}),
+      ...(draft.attachments?.length ? { attachments: draft.attachments.map(item => ({
+        id: item.id,
+        filename: this.redact(item.filename),
+        mimeType: item.mimeType,
+        size: item.size,
+      })) } : {}),
       ...(draft.wake === true ? { wake: true } : {}),
       ...(draft.wakeReason ? { wakeReason: oneLineText(this.redact(draft.wakeReason)) } : {}),
     }
@@ -212,6 +218,7 @@ function sameRecord(left: ConnectorRecord, right: ConnectorRecord): boolean {
   return left.updatedAt === right.updatedAt
     && left.title === right.title
     && left.text === right.text
+    && JSON.stringify(left.attachments) === JSON.stringify(right.attachments)
     && left.wake === right.wake
     && left.wakeReason === right.wakeReason
 }

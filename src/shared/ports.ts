@@ -19,7 +19,10 @@ export interface EnvRunOptions {
 export interface EnvPort {
   bash(workerId: string, command: string, opts?: EnvRunOptions): Promise<{ code: number; stdout: string; stderr: string }>
   writeFile(workerId: string, relativePath: string, body: string, opts?: EnvRunOptions): Promise<string>
+  writeBinaryFile?(workerId: string, relativePath: string, body: Uint8Array, opts?: EnvRunOptions): Promise<string>
   readFile(workerId: string, relativePath: string, opts?: EnvRunOptions): Promise<string>
+  /** Fixed-command media inspection inside the current worker workspace. */
+  inspectVideo?(workerId: string, relativePath: string, opts?: EnvRunOptions): Promise<{ probe: unknown; decoded: boolean; decodeError?: string }>
   /** Delete a speculative scratch workspace. Presence means bash/write can be isolated. */
   discardIsolated?(workerId: string): void
   /** Move a speculative scratch workspace into the durable worker directory. */
@@ -54,6 +57,9 @@ export type AssessmentOutcome =
 
 export const rolePortBrand: unique symbol = Symbol('rolePort')
 
+/** A host-approved report must not be shortened by chat presentation rules. */
+export interface ReplyOptions { preserveContent?: boolean }
+
 /**
  * Commands a router session may use.
  * `reply`, `decide`, and `receive` live only here.
@@ -63,7 +69,7 @@ export interface RouterPorts {
   receive(trigger: Trigger): ReceiveResult
   decide(triggerId: string, outcome: AssessmentOutcome): Decision
   /** Reply to the Thread that produced the input; falls back to the Ticket's first Channel. */
-  reply(ticketId: string, text: string, purpose: string, threadKey?: string, previewId?: string): void
+  reply(ticketId: string, text: string, purpose: string, threadKey?: string, previewId?: string, options?: ReplyOptions): void
   /** End a live ticket and its running assignment. Router-owned. */
   stop(ticketId: string, reason: string): void
   subscribe(ticketId: string, threadKey: string, opts?: { contextOnly?: boolean }): void

@@ -1,9 +1,36 @@
-# Local model and tool debugging with Phoenix
+# Local Agent traces and optional Phoenix export
 
 LofiBot can export M1 Harness turns, model requests and tool calls to a local
 [Arize Phoenix](https://github.com/Arize-ai/phoenix) instance. Tracing is opt-in.
 It uses a private OpenTelemetry provider and OTLP HTTP **protobuf**, which
 Phoenix accepts at `/v1/traces`. It does not change your model endpoint.
+
+The local Trace panel reads original JSONL directly, including full model/tool
+inputs, outputs, errors and measured token usage. Start it against the Agent
+home used for your task:
+
+```bash
+pnpm trace:ui --raw-dir /absolute/path/to/agent-home/traces
+```
+
+Open <http://127.0.0.1:8768>. Phoenix need not be running for local originals.
+The panel uses one colored execution tree, supports folding and inline JSON,
+and downloads one merged JSONL per execution. The read-only export is also
+available at `/api/traces/<trace-id>/jsonl`. Older collector-only records remain
+available and are labeled separately; previously clipped data cannot be recovered.
+
+When `LOFIBOT_TRACE_ENABLED=1`, Runtime writes original journals to
+`LOFIBOT_HOME/traces`; `LOFIBOT_TRACE_RAW_DIR` selects another directory. Each
+writer has its own append-only file so large concurrent writes cannot interleave.
+The panel joins them by trace/span ID, including across process restarts.
+Local originals are unfiltered and are not limited by collector text/array sizes.
+They preserve the actual JSON-compatible values presented to tracing; they cannot
+restore anything a business tool already omitted before returning its result.
+Accessors/cycles/unsupported values use explicit tagged representations rather
+than running arbitrary getters or `toJSON`. Local files are private to the OS
+user by default. Local writes are asynchronous; a write failure reports a
+diagnostic without failing the task. Abrupt termination or disk failure can
+still leave incomplete records, which are not evidence of a successful task.
 
 ## Start a persistent local Phoenix
 
@@ -38,9 +65,8 @@ LOFIBOT_TRACE_ENABLED=1 pnpm lofibot chat "请列出当前任务及其状态"
 LOFIBOT_TRACE_ENABLED=1 pnpm lofibot serve --imessage
 ```
 
-Intake assessment and policy classification are not traced. If intake ignores a
-prompt, no Harness turn runs and no model/tool trace is created. Check the CLI
-disposition or task/status panel first when a command produces no trace.
+An ignored prompt may have only intake/assessment events and no Harness model
+turn. Check the recorded disposition before treating that as a model failure.
 
 Open <http://127.0.0.1:6006>, select project **lofibot**, and inspect a trace:
 
@@ -57,21 +83,22 @@ Only HTTP loopback URLs with that exact path and without credentials, query or
 fragment are accepted. Other settings disable tracing. Set
 `LOFIBOT_TRACE_ENABLED=0` (or unset it) to disable tracing entirely.
 
-The runtime redactor runs before capture. Sensitive object keys (including
+For the optional collector export, the runtime redactor runs before capture.
+Sensitive object keys (including
 passwords, tokens, cookies, authorization and error/stack fields) are masked;
 JSON embedded in message/tool text is also inspected. Binary/image fields and
-data URLs are omitted. Errors appear as **ERROR** status without raw exception
-messages or stacks. Credential filtering is best-effort: arbitrary secrets in
+data URLs are omitted. Error type, message and stack are exported through explicit
+diagnostic attributes with credential filtering. Credential filtering is best-effort: arbitrary secrets in
 ordinary prose cannot all be recognized. Local traces can still contain private
 conversation and tool data; inspect them locally as intended.
 
-Capture is bounded: at most 256 visited values, depth 8, 64 children per
+Collector capture is bounded: at most 256 visited values, depth 8, 64 children per
 container, 4,096 characters per string and 16,384 per JSON payload. Oversized
 JSON/text is omitted or represented by a valid JSON truncation envelope.
 JavaScript enumerates the object's own key names; only the first 64 selected
 string properties have their descriptors read, with accessors omitted. The model
 receives the original request and tools retain their original results; these
-limits apply only to tracing.
+limits apply only to the collector copy, not the original local JSONL.
 
 ## When traces do not appear
 
@@ -87,9 +114,9 @@ limits apply only to tracing.
   has a one-second timeout, and drops spans when full or export fails. No task retry
   or collector-health dependency is added to Agent execution. Normal runtime
   shutdown gives export up to 1.2 seconds; forced termination can lose traces.
-- Only local Harness `complete` requests and its tool calls are covered in
-  this first integration. Intake assessment, policy classification, visible preview
-  streaming, background memory work, remote agents and Outbox delivery are not traced.
-  Use the existing status panel for delivery state.
+- Local traces also cover instrumented inbox, timer, recovery, memory and Outbox
+  events. An Outbox receipt proves that delivery adapter's result, not business
+  acceptance. Do not infer remote-agent or visible-preview coverage from local
+  Harness `complete` spans.
 
 Tracing is an execution viewer, not a breakpoint debugger or replay system.

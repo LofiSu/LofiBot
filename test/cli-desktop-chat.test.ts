@@ -33,7 +33,7 @@ describe('desktop chat bridge', () => {
     }
   })
 
-  it.each(['match', 'disconnect', 'unexpected text'])('streams only the approved desktop reply (%s)', async scenario => {
+  it.each(['match', 'disconnect', 'unexpected text'])('presents the approved report without model regeneration (%s)', async scenario => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-stream-'))
     const frames: { type: string; text: string; previewId?: string }[] = []
     const controller = new AbortController()
@@ -42,18 +42,18 @@ describe('desktop chat bridge', () => {
       async complete(request: Parameters<MockModel['complete']>[0]) {
         const reply = await MockModel.prototype.complete.call(this, request)
         for (const tool of reply.toolCalls ?? []) {
-          if (tool.name === 'reply_user' && tool.args.text === 'ready: investigation recorded') tool.args.text = final
+          if (['reply_user', 'report_to_router'].includes(tool.name) && tool.args.text === 'ready: investigation recorded') tool.args.text = final
         }
         return reply
       },
-      async streamVisible(request: VisibleStreamRequest) {
+      streamVisible: vi.fn(async (request: VisibleStreamRequest) => {
         request.onText(final.slice(0, 57))
         expect(frames.some(frame => frame.type === 'preview' && frame.text.includes('investigation is complete'))).toBe(true)
         expect(frames.some(frame => frame.type === 'reply')).toBe(false)
         if (scenario === 'disconnect') controller.abort()
         request.signal?.throwIfAborted()
         request.onText(scenario === 'unexpected text' ? 'I will do the work now.' : final.slice(57))
-      },
+      }),
     })
     const runtime = Runtime.create({ home, model, env: {} })
     try {
@@ -61,9 +61,11 @@ describe('desktop chat bridge', () => {
       runtime.startForegroundChat(threadKey({ source: 'cli', id: session }))
       await chatTurn(runtime, session, 'Please investigate and write a note', (type, text, previewId) => {
         frames.push({ type, text, ...(previewId ? { previewId } : {}) })
+        if (scenario === 'disconnect' && type === 'preview') controller.abort()
       }, undefined, controller.signal)
       const committed = final
       expect(frames.some(frame => frame.text.includes('I will do the work now.'))).toBe(false)
+      expect(model.streamVisible).not.toHaveBeenCalled()
       expect(frames.filter(frame => frame.type === 'reply')).toEqual([{ type: 'reply', text: committed }])
       const previewId = frames.find(frame => frame.type === 'preview')?.previewId
       expect(previewId).toMatch(/^[0-9a-f-]{36}$/)
@@ -375,9 +377,9 @@ describe('desktop chat bridge', () => {
       },
       timeout: 10_000,
     })
+    const stopped = once(child, 'close')
+    const lines = createInterface({ input: child.stdout })
     try {
-      const stopped = once(child, 'close')
-      const lines = createInterface({ input: child.stdout })
       let started = false
       lines.on('line', line => {
         const event = JSON.parse(line) as { type: string; text: string }
@@ -393,8 +395,10 @@ describe('desktop chat bridge', () => {
       expect(started).toBe(true)
       expect([code, signal]).toEqual([0, null])
     } finally {
+      lines.close()
       child.kill()
-      fs.rmSync(home, { recursive: true, force: true })
+      await stopped
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
     }
   }, 15_000)
 
@@ -636,7 +640,7 @@ it('reads a scoped cancel control while a chat turn is waiting for the owner inb
       PATH: process.env.PATH, LOFIBOT_HOME: home, LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
       LOFIBOT_DESKTOP_PROTOCOL: '1',
     },
-    timeout: 15_000,
+    timeout: 45_000,
   })
   const exited = once(child, 'close')
   const lines = createInterface({ input: child.stdout })

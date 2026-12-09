@@ -1,6 +1,7 @@
+import { traceEvent, traceOutcome } from '../shared/trace.ts'
 import { dreamFocusInstruction } from './dream-focus.ts'
 import { randomUUID } from 'node:crypto'
-import type { Model } from '../harness/model.ts'
+import type { Model, CompletionRequest } from '../harness/model.ts'
 import type { Role } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { sharedWorkerThreads, type MemorySession, type SessionMemory } from './tools.ts'
@@ -132,13 +133,20 @@ export class AutoDream {
     }
   }
 
-  private async run(now: number, idleMs: number, budgetMs: number, thread?: string): Promise<void> {
+  private run(now: number, idleMs: number, budgetMs: number, thread?: string): Promise<void> {
+    if (this.stopped || this.running || (now < this.nextAt && idleMs !== 0) || !this.store.isOpen) return Promise.resolve()
+    const operation = () => this.runBody(now, idleMs, budgetMs, thread)
+    return this.store.tracing ? this.store.tracing.run('memory.maintenance', 'CHAIN', {}, undefined, operation) : operation()
+  }
+
+  private async runBody(now: number, idleMs: number, budgetMs: number, thread?: string): Promise<void> {
     if (this.stopped || this.running || (now < this.nextAt && idleMs !== 0) || !this.store.isOpen) return
     this.nextAt = now + INTERVAL_MS
     this.running = true
     try {
       const work = this.claim(now, idleMs, thread)
-      if (!work) return
+      if (!work) { traceOutcome(this.store.tracing, 'no-evidence'); return }
+      traceEvent(this.store.tracing, 'memory.claim', { 'session.id': work.session.sessionId }, undefined, { status: 'claimed' })
       this.work = work
       const controller = new AbortController()
       this.controller = controller
@@ -147,23 +155,27 @@ export class AutoDream {
         const plan = await this.consolidate(work, signal)
         signal.throwIfAborted()
         if (!this.stopped && this.store.isOpen) this.commit(work, plan)
+        else traceOutcome(this.store.tracing, 'aborted', true)
       } catch {
         if (!this.stopped && this.store.isOpen) {
-          this.store.atomic(() => {
-            if (!this.owns(work)) return
+          const retried = this.store.atomic(() => {
+            if (!this.owns(work)) return false
             const original = this.progress(work.session.sessionId)
             this.store.putDoc(STATE_KIND, work.session.sessionId, {
               ...original, retryAt: now + RETRY_MS,
             })
+            return true
           })
-          this.log('[memory] background consolidation failed; will retry')
-        }
+          traceOutcome(this.store.tracing, retried ? 'retry' : 'lease-lost', true)
+          if (retried) this.log('[memory] background consolidation failed; will retry')
+        } else traceOutcome(this.store.tracing, 'aborted', true)
       } finally {
         if (this.store.isOpen) this.release(work)
         this.work = undefined
         this.controller = undefined
       }
     } catch {
+      traceOutcome(this.store.tracing, 'scheduling-failed', true)
       this.log('[memory] background scheduling failed')
     } finally {
       this.running = false
@@ -262,7 +274,7 @@ export class AutoDream {
     const topics = work.wikiSnapshot.filter(note => note.path === '/memories/MEMORY.md'
       || note.path.startsWith('/memories/wiki/'))
     const supplied = selectWikiContext(topics, work.entries)
-    const response = await work.model.complete({
+    const request: CompletionRequest = {
       role: work.session.role,
       tools: [],
       signal,
@@ -307,7 +319,9 @@ export class AutoDream {
           })),
         }) },
       ],
-    })
+    }
+    const complete = () => work.model.complete(request)
+    const response = this.store.tracing ? await this.store.tracing.run('memory.model.complete', 'LLM', { 'session.id': work.session.sessionId, 'llm.model_name': work.model.modelId ?? work.model.name }, request, complete) : await complete()
     const text = response.text?.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
     if (!text || text.length > 20_000 || response.toolCalls?.length) throw new Error('Invalid consolidation response')
     const proposed = JSON.parse(text) as {
@@ -397,7 +411,10 @@ export class AutoDream {
       if (!this.owns(work) || session?.status !== 'idle' || session.heartbeat !== work.heartbeat
         || (this.store.getDoc<number>(SCOPE_KIND, work.scope) ?? 0) !== work.scopeThrough
         || this.memory.consolidationScope(work.session) !== work.scope
-        || this.memory.revision(work.scope) !== work.revision) return
+        || this.memory.revision(work.scope) !== work.revision) {
+        this.store.afterCommit(() => traceOutcome(this.store.tracing, 'stale'))
+        return
+      }
       const id = work.session.sessionId
       const checkpoint = {
         sessionThrough: this.progress(id).through, scopeThrough: work.scopeThrough,
@@ -412,6 +429,10 @@ export class AutoDream {
         )
       }
       if (!pending) advanceDreamCheckpoint(this.store, work.scope, id, checkpoint)
+      if (this.store.tracing) this.store.afterCommit(() => {
+        traceOutcome(this.store.tracing, pending ? 'pending-review' : changed ? 'published' : 'checkpoint')
+        traceEvent(this.store.tracing, 'memory.consolidation.commit', { 'session.id': id }, undefined, { status: pending ? 'pending-review' : changed ? 'published' : 'checkpoint' })
+      })
     })
   }
 

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
+import { latestZonedSlot, nextZonedSlot } from './routine-time.ts'
 import type { ReceiveResult, Trigger } from '../shared/types.ts'
 
 /**
@@ -44,6 +45,8 @@ export interface IntervalRoutine extends RoutineBase {
 export interface DailyRoutine extends RoutineBase {
   at: string
   days: number[]
+  /** IANA owner wall-clock zone. Omitted means UTC for existing configurations. */
+  timezone?: string
 }
 
 /** Exactly one schedule: an interval or a daily time. */
@@ -56,6 +59,8 @@ export interface RoutineSchedulerOptions {
   saveLastRun: (id: string, at: number) => void
   /** Ingress the trigger. Must be the Runtime path, not Engine.receive directly. */
   fire: (trigger: Trigger) => ReceiveResult | 'conflict'
+  /** Host binding for persisted, revisioned managed occurrences. */
+  trigger?: (spec: RoutineSpec, at: string) => Trigger
   /** Durable retry slot, kept separately from the last completed position. */
   pendingSlot?: {
     load: (id: string) => number | undefined
@@ -75,7 +80,7 @@ export const MAX_ROUTINE_PROMPT_CHARS = 4_000
 /** Sources the ingress fast path admits. A routine cannot target anything else. */
 const SOURCES = new Set(['im', 'github', 'cli', 'a2a', 'imessage'])
 const ID = /^[a-z][a-z0-9_-]{0,31}$/
-const SPEC_KEYS = new Set(['id', 'everyMinutes', 'at', 'days', 'prompt', 'source', 'thread', 'actor', 'group'])
+const SPEC_KEYS = new Set(['id', 'everyMinutes', 'at', 'days', 'timezone', 'prompt', 'source', 'thread', 'actor', 'group'])
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
 const DAY_MS = 86_400_000
 const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6]
@@ -153,6 +158,7 @@ export function normalizeRoutines(list: readonly unknown[]): RoutineSpec[] {
     let everyMinutes: number | undefined
     let at: string | undefined
     let days: number[] | undefined
+    let timezone: string | undefined
     if (hasInterval) {
       const value = raw.everyMinutes
       if (
@@ -168,10 +174,16 @@ export function normalizeRoutines(list: readonly unknown[]): RoutineSpec[] {
       if (raw.days !== undefined) {
         throw new UserError(`routine ${id} days only applies to an at schedule`)
       }
+      if (raw.timezone !== undefined) throw new UserError(`routine ${id} timezone only applies to an at schedule`)
       everyMinutes = value
     } else {
       at = parseTime(raw.at, id)
       days = parseDays(raw.days, id)
+      if (raw.timezone !== undefined) {
+        if (typeof raw.timezone !== 'string' || raw.timezone.length > 80 || /[\r\n\0]/.test(raw.timezone)) throw new UserError(`routine ${id} timezone must be an IANA zone`)
+        try { new Intl.DateTimeFormat('en-US', { timeZone: raw.timezone }).format(0) } catch { throw new UserError(`routine ${id} timezone is invalid`) }
+        timezone = raw.timezone
+      }
     }
 
     const prompt = typeof raw.prompt === 'string' ? raw.prompt.trim() : ''
@@ -190,13 +202,13 @@ export function normalizeRoutines(list: readonly unknown[]): RoutineSpec[] {
     const base = { id, prompt, source, thread, actor, ...(group ? { group } : {}) }
     return everyMinutes !== undefined
       ? { ...base, everyMinutes }
-      : { ...base, at: at!, days: days! }
+      : { ...base, at: at!, days: days!, ...(timezone ? { timezone } : {}) }
   })
 }
 
 function parseTime(value: unknown, id: string): string {
   if (typeof value !== 'string' || !TIME.test(value)) {
-    throw new UserError(`routine ${id} at must be a UTC HH:MM time`)
+    throw new UserError(`routine ${id} at must be an HH:MM time (timezone defaults to UTC)`)
   }
   return value
 }
@@ -238,18 +250,18 @@ export class RoutineScheduler {
   private readonly pendingSlots = new Map<string, number>()
 
   constructor(
-    private readonly specs: readonly RoutineSpec[],
+    private readonly specs: readonly RoutineSpec[] | (() => readonly RoutineSpec[]),
     private readonly opts: RoutineSchedulerOptions,
   ) {}
 
   list(): RoutineSpec[] {
-    return [...this.specs]
+    return [...(typeof this.specs === 'function' ? this.specs() : this.specs)]
   }
 
   /** Check every routine once. Returns the ids whose ingestion was attempted. */
   tick(at = this.opts.now()): string[] {
     const fired: string[] = []
-    for (const spec of this.specs) {
+    for (const spec of this.list()) {
       // One corrupt last-run row, a clock anomaly, or a store error must not
       // escape this loop: an exception in the daemon timer would kill the
       // process, and skipping the try would also stop later routines.
@@ -272,7 +284,7 @@ export class RoutineScheduler {
     const due = retry ? pending : this.findDue(spec, at, last)
     if (due === undefined) return
 
-    const trigger = routineTrigger(spec, new Date(due).toISOString())
+    const trigger = (this.opts.trigger ?? routineTrigger)(spec, new Date(due).toISOString())
     fired.push(spec.id)
     const outcome = this.opts.fire(trigger)
     if (outcome === 'incomplete') {
@@ -350,6 +362,7 @@ function scheduleLabel(spec: RoutineSpec): string {
  * selected weekday is always found. Pure: no local timezone, no DST.
  */
 export function latestDailySlot(now: number, spec: DailyRoutine): number | undefined {
+  if (spec.timezone) return latestZonedSlot(now, spec)
   const [hours, minutes] = spec.at.split(':').map(Number) as [number, number]
   const sinceMidnight = ((now % DAY_MS) + DAY_MS) % DAY_MS
   let candidate = now - sinceMidnight + hours * 3_600_000 + minutes * 60_000
@@ -364,6 +377,7 @@ export function latestDailySlot(now: number, spec: DailyRoutine): number | undef
 /** Next eligible slot after the last armed/fired position. */
 export function nextRoutineDue(last: number, spec: RoutineSpec): number {
   if (!isDaily(spec)) return last + spec.everyMinutes * 60_000
+  if (spec.timezone) return nextZonedSlot(last, spec)
   for (let days = 1; days <= 7; days += 1) {
     const candidate = latestDailySlot(last + days * DAY_MS, spec)
     if (candidate !== undefined && candidate > last) return candidate

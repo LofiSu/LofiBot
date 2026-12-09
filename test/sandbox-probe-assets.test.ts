@@ -14,6 +14,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -76,7 +77,7 @@ interface LayoutProbe {
 const roots: string[] = []
 
 function makeLayout(withFixtures: boolean): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lofibot-probe-layout-'))
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'lofibot-probe-layout-')))
   roots.push(dir)
   for (const file of LAYOUT_FILES) {
     if (!withFixtures && file.includes('/fixtures/')) continue

@@ -195,7 +195,7 @@ describe('worker cannot reply', () => {
     expect(transcript).toContain('tool reply_user is not available to worker')
   })
 
-  it('still lets the router send a result after a worker report', async () => {
+  it.each([false, true])('delivers a verified worker result even when Router only writes internal text (%s)', async internalOnly => {
     // Deterministic protocol: this asserts the routing path, not a live model's tool choice.
     const model = new ScriptedModel(request => {
       const prompt = lastPrompt(request)
@@ -219,6 +219,7 @@ describe('worker cannot reply', () => {
       }
       const replied = request.messages.some(message => message.role === 'tool' && message.name === 'reply_user')
       if (prompt.startsWith('REPORT') && !replied) {
+        if (internalOnly) return { text: 'internal reasoning must never be sent to the owner' }
         return {
           toolCalls: [{
             id: 'reply_1',
@@ -241,6 +242,8 @@ describe('worker cannot reply', () => {
     }))
     await runtime.drain()
     expect(runtime.store.listReplies().some(reply => reply.purpose === 'result')).toBe(true)
+    expect(runtime.store.listReplies().filter(reply => reply.purpose === 'result')).toHaveLength(1)
+    expect(runtime.store.listReplies().map(reply => reply.text).join('\n')).not.toContain('internal reasoning must never be sent')
     expect(runtime.log.text()).not.toContain('worker cannot reply')
   })
 

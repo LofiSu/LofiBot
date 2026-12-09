@@ -354,3 +354,40 @@ it.each(['running', 'pending'] as const)('journals long human input for immediat
     await runtime.finish()
   }
 })
+
+it('allows workers to finish a task requiring more than ten tool rounds', async () => {
+  const state = open(tempHome())
+  let rounds = 0
+  await runTurn({ ...state, session: { id: 'worker_ticket_long', role: 'worker' }, prompt: 'Finish a multi-step task',
+    model: scripted(async () => ++rounds <= 11
+      ? { toolCalls: [{ id: `round-${rounds}`, name: 'memory', args: { command: 'view', path: '/memories' } }] }
+      : { text: 'Task complete' }) })
+  expect(rounds).toBe(12)
+  expect(state.journal.history('worker_ticket_long').at(-1)?.content).toBe('Task complete')
+})
+
+it('allows a Router to complete a multi-step routine after ten tool rounds', async () => {
+  const state = open(tempHome())
+  let rounds = 0
+  await runTurn({ ...state, session: { id: 'router:thread:long-routine', role: 'router' }, prompt: 'Complete a multi-step routine',
+    model: scripted(async () => ++rounds <= 11
+      ? { toolCalls: [{ id: `routine-round-${rounds}`, name: 'memory', args: { command: 'view', path: '/memories' } }] }
+      : { text: 'Routine complete' }) })
+  expect(rounds).toBe(12)
+  expect(state.journal.history('router:thread:long-routine').at(-1)?.content).toBe('Routine complete')
+})
+
+it('records and rejects exhausted turn budgets instead of silently settling', async () => {
+  const state = open(tempHome())
+  await expect(runTurn({ ...state, maxSteps: 2, session: { id: 'worker_ticket_limit', role: 'worker' }, prompt: 'A task',
+    model: scripted(async () => ({ toolCalls: [{ id: 'repeat', name: 'memory', args: { command: 'view', path: '/memories' } }] }))
+  })).rejects.toThrow(/step limit/)
+  expect(state.journal.history('worker_ticket_limit').at(-1)).toMatchObject({ kind: 'error', content: expect.stringContaining('step limit') })
+})
+
+it('defaults a pathless memory view to the scoped root but never defaults write targets', () => {
+  const { memory } = open(tempHome())
+  const session = { sessionId: 'router:thread:pathless', role: 'router' as const }
+  expect(memory.execute(session, { command: 'view' })).toContain('/memories')
+  expect(() => memory.execute(session, { command: 'create', file_text: 'must have a target' })).toThrow(/Invalid memory path/)
+})

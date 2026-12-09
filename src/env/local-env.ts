@@ -260,6 +260,14 @@ export class LocalEnv implements EnvPort {
   }
 
   async writeFile(workerId: string, relativePath: string, body: string, opts?: EnvRunOptions): Promise<string> {
+    return this.writeBytes(workerId, relativePath, body, opts)
+  }
+
+  async writeBinaryFile(workerId: string, relativePath: string, body: Uint8Array, opts?: EnvRunOptions): Promise<string> {
+    return this.writeBytes(workerId, relativePath, body, opts)
+  }
+
+  private async writeBytes(workerId: string, relativePath: string, body: string | Uint8Array, opts?: EnvRunOptions): Promise<string> {
     const { cwd, full } = this.safe(workerId, relativePath, opts?.isolated === true)
     // Refuse a static link before mkdir: mkdir follows links, so an existing
     // link could create directories outside the workspace.
@@ -267,7 +275,7 @@ export class LocalEnv implements EnvPort {
     this.ensureDir(cwd, path.dirname(full))
     let fd: number
     try {
-      fd = fs.openSync(full, fs.constants.O_WRONLY | fs.constants.O_CREAT | NO_FOLLOW)
+      fd = fs.openSync(full, fs.constants.O_WRONLY | fs.constants.O_CREAT | NO_FOLLOW, 0o600)
     } catch (error) {
       throw mapPathError(error)
     }
@@ -299,6 +307,33 @@ export class LocalEnv implements EnvPort {
     } finally {
       fs.closeSync(fd)
     }
+  }
+
+  async inspectVideo(workerId: string, relativePath: string, opts?: EnvRunOptions): Promise<{ probe: unknown; decoded: boolean; decodeError?: string }> {
+    if (!/\.mp4$/i.test(relativePath)) throw new UserError('inspect_video requires a workspace-relative .mp4 file')
+    const { cwd, full } = this.safe(workerId, relativePath, opts?.isolated === true)
+    this.assertNoSymlink(cwd, full)
+    let fd: number
+    try { fd = fs.openSync(full, fs.constants.O_RDONLY | NO_FOLLOW) } catch (error) { throw mapPathError(error) }
+    try {
+      this.assertFdContained(fd, cwd, full)
+      const stat = fs.fstatSync(fd)
+      if (!stat.isFile() || stat.size > 500 * 1024 * 1024) throw new UserError('inspect_video requires a file no larger than 500 MB')
+      const checked = await runVideoInspector('ffprobe', [
+        '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov', '-show_entries',
+        'format=format_name,duration:stream=index,codec_name,profile,width,height,pix_fmt,has_b_frames',
+        '-of', 'json', '-i', '/dev/fd/3',
+      ], fd)
+      if (checked.code !== 0) throw new UserError(`ffprobe could not parse the video: ${checked.stderr || `exit ${checked.code}`}`)
+      let probe: unknown
+      try { probe = JSON.parse(checked.stdout) } catch { throw new UserError('ffprobe returned invalid JSON') }
+      const decoded = await runVideoInspector('ffmpeg', [
+        '-nostdin', '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov', '-i', '/dev/fd/3',
+        '-map', '0', '-f', 'null', '-',
+      ], fd)
+      return { probe, decoded: decoded.code === 0,
+        ...(decoded.code === 0 ? {} : { decodeError: decoded.stderr || `ffmpeg exit ${decoded.code}` }) }
+    } finally { fs.closeSync(fd) }
   }
 
   private shellEnv(cwd: string, _isolated: boolean): NodeJS.ProcessEnv {
@@ -337,7 +372,10 @@ export class LocalEnv implements EnvPort {
   }
 
   private safe(workerId: string, relativePath: string, isolated: boolean): { cwd: string; full: string } {
-    if (path.isAbsolute(relativePath) || relativePath.split(/[\\/]/).includes('..')) {
+    if (path.isAbsolute(relativePath)) {
+      throw new UserError('absolute paths are not supported by file tools; use a workspace-relative path such as artifacts/market.html')
+    }
+    if (relativePath.split(/[\\/]/).includes('..')) {
       throw new UserError('path escapes workspace')
     }
     const cwd = path.resolve(isolated ? this.isolatedWorkspace(workerId) : this.workspace(workerId))
@@ -413,6 +451,28 @@ export class LocalEnv implements EnvPort {
 }
 
 const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0
+
+function runVideoInspector(binary: 'ffprobe' | 'ffmpeg', args: string[], fd: number): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe', fd], env: { PATH: process.env.PATH } })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    const append = (current: string, chunk: Buffer) => (current + String(chunk)).slice(0, 1_000_000)
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 60_000)
+    child.stdout?.on('data', chunk => { stdout = append(stdout, chunk) })
+    child.stderr?.on('data', chunk => { stderr = append(stderr, chunk) })
+    child.on('error', error => {
+      clearTimeout(timer)
+      reject(new UserError(`${binary} is unavailable on the host: ${error.message}`))
+    })
+    child.on('close', code => {
+      clearTimeout(timer)
+      resolve({ code: timedOut ? 124 : code ?? 1, stdout,
+        stderr: timedOut ? `${stderr}\n${binary} timed out after 60 seconds` : stderr })
+    })
+  })
+}
 
 const WORKSPACE_SSH_KEY_NAMES = ['id_ed25519', 'id_rsa', 'id_ecdsa'] as const
 

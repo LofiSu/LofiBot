@@ -6,6 +6,7 @@ import type { Store } from '../store/sqlite.ts'
 import type { DeferredClarificationCall, Ticket } from '../shared/types.ts'
 
 export interface JournalEntry {
+  t?: string
   role?: string
   kind?: string
   content?: string

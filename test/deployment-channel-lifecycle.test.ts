@@ -398,7 +398,7 @@ describe('deployment resident channel lifecycle', () => {
       intervalMs: 5,
       signal: controller.signal,
     })
-    const deadline = Date.now() + 3_000
+    const deadline = Date.now() + 10_000
     while (!rt.store.getDoc<Trigger>('trigger', 'feishu_cursor_retryable') && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 5))
     }

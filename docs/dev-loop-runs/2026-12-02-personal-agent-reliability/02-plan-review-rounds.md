@@ -1,0 +1,2 @@
+# Inline plan review
+No subagents dispatched under current active tool policy. Scope review: all historical task families retained; summaries do not prove full export coverage. Main risks: old branch lacks newer lifecycle instrumentation; macOS alias policy; real-account access; model may finish without schedule; fixture success mistaken for live completion. Acceptance must distinguish these explicitly.

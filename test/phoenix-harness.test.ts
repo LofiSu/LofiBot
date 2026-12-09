@@ -48,9 +48,36 @@ it.each([
     const captured = JSON.stringify(spans.map(span => span.attributes))
     expect(captured).toContain('file_text')
     expect(captured).not.toContain('known-secret')
-    expect(captured).not.toContain('private-exception-url-and-body')
+    if (failedTool) expect(spans.find(span => span.name === 'tool.invoke')?.attributes['error.message']).toBe('private-exception-url-and-body')
     if (failedTool) expect(spans.find(span => span.name === 'tool.invoke')!.status.code).toBe(2)
     expect(count).toBe(2)
+  } finally { await tracing.shutdown(); store.close(); fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+it('marks a nonzero shell exit as a failed tool step while preserving its result', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-shell-trace-'))
+  const store = new Store(home)
+  const exporter = new InMemorySpanExporter()
+  const tracing = createAgentTracing({ LOFIBOT_TRACE_ENABLED: '1' }, String, exporter)!
+  const metrics = new Metrics(home)
+  const tools = new ToolRegistry({ store, memory: new SessionMemory(store, String), metrics,
+    redact: String, log: () => {}, ports: {} as RolePorts, env: {} as never,
+    scheduleJob: () => {}, routerTurn: async () => {} })
+  vi.spyOn(tools, 'invoke').mockResolvedValueOnce({ code: 7, stdout: '', stderr: 'compiler failed' })
+  let count = 0
+  const model: Model = { name: 'fixture', classify: () => ({ pass: true, strength: 'explicit', reason: 'fixture' }),
+    complete: async () => count++ === 0
+      ? { toolCalls: [{ id: 'shell-1', name: 'bash', args: { command: 'compile' } }] }
+      : { text: 'I saw the failure' } }
+  try {
+    await runTurn({ model, tools, tracing, metrics, redact: String,
+      journal: new SessionJournal(path.join(home, 'sessions'), store, () => {}), log: () => {},
+      session: { id: 'worker_shell-trace', role: 'worker', ticketId: 'shell-trace' }, prompt: 'compile' })
+    await tracing.flush()
+    const tool = exporter.getFinishedSpans().find(span => span.name === 'tool.invoke')!
+    expect(tool.status.code).toBe(2)
+    expect(tool.attributes['error.message']).toBe('Shell command exited with code 7')
+    expect(tool.attributes['output.value']).toContain('compiler failed')
   } finally { await tracing.shutdown(); store.close(); fs.rmSync(home, { recursive: true, force: true }) }
 })
 

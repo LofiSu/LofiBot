@@ -1,8 +1,11 @@
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PermanentDeliveryError, type OutboundAdapter } from './outbox-adapter.ts'
 import type { OutboxRow, Trigger } from '../shared/types.ts'
+import { UserError } from '../shared/errors.ts'
 
 /**
  * Real iMessage channel.
@@ -29,6 +32,7 @@ export interface ImessageInbound {
   rowId: number
   guid: string
   text: string
+  attachmentCount?: number
   /** Sender handle (phone/email). For a dedicated account this is the human. */
   handle: string
   service?: string
@@ -225,6 +229,7 @@ export interface ImessageApi {
   /** Current max message ROWID, used to seed the cursor on first run. */
   maxRowId(): Promise<number>
   send(target: ImessageTarget, text: string): Promise<{ externalId: string }>
+  readAttachment?(guid: string, expectedHandle: string, index: number): Promise<{ name: string; mimeType: string; bytes: Buffer }>
 }
 
 export function imessageDbPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -242,32 +247,30 @@ export function appleDateToIso(raw: unknown): string {
 
 /**
  * Best-effort decoder for an `attributedBody` blob (typedstream NSAttributedString).
- * `message.text` is often NULL on macOS 13+; we take the longest printable run
- * after the `NSString` marker. Rich formatting and attachments are out of scope.
+ * `message.text` is often NULL on macOS 13+. Read the first literal NSString's
+ * byte length; archive metadata is not message text. Unsupported/malformed
+ * archives return no text. Rich formatting and attachments are out of scope.
  */
 export function decodeAttributedBody(blob: unknown): string {
   if (blob == null) return ''
-  const bytes = Buffer.isBuffer(blob)
-    ? blob
-    : blob instanceof Uint8Array ? Buffer.from(blob) : Buffer.from(String(blob))
-  const text = bytes.toString('utf8')
-  const marker = text.lastIndexOf('NSString')
-  const scan = marker >= 0 ? text.slice(marker + 'NSString'.length) : text
-  let best = ''
-  let run = ''
-  for (const char of scan) {
-    const code = char.codePointAt(0) ?? 0
-    const printable = code === 0x0a || code === 0x09 || (code >= 0x20 && code !== 0x7f)
-    if (printable) {
-      run += char
-    } else {
-      if (run.length > best.length) best = run
-      run = ''
-    }
-  }
-  if (run.length > best.length) best = run
-  // The typedstream payload prefixes the real text with a lone '+' token.
-  return best.replace(/^[\u0000-\u001f]+/, '').replace(/^\+/, '').trim()
+  const bytes = Buffer.isBuffer(blob) ? blob : blob instanceof Uint8Array ? Buffer.from(blob) : undefined
+  if (!bytes || !bytes.subarray(0, 13).equals(Buffer.from('040b73747265616d7479706564', 'hex'))) return ''
+  const marker = bytes.indexOf('NSString')
+  if (marker < 0) return ''
+  const literal = bytes.indexOf(Buffer.from([0x84, 0x01, 0x2b]), marker)
+  if (literal < 0 || literal + 3 >= bytes.length) return ''
+  let cursor = literal + 3
+  const tag = bytes[cursor++]!
+  let length: number
+  if (tag < 0x80) length = tag
+  else if (tag === 0x81 || tag === 0x82) {
+    const width = tag === 0x81 ? 2 : 4
+    if (cursor + width > bytes.length) return ''
+    length = width === 2 ? bytes.readInt16LE(cursor) : bytes.readInt32LE(cursor)
+    cursor += width
+  } else return ''
+  if (length < 0 || cursor + length >= bytes.length || bytes[cursor + length] !== 0x86) return ''
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(cursor, cursor + length)) } catch { return '' }
 }
 
 /**
@@ -359,7 +362,7 @@ export function imessageTrigger(message: ImessageInbound): Trigger {
       thread,
       address,
     },
-    meta: {},
+    meta: message.attachmentCount ? { attachmentCount: message.attachmentCount } : {},
   }
 }
 
@@ -483,6 +486,45 @@ export class ChatDbImessageApi implements ImessageApi {
     return this.db
   }
 
+  async readAttachment(guid: string, expectedHandle: string, index: number): Promise<{ name: string; mimeType: string; bytes: Buffer }> {
+    if (!guid || !expectedHandle || !Number.isSafeInteger(index) || index < 0 || index >= 20) {
+      throw new UserError('iMessage attachment lookup requires a message, sender and index 0..19')
+    }
+    if (!this.ensureAttachmentSchema(this.open())) throw new UserError('iMessage attachment tables are unavailable')
+    let row: { filename?: string; name?: string; mime?: string } | undefined
+    try {
+      row = this.open().prepare(`
+        SELECT a.filename AS filename, a.transfer_name AS name, a.mime_type AS mime
+        FROM message m JOIN handle h ON h.ROWID = m.handle_id
+        JOIN message_attachment_join maj ON maj.message_id = m.ROWID
+        JOIN attachment a ON a.ROWID = maj.attachment_id
+        WHERE m.guid = ? AND h.id = ? AND m.is_from_me = 0
+        ORDER BY a.ROWID LIMIT 1 OFFSET ?
+      `).get(guid, expectedHandle, index) as typeof row
+    } catch (error) {
+      throw new ImessageSchemaError(`iMessage attachment path column is unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (!row?.filename) throw new UserError('iMessage attachment was not found for this sender and message')
+    let root: string
+    try {
+      root = fs.realpathSync(path.join(path.dirname(this.dbPath), 'Attachments'))
+    } catch (error) {
+      throw new UserError(`iMessage Attachments directory is unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    const filename = row.filename.startsWith('~/') ? path.join(os.homedir(), row.filename.slice(2)) : row.filename
+    if (!path.isAbsolute(filename)) throw new UserError('iMessage attachment has no absolute path')
+    let full: string
+    try {
+      full = fs.realpathSync(filename)
+    } catch (error) {
+      throw new UserError(`iMessage attachment file is unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (!full.startsWith(`${root}${path.sep}`)) throw new UserError('iMessage attachment path leaves the Messages Attachments directory')
+    const stat = fs.statSync(full)
+    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw new UserError('iMessage attachment must be a file no larger than 8 MB')
+    return { name: row.name || path.basename(full), mimeType: row.mime || 'application/octet-stream', bytes: fs.readFileSync(full) }
+  }
+
   private attachmentsChecked = false
   private attachmentsPresent = false
 
@@ -590,8 +632,9 @@ export class ChatDbImessageApi implements ImessageApi {
        (SELECT a.transfer_name FROM message_attachment_join maj JOIN attachment a ON a.ROWID = maj.attachment_id
          WHERE maj.message_id = m.ROWID LIMIT 1) AS attachmentName,
        (SELECT a.is_sticker FROM message_attachment_join maj JOIN attachment a ON a.ROWID = maj.attachment_id
-         WHERE maj.message_id = m.ROWID LIMIT 1) AS sticker`
-    : 'NULL AS attachmentMime, NULL AS attachmentName, NULL AS sticker'}
+         WHERE maj.message_id = m.ROWID LIMIT 1) AS sticker,
+       (SELECT COUNT(*) FROM message_attachment_join maj WHERE maj.message_id = m.ROWID) AS attachmentCount`
+    : 'NULL AS attachmentMime, NULL AS attachmentName, NULL AS sticker, 0 AS attachmentCount'}
       FROM message m
       LEFT JOIN handle h ON m.handle_id = h.ROWID
       LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
@@ -714,6 +757,7 @@ export class ChatDbImessageApi implements ImessageApi {
         rowId: Number(row.rowId),
         guid: String(row.guid ?? `row_${String(row.rowId)}`),
         text: body,
+        ...(Number(row.attachmentCount) > 0 ? { attachmentCount: Number(row.attachmentCount) } : {}),
         handle: String(row.handle ?? aggregate.firstChatIdentifier ?? chatIdentifier ?? 'unknown'),
         ...(row.service ? { service: String(row.service) } : {}),
         ...(chatGuid ? { chatGuid } : {}),

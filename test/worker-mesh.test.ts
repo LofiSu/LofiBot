@@ -180,6 +180,21 @@ describe('Worker mesh capacity backpressure (P1-3)', () => {
     return ticket
   }
 
+  it.each(['ended', 'failed', 'blocked'] as const)('does not start an already %s Assignment', async state => {
+    const events: string[] = []
+    const runtime = start(events, new Map())
+    const { ticketId } = createTicket(runtime, `trg_direct_skip_${state}`)
+    patchLatestAssignment(runtime, ticketId, state === 'ended'
+      ? { state: 'ended', endedAt: new Date().toISOString() }
+      : { state: 'running', report: { kind: state, text: `${state}: unavailable` } })
+
+    await runtime.harness.launch(load(runtime, ticketId))
+    await runtime.jobsSettled()
+
+    expect(events.some(event => event.startsWith(`${ticketId}:`))).toBe(false)
+    expect(runtime.log.text()).toContain(`worker skipped ticketId=${ticketId} assignment-${state}`)
+  })
+
   async function tick(ms = 10): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, ms))
   }

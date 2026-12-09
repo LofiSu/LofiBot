@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ImessageSource,
   type ImessageApi,
@@ -137,6 +137,22 @@ afterEach(async () => {
 })
 
 describe('serve --imessage loop', () => {
+  it('keeps attachment access alive until one-shot work settles', async () => {
+    const runtime = makeRuntime()
+    const api = new FakeImessage([])
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const settled = vi.spyOn(runtime, 'jobsSettled').mockImplementation(() => pending)
+    let finished = false
+    const loop = runImessageLoop({ runtime, source: new ImessageSource(api), api,
+      dbPath: 'unused-chat.db', intervalMs: 5, once: true }).then(() => { finished = true })
+    await waitFor(() => settled.mock.calls.length > 0)
+    expect(finished).toBe(false)
+    release()
+    await loop
+    expect(finished).toBe(true)
+  })
+
   it('ingests a triggered message and advances the persisted cursor', async () => {
     const runtime = makeRuntime()
     const ingested = spyIngest(runtime)

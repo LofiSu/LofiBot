@@ -425,6 +425,7 @@ describe('HttpOpenAI failure handling (M7)', () => {
       })
       expect(out.toolCalls).toEqual([])
       expect(out.text).toContain('malformed')
+      expect(out.malformedToolCalls).toBe(true)
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }

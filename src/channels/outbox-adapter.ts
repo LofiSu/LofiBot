@@ -1,3 +1,4 @@
+import { normalizeTraceCarrier, traceOutcome, type TraceCarrier, type TracePort } from '../shared/trace.ts'
 import { finishOutboxSendOperation, recordOutboxSendStart } from '../core/external-effects.ts'
 import { storedRestrictedToolPermissions } from '../harness/tool-permissions.ts'
 import type { OutboxRow } from '../shared/types.ts'
@@ -57,6 +58,7 @@ function retryBaseMs(row: OutboxRow): number {
 }
 
 export interface OutboxOptions {
+  tracing?: TracePort
   channels?: readonly string[]
   log?: (line: string) => void
 }
@@ -71,6 +73,7 @@ export interface OutboxOptions {
 export class Outbox {
   private timer?: ReturnType<typeof setInterval>
   private chain: Promise<unknown> = Promise.resolve()
+  private readonly tracing?: TracePort
   private readonly log: (line: string) => void
   private readonly channels?: ReadonlySet<string>
 
@@ -79,6 +82,7 @@ export class Outbox {
     private readonly adapters: readonly OutboundAdapter[],
     options: OutboxOptions = {},
   ) {
+    this.tracing = options.tracing ?? store.tracing
     this.log = options.log ?? (() => undefined)
     this.channels = options.channels ? new Set(options.channels) : undefined
   }
@@ -99,7 +103,18 @@ export class Outbox {
   }
 
   flush(): Promise<OutboxResult> {
-    const next = this.chain.then(() => this.flushOnce())
+    const operation = async () => {
+      const claimed = this.tracing ? new Map<string, number>() : undefined
+      const result = await this.flushOnce(claimed)
+      try { if (claimed && this.store.isOpen) {
+        const rows = this.store.listOutbox().filter(row => claimed.has(row.id))
+        const unknown = rows.some(row => row.status === 'unknown_outcome')
+        const retry = rows.some(row => row.status === 'pending' && (row.attempts ?? 0) > (claimed.get(row.id) ?? 0))
+        traceOutcome(this.tracing, unknown ? 'unknown_outcome' : result.failed ? 'failed' : retry ? 'retry' : result.sent ? 'delivered' : claimed.size ? 'pending' : 'empty', unknown || result.failed > 0 || retry)
+      } } catch { /* Delivery is already committed; ignore observation errors. */ }
+      return result
+    }
+    const next = this.chain.then(() => this.tracing ? this.tracing.run('outbox.flush', 'CHAIN', {}, undefined, operation) : operation())
     this.chain = next.then(() => undefined, () => undefined)
     return next
   }
@@ -123,7 +138,7 @@ export class Outbox {
     }
   }
 
-  private async flushOnce(): Promise<OutboxResult> {
+  private async flushOnce(observedClaims?: Map<string, number>): Promise<OutboxResult> {
     if (!this.store.isOpen) return { sent: 0, failed: 0, pending: 0 }
     let sent = 0
     let failed = 0
@@ -133,92 +148,105 @@ export class Outbox {
       const candidates = this.adapters.filter(item => item.channel === row.channel)
       const adapter = candidates.find(item => !item.accepts || item.accepts(row))
       if (candidates.length && !adapter) continue
-      // Check the current state policy and claim in the same transaction. A
-      // dispatcher that predates the opt-in cannot claim a new remote send.
-      const claimed = this.store.atomic(() =>
-        (row.channel === 'cli' || !storedRestrictedToolPermissions(this.store)) && this.store.claimOutbox(row.id))
-      if (!claimed) continue
-      if (!adapter) {
-        // Local CLI output has no remote hop; keep it non-blocking but explicit.
-        if (row.channel === 'cli') {
-          this.completeSend(row, now, `cli_${row.id}`)
-          sent += 1
-          this.log(`[outbox] sent outboxId=${row.id} channel=cli externalId=cli_${row.id}`)
-          continue
+      const dispatch = async () => {
+        // Check the current state policy and claim in the same transaction. A
+        // dispatcher that predates the opt-in cannot claim a new remote send.
+        const claimed = this.store.atomic(() =>
+          (row.channel === 'cli' || !storedRestrictedToolPermissions(this.store)) && this.store.claimOutbox(row.id))
+        if (!claimed) return
+        observedClaims?.set(row.id, row.attempts ?? 0)
+        if (!adapter) {
+          // Local CLI output has no remote hop; keep it non-blocking but explicit.
+          if (row.channel === 'cli') {
+            this.completeSend(row, now, `cli_${row.id}`)
+            sent += 1
+            this.log(`[outbox] sent outboxId=${row.id} channel=cli externalId=cli_${row.id}`)
+            return
+          }
+          const error = `no outbound adapter for channel ${row.channel}`
+          this.store.markOutboxFailed(row.id, error)
+          finishOutboxSendOperation(this.store, row, 'failed', now, error)
+          failed += 1
+          this.log(`[outbox] failed outboxId=${row.id} channel=${row.channel} error=${error}`)
+          return
         }
-        const error = `no outbound adapter for channel ${row.channel}`
-        this.store.markOutboxFailed(row.id, error)
-        finishOutboxSendOperation(this.store, row, 'failed', now, error)
-        failed += 1
-        this.log(`[outbox] failed outboxId=${row.id} channel=${row.channel} error=${error}`)
-        continue
-      }
-      recordOutboxSendStart(this.store, row, now)
-      let result: { externalId: string }
-      let acceptedProgressId: string | undefined
-      try {
-        result = adapter.sendWithProgress
-          ? await adapter.sendWithProgress(row, (target, externalId) => {
-            acceptedProgressId = externalId
-            this.store.updateSendingOutboxProgress(row.id, target, externalId)
-            acceptedProgressId = undefined
-          })
-          : await adapter.send(row)
-      } catch (error) {
-        if (acceptedProgressId) {
-          this.preserveUncertainSend(row, now, acceptedProgressId)
+        recordOutboxSendStart(this.store, row, now)
+        let result: { externalId: string }
+        let acceptedProgressId: string | undefined
+        try {
+          const send = async () => {
+            const receipt = adapter.sendWithProgress
+            ? await adapter.sendWithProgress(row, (target, externalId) => {
+              acceptedProgressId = externalId
+              this.store.updateSendingOutboxProgress(row.id, target, externalId)
+              acceptedProgressId = undefined
+            })
+            : await adapter.send(row)
+            traceOutcome(this.tracing, 'provider-accepted')
+            return receipt
+          }
+          result = this.tracing ? await this.tracing.run('outbox.send', 'TOOL', { 'lofibot.outbox_id': row.id, 'lofibot.ticket_id': row.ticketId, 'lofibot.channel': row.channel }, { text: row.text, target: row.target }, send) : await send()
+        } catch (error) {
+          if (acceptedProgressId) {
+            this.preserveUncertainSend(row, now, acceptedProgressId)
+            throw error
+          }
+          if (error instanceof IndeterminateDeliveryError) {
+            this.preserveUncertainSend(row, now)
+            this.log(`[outbox] unknown_outcome outboxId=${row.id} channel=${row.channel}`)
+            return
+          }
+          const message = error instanceof Error ? error.message : String(error)
+          if (error instanceof PermanentDeliveryError) {
+            this.store.markOutboxFailed(row.id, message)
+            finishOutboxSendOperation(this.store, row, 'failed', now, message)
+            failed += 1
+            this.log(
+              `[outbox] failed outboxId=${row.id} channel=${row.channel} permanent=true error=${message}`,
+            )
+            return
+          }
+          const attempts = (row.attempts ?? 0) + 1
+          if (attempts >= MAX_ATTEMPTS) {
+            this.store.markOutboxFailed(row.id, message)
+            finishOutboxSendOperation(this.store, row, 'failed', now, message)
+            failed += 1
+            this.log(`[outbox] failed outboxId=${row.id} channel=${row.channel} attempts=${attempts} error=${message}`)
+          } else {
+            const base = retryBaseMs(row)
+            // Standard rows keep the historical 1s..60s curve. A proactive row
+            // starts at 10 minutes; its cap scales with the base so a restart
+            // cannot turn one failed contact into a tight retry burst.
+            const cap = base > DEFAULT_RETRY_BASE_MS ? base * 8 : DEFAULT_RETRY_CAP_MS
+            const delay = Math.min(cap, base * 2 ** attempts)
+            const nextAttemptAt = new Date(Date.now() + delay).toISOString()
+            this.store.markOutboxRetry(row.id, message, nextAttemptAt, attempts)
+            // The throw is a known failed attempt, not an interrupted in-flight
+            // send: close the started op so restart recovery does not treat it
+            // as unknown_outcome. The next due flush records a new start.
+            finishOutboxSendOperation(this.store, row, 'failed', now, message)
+            this.log(
+              `[outbox] retry outboxId=${row.id} channel=${row.channel} attempts=${attempts} next=${nextAttemptAt} error=${message}`,
+            )
+          }
+          return
+        }
+        // Once the provider accepted the send, local write failures must leave
+        // the row for uncertain-outcome recovery rather than resend it.
+        try {
+          this.completeSend(row, now, result.externalId)
+        } catch (error) {
+          this.preserveUncertainSend(row, now, result.externalId)
           throw error
         }
-        if (error instanceof IndeterminateDeliveryError) {
-          this.preserveUncertainSend(row, now)
-          this.log(`[outbox] unknown_outcome outboxId=${row.id} channel=${row.channel}`)
-          continue
-        }
-        const message = error instanceof Error ? error.message : String(error)
-        if (error instanceof PermanentDeliveryError) {
-          this.store.markOutboxFailed(row.id, message)
-          finishOutboxSendOperation(this.store, row, 'failed', now, message)
-          failed += 1
-          this.log(
-            `[outbox] failed outboxId=${row.id} channel=${row.channel} permanent=true error=${message}`,
-          )
-          continue
-        }
-        const attempts = (row.attempts ?? 0) + 1
-        if (attempts >= MAX_ATTEMPTS) {
-          this.store.markOutboxFailed(row.id, message)
-          finishOutboxSendOperation(this.store, row, 'failed', now, message)
-          failed += 1
-          this.log(`[outbox] failed outboxId=${row.id} channel=${row.channel} attempts=${attempts} error=${message}`)
-        } else {
-          const base = retryBaseMs(row)
-          // Standard rows keep the historical 1s..60s curve. A proactive row
-          // starts at 10 minutes; its cap scales with the base so a restart
-          // cannot turn one failed contact into a tight retry burst.
-          const cap = base > DEFAULT_RETRY_BASE_MS ? base * 8 : DEFAULT_RETRY_CAP_MS
-          const delay = Math.min(cap, base * 2 ** attempts)
-          const nextAttemptAt = new Date(Date.now() + delay).toISOString()
-          this.store.markOutboxRetry(row.id, message, nextAttemptAt, attempts)
-          // The throw is a known failed attempt, not an interrupted in-flight
-          // send: close the started op so restart recovery does not treat it
-          // as unknown_outcome. The next due flush records a new start.
-          finishOutboxSendOperation(this.store, row, 'failed', now, message)
-          this.log(
-            `[outbox] retry outboxId=${row.id} channel=${row.channel} attempts=${attempts} next=${nextAttemptAt} error=${message}`,
-          )
-        }
-        continue
+        sent += 1
+        this.log(`[outbox] sent outboxId=${row.id} channel=${row.channel} externalId=${result.externalId}`)
       }
-      // Once the provider accepted the send, local write failures must leave
-      // the row for uncertain-outcome recovery rather than resend it.
-      try {
-        this.completeSend(row, now, result.externalId)
-      } catch (error) {
-        this.preserveUncertainSend(row, now, result.externalId)
-        throw error
-      }
-      sent += 1
-      this.log(`[outbox] sent outboxId=${row.id} channel=${row.channel} externalId=${result.externalId}`)
+      let parent: TraceCarrier | undefined
+      try { parent = normalizeTraceCarrier(this.store.getDoc('outbox_trace_parent', row.id)) } catch { /* Optional observation. */ }
+      if (this.tracing) await this.tracing.run('outbox.dispatch', 'CHAIN', { 'lofibot.outbox_id': row.id, 'lofibot.ticket_id': row.ticketId, 'lofibot.channel': row.channel }, { text: row.text, target: row.target }, dispatch, parent)
+      else await dispatch()
+
     }
     const pending = this.store.listOutbox('pending').length
     return { sent, failed, pending }

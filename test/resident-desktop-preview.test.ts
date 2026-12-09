@@ -169,7 +169,7 @@ describe.skipIf(!process.getuid)('resident desktop reply preview', () => {
         async complete(request: Parameters<MockModel['complete']>[0]) {
           const reply = await MockModel.prototype.complete.call(this, request)
           for (const tool of reply.toolCalls ?? []) {
-            if (tool.name === 'reply_user' && tool.args.text === 'ready: investigation recorded') {
+            if (['reply_user', 'report_to_router'].includes(tool.name) && tool.args.text === 'ready: investigation recorded') {
               tool.args.text = draft + ' ' + secret
             }
           }
@@ -192,6 +192,7 @@ describe.skipIf(!process.getuid)('resident desktop reply preview', () => {
       expect(active).toBeDefined()
       turn = chatTurn(foreground, session, 'Please investigate and write a note', (type, text) => {
         frames.push({ type, text })
+        if (disconnect && type === 'preview') abort.abort()
       }, undefined, abort.signal)
       await vi.waitFor(() => expect(resident.store.alwaysOnStatus().queued).toBe(1))
       resident.store.finishInboxRun(active!.id, Date.now())
@@ -199,7 +200,7 @@ describe.skipIf(!process.getuid)('resident desktop reply preview', () => {
       await resident.drainInbox()
       await turn
 
-      expect(stream).toHaveBeenCalledOnce()
+      expect(stream).not.toHaveBeenCalled()
       const preview = frames.filter(frame => frame.type === 'preview').map(frame => frame.text).join('')
       expect(preview).toContain('investigation is complete')
       expect(preview).not.toContain(secret.slice(0, 12))

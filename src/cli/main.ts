@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { ManagedRoutine } from '../harness/managed-routines.ts'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -1334,7 +1335,13 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'routines') {
-    const routines = loadRoutines(home, process.env)
+    const configured = loadRoutines(home, process.env)
+    const managed: ManagedRoutine[] = []
+    if (fs.existsSync(path.join(home, 'lofibot.db'))) {
+      const state = Store.openReadOnly(home)
+      try { managed.push(...state.listDocs<ManagedRoutine>('managed_routine')) } finally { state.close() }
+    }
+    const routines = [...configured, ...managed.map(record => ({ ...record.spec, state: record.state, revision: record.revision }))]
     if (process.argv.includes('--json')) {
       console.log(JSON.stringify(routines, null, 2))
       return
@@ -1345,10 +1352,10 @@ async function main(): Promise<void> {
     }
     for (const routine of routines) {
       const schedule = 'at' in routine
-        ? `${routine.at} UTC days ${routine.days.join(',')}`
+        ? `${routine.at} ${routine.timezone ?? 'UTC'} days ${routine.days.join(',')}`
         : `every ${routine.everyMinutes}m`
       console.log(
-        `${routine.id.padEnd(24)}${schedule}  ${routine.source}:${routine.thread}  ${routine.prompt}`,
+        `${routine.id.padEnd(24)}${schedule}  ${routine.source}:${routine.thread}  ${'state' in routine && 'revision' in routine ? `${routine.state} v${routine.revision}  ` : ''}${routine.prompt}`,
       )
     }
     return

@@ -21,6 +21,13 @@ afterEach(() => {
 })
 
 describe('LocalEnv path containment', () => {
+  it('explains absolute path rejection and permits the workspace-relative retry', async () => {
+    const { env } = setup()
+    const full = await env.writeFile('w1', 'artifacts/report.html', 'report')
+    await expect(env.readFile('w1', full)).rejects.toThrow(/use a workspace-relative path/)
+    await expect(env.readFile('w1', 'artifacts/report.html')).resolves.toBe('report')
+  })
+
   it('refuses to write through a symlink to a file outside the workspace', async () => {
     const { env, outside } = setup()
     const victim = path.join(outside, 'victim.txt')
@@ -29,6 +36,17 @@ describe('LocalEnv path containment', () => {
 
     await expect(env.writeFile('w1', 'link.txt', 'pwned')).rejects.toThrow(/symlink/)
     expect(fs.readFileSync(victim, 'utf8')).toBe('original')
+  })
+
+  it('applies the same containment to binary attachment writes', async () => {
+    const { env, outside } = setup()
+    const victim = path.join(outside, 'victim.pdf')
+    fs.writeFileSync(victim, 'original')
+    fs.symlinkSync(victim, path.join(env.workspace('w1'), 'attachment.pdf'))
+    await expect(env.writeBinaryFile('w1', 'attachment.pdf', Buffer.from('changed'))).rejects.toThrow(/symlink/)
+    expect(fs.readFileSync(victim, 'utf8')).toBe('original')
+    const saved = await env.writeBinaryFile('w1', 'artifacts/attachment.pdf', Buffer.from([0, 255, 1]))
+    expect(fs.readFileSync(saved)).toEqual(Buffer.from([0, 255, 1]))
   })
 
   it('refuses to create directories through a symlinked directory', async () => {

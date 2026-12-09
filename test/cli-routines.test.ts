@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Store } from '../src/store/sqlite.ts'
+import { ManagedRoutines } from '../src/harness/managed-routines.ts'
 
 const dirs: string[] = []
 
@@ -80,3 +82,19 @@ describe('lofibot routines', () => {
     expect(result.stderr).toContain('everyMinutes')
   })
 })
+
+ it('lists persisted managed routines with timezone, revision and paused state without modifying the database', () => {
+    const home = tempHome()
+    const store = new Store(home)
+    const manager = new ManagedRoutines(store, [])
+    const owner = { source: 'cli', thread: 'personal', actor: 'you' }
+    manager.create(owner, { id: 'close', at: '16:00', timezone: 'America/New_York', prompt: 'Report closing prices' }, 100)
+    manager.change(owner, 'close', 'pause', 200)
+    store.close()
+    const before = fs.readFileSync(path.join(home, 'lofibot.db'))
+    const result = runCli(home, ['routines', '--json'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject([{ id: 'close', timezone: 'America/New_York', state: 'paused', revision: 2 }])
+    expect(fs.readFileSync(path.join(home, 'lofibot.db'))).toEqual(before)
+    expect(runCli(home, ['routines']).stdout).toContain('America/New_York')
+  })

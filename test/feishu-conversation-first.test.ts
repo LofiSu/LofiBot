@@ -393,7 +393,8 @@ describe('Feishu conversation-first 1:1', () => {
     await expect(Promise.race([hung, Promise.resolve('fast')])).resolves.toBe('stored')
   })
 
-  it('work path: Router reply then dispatch_work opens a worker ticket (conversation envelope kept)', async () => {
+  it.each(['valid', 'invalid', 'bare'])('work path: Router reply then dispatch_work opens a worker ticket (%s)', async mode => {
+    const invalidFirst = mode === 'invalid'
     let workRouterReplied = false
     const workerPrompts: string[] = []
     const model = new ScriptedModel(request => {
@@ -437,7 +438,11 @@ describe('Feishu conversation-first 1:1', () => {
           }],
         }
       }
-      const dispatched = request.messages.some(m => m.role === 'tool' && m.name === 'dispatch_work')
+      const attempted = request.messages.some(m => m.role === 'tool' && m.name === 'dispatch_work')
+      const dispatched = request.messages.some(m => m.role === 'tool' && m.name === 'dispatch_work' && !m.content.includes('error'))
+      if (invalidFirst && attempted && !dispatched) {
+        expect(runtime.store.listDocs<Ticket>('ticket').filter(t => !isConversationTicket(t))).toHaveLength(0)
+      }
       if (!dispatched) {
         return {
           toolCalls: [{
@@ -448,7 +453,7 @@ describe('Feishu conversation-first 1:1', () => {
               conversationTicketId: field(prompt, 'conversationTicketId'),
               title: '查登录超时',
               scope: '调查登录超时问题',
-              thread: 'im:feishu:oc_p2p',
+              thread: mode === 'bare' ? 'feishu:oc_p2p' : invalidFirst && !attempted ? 'unknown:oc_p2p' : 'im:feishu:oc_p2p',
             },
           }],
         }
@@ -470,6 +475,8 @@ describe('Feishu conversation-first 1:1', () => {
     expect(work.assignments.some(a => a.state === 'pending' || a.state === 'running')).toBe(true)
     expect(work.ended?.outcome).not.toBe('stopped')
     expect(runtime.log.text()).not.toContain(`worker skipped ticketId=${work.id} ended=answered-direct-chat`)
+    await runtime.jobsSettled()
+    expect(runtime.log.text().split('\n').filter(line => line.includes('ExecutorSession start') && line.includes(`ticketId=${work.id}`))).toHaveLength(1)
   })
 })
 
@@ -502,4 +509,20 @@ describe('conversation envelope unit', () => {
     store.close()
     fs.rmSync(dir, { recursive: true, force: true })
   })
+})
+
+it('gives the conversation Router the saved full owner request rather than only its spill preview', async () => {
+  const seen: string[] = []
+  const original = '请根据这个完整需求做任务。' + '保留每个约束和时间，不要漏掉末尾。'.repeat(90) + ' END-OWNER-REQUEST-742'
+  const runtime = makeRuntime(new ScriptedModel(request => {
+    const prompt = lastPrompt(request)
+    if (request.role === 'router' && prompt.startsWith('CONVERSATION_INBOUND')) seen.push(prompt)
+    return { text: 'Read' }
+  }))
+  runtime.ingest(feishuDirectTrigger('full-owner-request', original))
+  await vi.waitFor(() => expect(seen.length).toBeGreaterThan(0))
+  const saved = runtime.store.getDoc<Trigger>('trigger', 'full-owner-request')!
+  expect(saved.meta.spillId).toBeTruthy()
+  expect(saved.text).not.toContain('END-OWNER-REQUEST-742')
+  expect(seen.join('\n')).toContain('END-OWNER-REQUEST-742')
 })

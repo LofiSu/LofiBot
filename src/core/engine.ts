@@ -1,5 +1,5 @@
 import { maySurface } from '../speculate/gate.ts'
-import type { AssessmentOutcome, WorkerReport } from '../shared/ports.ts'
+import type { AssessmentOutcome, ReplyOptions, WorkerReport } from '../shared/ports.ts'
 import type { Decision, ReceiveResult, Ticket, Trigger, TriggerTrust } from '../shared/types.ts'
 import { Assignments, type Recovery, type ReportResult } from './assignments.ts'
 import { blocksRestartRecovery, isUnknownOutcomeApproval, releaseUnknownOutcomeEffects } from './external-effects.ts'
@@ -200,7 +200,7 @@ export class Engine {
    * DeliverGate clears `speculative` only when a report may surface.
    * Until that commit, maySurface keeps the reply off the outbox.
    */
-  reply(ticketId: string, text: string, purpose: string, threadKey?: string, previewId?: string): void {
+  reply(ticketId: string, text: string, purpose: string, threadKey?: string, previewId?: string, options?: ReplyOptions): void {
     assertSessionMay('reply')
     this.host.repo.atomic(() => {
       const ticket = this.host.repo.getDoc<Ticket>('ticket', ticketId)
@@ -232,7 +232,7 @@ export class Engine {
         this.host.log(`[speculate] reply held ticketId=${ticket.id} purpose=${purpose}`)
         return
       }
-      this.replies.send(ticket, text, purpose, threadKey, previewId)
+      this.replies.send(ticket, text, purpose, threadKey, previewId, options)
     })
   }
 

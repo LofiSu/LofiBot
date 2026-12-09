@@ -1,3 +1,7 @@
+import type { FollowUpManagementRequest } from './harness/follow-up-tools.ts'
+import { ManagedRoutines } from './harness/managed-routines.ts'
+import type { RoutineRequest } from './harness/routine-tools.ts'
+import { normalizeTraceCarrier, traceEvent, traceOutcome, type TraceCarrier } from './shared/trace.ts'
 import { createAgentTracing, type AgentTracing } from './harness/tracing.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -30,7 +34,10 @@ import { withSessionRole } from './core/session-role.ts'
 import { bindRolePorts } from './core/role-ports.ts'
 import type { Host } from './core/host.ts'
 import { WorkflowDispatch, type NativeBugFixOptions } from './core/workflow-dispatch.ts'
-import { githubRepoFromEnv } from './channels/github-source.ts'
+import { GhCliApi, githubRepoFromEnv } from './channels/github-source.ts'
+import { GithubAccountReader } from './connectors/github-account.ts'
+import { XTimelineReader, validXOwnerThread } from './connectors/x-timeline.ts'
+import type { ImessageApi } from './channels/imessage.ts'
 import { parseBashAllowNetwork } from './env/bash-allow-network.ts'
 import { parseBashTimeoutMs } from './env/bash-timeout.ts'
 import { FeaturePrPublisher } from './env/git-publish.ts'
@@ -131,6 +138,9 @@ interface InboxHandoff {
 export type { NativeBugFixOptions, NativeBugFixSelection } from './core/workflow-dispatch.ts'
 
 export interface RuntimeOptions {
+  /** Trusted host context only. Never read from incoming Trigger metadata or messages. */
+  tracingParent?: TraceCarrier
+  tracingProject?: string
   home: string
   model?: Model
   /** Per-role overrides (T07/T10). Live mode also reads LOFIBOT_ROUTER_MODEL etc. */
@@ -523,6 +533,8 @@ export class Runtime {
   readonly browserErrands?: BrowserErrands
   /** Owner-defined routines, due-checked by the daemon tick. */
   readonly routines?: RoutineScheduler
+  readonly managedRoutines: ManagedRoutines
+  private readonly routineNow: () => string
   /** Owner-gated idle self-wake, due-checked by the same daemon pulse. */
   readonly proactive: ProactiveScheduler
   /** Owner-gated connector configuration; disabled when the file is absent. */
@@ -556,6 +568,10 @@ export class Runtime {
   private readonly autoDream?: AutoDream
   private memoryOnExit = false
   private readonly tools: ToolRegistry
+
+  setImessageAttachmentApi(api?: ImessageApi): void {
+    this.tools.setImessageAttachmentApi(api)
+  }
   private readonly workflowDispatch?: WorkflowDispatch
   private readonly remoteResultWait?: RemoteMeshResultWait
   /** Shared slot-release/cancel path, bound in the factory closure. */
@@ -606,6 +622,8 @@ export class Runtime {
     skills?: SkillRegistry
     browserErrands?: BrowserErrands
     routines?: RoutineScheduler
+    managedRoutines: ManagedRoutines
+    routineNow: () => string
     proactive: ProactiveScheduler
     connectorConfig: ConnectorConfig
     connectorIndex: ConnectorIndex
@@ -647,6 +665,8 @@ export class Runtime {
     this.skills = parts.skills
     this.browserErrands = parts.browserErrands
     this.routines = parts.routines
+    this.managedRoutines = parts.managedRoutines
+    this.routineNow = parts.routineNow
     this.proactive = parts.proactive
     this.connectorConfig = parts.connectorConfig
     this.connectorIndex = parts.connectorIndex
@@ -743,7 +763,8 @@ export class Runtime {
       ...secretValues(baseEnv),
       ...mcpConfig.configs.flatMap(config => secretValues(config.env)),
     ])].sort((a, b) => b.length - a.length)
-    const explicitSecrets = [...browserSecrets, ...connectorSecrets, ...vaultSecrets]
+    const explicitSecrets = [...browserSecrets, ...connectorSecrets, ...vaultSecrets,
+      ...(baseEnv.LOFIBOT_X_BEARER_TOKEN?.trim() ? [baseEnv.LOFIBOT_X_BEARER_TOKEN.trim()] : [])]
     const redact = runtimeRedactor({ discovered: secrets, explicit: explicitSecrets })
     const log = new RedactingLogger(redact)
     if (mcpConfig.error) log.info(`[mcp] LOFIBOT_MCP_SERVERS ignored: ${mcpConfig.error}`)
@@ -764,7 +785,9 @@ export class Runtime {
         + ` hosts=${browserErrands.allowedHosts.join(',')}`,
       )
     }
-    const store = new Store(opts.home)
+    const tracing = createAgentTracing(baseEnv, redact, undefined, { parent: opts.tracingParent, project: opts.tracingProject,
+      rawDir: baseEnv.LOFIBOT_TRACE_RAW_DIR || path.join(opts.home, 'traces') })
+    const store = new Store(opts.home, { tracing })
     try {
       persistToolPermissions(store, restrictedTools)
     } catch (error) {
@@ -810,6 +833,21 @@ export class Runtime {
       } : {}),
     })
     const ghRepo = githubRepoFromEnv(baseEnv)
+    const githubOwnerLogin = baseEnv.LOFIBOT_GH_OWNER_LOGIN?.trim()
+    const githubOwnerThread = baseEnv.LOFIBOT_GH_OWNER_THREAD?.trim()
+    const githubOwners = baseEnv.LOFIBOT_GH_ALLOWED_OWNERS?.split(',').map(value => value.trim()).filter(Boolean)
+    const githubAccount = githubOwnerLogin && githubOwnerThread && githubOwners?.length
+      ? { reader: new GithubAccountReader(new GhCliApi(ghRepo), githubOwnerLogin, githubOwners), ownerThread: githubOwnerThread }
+      : undefined
+    const xToken = baseEnv.LOFIBOT_X_BEARER_TOKEN?.trim()
+    const xAuthors = baseEnv.LOFIBOT_X_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean)
+    const xThread = baseEnv.LOFIBOT_X_OWNER_THREAD?.trim()
+    const xConfigured = Boolean(xToken || xAuthors?.length || xThread)
+    if (xConfigured && (!xToken || !xAuthors?.length || !validXOwnerThread(xThread))) {
+      throw new UserError('X timeline requires LOFIBOT_X_BEARER_TOKEN, LOFIBOT_X_ALLOWED_USERS and LOFIBOT_X_OWNER_THREAD=local or desktop-<conversation-id>')
+    }
+    const xTimeline = xToken && xAuthors?.length && xThread
+      ? { reader: new XTimelineReader(xToken, xAuthors), ownerThread: xThread } : undefined
     const publishFeaturePr = new FeaturePrPublisher({
       repo: ghRepo,
       workspace: workerId => {
@@ -869,23 +907,24 @@ export class Runtime {
     const routineSpecs = opts.routines === undefined
       ? loadRoutines(opts.home, baseEnv)
       : normalizeRoutines(opts.routines)
-    const routineById = new Map(routineSpecs.map(spec => [spec.id, spec]))
-    const routines = routineSpecs.length
-      ? new RoutineScheduler(routineSpecs, {
+    const managedRoutines = new ManagedRoutines(store, routineSpecs, () => tracing?.carrier())
+    const currentRoutines = () => [...routineSpecs, ...managedRoutines.active()]
+    const routineById = (id: string) => currentRoutines().find(spec => spec.id === id)!
+    const routines = new RoutineScheduler(currentRoutines, {
         now: () => Date.parse(now()),
         lastRun: id => {
           const saved = store.routineLastRun(id)
           if (saved !== undefined) return saved
           const legacy = store.getDoc<{ lastRunAt?: number }>('routine', id)?.lastRunAt
           if (runtime.usesDurableInbox && typeof legacy === 'number' && Number.isFinite(legacy)) {
-            const spec = routineById.get(id)!
+            const spec = routineById(id)
             store.saveRoutineTimer(id, legacy, nextRoutineDue(legacy, spec), JSON.stringify(spec))
           }
           return legacy
         },
         saveLastRun: (id, at) => {
           if (runtime.usesDurableInbox || store.routineLastRun(id) !== undefined) {
-            const spec = routineById.get(id)!
+            const spec = routineById(id)
             store.saveRoutineTimer(id, at, nextRoutineDue(at, spec), JSON.stringify(spec))
           } else {
             store.putDoc('routine', id, { id, lastRunAt: at, updatedAt: new Date(at).toISOString() })
@@ -898,11 +937,15 @@ export class Runtime {
             else store.putDoc('routine_pending_slot', id, { due })
           },
         },
-        fire: trigger => fireScheduledRoutine(trigger),
-        atomic: work => runtime.usesDurableInbox ? store.atomic(work) : work(),
+        fire: trigger => {
+          const fire = () => fireScheduledRoutine(trigger)
+          const id = typeof trigger.meta.routine === 'string' ? trigger.meta.routine : ''
+          return tracing ? tracing.runSync('routine.fire', 'CHAIN', { 'lofibot.routine_id': id }, { trigger }, fire, managedRoutines.parent(id)) : fire()
+        },
+        trigger: (spec, at) => managedRoutines.occurrence(spec, at),
+        atomic: work => store.atomic(work, 'immediate'),
         log: line => log.info(line),
       })
-      : undefined
     if (routines) {
       log.info(`[routine] configured routines=${routines.list().map(routine => routine.id).join(',')}`)
     }
@@ -2009,7 +2052,13 @@ export class Runtime {
       assertCurrentToolPermissions,
       store,
       memory,
+      connectorSearch: connectorConfig.enabled ? { index: connectorIndex, config: connectorConfig, env: baseEnv, api: connectorApi } : undefined,
+      githubAccount,
+      xTimeline,
       scheduleFollowUp: (ticketId, dueAt, instruction) => runtime.scheduleFollowUp(ticketId, dueAt, instruction),
+      manageFollowUp: (ticketId, request) => runtime.manageFollowUp(ticketId, request),
+      manageRoutine: (ticketId, request) => runtime.manageRoutine(ticketId, request),
+      publicSourceEvidenceDir: path.join(opts.home, 'public-sources'),
       ports: bindRolePorts(engine),
       env,
       metrics,
@@ -2019,10 +2068,10 @@ export class Runtime {
         if (!late.harness) throw new Error('harness is not ready')
         late.harness.scheduleJob(job)
       },
-      finalizeDesktopReply: async (ticketId, draft, thread) => {
+      finalizeDesktopReply: async (ticketId, draft, thread, presentation) => {
         const scope = desktopPreviewScope.getStore()
         const finalModel = models.router ?? model
-        if (!scope || !store.isOpen || !finalModel.streamVisible || !draft.trim()
+        if (!scope || !store.isOpen || (!presentation?.verbatim && !finalModel.streamVisible) || !draft.trim()
           || (thread && thread !== scope.session && thread !== 'cli:' + scope.session)
           || !scope.ownsTicket(ticketId)) return
         const eligible = (): boolean => {
@@ -2036,6 +2085,10 @@ export class Runtime {
         if (!eligible()) return { held: true }
         const previewId = randomUUID()
         const expectedText = redact(draft)
+        if (presentation?.verbatim) {
+          if (!scope.signal.aborted) scope.write(expectedText, previewId)
+          return { text: expectedText, previewId, eligible: () => eligible() && scope.ownsTicket(ticketId) }
+        }
         const text = await streamDesktopReply({
           session: scope.session, ticketId, previewId, model: finalModel, eligible, explicitSecrets,
           discoveredSecrets: secrets, expectedText,
@@ -2046,9 +2099,9 @@ export class Runtime {
         })
         return { text: text ?? expectedText, previewId, eligible: () => eligible() && scope.ownsTicket(ticketId) }
       },
-      routerTurn: prompt => {
+      routerTurn: (prompt, report) => {
         if (!late.harness) throw new Error('harness is not ready')
-        return late.harness.routerTurn(prompt)
+        return late.harness.routerTurn(prompt, report)
       },
       launchWork: ticketId => {
         if (!late.runtime) throw new Error('runtime is not ready')
@@ -2073,7 +2126,6 @@ export class Runtime {
       publishFeaturePr,
       ...(browserErrands ? { browserErrands } : {}),
     })
-    const tracing = createAgentTracing(baseEnv, redact)
     const harness = new Harness({
       tracing,
       model,
@@ -2395,6 +2447,8 @@ export class Runtime {
       skills,
       ...(browserErrands ? { browserErrands } : {}),
       ...(routines ? { routines } : {}),
+      managedRoutines,
+      routineNow: now,
       proactive,
       connectorConfig,
       connectorIndex,
@@ -2671,7 +2725,7 @@ export class Runtime {
         const context = this.memory.recallForThread(thread.key)
         const memory = context ? [{ id: 'curated-thread-memory', text: context, refs: [] }] : []
         const history = this.harness.routerHistory(shard, 12)
-        const outcome = await assessWithMainAgent(this.model, triggers, live, 'policy-v1', memory, history)
+        const outcome = await assessWithMainAgent(this.model, triggers, live, 'policy-v1', memory, history, this.tracing)
         if (!this.store.isOpen) return
         const decision = withSessionRole('router', () => this.engine.commitAssessed(thread.key, ids, outcome))
         this.harness.routerObserve(shard, {
@@ -2738,28 +2792,33 @@ export class Runtime {
     const runId = this.store.claimInboxRecovery(OWNER_INBOX_ID, Date.now())
     this.startupRecoveryBlocked = runId === undefined
     if (runId === undefined) return
+    traceEvent(this.tracing, 'recovery.start', { 'lofibot.inbox_run_id': runId }, undefined, { status: 'claimed' })
     try {
       this.armResidentRouters()
       this.recoverInterrupted()
+      this.harness.recoverReportDeliveries()
       this.store.withInboxRun(runId, () => this.workflowDispatch?.recover())
       this.cleanupDirectConversationThreads()
       this.assessPending(undefined, undefined, true)
     } catch (error) {
       this.store.finishInboxRun(runId, Date.now())
+      traceEvent(this.tracing, 'recovery.end', { 'lofibot.inbox_run_id': runId }, undefined, { status: 'failed', failed: true })
       throw error
     }
     this.startupRecovery = this.settleStartupRecovery(runId)
   }
 
   private async settleStartupRecovery(runId: number): Promise<void> {
+    let failed = false
     try {
       await this.assessmentsSettled()
       await this.harness.jobsSettled()
       await this.workflowDispatch?.drain()
     } catch (error) {
+      failed = true
       this.log.info(`[recovery] startup work did not settle: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
-      if (this.store.isOpen) this.store.finishInboxRun(runId, Date.now())
+      if (this.store.isOpen && this.store.finishInboxRun(runId, Date.now())) traceEvent(this.tracing, 'recovery.end', { 'lofibot.inbox_run_id': runId }, undefined, { status: failed ? 'failed' : 'finished', failed })
       this.startupRecovery = undefined
     }
   }
@@ -3247,7 +3306,8 @@ export class Runtime {
     const threads = trigger.threads
     if (!trigger.id || !namespace || threads.length === 0) throw new UserError('invalid inbox trigger identity or route')
     const safe = { ...trigger, text: this.redact(trigger.text), meta: {}, refs: undefined }
-    const result = this.store.appendInboxEvent({
+    const admit = () => this.store.atomic(() => {
+      const result = this.store.appendInboxEvent({
       inboxId: OWNER_INBOX_ID,
       source: namespace,
       sourceEventId: trigger.id,
@@ -3256,6 +3316,15 @@ export class Runtime {
       spool: safe.text.length > INLINE_LIMIT,
       readyAt: Date.now(),
     })
+      if (result === 'accepted') {
+        const parent = normalizeTraceCarrier(this.tracing?.carrier())
+        if (parent) this.store.putDoc('inbox_trace_parent', JSON.stringify([namespace, trigger.id]), parent)
+      }
+      return result
+    })
+    const result = this.tracing
+      ? this.tracing.runSync('inbox.admit', 'CHAIN', { 'lofibot.source': namespace, 'lofibot.source_event_id': trigger.id }, { trigger: safe }, admit)
+      : admit()
     if (result === 'conflict') this.log.info(`[inbox] conflicting delivery id=${trigger.id} source=${namespace}`)
     this.store.afterCommit(() => this.wakeInbox())
     return result
@@ -3313,7 +3382,7 @@ export class Runtime {
     return result === 'accepted' ? 'stored' : 'duplicate'
   }
 
-  private scheduleFollowUp(ticketId: string, dueAt: number, text: string): { id: string; scheduled: boolean } {
+  private followUpIntent(ticketId: string, dueAt: number, text: string): { id: string; instruction: string } {
     if (!this.inboxEnabled) throw new UserError('follow-ups require the resident Always On runtime')
     const ticket = this.store.getDoc<Ticket>('ticket', ticketId)
     if (!ticket || ticket.ended || !ticket.channels.length) throw new UserError('follow-up needs an open routed ticket')
@@ -3324,7 +3393,44 @@ export class Runtime {
     const instruction = this.redact(text.trim())
     if (!instruction || instruction.length > 2000) throw new UserError('follow-up instruction must be 1 to 2000 characters')
     const id = createHash('sha256').update(JSON.stringify([dueAt, instruction])).digest('hex')
+    return { id, instruction }
+  }
+
+  private scheduleFollowUp(ticketId: string, dueAt: number, text: string): { id: string; scheduled: boolean } {
+    const { id, instruction } = this.followUpIntent(ticketId, dueAt, text)
     return { id, scheduled: this.store.scheduleFollowUp({ id, ticketId, dueAt, instruction }) }
+  }
+
+  /** Host API; tool callers additionally pass ticket/shard authorization. */
+  manageRoutine(ticketId: string, request: RoutineRequest): unknown {
+    if (!this.inboxEnabled) throw new UserError('standing routines require the resident Always On runtime')
+    const ticket = this.store.getDoc<Ticket>('ticket', ticketId)
+    const origin = ticket && this.store.getDoc<Trigger>('trigger', ticket.originTriggerId)
+    if (!ticket || ticket.ended || ticket.speculative || ticket.collab?.paused || !origin?.human || !origin.channel) throw new UserError('routine management requires an active owner-authored ticket')
+    const owner = { source: origin.channel.source, thread: origin.channel.thread, actor: origin.actor.id, ...(origin.channel.address ? { address: { ...origin.channel.address } } : {}), ...(origin.channel.address?.group ? { group: origin.channel.address.group } : {}) }
+    if (request.action === 'list') return { routines: this.managedRoutines.list(owner) }
+    if (request.action === 'create' || request.action === 'create_market_close') {
+      if (this.store.getDoc('scheduled_routine_origin', origin.id) || this.store.getDoc('managed_routine_occurrence', origin.id)) throw new UserError('a scheduled occurrence cannot create additional standing tasks')
+      if (request.action === 'create_market_close') return this.managedRoutines.createMarketClose(owner, request.chinaPrompt, request.usPrompt, Date.parse(this.routineNow()))
+      return this.managedRoutines.create(owner, request.spec, Date.parse(this.routineNow()))
+    }
+    return this.managedRoutines.change(owner, request.id, request.action, Date.parse(this.routineNow()), request.action === 'update' ? request.spec : undefined)
+  }
+
+  /** Trusted host API; model callers additionally pass task/shard authorization. */
+  manageFollowUp(ticketId: string, request: FollowUpManagementRequest): unknown {
+    if (request.action === 'list') return { ticketId, timers: this.store.listFollowUps(ticketId) }
+    if (!this.inboxEnabled) throw new UserError('follow-ups require the resident Always On runtime')
+    if (request.action === 'cancel') return { ticketId, id: request.id, canceled: this.store.cancelFollowUp(ticketId, request.id) }
+    return this.store.atomic(() => {
+      const previous = this.store.getFollowUp(ticketId, request.id)
+      if (!previous || previous.state === 'canceled') throw new UserError('follow-up is missing or canceled; list the current timer IDs first')
+      const { id, instruction } = this.followUpIntent(ticketId, request.dueAt, request.instruction ?? previous.instruction)
+      if (request.dueAt === previous.dueAt && instruction === previous.instruction && previous.state === 'pending') return { ticketId, id: previous.id, scheduled: false, unchanged: true }
+      if (!this.store.cancelFollowUp(ticketId, previous.id)) throw new UserError('follow-up could not be replaced')
+      if (!this.store.scheduleFollowUp({ id, ticketId, dueAt: request.dueAt, instruction })) throw new UserError('replacement timer was not committed; original reminder preserved')
+      return { ticketId, replacedId: previous.id, id, dueAt: request.dueAt, scheduled: true }
+    }, 'immediate')
   }
 
   private followUpTicket(ticketId: string): Ticket | 'held' | undefined {
@@ -3337,12 +3443,19 @@ export class Runtime {
   }
 
   private async deliverFollowUp(timer: FollowUpTimer, eventId: number): Promise<'held' | void> {
+    // A timer can be canceled or replaced after it enqueued a durable event.
+    // Check the committed timer again before starting work on that event.
+    const saved = this.store.getFollowUp(timer.ticketId, timer.id)
+    if (!saved || saved.state !== 'fired' || saved.dueAt !== timer.dueAt || saved.handledAt !== null) {
+      traceEvent(this.tracing, 'timer.suppressed', { 'lofibot.ticket_id': timer.ticketId, 'lofibot.timer_id': timer.id }, undefined, { status: saved?.handledAt != null ? 'already-handled' : saved?.state ?? 'missing' })
+      return
+    }
     const ticket = this.followUpTicket(timer.ticketId)
     if (ticket === 'held') return 'held'
     if (!ticket) return
     const channel = ticket.channels[0]
     if (!channel) throw new Error('follow-up lost its ticket route')
-    await this.harness.deliver(ticket.id, {
+    await this.store.withFollowUpExecution(timer.ticketId, timer.id, () => this.harness.deliver(ticket.id, {
       id: `follow_up_${eventId}`,
       source: 'follow-up',
       actor: { source: 'follow-up', id: 'scheduler' },
@@ -3352,7 +3465,8 @@ export class Runtime {
       text: timer.instruction,
       channel,
       meta: {},
-    })
+    }))
+    if (this.store.isOpen) this.store.finishFollowUp(timer, Date.now())
   }
 
   private wakeInbox(): void {
@@ -3434,69 +3548,92 @@ export class Runtime {
     }
   }
 
-  private async processInboxRun(run: InboxRun): Promise<void> {
+  private processInboxRun(run: InboxRun): Promise<void> {
+    const operation = () => this.processInboxRunBody(run)
+    return this.tracing ? this.tracing.run('inbox.run', 'CHAIN', { 'lofibot.inbox_run_id': run.id, 'lofibot.event_count': run.events.length }, undefined, operation) : operation()
+  }
+
+  private async processInboxRunBody(run: InboxRun): Promise<void> {
     try {
       this.armResidentRouters()
       const threads = new Map<string, Set<string>>()
+      const threadParents = new Map<string, TraceCarrier[]>()
       for (const job of this.store.recoverableInboxJobs(run.id)) this.harness.scheduleJob(job)
       const retries: number[] = []
       const deferred: number[] = []
       for (const event of run.events) {
         try {
-          if (event.source === 'approval-decision') {
-            const approval = JSON.parse(event.payload) as {
-              version: number; ticketId: string; approvalId: string; actionId: string; decision: ApprovalDecision
-            }
-            if (approval.version !== 1) throw new Error('unsupported approval decision payload version')
-            const ticket = this.store.getDoc<Ticket>('ticket', approval.ticketId)
-            const saved = ticket?.collab?.approvals?.find(item => item.id === approval.approvalId)
-            if (!ticket || ticket.ended || !saved || saved.actionId !== approval.actionId
-                || approvalActionId(saved.action) !== approval.actionId || saved.status !== approval.decision) continue
-            await this.store.withApprovalContinuation(ticket.id, saved.id, async () => {
-              if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
-              else if (this.store.workflows.ticketProgress(ticket.id)) {
-                if (approval.decision === 'approved') {
-                  if (this.workflowDispatch?.canContinue(ticket.id)) await this.workflowDispatch.kick(ticket.id)
-                  else deferred.push(event.id)
-                }
-              } else {
-                await this.resumeDeferredApproval(ticket, saved)
-                const current = this.store.getDoc<Ticket>('ticket', ticket.id)
-                if (current && !current.ended) {
-                  await this.harness.resume(current, () => {
-                    // The resumed turn may already have executed actions. Keep
-                    // the receipt failed for inspection without replaying them.
-                    this.store.failInboxEvent(run.id, event.id, Date.now())
-                  })
-                }
+          const handle = async () => {
+            if (event.source === 'approval-decision') {
+              const approval = JSON.parse(event.payload) as {
+                version: number; ticketId: string; approvalId: string; actionId: string; decision: ApprovalDecision
               }
-            })
-            continue
-          }
-          if (event.source === 'follow-up') {
-            const timer = JSON.parse(event.payload) as FollowUpTimer & { version: number }
-            if (timer.version !== 1) throw new Error('unsupported follow-up payload version')
-            if (await this.deliverFollowUp(timer, event.id) === 'held') deferred.push(event.id)
-            continue
-          }
-          const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean; nativeWorkflowAdmission?: string }
-          if (payload.version !== 1) throw new Error('unsupported inbox payload version')
-          const trigger = { ...payload.trigger, id: this.inboxTriggerId(event.source, payload.trigger) }
-          if (payload.nativeWorkflowAdmission !== undefined) {
-            if (payload.nativeWorkflowAdmission !== this.workflowDispatch?.admissionFingerprint) {
-              throw new UserError('native workflow admission no longer matches the configured profile')
+              if (approval.version !== 1) throw new Error('unsupported approval decision payload version')
+              const ticket = this.store.getDoc<Ticket>('ticket', approval.ticketId)
+              const saved = ticket?.collab?.approvals?.find(item => item.id === approval.approvalId)
+              if (!ticket || ticket.ended || !saved || saved.actionId !== approval.actionId
+                  || approvalActionId(saved.action) !== approval.actionId || saved.status !== approval.decision) return
+              await this.store.withApprovalContinuation(ticket.id, saved.id, async () => {
+                if (ticket.collab?.paused || pendingApproval(ticket)) deferred.push(event.id)
+                else if (this.store.workflows.ticketProgress(ticket.id)) {
+                  if (approval.decision === 'approved') {
+                    if (this.workflowDispatch?.canContinue(ticket.id)) await this.workflowDispatch.kick(ticket.id)
+                    else deferred.push(event.id)
+                  }
+                } else {
+                  await this.resumeDeferredApproval(ticket, saved)
+                  const current = this.store.getDoc<Ticket>('ticket', ticket.id)
+                  if (current && !current.ended) {
+                    await this.harness.resume(current, () => {
+                      // The resumed turn may already have executed actions. Keep
+                      // the receipt failed for inspection without replaying them.
+                      this.store.failInboxEvent(run.id, event.id, Date.now())
+                    })
+                  }
+                }
+              })
+              return
             }
-            this.store.putDoc('native_workflow_required', trigger.id, payload.nativeWorkflowAdmission)
+            if (event.source === 'follow-up') {
+              const timer = JSON.parse(event.payload) as FollowUpTimer & { version: number }
+              if (timer.version !== 1) throw new Error('unsupported follow-up payload version')
+              if (await this.deliverFollowUp(timer, event.id) === 'held') deferred.push(event.id)
+              return
+            }
+            const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean; nativeWorkflowAdmission?: string }
+            if (payload.version !== 1) throw new Error('unsupported inbox payload version')
+            const trigger = { ...payload.trigger, id: this.inboxTriggerId(event.source, payload.trigger) }
+            if (payload.nativeWorkflowAdmission !== undefined) {
+              if (payload.nativeWorkflowAdmission !== this.workflowDispatch?.admissionFingerprint) {
+                throw new UserError('native workflow admission no longer matches the configured profile')
+              }
+              this.store.putDoc('native_workflow_required', trigger.id, payload.nativeWorkflowAdmission)
+            }
+            const result = payload.rulesOnly
+              ? this.store.atomic(() => {
+                if (event.source === 'scheduler' && !this.managedRoutines.admits(payload.trigger)) {
+                  traceEvent(this.tracing, 'routine.suppressed', { 'lofibot.trigger_id': payload.trigger.id }, { reason: 'The standing task was changed, paused or canceled, or its queued instruction no longer matches the host receipt.' }, { status: 'superseded-or-inactive' })
+                  return 'filtered'
+                }
+                if (event.source === 'scheduler') {
+                  const provenance = this.store.getDoc('scheduled_routine_origin', payload.trigger.id)
+                  if (provenance) this.store.putDoc('scheduled_routine_origin', trigger.id, provenance)
+                }
+                return this.ingest(trigger, event.id)
+              }, 'immediate')
+              : await this.ingestAsync(trigger, event.id)
+            if (result === 'incomplete') throw new Error('incomplete ingress')
+            const thread = threadKey(trigger.threads[0]!)
+            const claimed = threads.get(thread) ?? new Set<string>()
+            claimed.add(trigger.id)
+            threads.set(thread, claimed)
+            const context = normalizeTraceCarrier(this.tracing?.carrier())
+            if (context) threadParents.set(thread, [...(threadParents.get(thread) ?? []), context])
+            await this.deliverInboxHandoff(trigger.id, event.id)
           }
-          const result = payload.rulesOnly
-            ? this.ingest(trigger, event.id)
-            : await this.ingestAsync(trigger, event.id)
-          if (result === 'incomplete') throw new Error('incomplete ingress')
-          const thread = threadKey(trigger.threads[0]!)
-          const claimed = threads.get(thread) ?? new Set<string>()
-          claimed.add(trigger.id)
-          threads.set(thread, claimed)
-          await this.deliverInboxHandoff(trigger.id, event.id)
+          const parent = normalizeTraceCarrier(this.store.getDoc('inbox_trace_parent', JSON.stringify([event.source, event.sourceEventId])))
+          if (this.tracing) await this.tracing.run('inbox.event', 'CHAIN', { 'lofibot.inbox_event_id': event.id, 'lofibot.source': event.source }, undefined, handle, parent)
+          else await handle()
         } catch (error) {
           retries.push(event.id)
           this.log.info(`[inbox] event=${event.id} attempt=${event.attempts}: ${error instanceof Error ? error.message : String(error)}`)
@@ -3504,16 +3641,31 @@ export class Runtime {
       }
       // The claimed batch owns the evaluation boundary, even when normal
       // direct ingress is configured to wait on a process-local batch timer.
-      for (const [thread, ids] of threads) this.flushEvals(thread, ids)
+      for (const [thread, ids] of threads) {
+        const parents = threadParents.get(thread) ?? []
+        const evaluate = () => {
+          const evaluation = normalizeTraceCarrier(this.tracing?.carrier())
+          // Coalescing is one execution with several causes. Preserve every
+          // contributor and leave a reciprocal reference in its original tree.
+          if (this.tracing && evaluation) for (const parent of parents.slice(1)) {
+            this.tracing.runSync('inbox.coalesced', 'CHAIN', { 'lofibot.thread': thread }, { evaluation, triggerIds: [...ids] }, () => undefined, parent, [evaluation])
+          }
+          this.flushEvals(thread, ids)
+        }
+        if (this.tracing) this.tracing.runSync('inbox.evaluate', 'CHAIN', { 'lofibot.thread': thread }, { triggerIds: [...ids] }, evaluate, parents[0], parents)
+        else evaluate()
+      }
       await this.assessmentsSettled()
       await this.harness.jobsSettled()
       await this.workflowDispatch?.drain()
       const now = Date.now()
-      if (retries.length || deferred.length) this.store.retryInboxRun(run.id, now, now + 1000, retries, deferred)
-      else this.store.finishInboxRun(run.id, now)
+      if (retries.length || deferred.length) {
+        const committed = this.store.retryInboxRun(run.id, now, now + 1000, retries, deferred)
+        if (committed) traceOutcome(this.tracing, retries.length ? 'retry' : 'held', retries.length > 0)
+      } else if (this.store.finishInboxRun(run.id, now)) traceOutcome(this.tracing, 'finished')
     } catch (error) {
       const now = Date.now()
-      this.store.retryInboxRun(run.id, now, now + 1000)
+      if (this.store.retryInboxRun(run.id, now, now + 1000)) traceOutcome(this.tracing, 'retry', true)
       this.log.info(`[inbox] run=${run.id} retry: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -3600,10 +3752,15 @@ export class Runtime {
    * `ingestAsync` where the opt-in model Slow Path is desired.
    */
   ingest(trigger: Trigger, inboxEventId?: number): ReceiveResult {
-    const duplicate = this.duplicate(trigger)
-    if (duplicate) return duplicate
-    const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
-    return this.commitIngress(safe, filterTrigger(safe, this.model, this.admission), inboxEventId)
+    const receive = (): ReceiveResult => {
+      const duplicate = this.duplicate(trigger)
+      if (duplicate) return duplicate
+      const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
+      return this.commitIngress(safe, filterTrigger(safe, this.model, this.admission), inboxEventId)
+    }
+    return this.tracing
+      ? this.tracing.runSync('ingress.receive', 'CHAIN', { 'lofibot.source': trigger.source, 'lofibot.trigger_id': trigger.id }, { text: trigger.text }, receive)
+      : receive()
   }
 
   /**
@@ -3612,19 +3769,24 @@ export class Runtime {
    * falls back to `ruleClassify` on timeout, throw, or invalid output).
    */
   async ingestAsync(trigger: Trigger, inboxEventId?: number): Promise<ReceiveResult> {
-    const duplicate = this.duplicate(trigger)
-    if (duplicate) return duplicate
-    const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
-    const verdict = this.slowPathPolicy
-      ? await filterTriggerWithPolicy(safe, this.model, this.admission, this.slowPathPolicy)
-      : filterTrigger(safe, this.model, this.admission)
-    // Re-check after the await: a concurrent call for the same id may have
-    // committed while this one was waiting on the policy. Without this, the
-    // loser would still spill a body, emit metrics/log lines, and only then
-    // learn from Engine.receive that it was a duplicate.
-    const raced = this.duplicate(trigger)
-    if (raced) return raced
-    return this.commitIngress(safe, verdict, inboxEventId)
+    const receive = async (): Promise<ReceiveResult> => {
+      const duplicate = this.duplicate(trigger)
+      if (duplicate) return duplicate
+      const safe: Trigger = { ...trigger, text: this.redact(trigger.text) }
+      const verdict = this.slowPathPolicy
+        ? await filterTriggerWithPolicy(safe, this.model, this.admission, this.slowPathPolicy)
+        : filterTrigger(safe, this.model, this.admission)
+      // Re-check after the await: a concurrent call for the same id may have
+      // committed while this one was waiting on the policy. Without this, the
+      // loser would still spill a body, emit metrics/log lines, and only then
+      // learn from Engine.receive that it was a duplicate.
+      const raced = this.duplicate(trigger)
+      if (raced) return raced
+      return this.commitIngress(safe, verdict, inboxEventId)
+    }
+    return this.tracing
+      ? this.tracing.run('ingress.receive', 'CHAIN', { 'lofibot.source': trigger.source, 'lofibot.trigger_id': trigger.id }, { text: trigger.text }, receive)
+      : receive()
   }
 
   get residentIngressDepth(): number {
@@ -3872,7 +4034,12 @@ export class Runtime {
    * Clear the pause and run the RESUME turns in this process.
    * A paused ticket in another process picks up the cleared flag on its next step.
    */
-  async resume(ticketId: string, input: PauseInput = {}): Promise<ResumeOutcome> {
+  resume(ticketId: string, input: PauseInput = {}): Promise<ResumeOutcome> {
+    const operation = () => this.resumeBody(ticketId, input)
+    return this.tracing ? this.tracing.run('recovery.resume', 'CHAIN', { 'lofibot.ticket_id': ticketId }, undefined, operation) : operation()
+  }
+
+  private async resumeBody(ticketId: string, input: PauseInput): Promise<ResumeOutcome> {
     const native = this.store.workflows.ticketProgress(ticketId)
     const outcome = native ? this.store.atomic(() => {
       const result = this.engine.resume(ticketId, input)
@@ -3881,7 +4048,11 @@ export class Runtime {
       }
       return result
     }, 'immediate') : this.engine.resume(ticketId, input)
-    if (outcome.resumed) this.publish('ticket.resumed', { ticketId, pausedAt: outcome.pausedAt })
+    traceOutcome(this.tracing, outcome.resumed ? 'resumed' : 'not-paused')
+    if (outcome.resumed) {
+      this.publish('ticket.resumed', { ticketId, pausedAt: outcome.pausedAt })
+      this.harness.recoverReportDeliveries(ticketId)
+    }
     if (outcome.resumed && !outcome.ticket.ended) {
       if (native) await this.workflowDispatch?.kick(ticketId)
       else await this.harness.resume(outcome.ticket)
@@ -3909,7 +4080,8 @@ export class Runtime {
       ...(expectedActionId ? { expectedActionId } : {}),
     })
     const target = approvalInboxEventKey(ticketId, approvalId)
-    const outcome = this.store.atomic(() => {
+    const requestParent = normalizeTraceCarrier(this.store.getDoc('approval_trace_parent', JSON.stringify([ticketId, approvalId])))
+    const commit = () => this.store.atomic(() => {
       if (assertTicket) assertTicket(this.store.getDoc<Ticket>('ticket', ticketId))
       const result = decide()
       const accepted = this.store.appendInboxEvent({
@@ -3920,8 +4092,15 @@ export class Runtime {
         readyAt: Date.now(),
       })
       if (accepted === 'conflict') throw new Error('approval inbox identity conflict')
+      const decisionParent = normalizeTraceCarrier(this.tracing?.carrier())
+      if (accepted === 'accepted' && decisionParent) {
+        this.store.putDoc('inbox_trace_parent', JSON.stringify([target.source, target.sourceEventId]), decisionParent)
+      }
       return result
     })
+    const outcome = this.tracing
+      ? this.tracing.runSync('approval.decision', 'CHAIN', { 'lofibot.ticket_id': ticketId, 'lofibot.approval_id': approvalId, 'lofibot.decision': decision }, { ticketId, approvalId, decision }, commit, requestParent)
+      : commit()
     if (this.inboxEnabled) {
       this.wakeInbox()
       return outcome

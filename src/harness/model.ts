@@ -50,8 +50,25 @@ export interface CompletionRequest {
 }
 
 export interface Completion {
+  malformedToolCalls?: boolean
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number }
   text?: string
   toolCalls?: ToolCall[]
+}
+
+/** Preserve measured provider usage; missing or malformed fields remain unknown. */
+function completionUsage(value: unknown, anthropic = false): Completion['usage'] {
+  if (!isRecord(value)) return undefined
+  const count = (n: unknown): number | undefined => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : undefined
+  let inputTokens = count(anthropic ? value.input_tokens : value.prompt_tokens)
+  const outputTokens = count(anthropic ? value.output_tokens : value.completion_tokens)
+  if (anthropic && inputTokens !== undefined) {
+    inputTokens += count(value.cache_read_input_tokens) ?? 0
+    inputTokens += count(value.cache_creation_input_tokens) ?? 0
+  }
+  const totalTokens = count(value.total_tokens) ?? (inputTokens !== undefined && outputTokens !== undefined ? inputTokens + outputTokens : undefined)
+  return inputTokens === undefined && outputTokens === undefined && totalTokens === undefined ? undefined
+    : { ...(inputTokens === undefined ? {} : { inputTokens }), ...(outputTokens === undefined ? {} : { outputTokens }), ...(totalTokens === undefined ? {} : { totalTokens }) }
 }
 
 export interface VisibleStreamRequest {
@@ -348,12 +365,17 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       },
       body: JSON.stringify({
         model: this.model,
-        messages: request.messages.map(message => {
+        messages: request.messages.flatMap<Record<string, unknown>>(message => {
           if (message.role === 'tool') {
-            return { role: 'tool', tool_call_id: message.toolCallId, content: message.content }
+            const result = { role: 'tool', tool_call_id: message.toolCallId, content: message.content }
+            if (!message.toolImage) return [result]
+            return [result, { role: 'user', content: [
+              { type: 'text', text: `Image returned by ${message.name ?? 'tool'} (${message.toolCallId ?? 'unknown'}).` },
+              { type: 'image_url', image_url: { url: `data:${message.toolImage.mediaType};base64,${message.toolImage.data}` } },
+            ] }]
           }
           if (message.role === 'assistant' && message.toolCalls?.length) {
-            return {
+            return [{
               role: 'assistant',
               content: message.content || null,
               tool_calls: message.toolCalls.map(toolCall => ({
@@ -361,9 +383,9 @@ export class HttpOpenAI implements Model, SemanticPolicy {
                 type: 'function',
                 function: { name: toolCall.name, arguments: JSON.stringify(toolCall.args) },
               })),
-            }
+            }]
           }
-          return { role: message.role, content: message.content }
+          return [{ role: message.role, content: message.content }]
         }),
         tools: request.tools.map(tool => ({
           type: 'function',
@@ -376,6 +398,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       throw new Error(`HttpOpenAI ${response.status} ${body.slice(0, 200)}`)
     }
     const json = await response.json() as {
+      usage?: unknown
       choices?: Array<{
         message?: {
           content?: string | null
@@ -401,14 +424,16 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       }
     }
     if (malformed && toolCalls.length === 0) {
-      return { text: '[model] malformed tool arguments ignored', toolCalls: [] }
+      const usage = completionUsage(json.usage)
+      return { text: '[model] malformed tool arguments ignored', toolCalls: [], malformedToolCalls: true, ...(usage ? { usage } : {}) }
     }
     // Reasoning models may return content:null with reasoning_content filled.
     const text = (message?.content
       ?? message?.reasoning_content
       ?? message?.reasoning
       ?? '') || ''
-    return { text, toolCalls }
+    const usage = completionUsage(json.usage)
+    return { text, toolCalls, ...(usage ? { usage } : {}) }
   }
 }
 
@@ -424,7 +449,7 @@ type AnthropicBlock =
 
 function anthropicResult(call: ToolCall, message: ModelMessage): AnthropicBlock {
   const { content, toolImage } = message
-  if (call.name === 'memory' && toolImage) {
+  if ((call.name === 'memory' || call.name === 'read_imessage_attachment') && toolImage) {
     return { type: 'tool_result', tool_use_id: call.id, content: [
       { type: 'image', source: { type: 'base64', media_type: toolImage.mediaType, data: toolImage.data } },
     ] }
@@ -621,7 +646,8 @@ export class HttpAnthropic implements Model, SemanticPolicy {
         toolCalls.push({ id: block.id, name: block.name, args: block.input })
       }
     }
-    return { text: text.join('\n'), toolCalls }
+    const usage = completionUsage(payload.usage, true)
+    return { text: text.join('\n'), toolCalls, ...(usage ? { usage } : {}) }
   }
 }
 

@@ -4,11 +4,16 @@ import { OUTBOX_RETRY_BASE_KEY, PROACTIVE_RETRY_BASE_MS } from '../channels/outb
 import { maySurface } from '../speculate/gate.ts'
 import { threadKey as makeThreadKey, type Thread, type Ticket, type Trigger } from '../shared/types.ts'
 import type { Host } from './host.ts'
+import type { ReplyOptions } from '../shared/ports.ts'
 
 export class Replies {
   constructor(private readonly host: Host) {}
 
   acknowledge(ticket: Ticket, threadKey?: string): void {
+    if (this.host.repo.getDoc('scheduled_routine_origin', ticket.originTriggerId)) {
+      this.host.log(`[reply] ack-suppressed ticketId=${ticket.id} channel=routine reason=scheduled`)
+      return
+    }
     // A proactive idle wake or a connector event is already a message. A
     // canned "Acknowledged" before the Router decides would be exactly the
     // noise these features must not send, so the Router's one turn is the only
@@ -30,15 +35,15 @@ export class Replies {
     this.send(ticket, text, 'result')
   }
 
-  send(ticket: Ticket, text: string, purpose: string, threadKey?: string, previewId?: string): void {
+  send(ticket: Ticket, text: string, purpose: string, threadKey?: string, previewId?: string, options?: ReplyOptions): void {
     if (!maySurface(ticket.speculative, ticket.speculative ? false : undefined)) {
       this.host.log(`[speculate] reply held ticketId=${ticket.id} purpose=${purpose}`)
       return
     }
-    this.host.repo.atomic(() => this.enqueue(ticket, text, purpose, threadKey, previewId))
+    this.host.repo.atomic(() => this.enqueue(ticket, text, purpose, threadKey, previewId, options))
   }
 
-  private enqueue(ticket: Ticket, text: string, purpose: string, threadKey?: string, previewId?: string): void {
+  private enqueue(ticket: Ticket, text: string, purpose: string, threadKey?: string, previewId?: string, options?: ReplyOptions): void {
     const marker = wakeMarker(ticket)
     if (marker && !text.trim()) return
     const ref = channelFor(ticket, threadKey)
@@ -88,11 +93,11 @@ export class Replies {
     }
     // The desktop renders complete rich-text replies from the local Store.
     const desktop = channel === 'cli' && ref?.address?.desktop === '1'
-    const rendered = desktop ? text : renderOutbound(channel, text, ticket.id)
+    const rendered = desktop || options?.preserveContent ? text : renderOutbound(channel, text, ticket.id)
     // A direct chat reads like texting: one long block feels like a letter.
     // Split at paragraph/sentence boundaries into at most three bubbles.
     const directChat = (channel === 'imessage' || channel === 'im') && target.group == null
-    const parts = directChat ? splitChatText(rendered) : [rendered]
+    const parts = directChat && !options?.preserveContent ? splitChatText(rendered) : [rendered]
     const recipient = Object.entries(ref?.address ?? {})
       .filter(([key]) => !['message_id', 'root_id', 'parent_id', 'thread_id'].includes(key))
       .sort(([left], [right]) => left.localeCompare(right))
