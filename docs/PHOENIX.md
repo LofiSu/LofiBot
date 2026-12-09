@@ -128,3 +128,34 @@ limits apply only to the collector copy, not the original local JSONL.
   Harness `complete` spans.
 
 Tracing is an execution viewer, not a breakpoint debugger or replay system.
+
+## Export traces for DeepEval
+
+`scripts/deepeval/export_trace.py` converts the original local journals into
+[DeepEval](https://deepeval.com) objects. It needs Python 3.10+ with `deepeval`
+installed in a separate virtualenv; LofiBot itself does not depend on it.
+
+```bash
+python3 -m venv ~/.local/share/lofibot-deepeval && ~/.local/share/lofibot-deepeval/bin/pip install deepeval
+~/.local/share/lofibot-deepeval/bin/python -I scripts/deepeval/export_trace.py \
+  /absolute/path/to/agent-home/traces /absolute/path/to/output [trace-id ...]
+```
+
+Each `<trace-id>.deepeval.json` holds an `LLMTestCase` (`test_case`, camelCase),
+a DeepEval `Trace` (`trace`, snake_case, the only spelling DeepEval can load back)
+and `lofibot` facts. Every file is reloaded through DeepEval's own models before
+it is written. The raw JSONL stays the source of truth: the export has no separate
+start/end rows, and DeepEval reloads nested spans as `BaseSpan`, so span type,
+model and token counts are repeated in each span's `metadata`.
+
+Rules for using it:
+
+- Telemetry is disabled by the script. Do not upload exports to Confident AI:
+  local traces are unredacted private data.
+- Lifecycle acceptance (single execution after restart, due wakeups, delivery
+  receipts, artifacts, source links) is asserted in code from `lofibot` facts and
+  the journals, never scored by an LLM judge. Use LLM metrics only for report quality.
+- `ToolCorrectnessMetric` at its default threshold passes when only some expected
+  tools ran (2 of 3 scores 0.67). Use `threshold=1.0` for required tools.
+- `LOFIBOT_DEEPEVAL_PYTHON=<python> pnpm test test/deepeval-export.test.ts`
+  runs the export regression; it is skipped when the variable is unset.
