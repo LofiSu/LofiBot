@@ -28,6 +28,22 @@ it('rejects writes, cross-origin access, rebinding hosts and arbitrary file path
   expect((await fetch(url + '/etc/passwd')).status).toBe(404)
 })
 it('parses only an explicit database and valid local port',()=>{expect(parseTraceViewerArgs(['--db','/tmp/traces.db','--port','8900'])).toEqual({dbPath:'/tmp/traces.db',port:8900});expect(()=>parseTraceViewerArgs(['--port','-1'])).toThrow();expect(()=>parseTraceViewerArgs(['--host','0.0.0.0'])).toThrow()})
+it('binds beyond loopback only with an explicit second flag', () => {
+  expect(() => parseTraceViewerArgs(['--allow-remote'])).toThrow('--allow-remote requires --host')
+  expect(parseTraceViewerArgs(['--host', '127.0.0.1'])).not.toHaveProperty('host')
+  expect(parseTraceViewerArgs(['--host', '0.0.0.0', '--allow-remote'])).toMatchObject({ host: '0.0.0.0', allowRemote: true })
+})
+it('accepts a proxy Host only in remote mode and still refuses writes and cross-site reads', async () => {
+  const server = createTraceViewerServer({ dbPath: '/nonexistent/trace.db', allowRemote: true })
+  servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening')
+  const address = server.address(); if (!address || typeof address === 'string') throw Error('missing address')
+  const status = (headers: Record<string, string>, method = 'GET') => new Promise<number | undefined>((resolve, reject) => {
+    http.request(`http://127.0.0.1:${address.port}/`, { method, headers }, response => { response.resume(); resolve(response.statusCode) }).on('error', reject).end()
+  })
+  expect(await status({ Host: 'preview.example' })).toBe(200)
+  expect(await status({ Host: 'preview.example' }, 'POST')).toBe(405)
+  expect(await status({ Host: 'preview.example', 'Sec-Fetch-Site': 'cross-site' })).toBe(403)
+})
 
 it('serves original local JSONL without a collector database and preserves a long raw payload', async () => {
   const rawDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-trace-server-'))
@@ -52,9 +68,21 @@ it('serves original local JSONL without a collector database and preserves a lon
     const data = await detail.json()
     expect(data.spans[0].input.text).toBe(text)
     expect(data.spans[0].output.text).toBe(text)
-    expect(data.spans[0].rawRecords.map((record: { phase: string }) => record.phase)).toEqual(['start', 'end'])
-    expect(data.spans[0].rawRecords[0].input.text).toBe(text)
-    expect(data.spans[0].rawRecords[1].output.text).toBe(text)
+    // Raw rows duplicate input/output, so the detail only counts them and the page fetches them per step.
+    expect(data.spans[0].rawRecords).toBeUndefined()
+    expect(data.spans[0].rawRecordCount).toBe(2)
+    const raw = await (await fetch(`${url}/api/traces/${id}/spans/${data.spans[0].id}/raw`)).json()
+    expect(raw.rawRecords.map((record: { phase: string }) => record.phase)).toEqual(['start', 'end'])
+    expect(raw.rawRecords[0].input.text).toBe(text)
+    expect(raw.rawRecords[1].output.text).toBe(text)
+    expect((await fetch(`${url}/api/traces/${id}/spans/${'0'.repeat(16)}/raw`)).status).toBe(404)
+    const compressed = await new Promise<{ encoding?: string; size: number }>((resolve, reject) => {
+      http.get(`${url}/api/traces/${id}`, { headers: { 'accept-encoding': 'gzip' } }, response => {
+        let size = 0; response.on('data', chunk => { size += chunk.length }); response.on('end', () => resolve({ encoding: response.headers['content-encoding'], size }))
+      }).on('error', reject)
+    })
+    expect(compressed.encoding).toBe('gzip')
+    expect(compressed.size).toBeLessThan(text.length / 10)
     expect(data.truncated).toBe(false)
     const jsonl = await fetch(url + '/api/traces/' + id + '/jsonl')
     expect(jsonl.status).toBe(200)

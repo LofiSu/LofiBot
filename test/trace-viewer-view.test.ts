@@ -7,6 +7,8 @@ import { renderTraceViewer } from '../src/trace-viewer/view.ts'
 class Element {
   static focused?: Element
   focus() { Element.focused = this }
+  scrolled = false
+  scrollIntoView() { this.scrolled = true }
   get firstElementChild(): Element | undefined { return this.children[0] }
   children: Element[] = []
   listeners = new Map<string, (() => unknown)[]>()
@@ -58,7 +60,7 @@ async function fixture(options: { traces?: unknown[]; spans?: unknown[]; reject?
     fetch: async (url: string) => {
       requests.push(url)
       if (options.reject) throw new Error('network unavailable')
-      return { ok: true, json: async () => url === '/api/traces' ? { traces: options.traces ?? [summary], projects: ['personal'] } : { trace: summary, spans: options.spans ?? spans, truncated: false } }
+      return { ok: true, json: async () => url === 'api/traces' ? { traces: options.traces ?? [summary], projects: ['personal'] } : { trace: summary, spans: options.spans ?? spans, truncated: false } }
     },
     location, history: { replaceState: (_state: unknown, _title: string, url: string) => { location.href = String(url) } },
     URL, Date, JSON, Map, Set, Intl,
@@ -69,6 +71,15 @@ async function fixture(options: { traces?: unknown[]; spans?: unknown[]; reject?
   const settle = async () => { for (let index = 0; index < 10; index++) await Promise.resolve() }
   await settle()
   return { nodes, requests, location, settle }
+}
+
+const walk = (node: Element): Element[] => [node, ...node.children.flatMap(walk)]
+/** Raw start/end JSONL is collapsed by default; open it the way a reader does. */
+async function openRaw(nodes: Map<string, Element>, spanId: string, settle: () => Promise<void>) {
+  const row = nodes.get('steps')!.children.find(item => item.dataset.spanId === spanId)!
+  const toggle = row.children.find(child => child.className.startsWith('raw-toggle'))!
+  await toggle.fire('click'); await settle()
+  return nodes.get('steps')!.children[nodes.get('steps')!.children.indexOf(row) + 1]!
 }
 
 it('orders actual steps chronologically, collapses internals explicitly and reveals the complete sequence', async () => {
@@ -100,7 +111,7 @@ it('shows the first concrete model failure at task level', async () => {
     attributes: { 'error.message': 'HttpOpenAI 429: WorkBuddy 额度已用尽' } }
   const { nodes } = await fixture({ spans: [...spans.slice(0, 3), failedModel] })
   expect(nodes.get('trace-message')!.textContent).toContain('WorkBuddy 额度已用尽')
-  expect(nodes.get('trace-message')!.textContent).toContain('点击错误步骤查看完整详情')
+  expect(nodes.get('trace-message')!.textContent).toContain('点击这里跳到第一个错误步骤')
 })
 
 it('shows the first error reason on the task card', async () => {
@@ -123,7 +134,7 @@ it('filters errors and tool names without losing access to full steps', async ()
 
 it('loads direct trace links and presents a useful empty or disconnected state', async () => {
   const direct = await fixture({ href: 'http://127.0.0.1:4319/?trace=outside-list' })
-  expect(direct.requests).toContain('/api/traces/outside-list')
+  expect(direct.requests).toContain('api/traces/outside-list')
   const empty = await fixture({ traces: [] })
   expect(empty.nodes.get('traces')!.textContent).toContain('还没有轨迹')
   const failed = await fixture({ reject: true })
@@ -164,7 +175,8 @@ it('uses one tree, folds descendants and keeps filtered errors reachable', async
   expect(nodes.get('steps')!.children[1].hidden).toBe(true)
   expect(nodes.get('steps')!.children[0].children[0].attributes['aria-expanded']).toBe('false')
   await nodes.get('steps')!.children[0].children[0].fire('click'); await settle()
-  expect(nodes.get('steps')!.children[1].hidden).toBe(false)
+  // Unfolding restores child rows; the node's own raw JSONL stays collapsed until requested.
+  expect(nodes.get('steps')!.children[1].hidden).toBe(true)
   expect(nodes.get('steps')!.children.filter(row => row.dataset.spanId)).toHaveLength(4)
   await nodes.get('only-errors')!.fire('click'); await settle()
   expect(nodes.get('steps')!.children.filter(row => row.dataset.spanId).map(row => row.dataset.spanId)).toEqual(['error'])
@@ -189,9 +201,12 @@ it('shows both original JSONL phases under one local span row', async () => {
     { schema_version: 1, phase: 'start', trace_id: summary.id, span_id: 'root', input: { prompt: '完整输入' } },
     { schema_version: 1, phase: 'end', trace_id: summary.id, span_id: 'root', output: { result: '完整输出' } },
   ]
-  const { nodes } = await fixture({ spans: [{ ...spans[1], rawRecords: original }] })
+  const { nodes, settle } = await fixture({ spans: [{ ...spans[1], rawRecords: original }] })
   const tree = nodes.get('steps')!
   expect(tree.children.filter(row => row.dataset.spanId)).toHaveLength(1)
+  expect(tree.textContent).not.toContain('完整输入')
+  const raw = await openRaw(nodes, 'root', settle)
+  expect(raw.hidden).toBe(false)
   expect(tree.textContent).toContain('原始 JSONL · start')
   expect(tree.textContent).toContain('原始 JSONL · end')
   expect(tree.textContent).toContain('完整输入')
@@ -228,11 +243,58 @@ it.each([false, true])('shows captured exception reasons rather than claiming th
 it('shows complete causal links in the JSONL tree and opens the referenced execution', async () => {
   const link = { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: 1 }
   const { nodes, requests, settle } = await fixture({ spans: [{ ...spans[1], links: [link] }] })
+  await openRaw(nodes, 'root', settle)
   expect(nodes.get('steps')!.textContent).toContain('links')
   expect(nodes.get('steps')!.textContent).toContain(link.spanId)
-  const walk = (node: Element): Element[] => [node, ...node.children.flatMap(walk)]
   const button = walk(nodes.get('steps')!).find(node => node.className === 'causal-link')!
   expect(button).toBeDefined()
   await button.fire('click'); await settle()
-  expect(requests).toContain('/api/traces/' + link.traceId)
+  expect(requests).toContain('api/traces/' + link.traceId)
+})
+
+it('hides runtime bookkeeping traces by default and opens the first owner task', async () => {
+  const background = { ...summary, id: 'b'.repeat(32), name: '领取任务', request: '', background: true, startedAt: '2026-12-01T00:00:00Z', errorCount: 0 }
+  const { nodes, requests, settle } = await fixture({ traces: [background, summary] })
+  expect(requests).toContain('api/traces/' + summary.id)
+  expect(requests).not.toContain('api/traces/' + background.id)
+  expect(nodes.get('task-count')!.textContent).toBe('1')
+  expect(nodes.get('background-count')!.textContent).toBe('1')
+  expect(nodes.get('traces')!.children.map(card => card.dataset.traceId)).toEqual([summary.id])
+  nodes.get('show-background')!.checked = true
+  await nodes.get('show-background')!.fire('change'); await settle()
+  expect(nodes.get('traces')!.children.map(card => card.dataset.traceId)).toEqual([background.id, summary.id])
+})
+
+it('offers a fold toggle only on steps that have children', async () => {
+  const { nodes } = await fixture()
+  const toggleOf = (id: string) => nodes.get('steps')!.children.find(row => row.dataset.spanId === id)!.children[0]!
+  expect(toggleOf('root').className).toBe('branch-toggle')
+  expect(toggleOf('tool').className).toBe('branch-toggle leaf')
+  expect(toggleOf('tool').listeners.size).toBe(0)
+})
+
+it('fetches raw JSONL for a step only when it is opened', async () => {
+  const { nodes, requests, settle } = await fixture({ spans: [{ ...spans[1], rawRecordCount: 2 }] })
+  expect(requests.some(url => url.endsWith('/raw'))).toBe(false)
+  await openRaw(nodes, 'root', settle)
+  expect(requests).toContain(`api/traces/${summary.id}/spans/root/raw`)
+})
+
+it('jumps to the first failing step from the task-level error message', async () => {
+  const { nodes, settle } = await fixture()
+  const root = nodes.get('steps')!.children[0]
+  await root.children[0].fire('click'); await settle() // fold the parent of the failing step
+  expect(nodes.get('steps')!.children.some(row => row.dataset.spanId === 'error')).toBe(false)
+  await nodes.get('trace-message')!.fire('click'); await settle()
+  expect(nodes.get('steps')!.children.some(row => row.dataset.spanId === 'error')).toBe(true)
+  expect(nodes.get('detail-error')!.hidden).toBe(false)
+  expect(nodes.get('detail-title')!.textContent).toBe('写入记忆')
+  expect(nodes.get('steps')!.children.find(row => row.dataset.spanId === 'error')!.scrolled).toBe(true)
+})
+
+it('does not warn about omitted content for faithfully tagged non-JSON values', async () => {
+  const { nodes, settle } = await fixture({ spans: spans.map(span => span.id === 'tool' ? { ...span, input: { refs: { $trace: 'undefined', captured: false } }, output: { $trace: 'capture_error', captured: false } } : span) })
+  await nodes.get('steps')!.children.find(row => row.dataset.spanId === 'tool')!.fire('click'); await settle()
+  expect(nodes.get('input-warning')!.hidden).toBe(true)
+  expect(nodes.get('output-warning')!.hidden).toBe(false)
 })

@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { TraceReader } from '../src/trace-viewer/reader.ts'
+import { LocalTraceReader } from '../src/trace-viewer/local-reader.ts'
 
 const homes: string[] = []
 afterEach(() => { for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true }) })
@@ -80,4 +81,35 @@ it('does not present a synthesized case label as original task text', () => {
   const trace = new TraceReader(f.file).list().traces[0]
   expect(trace?.name).toBe('股票收盘报告')
   expect(trace?.request).toBe('')
+})
+
+it('orders same-millisecond steps by journal order, spans the full execution and flags bookkeeping traces', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-trace-order-'))
+  try {
+    const id = 'c'.repeat(32)
+    const row = (span: string, parent: string | null, name: string, phase: 'start' | 'end', start: string, end?: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+      schema_version: 1, trace_id: id, span_id: span, parent_span_id: parent, phase, name, kind: name === 'model.complete' ? 'LLM' : name === 'tool.invoke' ? 'TOOL' : 'CHAIN',
+      project: 'lofibot', start_time: start, ...(end ? { end_time: end } : {}), status: phase === 'end' ? 'OK' : 'UNSET', attributes: {}, ...extra })
+    const t = '2026-12-09T00:00:00.000Z'
+    // Span IDs sort opposite to execution order; the root ends before its child turn.
+    fs.writeFileSync(path.join(dir, `${id}-1-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}.jsonl`), [
+      row('f'.repeat(16), null, 'inbox.accept', 'start', t, undefined, { input: { text: '写日报' } }),
+      row('e'.repeat(16), 'f'.repeat(16), 'model.complete', 'start', t),
+      row('d'.repeat(16), 'f'.repeat(16), 'tool.invoke', 'start', t),
+      row('f'.repeat(16), null, 'inbox.accept', 'end', t, '2026-12-09T00:00:00.010Z'),
+      row('e'.repeat(16), 'f'.repeat(16), 'model.complete', 'end', t, '2026-12-09T00:00:00.300Z'),
+      row('d'.repeat(16), 'f'.repeat(16), 'tool.invoke', 'end', t, '2026-12-09T00:00:00.500Z'),
+    ].join('\n') + '\n')
+    const claim = 'a'.repeat(32)
+    fs.writeFileSync(path.join(dir, `${claim}-1-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}.jsonl`), JSON.stringify({
+      schema_version: 1, trace_id: claim, span_id: '1'.repeat(16), parent_span_id: null, phase: 'end', name: 'inbox.claim', kind: 'CHAIN',
+      project: 'lofibot', start_time: t, end_time: t, status: 'OK', attributes: {} }) + '\n')
+    const reader = new LocalTraceReader(dir)
+    const detail = reader.detail(id)!
+    expect(detail.spans.map(span => span.name)).toEqual(['inbox.accept', 'model.complete', 'tool.invoke'])
+    expect(detail.trace.durationMs).toBe(500)
+    expect(detail.trace.background).toBeUndefined()
+    expect(reader.detail(claim)!.trace.background).toBe(true)
+    expect(reader.list().traces.map(trace => [trace.id, !!trace.background])).toEqual([[claim, true], [id, false]])
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

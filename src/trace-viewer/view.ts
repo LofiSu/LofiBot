@@ -1,14 +1,14 @@
 interface ViewerTrace {
   id: string; project: string; name: string; request: string; startedAt: string; durationMs: number
   executionStatus: string; spanCount: number; errorCount: number; errorReason?: string; models: string[]; deliveryCount: number
-  captureSource?: string
+  captureSource?: string; background?: boolean
 }
 interface ViewerSpan {
   id: string; parentId: string | null; name: string; label: string; category: string; kind: string
   startTime: string; endTime: string; durationMs: number; status: string; outcome?: string
   model?: string; toolName?: string; input: unknown; output: unknown; attributes: Record<string, unknown>
   links?: Array<{ traceId: string; spanId: string; traceFlags: number }>
-  rawRecords?: Array<Record<string, unknown>>
+  rawRecords?: Array<Record<string, unknown>>; rawRecordCount?: number
 }
 
 /** Serialized as a self-contained browser script. All source data stays text. */
@@ -49,7 +49,8 @@ function traceViewerClient(): void {
     }
     try { return JSON.stringify(value, null, 2) ?? String(value) } catch { return '内容无法显示' }
   }
-  const omitted = (value: unknown): boolean => /\[(?:oversized[^\]]*omitted|truncated)\]|"truncated"\s*:\s*true|"captured"\s*:\s*false/i.test(formatted(value))
+  // Tagged non-JSON values such as {"$trace":"undefined"} are faithful, not omissions.
+  const omitted = (value: unknown): boolean => /\[(?:oversized[^\]]*omitted|truncated)\]|"truncated"\s*:\s*true|"\$trace"\s*:\s*"(?:accessor|capture_error)"/i.test(formatted(value))
   const errorSteps = (count: number): string => `${count} 个步骤标记为 ERROR`
   const execution = (trace: ViewerTrace): string => {
     const names: Record<string, string> = { running: '执行中', finished: '执行结束', failed: '执行异常结束', incomplete: '任务未完成', unknown: '执行状态未记录' }
@@ -57,12 +58,16 @@ function traceViewerClient(): void {
   }
   function list(): void {
     const query = byId<HTMLInputElement>('task-search').value.trim().toLowerCase()
-    const visible = state.traces.filter(trace => `${title(trace)} ${trace.project} ${trace.id}`.toLowerCase().includes(query))
+    const showBackground = byId<HTMLInputElement>('show-background').checked
+    const background = state.traces.filter(trace => trace.background).length
+    byId('background-count').textContent = String(background)
+    const visible = state.traces.filter(trace => (showBackground || !trace.background || trace.id === state.trace?.id)
+      && `${title(trace)} ${trace.project} ${trace.id}`.toLowerCase().includes(query))
     const container = byId('traces')
     container.replaceChildren()
-    byId('task-count').textContent = String(state.traces.length)
+    byId('task-count').textContent = String(state.traces.length - background)
     for (const trace of visible) {
-      const item = make('button', `trace-card${state.trace?.id === trace.id ? ' selected' : ''}`)
+      const item = make('button', `trace-card${state.trace?.id === trace.id ? ' selected' : ''}${trace.background ? ' background' : ''}`)
       item.dataset.traceId = trace.id
       item.setAttribute('type', 'button')
       item.append(make('span', 'trace-title', title(trace)), make('span', 'trace-meta', `${stamp(trace.startedAt, true)} · ${duration(trace.durationMs)}`), make('span', `trace-state${trace.errorCount ? ' has-error' : ''}`, `${trace.spanCount} 步 · ${errorSteps(trace.errorCount)}`))
@@ -126,6 +131,7 @@ function traceViewerClient(): void {
     return span.category === 'model' ? `Tokens · 输入 ${u.input ?? '未记录'} / 输出 ${u.output ?? '未记录'} / 合计 ${u.total ?? '未记录'}` : ''
   }
   const folded = new Set<string>()
+  const rawOpen = new Set<string>()
   function steps(): void {
     const container = byId('steps')
     container.replaceChildren()
@@ -141,6 +147,8 @@ function traceViewerClient(): void {
       return (Number.isFinite(difference) ? difference : 0) || a.index - b.index
     }).map(item => item.span)
     const parents = new Map(state.spans.map(span => [span.id, span]))
+    const childCount = new Map<string, number>()
+    for (const span of state.spans) if (span.parentId && parents.has(span.parentId)) childCount.set(span.parentId, (childCount.get(span.parentId) ?? 0) + 1)
     const visible = ordered.filter(span => (allInternal || span.category !== 'internal' || span.status === 'ERROR')
       && (!state.onlyErrors || span.status === 'ERROR')
       && (!query || `${span.label} ${span.name} ${span.toolName ?? ''} ${span.model ?? ''} ${span.outcome ?? ''}`.toLowerCase().includes(query))
@@ -152,14 +160,14 @@ function traceViewerClient(): void {
       let depth = 0
       let parent = span.parentId
       const visited = new Set([span.id])
-      while (parent && parents.has(parent) && !visited.has(parent) && depth < 4) {
+      while (parent && parents.has(parent) && !visited.has(parent) && depth < 8) {
         visited.add(parent); depth++; parent = parents.get(parent)!.parentId
       }
       const row = make('div', `step${span.status === 'ERROR' ? ' error' : ''}${state.selected === span.id ? ' selected' : ''}`)
       row.dataset.spanId = span.id
       row.setAttribute('tabindex', '0')
       row.setAttribute('role', 'button')
-      row.style.paddingLeft = `${16 + depth * 17}px`
+      row.style.paddingLeft = `${12 + depth * 14}px`
       row.style.setProperty?.('--depth', String(depth))
       const label = make('span', 'step-main')
       label.append(make('span', 'step-name', span.label || span.toolName || span.name))
@@ -167,6 +175,7 @@ function traceViewerClient(): void {
       label.append(make('span', 'step-context', context), make('span', 'json-tokens', tokenText(span)))
       for (const link of span.links ?? []) {
         if (!/^[a-f0-9]{32}$/i.test(link.traceId) || !/^[a-f0-9]{16}$/i.test(link.spanId)) continue
+        if (link.traceId.toLowerCase() === state.trace?.id.toLowerCase()) continue // A link back into this trace adds nothing.
         const button = make('button', 'causal-link', `关联执行 ${link.traceId.slice(0, 8)} · ${link.spanId.slice(0, 8)}`)
         button.setAttribute('type', 'button')
         button.addEventListener('click', async event => {
@@ -177,12 +186,15 @@ function traceViewerClient(): void {
         })
         label.append(button)
       }
-      {
+      const children = childCount.get(span.id) ?? 0
+      if (!children) row.append(make('span', 'branch-toggle leaf', ''))
+      else {
         const toggle = make('button', 'branch-toggle', folded.has(span.id) ? '▸' : '▾')
+        toggle.title = folded.has(span.id) ? `展开 ${children} 个子步骤` : `收起 ${children} 个子步骤`
         toggle.setAttribute('type', 'button')
         toggle.setAttribute('aria-expanded', String(!folded.has(span.id)))
         toggle.setAttribute('tabindex', '0')
-        toggle.setAttribute('aria-label', folded.has(span.id) ? '展开事件和子步骤' : '收起事件和子步骤')
+        toggle.setAttribute('aria-label', folded.has(span.id) ? `展开 ${children} 个子步骤` : `收起 ${children} 个子步骤`)
         const flip = () => {
           const keepFocus = document.activeElement === toggle
           if (folded.has(span.id)) folded.delete(span.id); else folded.add(span.id)
@@ -196,7 +208,11 @@ function traceViewerClient(): void {
         toggle.addEventListener('keydown', ((event: KeyboardEvent) => { event.stopPropagation() }) as EventListener)
         row.append(toggle)
       }
-      row.append(make('span', `step-dot ${span.category}${span.status === 'ERROR' ? ' failed' : ''}`, span.status === 'ERROR' ? '!' : '·'), label, make('span', 'step-time', `${stamp(span.startTime)}\n${duration(span.durationMs)}`))
+      const rawToggle = make('button', `raw-toggle${rawOpen.has(span.id) ? ' open' : ''}`, 'JSONL')
+      rawToggle.setAttribute('type', 'button')
+      rawToggle.setAttribute('aria-expanded', String(rawOpen.has(span.id)))
+      rawToggle.title = rawOpen.has(span.id) ? '收起原始 JSONL' : '展开原始 start / end 记录'
+      row.append(make('span', `step-dot ${span.category}${span.status === 'ERROR' ? ' failed' : ''}`, span.status === 'ERROR' ? '!' : '·'), label, rawToggle, make('span', 'step-time', `${stamp(span.startTime)}\n${duration(span.durationMs)}`))
       const track = make('span', 'duration-track')
       const bar = make('span', `duration-bar ${span.category}${span.status === 'ERROR' ? ' failed' : ''}`)
       const total = Math.max(1, state.trace?.durationMs ?? 1)
@@ -216,12 +232,37 @@ function traceViewerClient(): void {
         tokens: usage(span), input: span.input, output: span.output, attributes: span.attributes,
         ...(span.links?.length ? { links: span.links } : {}) }
       const event = make('div', 'raw-records')
-      for (const record of span.rawRecords?.length ? span.rawRecords : [normalized]) {
-        if (span.rawRecords?.length) event.append(make('div', 'raw-phase', `原始 JSONL · ${'phase' in record ? record.phase : '事件'}`))
-        event.append(highlightJson(record))
+      event.style.marginLeft = `${12 + depth * 14}px`
+      // Model inputs can be hundreds of KB; build highlighted JSON only for nodes the reader opens.
+      const fill = async () => {
+        if (event.childElementCount) return
+        if (span.rawRecordCount && !span.rawRecords && state.trace) {
+          const traceId = state.trace.id
+          event.append(make('div', 'raw-phase', '正在读取原始 JSONL…'))
+          try {
+            const result = await read(`api/traces/${encodeURIComponent(traceId)}/spans/${encodeURIComponent(span.id)}/raw`) as { rawRecords: Array<Record<string, unknown>> | null }
+            if (state.trace?.id !== traceId) return
+            span.rawRecords = result.rawRecords ?? undefined
+          } catch { event.replaceChildren(make('div', 'raw-phase', '原始 JSONL 读取失败，请刷新后重试。')); return }
+          event.replaceChildren()
+        }
+        for (const record of span.rawRecords?.length ? span.rawRecords : [normalized]) {
+          if (span.rawRecords?.length) event.append(make('div', 'raw-phase', `原始 JSONL · ${'phase' in record ? record.phase : '事件'}`))
+          event.append(highlightJson(record))
+        }
       }
-      event.hidden = folded.has(span.id)
-      event.style.marginLeft = `${16 + depth * 17}px`
+      event.hidden = !rawOpen.has(span.id)
+      if (!event.hidden) void fill()
+      rawToggle.addEventListener('click', ((clicked: MouseEvent) => {
+        clicked.stopPropagation()
+        const open = !rawOpen.has(span.id)
+        if (open) { rawOpen.add(span.id); void fill() } else rawOpen.delete(span.id)
+        event.hidden = !open
+        rawToggle.classList.toggle('open', open)
+        rawToggle.setAttribute('aria-expanded', String(open))
+        rawToggle.title = open ? '收起原始 JSONL' : '展开原始 start / end 记录'
+      }) as EventListener)
+      rawToggle.addEventListener('keydown', ((pressed: KeyboardEvent) => { pressed.stopPropagation() }) as EventListener)
       container.append(event)
     }
     if (!visible.length) container.append(make('p', 'empty', '没有匹配的步骤。可以清空搜索或显示全部状态。'))
@@ -237,11 +278,11 @@ function traceViewerClient(): void {
     byId('trace-message').hidden = false
     byId('trace-message').textContent = '正在读取轨迹…'
     try {
-      const result = await read(`/api/traces/${encodeURIComponent(id)}`) as { trace: ViewerTrace; spans: ViewerSpan[]; truncated: boolean }
+      const result = await read(`api/traces/${encodeURIComponent(id)}`) as { trace: ViewerTrace; spans: ViewerSpan[]; truncated: boolean }
       if (version !== state.version) return
       state.trace = result.trace
       state.spans = result.spans
-      folded.clear()
+      folded.clear(); rawOpen.clear()
       state.selected = undefined
       state.onlyErrors = false
       byId<HTMLInputElement>('step-search').value = ''
@@ -255,7 +296,7 @@ function traceViewerClient(): void {
       const rawReason = firstError?.attributes['error.message'] ?? errorObject?.message
       const reason = typeof rawReason === 'string' && rawReason ? rawReason.slice(0, 300) : firstError?.outcome
       const warning = result.truncated ? '当前记录不完整：可能达到读取上限、缺少关联步骤或采集内容被裁剪。以下仅展示已保存并读到的内容。' : ''
-      const failure = result.trace.errorCount ? `${errorSteps(result.trace.errorCount)}。错误原因：${result.trace.errorReason || reason || '未记录具体原因'}。父步骤也可能因子步骤失败而标记为 ERROR。点击错误步骤查看完整详情。` : ''
+      const failure = result.trace.errorCount ? `${errorSteps(result.trace.errorCount)}。错误原因：${result.trace.errorReason || reason || '未记录具体原因'}。父步骤也可能因子步骤失败而标记为 ERROR。点击这里跳到第一个错误步骤。` : ''
       byId('trace-message').hidden = !warning && !failure
       byId('trace-message').textContent = [warning, failure].filter(Boolean).join(' ')
       const url = new URL(location.href)
@@ -279,11 +320,11 @@ function traceViewerClient(): void {
     button.disabled = true
     byId('list-status').textContent = '读取本机轨迹…'
     try {
-      const result = await read('/api/traces') as { traces: ViewerTrace[] }
+      const result = await read('api/traces') as { traces: ViewerTrace[] }
       state.traces = result.traces
       byId('list-status').textContent = '本机数据 · 只读'
       list()
-      const selected = new URL(location.href).searchParams.get('trace') || result.traces[0]?.id
+      const selected = new URL(location.href).searchParams.get('trace') || (result.traces.find(trace => !trace.background) ?? result.traces[0])?.id
       if (selected) await loadTrace(selected)
     } catch {
       byId('list-status').textContent = '无法读取本机轨迹，请检查数据源后刷新。'
@@ -293,15 +334,25 @@ function traceViewerClient(): void {
   byId('download-jsonl').addEventListener('click', () => {
     if (!state.trace) return
     const link = document.createElement('a')
-    link.href = `/api/traces/${encodeURIComponent(state.trace.id)}/jsonl`
+    link.href = `api/traces/${encodeURIComponent(state.trace.id)}/jsonl`
     link.download = `${state.trace.id}.jsonl`
     link.click()
   })
   byId('task-search').addEventListener('input', list)
+  byId('show-background').addEventListener('change', list)
   byId('step-search').addEventListener('input', steps)
   byId('show-internal').addEventListener('change', steps)
   byId('only-errors').addEventListener('click', () => { state.onlyErrors = !state.onlyErrors; steps() })
   byId('refresh').addEventListener('click', () => { void loadList() })
+  byId('trace-message').addEventListener('click', () => {
+    const first = state.spans.find(span => span.status === 'ERROR')
+    if (!first) return
+    // Unfold ancestors so the failing step is actually in the tree.
+    for (let parent = first.parentId; parent; parent = state.spans.find(span => span.id === parent)?.parentId ?? null) folded.delete(parent)
+    state.selected = first.id
+    steps(); detail(first)
+    Array.from(byId('steps').children).find(node => (node as HTMLElement).dataset.spanId === first.id)?.scrollIntoView({ block: 'center' })
+  })
   byId<HTMLInputElement>('show-internal').checked = true
   void loadList()
 }
@@ -321,6 +372,8 @@ export function renderTraceViewer(): string {
 .branch-toggle{width:15px;flex:none;color:#71717a;cursor:pointer;font-size:15px;text-align:center;border-radius:3px}.branch-toggle:hover{background:#e4e4e7;color:#18181b}.branch-toggle.leaf{color:#d4d4d8;cursor:default}.step{border-left:2px solid transparent}.step:has(.step-dot.model){border-left-color:#c4b5fd}.step:has(.step-dot.tool){border-left-color:#93c5fd}.step:has(.step-dot.memory){border-left-color:#6ee7b7}.step:has(.step-dot.failed){border-left-color:#fca5a5}.step-context{display:none}.duration-track{left:80px}.step-time{font-size:11px}.jsonl-toolbar{justify-content:flex-end}.step-name{line-height:1.7}
 .event-json{max-height:none;overflow:visible;margin:0 14px 18px 16px;padding:14px 16px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.75;border-radius:3px;border-left:2px solid #dbeafe;background:#fafafa}.json-key{color:#7c3aed}.json-string{color:#15803d}.json-number{color:#2563eb}.json-literal{color:#c2410c}
 .raw-phase{margin:8px 16px 5px;color:#71717a;font:10px ui-monospace,SFMono-Regular,monospace}.raw-records .event-json{margin-bottom:8px}
+/* Tree polish: compact rows, explicit raw toggles, quiet background records. */
+.branch-toggle{border:0;background:transparent;padding:0;width:16px;height:20px;line-height:20px}.branch-toggle.leaf{cursor:default}.raw-toggle{flex:none;border:1px solid #e4e4e7;background:#fff;border-radius:4px;padding:2px 6px;font:10px ui-monospace,SFMono-Regular,monospace;color:#71717a}.raw-toggle:hover{border-color:#a1a1aa;color:#18181b}.raw-toggle.open{background:#18181b;border-color:#18181b;color:#fff}.background-toggle{font-size:11px;color:#71717a;margin:0 4px 12px}.background-toggle span{color:#a1a1aa}.trace-card.background .trace-title{color:#71717a;font-weight:450}
 /* Restrained application shell, inspired by the Vercel/shadcn dashboard layout. */
 :root{color:#18181b;background:#fff;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;font-size:14px}
 header{height:60px;padding:0 24px;gap:13px;background:#fff;border-color:#e4e4e7}.brand-mark{width:25px;height:25px;border-radius:4px;background:#18181b;font-size:16px}.brand{font-size:14px}.header-label{color:#52525b}.nav-active{align-self:stretch;display:flex;align-items:center;border-bottom:2px solid #18181b;margin-left:28px;padding:0 4px;font-size:13px}.local{color:#71717a}.refresh{border-radius:5px;padding:7px 13px;font-size:12px}
@@ -329,10 +382,13 @@ header{height:60px;padding:0 24px;gap:13px;background:#fff;border-color:#e4e4e7}
 @media(max-width:1100px){.workspace{grid-template-columns:235px minmax(360px,1fr);height:auto}.tasks{grid-row:1/3}.details{grid-column:2;border-top:1px solid #e4e4e7}.trajectory{border-right:0}}
 @media(max-width:660px){header{height:56px;padding:0 15px}.nav-active{margin-left:10px}.workspace{display:flex;flex-direction:column}.tasks{max-height:235px}.trace-header h1{font-size:21px}.details{padding:20px}.local{display:none}}
 
+.collapse-bar{align-items:center;padding-bottom:10px}.collapse-bar .step-count{margin:0}.trace-message{margin:14px 20px 0}
+.trace-message:has(+ .step-toolbar){cursor:pointer}
+.step{min-height:50px;padding-top:8px;padding-bottom:13px;gap:8px}.step-main{gap:2px}.step-time{line-height:1.5}.duration-track{bottom:5px}
 </style></head><body>
 <header><span class="brand-mark" aria-hidden="true">↳</span><span class="brand">LofiBot</span><span class="header-divider">/</span><span class="header-label">Agent Traces</span><span class="nav-active">轨迹</span><span class="local">本机 · 只读</span><button class="refresh" id="refresh" type="button">刷新</button></header>
-<main class="workspace"><aside class="pane tasks" aria-label="任务列表"><h2 class="pane-title">最近执行 <span class="count" id="task-count">0</span></h2><input class="search task-search" id="task-search" aria-label="搜索任务" placeholder="搜索任务"><div id="traces"></div><p class="list-status" id="list-status" aria-live="polite">读取本机轨迹…</p></aside>
-<section class="pane trajectory" aria-label="执行步骤"><div class="trace-header"><div class="eyebrow">AGENT TRACE <span class="live-indicator">本地执行记录</span></div><h1 id="trace-title">选择一条执行轨迹</h1><div class="trace-meta-line" id="trace-meta">从收到任务，到最终输出。</div><details class="request"><summary>查看任务原文</summary><pre id="trace-request">未记录</pre></details><div class="status-line"><span class="execution" id="execution">尚未选择</span><span class="ungraded">任务结果未验收</span></div><div class="token-total" id="token-total">总 Tokens：未记录</div><div class="delivery" id="delivery">投递记录与任务完成分别判断</div></div><div class="step-toolbar"><input class="search" id="step-search" aria-label="搜索执行步骤" placeholder="搜索步骤、工具或模型"><button class="filter" id="only-errors" type="button" aria-pressed="false">仅错误 · 0</button></div><div class="collapse-bar"><label class="toggle"><input type="checkbox" id="show-internal">包含内部事件</label><span class="hidden-count" id="hidden-count">所有原始步骤均可展开</span></div><div class="step-count" id="step-count"></div><div class="trace-message" id="trace-message" hidden role="status"></div><div class="jsonl-toolbar"><button class="filter" id="download-jsonl" type="button">下载 .jsonl</button></div><div class="timeline-heading"><span>JSONL 完整事件树 · 每个节点显示完整 JSON</span><span>时间 / 耗时</span></div><div class="steps" id="steps"></div></section>
+<main class="workspace"><aside class="pane tasks" aria-label="任务列表"><h2 class="pane-title">最近执行 <span class="count" id="task-count">0</span></h2><input class="search task-search" id="task-search" aria-label="搜索任务" placeholder="搜索任务"><label class="toggle background-toggle"><input type="checkbox" id="show-background">显示后台记录 <span id="background-count">0</span></label><div id="traces"></div><p class="list-status" id="list-status" aria-live="polite">读取本机轨迹…</p></aside>
+<section class="pane trajectory" aria-label="执行步骤"><div class="trace-header"><div class="eyebrow">AGENT TRACE <span class="live-indicator">本地执行记录</span></div><h1 id="trace-title">选择一条执行轨迹</h1><div class="trace-meta-line" id="trace-meta">从收到任务，到最终输出。</div><details class="request"><summary>查看任务原文</summary><pre id="trace-request">未记录</pre></details><div class="status-line"><span class="execution" id="execution">尚未选择</span><span class="ungraded">任务结果未验收</span></div><div class="token-total" id="token-total">总 Tokens：未记录</div><div class="delivery" id="delivery">投递记录与任务完成分别判断</div></div><div class="trace-message" id="trace-message" hidden role="status"></div><div class="step-toolbar"><input class="search" id="step-search" aria-label="搜索执行步骤" placeholder="搜索步骤、工具或模型"><button class="filter" id="only-errors" type="button" aria-pressed="false">仅错误 · 0</button><button class="filter" id="download-jsonl" type="button">下载 .jsonl</button></div><div class="collapse-bar"><label class="toggle"><input type="checkbox" id="show-internal">包含内部事件</label><span class="step-count" id="step-count"></span><span class="hidden-count" id="hidden-count">所有原始步骤均可展开</span></div><div class="timeline-heading"><span>事件树 · 点 ▾ 折叠子步骤，点 JSONL 查看原始记录</span><span>时间 / 耗时</span></div><div class="steps" id="steps"></div></section>
 <aside class="pane details" aria-label="步骤详情"><div class="detail-topline">INSPECTOR <span class="inspector-hint">步骤详情</span></div><div class="detail-empty" id="detail-empty"><div><strong>看清每一步</strong>点击左侧步骤，查看输入、输出和错误。</div></div><div id="detail-content" hidden><h2 id="detail-title"></h2><div class="detail-meta" id="detail-meta"></div><div class="detail-status" id="detail-status"></div><div class="token-total" id="detail-tokens"></div><div class="detail-error" id="detail-error" hidden></div><h3 class="section-title">输入<span class="section-label">INPUT</span></h3><div class="capture-warning" id="input-warning" hidden>采集时已省略部分内容。这里展示的是已保存记录，无法补回原始内容。</div><pre id="detail-input"></pre><h3 class="section-title">输出<span class="section-label">OUTPUT</span></h3><div class="capture-warning" id="output-warning" hidden>采集时已省略部分内容。这里展示的是已保存记录，无法补回原始内容。</div><pre id="detail-output"></pre><details class="attributes"><summary>查看原始属性</summary><pre id="detail-attributes"></pre><div class="detail-id" id="detail-id"></div></details></div></aside></main>
 <script>${script}</script></body></html>`
 }

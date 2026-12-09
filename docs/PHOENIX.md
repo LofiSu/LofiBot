@@ -14,6 +14,14 @@ pnpm trace:ui --raw-dir /absolute/path/to/agent-home/traces
 ```
 
 Open <http://127.0.0.1:8768>. Phoenix need not be running for local originals.
+On a remote development host behind an authenticated preview proxy, bind explicitly with
+`--host 0.0.0.0 --allow-remote`. Without `--allow-remote` the panel refuses non-loopback
+binds. Remote mode still serves GET only and rejects cross-site reads, but local originals
+are unredacted: never expose the port publicly.
+
+The task list hides runtime bookkeeping traces (idle inbox claims and queue runs with no
+owner request); tick 显示后台记录 to include them. Raw start/end JSONL for a step is
+fetched only when its JSONL toggle is opened; responses are gzip-compressed.
 The panel uses one colored execution tree, supports folding and inline JSON,
 and downloads one merged JSONL per execution. The read-only export is also
 available at `/api/traces/<trace-id>/jsonl`. Older collector-only records remain

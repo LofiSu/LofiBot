@@ -7,6 +7,8 @@ export interface TraceSummary {
   executionStatus: 'running' | 'finished' | 'failed' | 'incomplete' | 'unknown'
   spanCount: number; errorCount: number; errorReason?: string; models: string[]; deliveryCount: number
   captureSource?: 'local-original' | 'collector'
+  /** Runtime bookkeeping with no owner request, e.g. an idle inbox claim. Hidden from the default task list. */
+  background?: boolean
 }
 export type SpanCategory = 'task' | 'model' | 'tool' | 'memory' | 'schedule' | 'delivery' | 'recovery' | 'internal'
 export interface TraceSpan {
@@ -83,7 +85,14 @@ const LABELS: Record<string, string> = {
   'outbox.failed': '发送失败', 'outbox.retry': '安排重试', 'outbox.unknown_outcome': '发送结果待确认', 'outbox.flush': '检查发送队列',
   'memory.index': '读取记忆索引', 'memory.read': '读取记忆', 'memory.write': '写入记忆', 'memory.write.committed': '记忆已保存',
   'agent.turn': 'Agent 执行回合',
+  'inbox.admit': '收到消息', 'inbox.event': '处理消息事件', 'inbox.evaluate': '判断是否需要处理', 'inbox.run.begin': '开始处理队列', 'inbox.run.end': '队列处理结束',
+  'ingress.receive': '消息入站', 'domain.trigger.received': '记录触发来源', 'domain.thread.subscribed': '关联会话线程',
+  'domain.eval.started': '开始评估', 'domain.decision.recorded': '记录处理决定', 'domain.ticket.created': '创建工单', 'domain.ticket.ended': '工单结束',
+  'domain.assignment.started': '开始分派', 'domain.assignment.placed': '分派给执行者', 'domain.assignment.ended': '分派结束',
 }
+const ROLE_LABELS: Record<string, string> = { router: 'Router', worker: 'Worker', reviewer: 'Reviewer' }
+/** Runtime bookkeeping that, alone in a trace, carries no owner task. */
+export const BACKGROUND_EVENTS = new Set(['inbox.claim', 'inbox.run', 'inbox.run.begin', 'inbox.run.end', 'outbox.flush'])
 export function normalize(row: SpanRow): TraceSpan {
   const decoded = parse(row.attributes)
   const attributes = typeof decoded === 'string' ? { 'viewer.readWarning': '属性记录被截断或无法解析，以下仅为原始前缀。', 'viewer.rawAttributesPrefix': row.attributes } : object(decoded)
@@ -91,7 +100,9 @@ export function normalize(row: SpanRow): TraceSpan {
   const model = text(field(attributes, 'llm.model_name')); const toolName = text(field(attributes, 'tool.name'))
   const startTime = iso(row.start_time); const endTime = iso(row.end_time)
   const spanCategory = category(row.name, kind, row.parent_id)
-  const label = spanCategory === 'model' ? `模型 · ${model ?? row.name}` : row.name === 'tool.invoke' ? `工具 · ${toolName ?? row.name}` : LABELS[row.name] ?? row.name
+  const role = text(field(attributes, 'lofibot.role'))
+  const label = spanCategory === 'model' ? `模型 · ${model ?? row.name}` : row.name === 'tool.invoke' ? `工具 · ${toolName ?? row.name}`
+    : row.name === 'agent.turn' && role ? `${ROLE_LABELS[role] ?? role} 执行回合` : LABELS[row.name] ?? row.name
   return { id: row.span_id, parentId: row.parent_id, name: row.name, label, category: spanCategory, kind, startTime, endTime,
     durationMs: duration(startTime, endTime), status: row.status_code === 'ERROR' ? 'ERROR' : row.status_code === 'OK' ? 'OK' : 'UNSET',
     outcome: text(field(attributes, 'lofibot.outcome')), model, toolName,

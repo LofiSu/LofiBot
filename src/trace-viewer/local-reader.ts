@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { LocalTraceRecord } from '../shared/local-trace.ts'
-import { firstErrorReason, normalize, traceRequest, type TraceDetail, type TraceSpan, type TraceSummary } from './reader.ts'
+import { BACKGROUND_EVENTS, firstErrorReason, normalize, traceRequest, type TraceDetail, type TraceSpan, type TraceSummary } from './reader.ts'
 
 const JOURNAL = /^([a-f0-9]{32})-\d+-[a-f0-9-]{36}\.jsonl$/
 function validRecord(row: LocalTraceRecord, id: string): boolean {
@@ -37,9 +37,27 @@ export class LocalTraceReader {
     if (content === undefined) throw new Error(`Original JSONL journal is missing for trace ${id}`)
     return content
   }
+  private readonly summaries = new Map<string, { stamp: string; trace: TraceSummary | undefined }>()
+  /** Summaries are reparsed only when a journal for that trace changed size or mtime. */
   list(): { traces: TraceSummary[]; projects: string[] } {
-    const ids = [...new Set(this.files().map(name => JOURNAL.exec(name)![1]!))]
-    const traces = ids.flatMap(id => { const detail = this.detail(id); return detail ? [detail.trace] : [] })
+    const byId = new Map<string, string[]>()
+    for (const name of this.files()) {
+      const id = JOURNAL.exec(name)![1]!
+      let stat: fs.Stats
+      try { stat = fs.lstatSync(path.join(this.directory, name)) } catch { continue }
+      byId.set(id, [...byId.get(id) ?? [], `${name}:${stat.size}:${stat.mtimeMs}`])
+    }
+    for (const id of this.summaries.keys()) if (!byId.has(id)) this.summaries.delete(id)
+    const traces = [...byId].flatMap(([id, parts]) => {
+      const stamp = parts.sort().join('|')
+      let cached = this.summaries.get(id)
+      // A trace still running must refresh its live duration on every read.
+      if (!cached || cached.stamp !== stamp || cached.trace?.executionStatus === 'running') {
+        cached = { stamp, trace: this.detail(id)?.trace }
+        this.summaries.set(id, cached)
+      }
+      return cached.trace ? [cached.trace] : []
+    })
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 100)
     return { traces, projects: [...new Set(traces.map(trace => trace.project))] }
   }
@@ -49,7 +67,8 @@ export class LocalTraceReader {
     const records = new Map<string, LocalTraceRecord>()
     const rawRecords = new Map<string, LocalTraceRecord[]>()
     let truncated = false
-    for (const name of this.files().filter(name => name.startsWith(id + '-'))) {
+    const firstSeen = new Map<string, number>()
+    for (const name of this.files().filter(name => name.startsWith(id + '-')).sort()) {
       const filename = path.join(this.directory, name)
       // Do not follow journal symlinks into arbitrary files.
       const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
@@ -65,6 +84,7 @@ export class LocalTraceReader {
             truncated = true; continue
           }
           rawRecords.set(row.span_id, [...rawRecords.get(row.span_id) ?? [], row])
+          if (!firstSeen.has(row.span_id)) firstSeen.set(row.span_id, firstSeen.size)
           const previous = records.get(row.span_id)
           if (previous?.phase === 'end' && row.phase === 'start') continue
           records.set(row.span_id, { ...previous, ...row, attributes: { ...previous?.attributes, ...row.attributes } })
@@ -72,7 +92,8 @@ export class LocalTraceReader {
       }
     }
     if (!records.size) return undefined
-    const rows = [...records.values()].sort((a, b) => a.start_time.localeCompare(b.start_time) || a.span_id.localeCompare(b.span_id))
+    // Millisecond timestamps tie for fast steps; journal append order is the true start order within a writer.
+    const rows = [...records.values()].sort((a, b) => a.start_time.localeCompare(b.start_time) || firstSeen.get(a.span_id)! - firstSeen.get(b.span_id)!)
     const spans: TraceSpan[] = rows.map(row => ({ ...normalize({ span_id: row.span_id, parent_id: row.parent_span_id, name: row.name,
       span_kind: row.kind, start_time: row.start_time, end_time: row.end_time ?? null, status_code: row.status, attributes: JSON.stringify(row.attributes) }),
     input: row.input ?? null, output: row.output ?? null, rawRecords: rawRecords.get(row.span_id), ...(row.links?.length ? { links: row.links } : {}),
@@ -85,14 +106,16 @@ export class LocalTraceReader {
     const caseName = (root?.input as { case?: string } | null)?.case
     const friendly = caseName === 'stocks' ? '股票收盘报告' : caseName === 'x' ? 'X 运营与内容草稿' : caseName === 'reminders' ? '提醒改期与取消' : undefined
     const startedAt = spans[0]!.startTime
-    const end = root?.endTime || (spans.some(span => !span.endTime) ? '' : spans.map(span => span.endTime).sort().at(-1))
+    // Children (e.g. a Worker turn) can outlive the root step; the execution lasts until the last recorded end.
+    const end = spans.some(span => !span.endTime) ? '' : spans.map(span => span.endTime).sort().at(-1)
+    const background = !prompt && spans.every(span => BACKGROUND_EVENTS.has(span.name) && span.status !== 'ERROR')
     return { trace: { id, project: rows[0]!.project, name: (friendly ?? prompt).slice(0, 90) || root?.label || '未命名执行', request: prompt,
       startedAt, durationMs: Math.max(0, (end ? Date.parse(end) : Date.now()) - Date.parse(startedAt)),
       executionStatus: root?.status === 'ERROR' ? 'failed'
         : spans.some(span => span.name === 'domain.ticket.created') && !spans.some(span => span.name === 'domain.ticket.ended')
           ? spans.some(span => !span.endTime) ? 'running' : 'incomplete'
           : root && !root.endTime ? 'running' : root?.status === 'OK' ? 'finished' : 'unknown',
-      captureSource: 'local-original',
+      captureSource: 'local-original', ...(background ? { background: true } : {}),
       spanCount: spans.length, errorCount: spans.filter(span => span.status === 'ERROR').length,
       ...(errorReason ? { errorReason } : {}),
       models: [...new Set(spans.flatMap(span => span.model ? [span.model] : []))], deliveryCount: spans.filter(span => span.name === 'outbox.receipt').length },

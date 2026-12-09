@@ -1,11 +1,12 @@
 import http from 'node:http'
+import { gzipSync } from 'node:zlib'
 import { TraceReader, traceJsonl } from './reader.ts'
 import { LocalTraceReader } from './local-reader.ts'
 import { renderTraceViewer } from './view.ts'
 
 export const TRACE_VIEWER_HOST = '127.0.0.1'
 export const TRACE_VIEWER_PORT = 8768
-export interface TraceViewerServerOptions { dbPath: string; rawDir?: string; render?: () => string }
+export interface TraceViewerServerOptions { dbPath: string; rawDir?: string; render?: () => string; allowRemote?: boolean }
 const HEADERS = {
   'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
   'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -20,15 +21,22 @@ export function createTraceViewerServer(options: TraceViewerServerOptions): http
   }
   return http.createServer((req, res) => {
     for (const [name, value] of Object.entries(HEADERS)) res.setHeader(name, value)
-    const json = (code: number, value: unknown) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)) }
+    const gzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
+    const send = (code: number, type: string, body: string, extra: Record<string, string> = {}) => {
+      // Model inputs repeat heavily; compressing keeps multi-MB traces usable through a remote preview proxy.
+      if (gzip && body.length > 4096) { res.writeHead(code, { 'content-type': type, 'content-encoding': 'gzip', vary: 'accept-encoding', ...extra }); res.end(gzipSync(body)); return }
+      res.writeHead(code, { 'content-type': type, ...extra }); res.end(body)
+    }
+    const json = (code: number, value: unknown) => send(code, 'application/json; charset=utf-8', JSON.stringify(value))
     const host = req.headers.host ?? ''
     const address = req.socket.localAddress
     const expectedPort = req.socket.localPort
-    if (!['127.0.0.1', '::ffff:127.0.0.1', '::1'].includes(address ?? '')
-      || !new Set([`127.0.0.1:${expectedPort}`, `localhost:${expectedPort}`, `[::1]:${expectedPort}`]).has(host)) {
+    if (!options.allowRemote && (!['127.0.0.1', '::ffff:127.0.0.1', '::1'].includes(address ?? '')
+      || !new Set([`127.0.0.1:${expectedPort}`, `localhost:${expectedPort}`, `[::1]:${expectedPort}`]).has(host))) {
       json(403, { error: '仅允许本机访问。' }); return
     }
-    if (req.headers.origin && req.headers.origin !== `http://${host}` || req.headers['sec-fetch-site'] === 'cross-site') {
+    // Behind an authenticated proxy the Host/Origin are the proxy's; still refuse cross-site reads.
+    if (!options.allowRemote && req.headers.origin && req.headers.origin !== `http://${host}` || req.headers['sec-fetch-site'] === 'cross-site') {
       json(403, { error: '拒绝跨站请求。' }); return
     }
     if (req.method !== 'GET') { res.setHeader('allow', 'GET'); json(405, { error: '只读接口，仅支持 GET。' }); return }
@@ -48,16 +56,21 @@ export function createTraceViewerServer(options: TraceViewerServerOptions): http
       }
       if (pathname.startsWith('/api/traces/')) {
         const route = pathname.slice('/api/traces/'.length)
+        const raw = /^([a-f0-9]{32})\/spans\/([a-f0-9]{16})\/raw$/i.exec(route)
+        if (raw) {
+          const span = (local?.detail(raw[1]!) ?? collected(() => reader.detail(raw[1]!), undefined))?.spans.find(item => item.id === raw[2]!.toLowerCase())
+          json(span ? 200 : 404, span ? { rawRecords: span.rawRecords ?? null } : { error: '未找到这一步。' }); return
+        }
         const download = route.endsWith('/jsonl')
         const id = download ? route.slice(0, -'/jsonl'.length) : route
         if (!/^[a-f0-9]{32}$/i.test(id)) { json(400, { error: '无效 Trace ID。' }); return }
         const detail = local?.detail(id) ?? collected(() => reader.detail(id), undefined)
         if (detail && download) {
-          res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'content-disposition': `attachment; filename="${id.toLowerCase()}.jsonl"`,
-            'x-trace-incomplete': String(detail.truncated) })
-          res.end(local?.rawJsonl(id) ?? traceJsonl(detail)); return
+          send(200, 'application/x-ndjson; charset=utf-8', local?.rawJsonl(id) ?? traceJsonl(detail), {
+            'content-disposition': `attachment; filename="${id.toLowerCase()}.jsonl"`, 'x-trace-incomplete': String(detail.truncated) }); return
         }
-        json(detail ? 200 : 404, detail ?? { error: '未找到这次执行。' }); return
+        // Raw start/end rows duplicate input/output; the page fetches them per step on demand.
+        json(detail ? 200 : 404, detail ? { ...detail, spans: detail.spans.map(({ rawRecords, ...span }) => ({ ...span, rawRecordCount: rawRecords?.length ?? 0 })) } : { error: '未找到这次执行。' }); return
       }
       json(404, { error: '未找到此页面。' })
     } catch {
