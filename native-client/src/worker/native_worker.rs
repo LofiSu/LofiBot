@@ -246,7 +246,16 @@ mod tests {
             PathBuf::from("/etc/passwd"),
             PathBuf::from(".git/config"),
         ] {
-            assert!(worker.dispatch(Request::Preview { path }).is_err());
+            for image in [false, true] {
+                assert!(
+                    worker
+                        .dispatch(Request::Preview {
+                            path: path.clone(),
+                            image
+                        })
+                        .is_err()
+                );
+            }
         }
         assert!(
             worker

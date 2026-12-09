@@ -121,6 +121,9 @@ mod unix {
         fn image_pixels(&self, path: &Path, side: usize, crop: bool) -> Option<String> {
             const INPUT_LIMIT: u64 = 2 * 1024 * 1024;
             let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+            if !matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
+                return None;
+            }
             let (file, size) = self.open_regular_file(&relative_parts(path).ok()?).ok()?;
             if size > INPUT_LIMIT {
                 return None;
