@@ -360,13 +360,28 @@ fn conversation_title(state: Signal<ClientState>) -> String {
     })
 }
 
-fn message_bubble(mine: bool, body: impl Fn() -> String + 'static) -> impl IntoElement {
+fn message_bubble(
+    mine: bool,
+    previous: impl Fn() -> bool + Copy + 'static,
+    next: impl Fn() -> bool + Copy + 'static,
+    body: impl Fn() -> String + 'static,
+) -> impl IntoElement {
     let row = nsh_core::element::view().w_full().flex_row();
     let row = if mine { row.justify_end() } else { row };
     let bubble = nsh_core::element::view()
         .max_w(nsh_core::geometry::relative(0.8))
         .px_3()
         .rounded(px(18.0));
+    let radius = |joined| px(if joined { 8.0 } else { 18.0 });
+    let bubble = if mine {
+        bubble
+            .rounded_tr(move || radius(previous()))
+            .rounded_br(move || radius(next()))
+    } else {
+        bubble
+            .rounded_tl(move || radius(previous()))
+            .rounded_bl(move || radius(next()))
+    };
     let bubble = if mine {
         bubble.py(px(7.0)).bg(ui::accent()).child(
             text(body)
@@ -392,12 +407,20 @@ fn message_bubble(mine: bool, body: impl Fn() -> String + 'static) -> impl IntoE
     row.child(bubble)
 }
 
-fn timeline_rows(messages: &[Message]) -> Vec<(Message, Option<String>, bool)> {
+#[derive(Clone, PartialEq)]
+struct TimelineRow {
+    message: Message,
+    label: Option<String>,
+    joins_previous: bool,
+    joins_next: bool,
+}
+
+fn timeline_rows(messages: &[Message]) -> Vec<TimelineRow> {
     let today = Local::now().date_naive();
     let yesterday = today.pred_opt();
     let mut previous_day = None;
     let mut previous_role = None;
-    messages
+    let mut rows: Vec<_> = messages
         .iter()
         .map(|message| {
             let date = message
@@ -428,9 +451,18 @@ fn timeline_rows(messages: &[Message]) -> Vec<(Message, Option<String>, bool)> {
             });
             let grouped = label.is_none() && previous_role == Some(message.role.as_str());
             previous_role = Some(message.role.as_str());
-            (message.clone(), label, grouped)
+            TimelineRow {
+                message: message.clone(),
+                label,
+                joins_previous: grouped,
+                joins_next: false,
+            }
         })
-        .collect()
+        .collect();
+    for index in 1..rows.len() {
+        rows[index - 1].joins_next = rows[index].joins_previous;
+    }
+    rows
 }
 
 fn conversation(
@@ -598,15 +630,14 @@ fn conversation(
                         .gap(px(4.0))
                         .child(each(
                             messages,
-                            |(message, _, _)| message.id.clone(),
+                            |row| row.message.id.clone(),
                             |item, index| {
-                                let mine =
-                                    item.with_untracked(|(message, _, _)| message.role == "user");
+                                let mine = item.with_untracked(|row| row.message.role == "user");
                                 nsh_core::element::view()
                                     .pt(move || {
                                         px(
                                             if index.get() == 0
-                                                || item.with(|(_, _, grouped)| *grouped)
+                                                || item.with(|row| row.joins_previous)
                                             {
                                                 0.0
                                             } else {
@@ -616,11 +647,11 @@ fn conversation(
                                     })
                                     .gap_4()
                                     .child(when(
-                                        move || item.with(|(_, label, _)| label.is_some()),
+                                        move || item.with(|row| row.label.is_some()),
                                         move || {
                                             text(move || {
-                                                item.with(|(_, label, _)| {
-                                                    label.clone().unwrap_or_default()
+                                                item.with(|row| {
+                                                    row.label.clone().unwrap_or_default()
                                                 })
                                             })
                                             .w_full()
@@ -630,19 +661,23 @@ fn conversation(
                                             .text_size(px(12.0))
                                         },
                                     ))
-                                    .child(message_bubble(mine, move || {
-                                        item.with(|(message, _, _)| message.text.clone())
-                                    }))
+                                    .child(message_bubble(
+                                        mine,
+                                        move || item.with(|row| row.joins_previous),
+                                        move || item.with(|row| row.joins_next),
+                                        move || item.with(|row| row.message.text.clone()),
+                                    ))
                             },
                         ))
                         .child(when(
                             move || preview.with(|item| item.is_some()),
                             move || {
-                                nsh_core::element::view()
-                                    .pt(px(12.0))
-                                    .child(message_bubble(false, move || {
-                                        preview.with(|item| item.clone().unwrap_or_default())
-                                    }))
+                                nsh_core::element::view().pt(px(12.0)).child(message_bubble(
+                                    false,
+                                    || false,
+                                    || false,
+                                    move || preview.with(|item| item.clone().unwrap_or_default()),
+                                ))
                             },
                         )),
                 ),
@@ -1558,9 +1593,9 @@ mod tests {
         let rows = timeline_rows(&messages);
         assert_eq!(
             rows.iter()
-                .map(|(_, _, grouped)| *grouped)
+                .map(|row| (row.joins_previous, row.joins_next))
                 .collect::<Vec<_>>(),
-            [false, true, false, false],
+            [(false, true), (true, false), (false, false), (false, false)],
         );
     }
 }
