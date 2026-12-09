@@ -1255,6 +1255,20 @@ impl LibraryFilter {
     }
 }
 
+fn library_file_label(file: &crate::bridge::FileEntry, now: i64) -> String {
+    let Some(modified) = file.modified_at else {
+        return file.name.clone();
+    };
+    let elapsed = now.saturating_sub(modified).max(0);
+    let age = match elapsed {
+        0..=59 => "刚刚".to_owned(),
+        60..=3599 => format!("{} 分钟", elapsed / 60),
+        3600..=86399 => format!("{} 小时", elapsed / 3600),
+        _ => format!("{} 天", elapsed / 86400),
+    };
+    format!("{}，{age}", file.name)
+}
+
 fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoElement {
     let query = signal(String::new());
     let category = signal(LibraryFilter::All);
@@ -1472,6 +1486,9 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
                                         move |entry, _| {
                                             let commands = commands.clone();
                                             button()
+                                                .accessibility_label(move || entry.with(|file| {
+                                                    Some(SharedString::from(library_file_label(file, Local::now().timestamp())))
+                                                }))
                                                 .w_full()
                                                 .h(px(36.0))
                                                 .px_3()
