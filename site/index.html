@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LofiBot — 在你自己电脑上运行的个人 AI 助手</title>
+<meta name="description" content="LofiBot 是一个本地运行的个人 AI 助手：跨会话记忆、定时任务、多信道回复、原生桌面客户端。开源，MIT 许可。">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="assets/avatar-64.png">
+<link rel="apple-touch-icon" href="assets/avatar-256.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="wordmark" href="index.html"><img src="assets/avatar-64.png" alt="">LofiBot</a>
+    <nav class="links">
+      <a href="#how" class="hide-sm">工作方式</a>
+      <a href="#start" class="hide-sm">快速开始</a>
+      <a href="design.html">架构设计</a>
+      <a class="gh" href="https://github.com/LofiSu/LofiBot" target="_blank" rel="noopener" aria-label="GitHub 仓库 LofiSu/LofiBot"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>LofiSu<span class="gh-repo">/LofiBot</span></span></a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <div class="eyebrow">开源 · MIT · TypeScript + Rust</div>
+      <h1>在你自己电脑上运行的<br>个人 AI 助手</h1>
+      <p class="sub">LofiBot 会记住之前聊过的事，按时间表处理例行工作，在飞书、iMessage、GitHub 或桌面客户端里回复你。数据存在本机 SQLite，命令在沙箱里执行，敏感操作先问你。</p>
+      <div class="actions">
+        <a class="button" href="#start">快速开始</a>
+        <a class="button ghost" href="design.html">阅读架构设计</a>
+      </div>
+      <div class="install-line"><span>$</span>pnpm lofibot chat "查一下最近一次测试为什么失败"</div>
+    </div>
+  </section>
+
+  <div class="wrap">
+    <figure class="banner"><img src="assets/lofibot-banner.jpg" alt="LofiBot 横幅，钴蓝色头发、黄绿色眼睛的像素风吉祥物" width="1600" height="533"></figure>
+  </div>
+
+  <section class="block" id="features">
+    <div class="wrap">
+      <div class="block-head">
+        <div class="label">01 / 能做什么</div>
+        <div>
+          <h2>一个会记事、会跟进、也会先问你的助手</h2>
+          <p>LofiBot 是常驻进程，不是单次对话。它把每条消息、每个任务和每次回复都存下来，下次接着做。</p>
+        </div>
+      </div>
+      <div class="rows">
+        <div class="row"><div><h3>对话与执行</h3></div><div><p>Router 接收消息，判断要不要接。需要动手的任务交给独立会话里的 Worker 执行，做完由 Router 回复你。</p><div class="meta">src/core · src/harness</div></div></div>
+        <div class="row"><div><h3>跨会话记忆</h3></div><div><p>按作用域保存笔记、互链主题页和一份有上限的启动索引。后台整理先核对原始记录再发布新版本，每次发布都能回滚。</p><div class="meta">pnpm lofibot memory</div></div></div>
+        <div class="row"><div><h3>定时与跟进</h3></div><div><p>在 <code>routines.json</code> 里写例行任务；Worker 可以给当前任务预约一次后续检查；Watchdog 会提醒或结束长时间没进展的任务。</p><div class="meta">pnpm lofibot serve</div></div></div>
+        <div class="row"><div><h3>多个信道，一个入口</h3></div><div><p>飞书、iMessage、GitHub、CLI 和实例间 A2A 走同一条准入路径。回复先写进 Outbox，发送失败会自动退避重试。</p><div class="meta">src/channels</div></div></div>
+        <div class="row"><div><h3>原生桌面客户端</h3></div><div><p>Rust 编写，GPU 绘制。保存会话和草稿，显示流式回复、任务和审批，还带一个按项目打开的终端。</p><div class="meta">desktop/</div></div></div>
+        <div class="row"><div><h3>工具与审批</h3></div><div><p>沙箱 bash、可选 MCP 服务、本地专家 Agent、浏览器差事。填写凭据、发布 PR 这类操作需要你批准。</p><div class="meta">pnpm lofibot approvals</div></div></div>
+        <div class="row"><div><h3>本地调试</h3></div><div><p>可选开启 OpenTelemetry，把每轮模型输入输出、工具调用和耗时记到本地 Phoenix，记录前默认脱敏。</p><div class="meta">docs/PHOENIX.md</div></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="how">
+    <div class="wrap">
+      <div class="block-head">
+        <div class="label">02 / 工作方式</div>
+        <div>
+          <h2>Router 决定，Worker 执行</h2>
+          <p>每条消息都走同一条路径。负责判断和对外说话的会话，和负责动手的会话是分开的。</p>
+        </div>
+      </div>
+
+      <figure class="diagram">
+        <svg viewBox="0 0 860 252" role="img" aria-label="消息从信道进入，经 Ingress 到 Router，Router 派工给 Worker，Worker 汇报后 Router 经 Outbox 回复">
+          <defs>
+            <marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8z" class="arrow"/></marker>
+            <marker id="ak" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8z" class="arrow key"/></marker>
+          </defs>
+          <rect class="box" x="1" y="30" width="158" height="58" rx="5"/>
+          <text class="t" x="80" y="55" text-anchor="middle">信道 · 定时</text>
+          <text class="s" x="80" y="74" text-anchor="middle">飞书 iMessage GitHub</text>
+
+          <rect class="box" x="210" y="30" width="140" height="58" rx="5"/>
+          <text class="t" x="280" y="55" text-anchor="middle">Ingress</text>
+          <text class="s" x="280" y="74" text-anchor="middle">准入 · 路由</text>
+
+          <rect class="box key" x="400" y="30" width="170" height="58" rx="5"/>
+          <text class="t" x="485" y="55" text-anchor="middle">Router</text>
+          <text class="s" x="485" y="74" text-anchor="middle">判断 · 派工 · 回复</text>
+
+          <rect class="box" x="660" y="30" width="198" height="58" rx="5"/>
+          <text class="t" x="759" y="55" text-anchor="middle">Worker</text>
+          <text class="s" x="759" y="74" text-anchor="middle">沙箱 · 工具 · MCP</text>
+
+          <rect class="box" x="210" y="140" width="140" height="50" rx="5"/>
+          <text class="t" x="280" y="161" text-anchor="middle">Outbox</text>
+          <text class="s" x="280" y="179" text-anchor="middle">持久投递 · 重试</text>
+
+          <rect class="box soft" x="1" y="214" width="857" height="36" rx="5"/>
+          <text class="s" x="430" y="236" text-anchor="middle">SQLite（WAL） — 会话 · 消息 · 工单 · 记忆 · Outbox · Jobs</text>
+
+          <path class="ln key" d="M159,59 H206" marker-end="url(#ak)"/>
+          <path class="ln key" d="M350,59 H396" marker-end="url(#ak)"/>
+          <path class="ln key" d="M570,51 H656" marker-end="url(#ak)"/>
+          <text class="el key" x="613" y="43" text-anchor="middle">派工</text>
+          <path class="ln" d="M660,69 H574" marker-end="url(#a)"/>
+          <text class="el" x="613" y="84" text-anchor="middle">汇报</text>
+          <path class="ln key" d="M485,88 V165 H354" marker-end="url(#ak)"/>
+          <text class="el key" x="420" y="157" text-anchor="middle">回复</text>
+          <path class="ln key" d="M210,165 H80 V92" marker-end="url(#ak)"/>
+          <text class="el key" x="140" y="157" text-anchor="middle">发送</text>
+          <path class="ln dash" d="M759,88 V210" marker-end="url(#a)"/>
+          <path class="ln dash" d="M280,190 V210" />
+        </svg>
+      </figure>
+
+      <div class="steps3">
+        <div><div class="n">1</div><h3>先写库，再做事</h3><p>入站事件和回复都先存进 SQLite。进程崩溃后，中断的任务会被替换；发到一半的回复会标成“结果未知”等你确认，不会被盲目重发。</p></div>
+        <div><div class="n">2</div><h3>只有一个出口</h3><p>Worker 不能直接给你发消息，只能向 Router 汇报。回复格式、审批卡片、撤回迟到的回复，都在同一个地方处理。</p></div>
+        <div><div class="n">3</div><h3>跟进不用重来</h3><p>同一会话里的补充消息直接送到正在干活的 Worker。超出原任务范围时，Worker 会把消息交还，重新评估。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="safety">
+    <div class="wrap">
+      <div class="block-head">
+        <div class="label">03 / 默认值</div>
+        <div>
+          <h2>默认关着，需要时再打开</h2>
+          <p>缺配置、缺沙箱、缺白名单时，LofiBot 会停下来报错，而不是悄悄退回宽松的行为。</p>
+        </div>
+      </div>
+      <table class="kv">
+        <tr><td>bash 沙箱</td><td>macOS 用 sandbox-exec，Linux 用 bwrap。找不到沙箱就报错，不会退回普通 bash。写入限定在工作区，默认不联网。</td></tr>
+        <tr><td>凭据</td><td>子进程只拿白名单里的环境变量。进入模型之前，名字带 key、token、secret、password 的环境变量，只要值有 8 个字符以上，就会被替换成 <code>[redacted]</code>；私钥、AWS 密钥、GitHub 和 Slack 令牌这类常见格式也会被替换。这只是多一层防护：更短的值，或者放在别的变量名下的密钥，不会被自动替换。保险箱里的值只能“填”进表单，不能读出来。</td></tr>
+        <tr><td>审批</td><td>模型只能发起请求，决定权在你。审批卡绑定动作文本的哈希，动作被改写就要重新请求。</td></tr>
+        <tr><td>准入</td><td>iMessage 默认要求发件人白名单，群聊默认关闭。被拒的消息不能靠 @ 提及绕过。</td></tr>
+        <tr><td>发布</td><td>Worker 只能通过固定的宿主工具开 PR：固定仓库、固定分支前缀，不 merge、不 force push、不打 tag。</td></tr>
+        <tr><td>已知边界</td><td>沙箱限制写入和网络，但不做读隔离，Worker 仍能读到本机文件。需要更强隔离时，请放进容器运行。</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <section class="block" id="start">
+    <div class="wrap">
+      <div class="block-head">
+        <div class="label">04 / 快速开始</div>
+        <div>
+          <h2>三分钟跑起来</h2>
+          <p>需要 Node.js 22.15+、pnpm 和一个 OpenAI 兼容的模型接口。把示例值换成你自己的模型配置。</p>
+        </div>
+      </div>
+      <div class="indent">
+<pre><code>git clone https://github.com/LofiSu/LofiBot.git
+cd LofiBot
+pnpm install
+export LOFIBOT_API_BASE=https://models.example/v1
+export LOFIBOT_API_KEY=your-key
+export LOFIBOT_API_MODEL=your-model-id
+pnpm lofibot init
+pnpm lofibot chat "查一下最近一次测试为什么失败"
+pnpm lofibot tasks</code></pre>
+        <div class="stack">
+          <div>
+            <h3 style="font-size:15px;margin-bottom:8px">常驻运行</h3>
+            <p style="color:var(--ink-2);font-size:15px">先检查信道配置，再同时开启飞书和 iMessage。</p>
+<pre><code>pnpm lofibot channels check
+pnpm lofibot serve --imessage --feishu</code></pre>
+          </div>
+          <div>
+            <h3 style="font-size:15px;margin-bottom:8px">桌面客户端</h3>
+            <p style="color:var(--ink-2);font-size:15px">需要 Rust 1.99.1+，与 CLI 共用同一个本地 home。</p>
+<pre><code>pnpm build
+cargo run --locked --manifest-path desktop/Cargo.toml</code></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="models">
+    <div class="wrap">
+      <div class="block-head">
+        <div class="label">05 / 模型</div>
+        <div>
+          <h2>用你已经有的模型</h2>
+          <p>任何 OpenAI 兼容接口都可以。也可以选内置预设、Claude 原生 Messages，或者用自带的本地网关同时接几家。</p>
+        </div>
+      </div>
+      <div class="rows">
+        <div class="row"><div><h3>内置预设</h3></div><div><p>deepseek、openai、openrouter、xai、moonshot、zhipu、gemini、anthropic。通过 <code>LOFIBOT_PROVIDER</code> 选择，通用的 <code>LOFIBOT_API_*</code> 变量优先。</p></div></div>
+        <div class="row"><div><h3>Claude 原生</h3></div><div><p><code>LOFIBOT_PROVIDER=anthropic-native</code> 走 Messages API，并注册原生 memory 工具；记忆读写仍由本地作用域规则执行。</p></div></div>
+        <div class="row"><div><h3>本地网关</h3></div><div><p>一个本地端点前置多个上游，同时支持 OpenAI、Anthropic 两种请求格式。遇到 429 或 5xx 自动切换到下一家，一个供应商可以配多把 key 轮流用。</p></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="closing">
+    <div class="wrap">
+      <div class="block-head" style="margin:0">
+        <div class="label">06 / 深入</div>
+        <div>
+          <h2>想知道它是怎么搭起来的？</h2>
+          <p>架构设计用可交互的架构图讲清楚：为什么把判断和执行拆成两个会话、工单引擎怎么决定要不要做、记忆系统如何参照 Anthropic 的 Agent Memory 研究实现、每一层提示词写了什么，以及崩溃之后会发生什么。</p>
+          <div class="actions">
+            <a class="button" href="design.html">阅读架构设计</a>
+            <a class="button ghost" href="https://github.com/LofiSu/LofiBot" target="_blank" rel="noopener">查看源码</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <span>LofiBot · MIT</span>
+    <a href="design.html">架构设计</a>
+    <a href="https://github.com/LofiSu/LofiBot" target="_blank" rel="noopener">GitHub</a>
+    <a href="https://github.com/LofiSu/LofiBot/blob/main/README.zh-CN.md" target="_blank" rel="noopener">README</a>
+    <span class="r">内容依据仓库 a4e94e9（2026-12-06）</span>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>
