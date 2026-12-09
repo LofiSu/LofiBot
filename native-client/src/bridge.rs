@@ -59,6 +59,7 @@ pub(crate) struct ClientState {
     pub library_path: String,
     pub library_cursor: Option<String>,
     pub file_preview: Option<String>,
+    pub image_preview: Option<nsh_core::element::ImageSrc>,
     pub preview: Option<String>,
     pub busy: bool,
 }
@@ -81,6 +82,7 @@ impl Default for ClientState {
             library_path: String::new(),
             library_cursor: None,
             file_preview: None,
+            image_preview: None,
             preview: None,
             busy: false,
         }
@@ -103,6 +105,7 @@ impl ClientState {
                 self.preview = None;
                 self.files.clear();
                 self.file_preview = None;
+                self.image_preview = None;
                 self.library_path.clear();
                 self.library_cursor = None;
                 self.project = None;
@@ -121,6 +124,7 @@ impl ClientState {
                 self.library_path.clear();
                 self.library_cursor = None;
                 self.file_preview = None;
+                self.image_preview = None;
             }
             Event::Frame {
                 conversation,
@@ -190,6 +194,7 @@ impl ClientState {
                                 self.files = items;
                                 self.library_path = path.into();
                                 self.file_preview = None;
+                                self.image_preview = None;
                             }
                             self.library_cursor =
                                 value["text"]["nextCursor"].as_str().map(str::to_owned);
@@ -214,9 +219,23 @@ impl ClientState {
                         self.layout_status = "无法读取或保存布局设置。"
                     }
                     Some("workspace.preview") => {
-                        self.file_preview = value["text"]["text"].as_str().map(str::to_owned)
+                        use base64::Engine as _;
+                        self.image_preview = value["text"]["image"]
+                            .as_str()
+                            .filter(|image| image.len() == 196_608)
+                            .and_then(|image| {
+                                base64::engine::general_purpose::STANDARD.decode(image).ok()
+                            })
+                            .filter(|pixels| pixels.len() == 192 * 192 * 4)
+                            .map(|pixels| nsh_core::element::ImageSrc::rgba(192, 192, pixels));
+                        self.file_preview = if self.image_preview.is_some() {
+                            None
+                        } else {
+                            value["text"]["text"].as_str().map(str::to_owned)
+                        };
                     }
                     Some("workspace.error") => {
+                        self.image_preview = None;
                         self.file_preview = value["text"].as_str().map(str::to_owned)
                     }
                     Some("project") => {
@@ -225,6 +244,7 @@ impl ClientState {
                         self.library_path.clear();
                         self.library_cursor = None;
                         self.file_preview = None;
+                        self.image_preview = None;
                     }
                     Some("model") => self.model = value["text"].as_str().unwrap_or_default().into(),
                     Some("status") => {

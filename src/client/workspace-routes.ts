@@ -114,8 +114,9 @@ export function createWorkspaceRoutes({ state, native, registry, store }: { stat
         }
         if (request.method === 'POST' && operation === 'preview') {
           query(url, [])
-          const input = await body(request, ['path'], ['path'])
-          return json(await native.preview(projectId, text(input.path)))
+          const input = await body(request, ['path', 'image'], ['path'])
+          if (input.image !== undefined && typeof input.image !== 'boolean') throw new NativeClientError('Expected an image flag.')
+          return json(await native.preview(projectId, text(input.path), input.image === true))
         }
         if (request.method === 'GET' && operation === 'git/status') {
           query(url, [])

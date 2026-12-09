@@ -166,7 +166,7 @@ export async function runNativeBridge({ home, connect = connector, input = proce
             url.searchParams.set('path', raw.path)
             if (typeof raw.cursor === 'string') url.searchParams.set('cursor', raw.cursor)
           }
-          const response = await fetch(url, { method: raw.type === 'workspace.files' ? 'GET' : 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' }, ...(raw.type === 'workspace.preview' ? { body: JSON.stringify({ path: raw.path }) } : {}), signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) })
+          const response = await fetch(url, { method: raw.type === 'workspace.files' ? 'GET' : 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' }, ...(raw.type === 'workspace.preview' ? { body: JSON.stringify({ path: raw.path, image: true }) } : {}), signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) })
           const result = await boundedJson(response)
           await emit({ type: raw.type === 'workspace.files' ? 'workspace.files' : 'workspace.preview', path: raw.path, ...(raw.type === 'workspace.files' && typeof raw.cursor === 'string' ? { cursor: raw.cursor } : {}), text: result })
         } catch { await emit({ type: 'workspace.error', text: '无法读取项目文件。' }) }

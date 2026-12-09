@@ -17,14 +17,31 @@ const MAX_FRAME: u64 = 128 * 1024;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     ValidateProject {},
-    Files { path: PathBuf },
-    Preview { path: PathBuf },
+    Files {
+        path: PathBuf,
+    },
+    Preview {
+        path: PathBuf,
+        #[serde(default)]
+        image: bool,
+    },
     FilesNext {},
     GitStatus {},
-    GitDiff { path: PathBuf, staged: bool },
-    TerminalOpen { rows: u16, cols: u16 },
-    TerminalInput { bytes: Vec<u8> },
-    TerminalResize { rows: u16, cols: u16 },
+    GitDiff {
+        path: PathBuf,
+        staged: bool,
+    },
+    TerminalOpen {
+        rows: u16,
+        cols: u16,
+    },
+    TerminalInput {
+        bytes: Vec<u8>,
+    },
+    TerminalResize {
+        rows: u16,
+        cols: u16,
+    },
     TerminalPoll {},
     TerminalClose {},
 }
@@ -99,11 +116,18 @@ impl Worker {
                 self.next_page()?
             }
             Request::FilesNext {} => self.next_page()?,
-            Request::Preview { path } => match self.files.preview(&path)? {
-                Preview::Text(text) => json!({"kind":"text","text":text}),
-                Preview::Binary => json!({"kind":"binary"}),
-                Preview::TooLarge => json!({"kind":"too_large"}),
-            },
+            Request::Preview { path, image } => {
+                if image {
+                    if let Some(pixels) = self.files.image_preview(&path) {
+                        return Ok(json!({"kind":"image","pixels":pixels}));
+                    }
+                }
+                match self.files.preview(&path)? {
+                    Preview::Text(text) => json!({"kind":"text","text":text}),
+                    Preview::Binary => json!({"kind":"binary"}),
+                    Preview::TooLarge => json!({"kind":"too_large"}),
+                }
+            }
             Request::GitStatus {} => {
                 let git = ProjectGit::open_cancellable(&self.root, &self.approved, Arc::default())?;
                 let (changes, filters_disabled) = git.status()?;

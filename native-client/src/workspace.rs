@@ -1603,6 +1603,15 @@ fn library(
             },
         ))
         .child(when(
+            move || state.with(|s| s.image_preview.is_some()),
+            move || {
+                ui::card().items_center().p_2().child(
+                    image(move || state.with(|s| s.image_preview.clone().unwrap_or_else(|| "".into())))
+                        .w(px(160.0)).h(px(160.0)).rounded(px(8.0)),
+                )
+            },
+        ))
+        .child(when(
             move || state.with(|s| s.file_preview.is_some()),
             move || {
                 scroll().h(px(160.0)).child(

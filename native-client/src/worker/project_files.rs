@@ -111,8 +111,15 @@ mod unix {
         }
 
         pub(crate) fn thumbnail(&self, path: &Path) -> Option<String> {
+            self.image_pixels(path, 32, true)
+        }
+
+        pub(crate) fn image_preview(&self, path: &Path) -> Option<String> {
+            self.image_pixels(path, 192, false)
+        }
+
+        fn image_pixels(&self, path: &Path, side: usize, crop: bool) -> Option<String> {
             const INPUT_LIMIT: u64 = 2 * 1024 * 1024;
-            const SIDE: usize = 32;
             let extension = path.extension()?.to_str()?.to_ascii_lowercase();
             let (file, size) = self.open_regular_file(&relative_parts(path).ok()?).ok()?;
             if size > INPUT_LIMIT {
@@ -128,15 +135,33 @@ mod unix {
                 "jpg" | "jpeg" => Self::decode_jpeg(&encoded)?,
                 _ => return None,
             };
-            let crop = width.min(height);
-            let mut rgba = Vec::with_capacity(SIDE * SIDE * 4);
-            for y in 0..SIDE {
-                for x in 0..SIDE {
-                    let x = (width - crop) / 2 + x * crop / SIDE;
-                    let y = (height - crop) / 2 + y * crop / SIDE;
+            let (source_side, origin_x, origin_y) = if crop {
+                let size = width.min(height);
+                (size, (width - size) / 2, (height - size) / 2)
+            } else {
+                (width.max(height), 0, 0)
+            };
+            let target_width = if crop {
+                side
+            } else {
+                (width * side / source_side).max(1)
+            };
+            let target_height = if crop {
+                side
+            } else {
+                (height * side / source_side).max(1)
+            };
+            let mut rgba = vec![0; side * side * 4];
+            for y in 0..target_height {
+                for x in 0..target_width {
+                    let target =
+                        ((y + (side - target_height) / 2) * side + x + (side - target_width) / 2)
+                            * 4;
+                    let x = origin_x + x * source_side / side;
+                    let y = origin_y + y * source_side / side;
                     let offset = y * line_size + x * channels;
                     let pixel = decoded.get(offset..offset + channels)?;
-                    rgba.extend_from_slice(&match pixel {
+                    rgba[target..target + 4].copy_from_slice(&match pixel {
                         [gray] => [*gray, *gray, *gray, 255],
                         [gray, alpha] => [*gray, *gray, *gray, *alpha],
                         [r, g, b] => [*r, *g, *b, 255],
@@ -501,6 +526,10 @@ impl ProjectFiles {
 
     pub(crate) fn directory(&self, _: &Path) -> io::Result<ProjectDirectory> {
         Err(unsupported())
+    }
+
+    pub(crate) fn image_preview(&self, _: &Path) -> Option<String> {
+        None
     }
 
     pub(crate) fn thumbnail(&self, _: &Path) -> Option<String> {
