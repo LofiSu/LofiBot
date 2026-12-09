@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -24,6 +24,7 @@ const children: ChildProcess[] = []
 const homes: string[] = []
 const runtimes: Runtime[] = []
 const dirs: string[] = []
+let workspaceSource: string | undefined
 
 function tempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -33,6 +34,11 @@ function tempDir(prefix: string): string {
 
 function makeRuntime(home = tempDir('lofibot-serve-feishu-home-')): Runtime {
   homes.push(home)
+  if (!workspaceSource) {
+    workspaceSource = tempDir('lofibot-serve-feishu-source-')
+    execFileSync('git', ['init', '-q', workspaceSource])
+    execFileSync('git', ['-C', workspaceSource, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'fixture'])
+  }
   const runtime = Runtime.create({
     home,
     model: new MockModel(),
@@ -40,7 +46,7 @@ function makeRuntime(home = tempDir('lofibot-serve-feishu-home-')): Runtime {
     watchdogIntervalMs: 60_000,
     // Admitting by chat id proves the Feishu trigger's address.group survives
     // into normal admission; the loop does not bypass the filter.
-    env: { ...process.env, LOFIBOT_GROUP_ALLOWLIST: 'oc_test' },
+    env: { ...process.env, LOFIBOT_GROUP_ALLOWLIST: 'oc_test', LOFIBOT_WORKSPACE_SOURCE_REPO: workspaceSource },
   })
   runtime.start()
   runtimes.push(runtime)
@@ -184,6 +190,7 @@ afterEach(async () => {
     }
   }
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+  workspaceSource = undefined
 })
 
 describe('serve --feishu loop', () => {
@@ -312,9 +319,12 @@ describe('serve --feishu loop', () => {
       signal: controller.signal,
     })
 
-    await waitFor(() => first.store.getDoc<Trigger>('trigger', 'feishu_om_after') !== undefined)
-    controller.abort()
-    await withTimeout(loop, 1_000)
+    try {
+      await waitFor(() => first.store.getDoc<Trigger>('trigger', 'feishu_om_after') !== undefined)
+    } finally {
+      controller.abort()
+      await withTimeout(loop, 1_000)
+    }
 
     expect(attempted.slice(0, 3)).toEqual([
       'feishu_om_prefix', 'feishu_om_failed', 'feishu_om_prefix',
@@ -434,10 +444,14 @@ describe('serve --feishu loop', () => {
       intervalMs: 5,
       signal: controller.signal,
     })
-    await waitFor(() => secondIngestedAt !== undefined)
-    const delayMs = secondIngestedAt! - secondAvailableAt!
-    controller.abort()
-    await withTimeout(loop, 1_000)
+    let delayMs: number
+    try {
+      await waitFor(() => secondIngestedAt !== undefined)
+      delayMs = secondIngestedAt! - secondAvailableAt!
+    } finally {
+      controller.abort()
+      await withTimeout(loop, 1_000)
+    }
     expect(delayMs).toBeLessThan(250)
     console.info(`[test] second inbound ingest delay while jobsSettled pending: ${delayMs}ms`)
   })

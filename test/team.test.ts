@@ -71,7 +71,7 @@ describe('T14 TeamRegistry', () => {
     reopened.close()
   })
 
-  it('completeTeam finishes running members and persists them', () => {
+  it('completeTeam refuses to manufacture success for unfinished members', () => {
     const store = new Store(tempHome())
     const teams = new TeamRegistry(store)
     const team = teams.spawnTeam({
@@ -80,11 +80,11 @@ describe('T14 TeamRegistry', () => {
       members: [{ name: 'a' }, { name: 'b' }],
     })
     const done = teams.completeTeam(team.id)!
-    expect(done.completedAt).toBeTruthy()
-    expect(done.members.every(m => m.status === 'succeeded')).toBe(true)
-    expect(store.listJobs().every(job => job.status === 'succeeded')).toBe(true)
+    expect(done.completedAt).toBeUndefined()
+    expect(done.members.every(m => m.status === 'running')).toBe(true)
+    expect(store.listJobs().every(job => job.status === 'running')).toBe(true)
     const persisted = store.listDocs<TeamRecord>('team')[0]!
-    expect(persisted.completedAt).toBeTruthy()
+    expect(persisted.completedAt).toBeUndefined()
     store.close()
   })
 
@@ -125,6 +125,8 @@ describe('T14 TeamRegistry', () => {
     expect(fresh.aggregateReport(team.id)).toContain('research')
     const reported = fresh.reportFromMember(team.members[0]!.jobId, 'after restart')
     expect(reported?.members.find(member => member.name === 'research')?.report).toBe('after restart')
+    expect(fresh.completeTeam(team.id)?.completedAt).toBeUndefined()
+    fresh.reportFromMember(team.members[1]!.jobId, 'second done')
     expect(fresh.completeTeam(team.id)?.members.every(member => member.status === 'succeeded')).toBe(true)
     reopened.close()
   })
@@ -137,6 +139,8 @@ describe('T14 TeamRegistry', () => {
       ticketId: 't_idem',
       members: [{ name: 'a' }, { name: 'b' }],
     })
+    teams.reportFromMember(team.members[0]!.jobId, 'first done')
+    teams.reportFromMember(team.members[1]!.jobId, 'second done')
     const first = teams.completeTeam(team.id)!
     const completedAt = first.completedAt
     await new Promise(resolve => setTimeout(resolve, 5))
@@ -145,7 +149,7 @@ describe('T14 TeamRegistry', () => {
 
     const late = teams.reportFromMember(team.members[0]!.jobId, 'late timer')
     expect(late?.completedAt).toBe(completedAt)
-    expect(late?.members.find(member => member.name === 'a')?.report).toBeUndefined()
+    expect(late?.members.find(member => member.name === 'a')?.report).toBe('first done')
     store.close()
   })
 
@@ -160,4 +164,11 @@ describe('T14 TeamRegistry', () => {
     expect(teams.teamsForSession('worker_a')).toHaveLength(2)
     store.close()
   })
+})
+it('projects actual member state without writing through a read-only inspector',()=>{
+ const home=tempHome(),store=new Store(home),teams=new TeamRegistry(store)
+ const team=teams.spawnTeam({parentSessionId:'worker_readonly',ticketId:'readonly',members:[{name:'member'}]})
+ store.completeJob(team.members[0]!.jobId,'stopped');store.close()
+ const readonly=Store.openReadOnly(home)
+ try{expect(new TeamRegistry(readonly).getTeam(team.id)?.members[0]?.status).toBe('stopped')}finally{readonly.close()}
 })

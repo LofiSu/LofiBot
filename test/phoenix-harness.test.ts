@@ -25,7 +25,7 @@ it.each([
   const tracing = createAgentTracing({ LOFIBOT_TRACE_ENABLED: '1' }, redact, exporter)!
   const metrics = new Metrics(home)
   const tools = new ToolRegistry({ store, memory: new SessionMemory(store, redact), metrics, redact, log: () => {}, ports: {} as RolePorts, env: {} as never, scheduleJob: () => {}, routerTurn: async () => {} })
-  if (failedTool) vi.spyOn(tools, 'invoke').mockRejectedValueOnce(new Error('private-exception-url-and-body'))
+  if (failedTool) vi.spyOn(tools['deps'].memory!, 'execute').mockImplementationOnce(() => { throw new Error('private-exception-url-and-body') })
   let count = 0
   const model: Model = {
     name: 'fixture', ...(modelId ? { modelId } : {}), classify: () => ({ pass: true, strength: 'explicit', reason: 'fixture' }),
@@ -43,13 +43,13 @@ it.each([
     const modelSpans = spans.filter(span => span.name === 'model.complete')
     expect(modelSpans).toHaveLength(2)
     for (const span of modelSpans) expect(span.attributes['llm.model_name']).toBe(modelId ?? model.name)
-    expect(spans.filter(span => span.name === 'tool.invoke')).toHaveLength(1)
+    expect(spans.filter(span => span.name === 'tool.memory')).toHaveLength(1)
     for (const child of spans.filter(span => span !== root)) expect(child.parentSpanContext?.spanId).toBe(root.spanContext().spanId)
     const captured = JSON.stringify(spans.map(span => span.attributes))
     expect(captured).toContain('file_text')
     expect(captured).not.toContain('known-secret')
     expect(captured).not.toContain('private-exception-url-and-body')
-    if (failedTool) expect(spans.find(span => span.name === 'tool.invoke')!.status.code).toBe(2)
+    if (failedTool) expect(spans.find(span => span.name === 'tool.memory')!.status.code).toBe(2)
     expect(count).toBe(2)
   } finally { await tracing.shutdown(); store.close(); fs.rmSync(home, { recursive: true, force: true }) }
 })

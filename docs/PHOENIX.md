@@ -47,7 +47,7 @@ Open <http://127.0.0.1:6006>, select project **lofibot**, and inspect a trace:
 ```text
 agent.turn (CHAIN, session.id, lofibot.ticket_id, lofibot.assignment_id, role)
 ├─ model.complete (LLM, model name, input messages/tool definitions, output)
-├─ tool.invoke (TOOL, tool name/call ID, arguments, result)
+├─ tool.bash (TOOL, registered tool name/call ID, arguments, result, outcome)
 └─ model.complete
 ```
 
@@ -72,6 +72,27 @@ JavaScript enumerates the object's own key names; only the first 64 selected
 string properties have their descriptors read, with accessors omitted. The model
 receives the original request and tools retain their original results; these
 limits apply only to tracing.
+
+The executor records host-driven invocations as well as model-driven ones.
+Tool and model spans carry the originating turn and step identifiers when
+available. `lofibot.outcome` distinguishes `model_failed`, `execution_failed`,
+`unknown`, `approval_wait`, `paused`, `budget_exhausted` and normal completion.
+A completed model turn is not evidence that the domain Ticket succeeded.
+Nonzero shell exit codes are execution failures even when the handler returned
+normally. A receipt failure after an action returns is `OUTCOME_UNKNOWN`;
+verify the action before retrying it.
+
+Each model span has a separate bounded tool manifest, count and omitted count,
+so a long message history does not consume the manifest budget. Its
+`capturedSchemaDigest` hashes the redacted schema preview, not the full schema;
+it is diagnostic information, not a catalog authorization/version token.
+The tool result wrapper preserves text while binary and secret filtering
+continues to apply. Large manifests explicitly report omitted entries.
+
+Tracing initialization reports controlled states/reasons through Runtime logs.
+An unavailable exporter does not prevent execution; initialized does not prove
+that a collector received or persisted a span. Export timeout/failure is
+reported separately. Raw exception messages and stacks remain omitted.
 
 ## When traces do not appear
 
