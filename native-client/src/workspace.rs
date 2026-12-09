@@ -974,6 +974,15 @@ fn inspector(
         })
     });
     let refresh = commands.clone();
+    let oldest_first = signal(false);
+    let library_toolbar = computed(move || {
+        state.with(|s| {
+            let files = s.files.iter().filter(|entry| entry.kind == "file");
+            let media = files.clone().any(LibraryFilter::is_media);
+            let documents = files.clone().any(|entry| !LibraryFilter::is_media(entry));
+            (media || documents, media && documents)
+        })
+    });
     nsh_core::element::view()
         .h_full()
         .bg(ui::panel())
@@ -1015,6 +1024,7 @@ fn inspector(
                 .flex_row()
                 .items_center()
                 .justify_center()
+                .relative()
                 .gap(px(2.0))
                 .child(inspector_tab(
                     "动态",
@@ -1024,7 +1034,18 @@ fn inspector(
                         let _ = commands.send(Request::RefreshTasks);
                     },
                 ))
-                .child(inspector_tab("资料库", PanelTab::Library, tab, || {})),
+                .child(inspector_tab("资料库", PanelTab::Library, tab, || {}))
+                .child(when(
+                    move || {
+                        tab.get() == PanelTab::Library && library_toolbar.get() == (true, false)
+                    },
+                    move || {
+                        nsh_core::element::view()
+                            .absolute()
+                            .right(px(8.0))
+                            .child(ui::library_sort(oldest_first))
+                    },
+                )),
         )
         .child(dynamic(move || match tab.get() {
             PanelTab::Activity => scroll()
@@ -1203,7 +1224,10 @@ fn inspector(
                         ),
                 )
                 .into_element(),
-            PanelTab::Library => library(state, refresh.clone()).into_element(),
+            PanelTab::Library => library(state, refresh.clone(), oldest_first, move || {
+                library_toolbar.get().1
+            })
+            .into_element(),
         }))
 }
 
@@ -1269,10 +1293,14 @@ fn library_file_label(file: &crate::bridge::FileEntry, now: i64) -> String {
     format!("{}，{age}", file.name)
 }
 
-fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoElement {
+fn library(
+    state: Signal<ClientState>,
+    commands: Sender<Request>,
+    oldest_first: Signal<bool>,
+    mixed_types: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     let query = signal(String::new());
     let category = signal(LibraryFilter::All);
-    let oldest_first = signal(false);
     let entries = computed(move || {
         state.with(|s| {
             s.files
@@ -1293,7 +1321,11 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
     });
     let matching_files = computed(move || {
         let filter = query.with(|value| value.trim().to_lowercase());
-        let category = category.get();
+        let category = if mixed_types() {
+            category.get()
+        } else {
+            LibraryFilter::All
+        };
         let oldest_first = oldest_first.get();
         entries.with(|entries| {
             let mut files = entries
@@ -1363,7 +1395,7 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
         .min_h(px(0.0))
         .gap_3()
         .child(when(has_entries, move || search.clone()))
-        .child(when(has_entries, move || {
+        .child(when(mixed_types, move || {
             nsh_core::element::view()
                 .flex_row()
                 .flex_shrink_0()
@@ -1435,7 +1467,7 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
                         text(move || {
                             if project.with(|project| project.is_none()) {
                                 "连接项目后，文件会显示在这里"
-                            } else if category.get() == LibraryFilter::All
+                            } else if (!mixed_types() || category.get() == LibraryFilter::All)
                                 && query.with(|query| query.trim().is_empty())
                             {
                                 "此目录暂无文件"
