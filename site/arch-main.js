@@ -159,7 +159,7 @@
         { n: 'worker', e: 'ms-wk', t: 'Worker 启动，开始按“想下一步、调用工具、看结果”的循环干活。' },
         { n: 'context', e: 'ct-wk', t: '每次调用模型之前，上下文构建模块先拼好输入：系统提示、工具说明、记忆目录、历史，还要给回答留出空间。' },
         { n: 'memory', e: 'mm-ct', t: '比如记忆里有一条以前记下的笔记：“这个仓库跑测试前要先启动本地数据库。”它会被一起放进输入。' },
-        { n: 'tools', e: 'wk-tl', t: 'Worker 在沙箱里跑测试、看日志、改代码。它只能写这张工单的工作目录，默认不能联网；输出里像密钥的内容会被替换掉。' },
+        { n: 'tools', e: 'wk-tl', t: 'Worker 在沙箱里跑测试、看日志、改代码。它只能写这张工单的工作目录，默认不能联网；输出里已知的密钥值和常见格式的密钥会被替换掉。' },
         { n: 'tools', e: 'wk-tl', t: '修好以后，它不能自己用 git 推送，只能调用发布工具：仓库固定、分支前缀固定、只开 PR、不合并。开 PR 之前要先经过你的审批。' },
         { n: 'router', e: 'wk-rt', t: 'Worker 向 Router 汇报：找到了原因，PR 已经开好。它没法直接给你发消息。' },
         { n: 'outbox', e: 'rt-ob', t: 'Router 整理好回复，和工单状态一起写进发件箱。' },
@@ -279,7 +279,7 @@
     const fig = $('#figFunnel')
     if (fig) {
       const host = $('.ifig-canvas', fig), panel = $('.ifig-panel', fig)
-      const svg = mk('svg', { viewBox: '0 0 760 404', class: 'dg', role: 'img', 'aria-label': '消息分拣示意图' }); host.appendChild(svg)
+      const svg = mk('svg', { viewBox: '0 0 760 404', class: 'dg', role: 'group', 'aria-label': '消息分拣示意图：选择一条消息' }); host.appendChild(svg)
       const H0 = 26, ROW = 52
       for (const [name, cx] of COLS) {
         mk('rect', { x: cx - 46, y: H0 - 4, width: 92, height: 378, rx: 6, class: 'col' }, svg)
@@ -288,7 +288,7 @@
       const rt = mk('text', { x: 700, y: 14, 'text-anchor': 'middle', class: 'gl' }, svg); rt.textContent = '结果'
       const gPath = mk('g', {}, svg), gMsg = mk('g', {}, svg)
       const bubbles = MSGS.map((m, i) => {
-        const y = H0 + i * ROW, g = mk('g', { class: 'msg', tabindex: 0 }, gMsg)
+        const y = H0 + i * ROW, g = mk('g', { class: 'msg', tabindex: 0, role: 'button', 'aria-pressed': 'false', 'aria-label': `${m.src}：${m.text}` }, gMsg)
         mk('rect', { x: 2, y, width: 234, height: 44, rx: 8 }, g)
         const a = mk('text', { x: 14, y: y + 17, class: 'msg-s' }, g); a.textContent = m.src
         const b = mk('text', { x: 14, y: y + 35, class: 'msg-t' }, g); b.textContent = m.text
@@ -298,7 +298,7 @@
       })
       const show = i => {
         const m = MSGS[i], cy = H0 + i * ROW + 22
-        bubbles.forEach((b, k) => b.classList.toggle('sel', k === i))
+        bubbles.forEach((b, k) => { b.classList.toggle('sel', k === i); b.setAttribute('aria-pressed', String(k === i)) })
         gPath.innerHTML = ''
         const stopX = COLS[m.at][1]
         mk('path', { d: path([[236, cy], [stopX, cy]]), class: 'fp' }, gPath)

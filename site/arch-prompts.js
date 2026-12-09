@@ -23,7 +23,7 @@
       host.innerHTML = `<div class="pcanvas"><div class="pstack">${rows.map(row).join('')}</div>
         <div class="psep">下面这项不是消息，随请求一起发出</div><div class="pstack">${row(tools)}</div></div>`
       $$('.prow', host).forEach(b => b.addEventListener('click', () => {
-        $$('.prow', host).forEach(x => x.classList.toggle('sel', x === b))
+        $$('.prow', host).forEach(x => { x.classList.toggle('sel', x === b); x.setAttribute('aria-pressed', String(x === b)) })
         const s = P.stack.find(x => x.id === b.dataset.k)
         panel.innerHTML = `<div class="k">${s.role}${OPTIONAL.has(s.id) ? ' · 可选' : ''}</div><h4>${s.name}</h4>${paras(s.zh)}${orig(s.text, '示例', true)}`
       }))
@@ -46,7 +46,7 @@
       host.innerHTML = `<div class="pcanvas"><div class="plegend">${legend}<span class="plegend-note">按从上到下、从左到右的顺序拼成系统提示</span></div><div class="pgrid">${groups}</div></div>`
       const show = n => {
         const s = P.sections.find(x => x.n === n)
-        $$('.pchip', host).forEach(b => b.classList.toggle('sel', +b.dataset.n === n))
+        $$('.pchip', host).forEach(b => { b.classList.toggle('sel', +b.dataset.n === n); b.setAttribute('aria-pressed', String(+b.dataset.n === n)) })
         const [kname] = KIND[s.kind]
         const where = s.kind === 'f' || s.kind === 'd' ? `${kname}：${s.src}` : kname
         const head = `<div class="k">第 ${s.n} 段 · ${s.id} · ${where}</div><h4>${s.name}</h4>${paras(s.zh)}`

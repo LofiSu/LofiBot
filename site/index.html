@@ -136,7 +136,7 @@
       </div>
       <table class="kv">
         <tr><td>bash 沙箱</td><td>macOS 用 sandbox-exec，Linux 用 bwrap。找不到沙箱就报错，不会退回普通 bash。写入限定在工作区，默认不联网。</td></tr>
-        <tr><td>凭据</td><td>子进程只拿白名单里的环境变量；名字像 key、token、secret 的值在进入模型前替换成 <code>[redacted]</code>。保险箱里的值只能“填”进表单，不能读出来。</td></tr>
+        <tr><td>凭据</td><td>子进程只拿白名单里的环境变量。进入模型之前，名字带 key、token、secret、password 的环境变量，只要值有 8 个字符以上，就会被替换成 <code>[redacted]</code>；私钥、AWS 密钥、GitHub 和 Slack 令牌这类常见格式也会被替换。这只是多一层防护：更短的值，或者放在别的变量名下的密钥，不会被自动替换。保险箱里的值只能“填”进表单，不能读出来。</td></tr>
         <tr><td>审批</td><td>模型只能发起请求，决定权在你。审批卡绑定动作文本的哈希，动作被改写就要重新请求。</td></tr>
         <tr><td>准入</td><td>iMessage 默认要求发件人白名单，群聊默认关闭。被拒的消息不能靠 @ 提及绕过。</td></tr>
         <tr><td>发布</td><td>Worker 只能通过固定的宿主工具开 PR：固定仓库、固定分支前缀，不 merge、不 force push、不打 tag。</td></tr>

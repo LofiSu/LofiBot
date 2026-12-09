@@ -34,7 +34,7 @@
    */
   function diagram(host, spec, onPick) {
     const id = 'g' + (++uid)
-    const svg = mk('svg', { viewBox: spec.viewBox, class: 'dg', role: 'img', 'aria-label': spec.label || '架构图' })
+    const svg = mk('svg', { viewBox: spec.viewBox, class: 'dg', role: onPick ? 'group' : 'img', 'aria-label': spec.label || '架构图' })
     host.innerHTML = ''; host.appendChild(svg)
     const defs = mk('defs', {}, svg)
     for (const [n, cls] of [['a', 'ah'], ['h', 'ah on']]) {
@@ -52,7 +52,8 @@
     const byId = Object.fromEntries(spec.nodes.map(n => [n.id, n]))
     const nodes = {}, edges = {}
     for (const n of spec.nodes) {
-      const g = mk('g', { class: 'nd' + (n.soft ? ' soft' : '') + (onPick ? ' pick' : ''), tabindex: onPick ? 0 : -1, 'data-id': n.id }, gN)
+      const g = mk('g', { class: 'nd' + (n.soft ? ' soft' : '') + (onPick ? ' pick' : ''), 'data-id': n.id }, gN)
+      if (onPick) { g.setAttribute('tabindex', '0'); g.setAttribute('role', 'button'); g.setAttribute('aria-pressed', 'false'); g.setAttribute('aria-label', n.t + (n.s ? '，' + n.s : '')) }
       mk('rect', { x: n.x, y: n.y, width: n.w, height: n.h, rx: 6, class: 'box' }, g)
       const cx = n.x + n.w / 2
       if (n.items && n.items.length) {
@@ -94,7 +95,7 @@
     }
     return {
       svg, nodes,
-      select(nid) { for (const k in nodes) nodes[k].classList.toggle('sel', k === nid) },
+      select(nid) { for (const k in nodes) { nodes[k].classList.toggle('sel', k === nid); if (onPick) nodes[k].setAttribute('aria-pressed', String(k === nid)) } },
       light(ns = [], es = []) {
         svg.classList.toggle('dim', ns.length + es.length > 0)
         for (const k in nodes) nodes[k].classList.toggle('on', ns.includes(k))
@@ -144,10 +145,13 @@
     const l = pts[pts.length - 1]; return d + ` L${l[0]},${l[1]}`
   }
   function segButtons(host, items, cur, onPick) {
-    host.innerHTML = items.map(([k, label]) => `<button type="button" data-k="${k}" class="${k === cur ? 'on' : ''}">${label}</button>`).join('')
+    host.innerHTML = items.map(([k, label]) => `<button type="button" data-k="${k}" class="${k === cur ? 'on' : ''}" aria-pressed="${k === cur}">${label}</button>`).join('')
+    const sync = () => $$('button', host).forEach(x => x.setAttribute('aria-pressed', String(x.classList.contains('on'))))
     $$('button', host).forEach(b => b.addEventListener('click', () => {
-      $$('button', host).forEach(x => x.classList.toggle('on', x === b)); onPick(b.dataset.k)
+      $$('button', host).forEach(x => x.classList.toggle('on', x === b)); sync(); onPick(b.dataset.k)
     }))
+    // other code may change the highlighted choice; keep the exposed state in step
+    new MutationObserver(sync).observe(host, { attributes: true, subtree: true, attributeFilter: ['class'] })
   }
   window.Arch = { $, $$, mk, html, diagram, segButtons, path, chipW, reduced }
 })()

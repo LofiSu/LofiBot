@@ -240,7 +240,7 @@
     test: {
       label: 'Worker 跑测试',
       s: [['ok', 'Worker · 命令行'], ['ok', '看得到'], ['skip', '普通命令不用'], ['ok', '在沙箱里跑'], ['ok', '密钥被替换'], ['ok', '结果给 Worker']],
-      p: ['Worker 用命令行跑项目的测试。', '命令行在 Worker 的工具列表里，调用时程序会再查一次角色，确认是 Worker。', '普通命令不需要审批。', '命令在沙箱里运行：只能写这张工单的工作目录，默认不能联网；超时后，它和它启动的子进程会一起被结束。', '输出交给模型之前，看起来像密钥的值会被换成 [redacted]，输出过长也会被截断。', '测试结果回到 Worker，它决定下一步。'],
+      p: ['Worker 用命令行跑项目的测试。', '命令行在 Worker 的工具列表里，调用时程序会再查一次角色，确认是 Worker。', '普通命令不需要审批。', '命令在沙箱里运行：只能写这张工单的工作目录，默认不能联网；超时后，它和它启动的子进程会一起被结束。', '输出交给模型之前，环境变量里已知的密钥值（至少 8 个字符）和常见格式的密钥会被换成 [redacted]，输出过长也会被截断。', '测试结果回到 Worker，它决定下一步。'],
     },
     router: {
       label: 'Router 想跑命令',
@@ -381,7 +381,7 @@
     const fig = $('#figCrash')
     if (fig) {
       const panel = $('.ifig-panel', fig), host = $('.ifig-canvas', fig)
-      const svg = mk('svg', { viewBox: '0 0 760 170', class: 'dg', role: 'img', 'aria-label': '一条回复的发送时间线' }); host.appendChild(svg)
+      const svg = mk('svg', { viewBox: '0 0 760 170', class: 'dg', role: 'group', 'aria-label': '一条回复的发送时间线：选择崩溃的时刻' }); host.appendChild(svg)
       mk('line', { x1: 10, x2: 750, y1: 70, y2: 70, class: 'tl' }, svg)
       const evs = EVENTS.map(E => {
         const g = mk('g', { class: 'ev' }, svg)
@@ -392,11 +392,11 @@
       })
       const gs = CRASH.map(C => {
         mk('line', { x1: C.x, x2: C.x, y1: 121, y2: 76, class: 'tick' }, svg)
-        const g = mk('g', { class: 'cx', tabindex: 0 }, svg)
+        const g = mk('g', { class: 'cx', tabindex: 0, role: 'button', 'aria-pressed': 'false', 'aria-label': `崩溃点 ${C.label}：${C.title}` }, svg)
         mk('circle', { cx: C.x, cy: 134, r: 13 }, g)
         const t = mk('text', { x: C.x, y: 138, 'text-anchor': 'middle' }, g); t.textContent = C.label
         const pick = () => {
-          gs.forEach(x => x.classList.toggle('sel', x === g))
+          gs.forEach(x => { x.classList.toggle('sel', x === g); x.setAttribute('aria-pressed', String(x === g)) })
           evs.forEach(e => { e.g.classList.toggle('past', e.x < C.x); e.g.classList.toggle('future', e.x > C.x) })
           panel.innerHTML = `<div class="k">崩溃点 ${C.label}</div><h4>${C.title}</h4><p><strong>重启时数据库里：</strong>${C.db}</p>${C.p.map(x => `<p>${x}</p>`).join('')}`
         }
