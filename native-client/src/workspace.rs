@@ -1532,3 +1532,35 @@ fn library(state: Signal<ClientState>, commands: Sender<Request>) -> impl IntoEl
         ))
         .child(when(empty, || nsh_core::element::view().flex_grow(2.0)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeline_groups_only_consecutive_messages_from_the_same_role_and_day() {
+        let messages: Vec<_> = [
+            ("assistant", "2026-12-01T12:00:00Z"),
+            ("assistant", "2026-12-01T12:01:00Z"),
+            ("user", "2026-12-01T12:02:00Z"),
+            ("user", "2026-12-02T12:02:00Z"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (role, at))| Message {
+            id: index.to_string(),
+            role: role.into(),
+            text: String::new(),
+            at: Some(at.into()),
+        })
+        .collect();
+
+        let rows = timeline_rows(&messages);
+        assert_eq!(
+            rows.iter()
+                .map(|(_, _, grouped)| *grouped)
+                .collect::<Vec<_>>(),
+            [false, true, false, false],
+        );
+    }
+}
