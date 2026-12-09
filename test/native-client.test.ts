@@ -98,6 +98,45 @@ test.each(['explicit', 'restored'])('native library browses and previews a %s pr
   } finally { input.end('{"shutdown":true}\n'); await work; await server.close() }
 })
 
+test.each(['pending', 'chat-only'])('native bridge stays ready with a %s workspace', async mode => {
+  const token = 'w'.repeat(32)
+  const server = await startClientServer({
+    token,
+    service: { async dispatch(conversationId, request, emit) {
+      const command = request as { type: string; requestId: string }
+      emit({ version: 1, conversationId, requestId: command.requestId, type: command.type === 'history.list' ? 'history' : 'catalog', text: [] })
+    } },
+    handleRequest: async request => {
+      if (mode === 'pending' && new URL(request.url).pathname === '/api/workspace/projects') {
+        return Response.json({
+          projects: [{ id: 'project_1', status: 'pending' }],
+          assignments: { local: 'project_1' },
+        })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  const input = new PassThrough()
+  const out = output()
+  const work = runNativeBridge({
+    home: '/unused', conversation: 'local', project: '',
+    connect: async () => ({ version: 1, address: server.address, token }),
+    input, output: out.stream,
+  })
+  try {
+    await until(() => out.frames().some(frame => frame.type === 'status' && frame.text === 'Ready'))
+    expect(out.frames().some(frame => frame.type === 'project')).toBe(false)
+    expect(out.frames().find(frame => frame.type === 'hello')?.text).toEqual({
+      version: 1,
+      capabilities: expect.not.arrayContaining(['project.workspace']),
+    })
+  } finally {
+    input.end('{"shutdown":true}\n')
+    await work
+    await server.close()
+  }
+})
+
 test('native state request is bounded to the authenticated workspace/Bot API', async () => {
   let calls = 0
   const server = await startClientServer({ token: 'a'.repeat(32), service: { async dispatch() {} }, handleRequest: async request => { calls++; return Response.json({ theme: 'light', path: new URL(request.url).pathname }) } })
