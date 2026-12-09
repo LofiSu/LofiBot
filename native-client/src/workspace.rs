@@ -392,10 +392,11 @@ fn message_bubble(mine: bool, body: impl Fn() -> String + 'static) -> impl IntoE
     row.child(bubble)
 }
 
-fn timeline_rows(messages: &[Message]) -> Vec<(Message, Option<String>)> {
+fn timeline_rows(messages: &[Message]) -> Vec<(Message, Option<String>, bool)> {
     let today = Local::now().date_naive();
     let yesterday = today.pred_opt();
     let mut previous_day = None;
+    let mut previous_role = None;
     messages
         .iter()
         .map(|message| {
@@ -425,7 +426,9 @@ fn timeline_rows(messages: &[Message]) -> Vec<(Message, Option<String>)> {
                     date.format("%H:%M")
                 ))
             });
-            (message.clone(), label)
+            let grouped = label.is_none() && previous_role == Some(message.role.as_str());
+            previous_role = Some(message.role.as_str());
+            (message.clone(), label, grouped)
         })
         .collect()
 }
@@ -592,20 +595,31 @@ fn conversation(
                         .px_4()
                         .pt(px(20.0))
                         .pb(px(54.0))
-                        .gap_4()
+                        .gap(px(4.0))
                         .child(each(
                             messages,
-                            |(message, _)| message.id.clone(),
-                            |item, _| {
+                            |(message, _, _)| message.id.clone(),
+                            |item, index| {
                                 let mine =
-                                    item.with_untracked(|(message, _)| message.role == "user");
+                                    item.with_untracked(|(message, _, _)| message.role == "user");
                                 nsh_core::element::view()
+                                    .pt(move || {
+                                        px(
+                                            if index.get() == 0
+                                                || item.with(|(_, _, grouped)| *grouped)
+                                            {
+                                                0.0
+                                            } else {
+                                                12.0
+                                            },
+                                        )
+                                    })
                                     .gap_4()
                                     .child(when(
-                                        move || item.with(|(_, label)| label.is_some()),
+                                        move || item.with(|(_, label, _)| label.is_some()),
                                         move || {
                                             text(move || {
-                                                item.with(|(_, label)| {
+                                                item.with(|(_, label, _)| {
                                                     label.clone().unwrap_or_default()
                                                 })
                                             })
@@ -617,16 +631,18 @@ fn conversation(
                                         },
                                     ))
                                     .child(message_bubble(mine, move || {
-                                        item.with(|(message, _)| message.text.clone())
+                                        item.with(|(message, _, _)| message.text.clone())
                                     }))
                             },
                         ))
                         .child(when(
                             move || preview.with(|item| item.is_some()),
                             move || {
-                                message_bubble(false, move || {
-                                    preview.with(|item| item.clone().unwrap_or_default())
-                                })
+                                nsh_core::element::view()
+                                    .pt(px(12.0))
+                                    .child(message_bubble(false, move || {
+                                        preview.with(|item| item.clone().unwrap_or_default())
+                                    }))
                             },
                         )),
                 ),
