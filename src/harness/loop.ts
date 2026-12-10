@@ -717,6 +717,9 @@ export class Harness {
 
   detachCliWorkers(): void { this.opts.agentCli?.detach() }
 
+  /** Wait for attached Agent CLI turns. Not part of `jobsSettled`: shutdown must never wait for a CLI. */
+  async agentCliSettled(): Promise<void> { await this.opts.agentCli?.settled() }
+
   /** New CLI output is available; mirror it into the trace. */
   cliActivity(ticketId: string): void { this.opts.agentCli?.activity(ticketId) }
 

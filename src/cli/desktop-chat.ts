@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { cliTrigger } from '../channels/cli.ts'
 import { runDesktopApprovalRequest } from './desktop-approvals.ts'
 import { runDesktopCancelRequest, runDesktopTasksRequest } from './desktop-tasks.ts'
+import { DesktopReplyLedger, openDesktopReplies, runDesktopRepliesPoll } from './desktop-poll.ts'
 import { desktopTicketConversation, listDesktopConversations, readDesktopHistory, runDesktopHistoryPageRequest, validDesktopConversationId } from './desktop-history.ts'
 import { MockModel, requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
 import { requiredMeshCapabilities } from '../harness/mesh-runtime.ts'
@@ -52,6 +53,12 @@ export async function chatTurn(
   workspaceRoot?: string,
   previewSignal?: AbortSignal,
   clientRequestId?: string,
+  options: {
+    /** End the turn once the Router has answered and dispatched, without waiting for the Worker. */
+    background?: boolean
+    /** Records replies this turn delivered, so a later `replies.poll` does not repeat them. */
+    ledger?: DesktopReplyLedger
+  } = {},
 ): Promise<void> {
   const identity = clientRequestId
     ? createHash('sha256').update(JSON.stringify([session, clientRequestId])).digest('hex')
@@ -108,6 +115,7 @@ export async function chatTurn(
     for (const reply of turnReplies()) {
       if (!scopedIds.has(reply.ticketId) || reply.channel !== 'cli' || reply.status !== 'sent' || seen.has(reply.id)) continue
       seen.add(reply.id)
+      options.ledger?.mark(reply.id)
       if (reply.purpose === 'acknowledgement') {
         emit('status', reply.text)
       } else {
@@ -182,10 +190,11 @@ export async function chatTurn(
       throw new Error('The Agent did not accept this message.')
     }
     await runtime.assessmentsSettled()
-    // The inbox now acknowledges an event once the Router has decided. This protocol is one
-    // request/response per turn, so it still waits for the turn's work to finish. Replying
-    // first and pushing the Worker's result later needs a desktop protocol change.
-    await runtime.jobsSettled()
+    // A window that negotiated `chat.async` is answered as soon as the Router has replied and
+    // dispatched; the Worker's result is picked up later by `replies.poll`. Any other client keeps
+    // the original contract: one request, one response after the turn's work is done.
+    if (options.background) await runtime.routingSettled()
+    else await runtime.jobsSettled()
     if (collectError) throw collectError
     collect()
     const pendingApproval = [...ids].filter(id => {
@@ -201,7 +210,12 @@ export async function chatTurn(
       emit('stopped', replies.join('\n\n'))
       return
     }
-    if (!replies.length) throw new Error('The Agent finished without a reply.')
+    if (!replies.length) {
+      // The Router may stay silent while it hands the work on. Background work is not "no reply".
+      const working = [...ids].some(id => { const task = scopedTicket(id); return task && !task.ended })
+      if (!(options.background && working)) throw new Error('The Agent finished without a reply.')
+      replies.push('Working on it in the background. The result will appear here when it is ready.')
+    }
     emit('reply', replies.join('\n\n'))
   } finally {
     previewLifetime.abort()
@@ -328,6 +342,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         runDesktopCancelRequest(activeRuntime, session, control, emitFrame)
       }
     })
+    const ledger = openDesktopReplies(runtime, session)
     const history = readDesktopHistory(runtime.store, session)
     const conversations = listDesktopConversations(runtime.store, conversation)
     if (protocol !== undefined) {
@@ -335,7 +350,7 @@ export async function runDesktopChat(home: string): Promise<void> {
         type: 'hello',
         text: {
           version: Number(DESKTOP_PROTOCOL_VERSION),
-          capabilities: ['chat', 'chat.receipt', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel'],
+          capabilities: ['chat', 'chat.receipt', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel', 'chat.async', 'replies.poll'],
         },
       })
     }
@@ -355,6 +370,10 @@ export async function runDesktopChat(home: string): Promise<void> {
         if (request && typeof request === 'object' && 'type' in request && request.type === 'task.cancel') continue
         if (request && typeof request === 'object' && 'type' in request && request.type === 'tasks.list') {
           runDesktopTasksRequest(runtime.store, request, emitFrame)
+          continue
+        }
+        if (request && typeof request === 'object' && 'type' in request && request.type === 'replies.poll') {
+          runDesktopRepliesPoll(runtime.store, session, conversation, ledger, request as Record<string, unknown>, emitFrame)
           continue
         }
         if (request && typeof request === 'object' && 'type' in request && request.type === 'history.page') {
@@ -379,7 +398,10 @@ export async function runDesktopChat(home: string): Promise<void> {
             emitFrame({ type: type === 'preview' ? 'previewframe' : 'replycommit', text: { previewId: frameId, text } })
           } else if (type !== 'task' || protocol !== undefined) emit(type, text)
         }, workspaceSourceRepo, protocol !== undefined && process.env.LOFIBOT_DESKTOP_PREVIEW === '1'
-          ? bridgeLifetime.signal : undefined, requestId(request))
+          ? bridgeLifetime.signal : undefined, requestId(request), {
+          ledger,
+          background: protocol !== undefined && typeof request === 'object' && request !== null && 'async' in request && request.async === true,
+        })
       } catch (error) {
         emit('error', error instanceof Error ? error.message : 'Chat failed.')
       }

@@ -609,7 +609,7 @@ it('negotiates the desktop protocol and rejects an unknown version before creati
     expect(frames.map(frame => frame.type)).toEqual(['hello', 'model', 'history', 'catalog', 'status'])
     expect(frames[0]).toEqual({
       type: 'hello',
-      text: { version: 1, capabilities: ['chat', 'chat.receipt', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel'] },
+      text: { version: 1, capabilities: ['chat', 'chat.receipt', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel', 'chat.async', 'replies.poll'] },
     })
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })

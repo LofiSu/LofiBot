@@ -34,6 +34,8 @@ pub enum Event {
     #[serde(skip)]
     Tasks(TaskResponse),
     #[serde(skip)]
+    Replies(RepliesResponse),
+    #[serde(skip)]
     Cancel(TaskCancelResponse),
 }
 
@@ -228,6 +230,32 @@ impl TaskResponse {
     }
 }
 
+/// Asks for results that arrived after a chat turn ended, such as a background task finishing.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum RepliesRequest {
+    #[serde(rename = "replies.poll")]
+    Poll { request_id: String },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum RepliesResponse {
+    /// `open` is how many of this conversation's tasks are still running.
+    #[serde(rename = "replies.snapshot")]
+    Snapshot { request_id: String, replies: Vec<ContinuationReply>, open: u32 },
+    #[serde(rename = "request.error")]
+    Error { request_id: String, message: String },
+}
+
+impl RepliesResponse {
+    pub fn request_id(&self) -> &str {
+        match self {
+            Self::Snapshot { request_id, .. } | Self::Error { request_id, .. } => request_id,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum TaskRequest {
@@ -286,6 +314,7 @@ pub enum Request {
     Chat { text: String, request_id: uuid::Uuid },
     Approval(ApprovalRequest),
     Tasks(TaskRequest),
+    Replies(RepliesRequest),
     #[doc(hidden)]
     CollectCancel { sequence: u64, written: Receiver<io::Result<()>> },
     History(HistoryRequest),
@@ -470,6 +499,8 @@ struct Bridge {
     child: Child,
     shutdown: Shutdown,
     output: Option<BufReader<ChildStdout>>,
+    /// The bridge advertised `chat.async` and `replies.poll`: chat turns end once the Router has answered.
+    async_chat: bool,
 }
 
 pub(crate) fn agent_home() -> io::Result<PathBuf> {
@@ -533,6 +564,7 @@ impl Bridge {
             child,
             shutdown,
             output: Some(output),
+            async_chat: false,
         })
     }
 
@@ -590,8 +622,25 @@ impl Bridge {
                 emit(Event::Tasks(response));
                 return Ok(());
             }
+            Request::Replies(request) => {
+                self.write_request(request)?;
+                let response: RepliesResponse = self.read_reply(emit)?;
+                let RepliesRequest::Poll { request_id } = request;
+                if response.request_id() != request_id {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected replies response"));
+                }
+                emit(Event::Replies(response));
+                return Ok(());
+            }
             Request::CollectCancel { sequence, written } => return self.collect_cancel(*sequence, written, emit),
-            Request::Chat { text, request_id } => self.write_request(&serde_json::json!({ "text": text, "requestId": request_id.to_string() }))?,
+            Request::Chat { text, request_id } => {
+                let mut body = serde_json::json!({ "text": text, "requestId": request_id.to_string() });
+                // Only a bridge that advertised it may be asked; an older bridge never sees the field.
+                if self.async_chat {
+                    body["async"] = serde_json::Value::Bool(true);
+                }
+                self.write_request(&body)?
+            }
         }
         loop {
             let event: Event = self.read_reply(emit)?;
@@ -721,6 +770,7 @@ impl Bridge {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing desktop ready status"));
             }
             bridge.shutdown.0.cancellation.lock().expect("bridge cancellation lock").supported = hello.supports("task.cancel");
+            bridge.async_chat = hello.supports("chat.async") && hello.supports("replies.poll");
             emit(Event::Hello(hello));
             emit(Event::History(entries));
             emit(Event::Catalog(catalog));
@@ -835,7 +885,62 @@ mod tests {
         *shutdown.0.input.lock().unwrap() = child.stdin.take();
         shutdown.0.cancellation.lock().unwrap().supported = true;
         let output = Some(BufReader::new(child.stdout.take().unwrap()));
-        Bridge { child, shutdown, output }
+        Bridge { child, shutdown, output, async_chat: false }
+    }
+
+    #[cfg(unix)]
+    fn run_requests(mut bridge: Bridge, requests: Vec<Request>) -> Vec<io::Result<()>> {
+        let results = requests.iter().map(|request| bridge.send(request, &|_| ())).collect();
+        drop(bridge);
+        results
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replies_poll_round_trips_and_a_mismatched_response_is_rejected() {
+        let script = r#"
+            IFS= read -r poll || exit 1
+            [ "$poll" = '{"type":"replies.poll","requestId":"replies-1"}' ] || exit 2
+            printf '%s\n' '{"type":"replies.snapshot","requestId":"replies-1","replies":[{"id":"reply_9","taskId":"ticket_2","text":"Final report","createdAt":"2026-12-10T00:00:00Z","purpose":"result"}],"open":2}'
+            IFS= read -r poll || exit 3
+            printf '%s\n' '{"type":"replies.snapshot","requestId":"someone-else","replies":[],"open":0}'
+        "#;
+        let mut bridge = cancellation_fixture(script, &[]);
+        let (emit, events) = channel();
+        let ok = bridge.send(&Request::Replies(RepliesRequest::Poll { request_id: "replies-1".into() }), &|event| emit.send(event).unwrap());
+        assert!(ok.is_ok(), "{ok:?}");
+        match events.try_recv().unwrap() {
+            Event::Replies(RepliesResponse::Snapshot { request_id, replies, open }) => {
+                assert_eq!((request_id.as_str(), open), ("replies-1", 2));
+                assert_eq!((replies[0].id.as_str(), replies[0].text.as_str()), ("reply_9", "Final report"));
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        let mismatched = bridge.send(&Request::Replies(RepliesRequest::Poll { request_id: "replies-2".into() }), &|_| panic!("a foreign response must not be emitted"));
+        assert_eq!(mismatched.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chat_request_asks_for_an_async_turn_only_from_a_bridge_that_advertised_it() {
+        // The bridge exits with 3 unless the request carries `"async":true` (and 4 if it carries it when it should not).
+        let wants_async = r#"
+            IFS= read -r chat || exit 1
+            case "$chat" in *'"async":true'*) ;; *) exit 3 ;; esac
+            printf '%s\n' '{"type":"reply","text":"Answered"}'
+        "#;
+        let plain = r#"
+            IFS= read -r chat || exit 1
+            case "$chat" in *async*) exit 4 ;; esac
+            printf '%s\n' '{"type":"reply","text":"Answered"}'
+        "#;
+        let chat = || Request::Chat { text: "hi".into(), request_id: uuid::Uuid::new_v4() };
+        let mut advertised = cancellation_fixture(wants_async, &[]);
+        advertised.async_chat = true;
+        assert!(run_requests(advertised, vec![chat()]).remove(0).is_ok());
+        assert!(run_requests(cancellation_fixture(plain, &[]), vec![chat()]).remove(0).is_ok());
+        // And the negative: an old bridge handed the async field would fail the second script, so the flag stays off by default.
+        assert!(!cancellation_fixture("exit 0", &[]).async_chat);
     }
 
     #[cfg(unix)]
@@ -1111,9 +1216,74 @@ mod tests {
         let output = Some(BufReader::new(child.stdout.take().unwrap()));
         let shutdown = Shutdown::default();
         shutdown.request();
-        drop(Bridge { child, shutdown, output });
+        drop(Bridge { child, shutdown, output, async_chat: false });
         assert!(marker.is_file());
         std::fs::remove_file(marker).unwrap();
+    }
+
+    /// The whole chain, in two languages: this client, the built Node bridge, and a background Agent CLI
+    /// that is held until the test releases it. The turn must end while the CLI is still working, the
+    /// poll must report it as running, and the result must arrive exactly once after the release.
+    #[test]
+    #[ignore = "requires pnpm build, an isolated LOFIBOT_HOME, the offline fixture and a held fake CLI (FAKE_DIR, LOFIBOT_AGENT_CLI*)"]
+    fn a_held_background_cli_task_ends_the_turn_early_and_delivers_through_a_poll_with_the_built_node_backend() {
+        assert_eq!(std::env::var("LOFIBOT_ALLOW_MOCK_FIXTURE").as_deref(), Ok("1"));
+        let fake = PathBuf::from(std::env::var_os("FAKE_DIR").expect("FAKE_DIR names the fake CLI's directory"));
+        let release = fake.join("release");
+        let _ = std::fs::remove_file(&release);
+        let (requests, events, shutdown) = connect_conversation(Arc::new(|| {}), "held".into(), None);
+        let next = || events.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert!(matches!(next(), Event::Hello(hello) if hello.supports("chat.async") && hello.supports("replies.poll")));
+        assert!(matches!(next(), Event::History(_)));
+        assert!(matches!(next(), Event::Catalog(_)));
+        assert!(matches!(next(), Event::Model(_)));
+
+        let started = std::time::Instant::now();
+        requests.send(Request::Chat { text: "Write the market close report".into(), request_id: uuid::Uuid::new_v4() }).unwrap();
+        let answer = loop {
+            match next() {
+                Event::Reply(text) => break text,
+                Event::Error(error) | Event::ConnectionError(error) => panic!("{error}"),
+                _ => {}
+            }
+        };
+        assert!(started.elapsed() < std::time::Duration::from_secs(15), "the turn waited for the held CLI: {:?}", started.elapsed());
+        assert!(!answer.contains("Final report"), "{answer}");
+
+        let mut poll = |label: &str| -> (Vec<String>, u32) {
+            requests.send(Request::Replies(RepliesRequest::Poll { request_id: label.into() })).unwrap();
+            loop {
+                match next() {
+                    Event::Replies(RepliesResponse::Snapshot { request_id, replies, open }) if request_id == label => {
+                        return (replies.into_iter().map(|reply| reply.text).collect(), open);
+                    }
+                    Event::Replies(other) => panic!("unexpected poll response {other:?}"),
+                    Event::Error(error) | Event::ConnectionError(error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        // While the CLI is held: nothing to deliver, and the task is reported as still running.
+        let (texts, open) = poll("held-1");
+        assert!(texts.iter().all(|text| !text.contains("Final report")), "{texts:?}");
+        assert_eq!(open, 1, "the held task must count as running");
+
+        std::fs::write(&release, "1").unwrap();
+        let mut results = Vec::new();
+        let mut still_open = 1;
+        for round in 0..60 {
+            let (texts, open) = poll(&format!("held-r{round}"));
+            results.extend(texts.into_iter().filter(|text| text.contains("Final report")));
+            still_open = open;
+            if !results.is_empty() && open == 0 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        assert_eq!(results.len(), 1, "the result must arrive exactly once: {results:?}");
+        assert_eq!(still_open, 0);
+        let (again, _) = poll("held-final");
+        assert!(again.iter().all(|text| !text.contains("Final report")), "a delivered result must not be sent again");
+        drop(requests);
+        shutdown.request();
     }
 
     #[test]
@@ -1139,22 +1309,34 @@ mod tests {
         requests.send(Request::Chat { text: prompt.into(), request_id: uuid::Uuid::new_v4() }).unwrap();
         let mut title_refreshed = false;
         let mut task_announced = false;
-        loop {
+        // The bridge advertises `chat.async`, so the turn ends once the Router has answered.
+        let answer = loop {
             match next() {
                 Event::Task(id) => task_announced |= !id.is_empty(),
                 Event::Catalog(entries) => {
                     title_refreshed |= entries.iter().any(|entry| entry.id == "smoke" && entry.title == prompt);
                 }
-                Event::Reply(text) => {
-                    assert!(text.contains("investigation recorded"), "{text}");
-                    break;
-                }
+                Event::Reply(text) => break text,
                 Event::Error(error) | Event::ConnectionError(error) => panic!("{error}"),
                 _ => {}
             }
-        }
+        };
         assert!(title_refreshed);
         assert!(task_announced);
+        // The Worker's result is not in the turn; it arrives through a poll.
+        let mut result = answer.contains("investigation recorded").then(|| answer.clone());
+        for round in 0..40 {
+            if result.is_some() { break; }
+            requests.send(Request::Replies(RepliesRequest::Poll { request_id: format!("smoke-poll-{round}") })).unwrap();
+            match next() {
+                Event::Replies(RepliesResponse::Snapshot { replies, .. }) => {
+                    result = replies.into_iter().map(|reply| reply.text).find(|text| text.contains("investigation recorded"));
+                }
+                other => panic!("unexpected event while polling: {other:?}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        assert!(result.is_some(), "the background result never arrived through the poll (answer was {answer:?})");
         drop(requests);
         shutdown.request();
 

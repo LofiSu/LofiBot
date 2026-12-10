@@ -1,4 +1,4 @@
-import type { ChannelRef, Ticket, Trigger } from '../shared/types.ts'
+import type { ChannelRef, ReplyRow, Ticket, Trigger } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 
 const HISTORY_LIMIT = 100
@@ -113,10 +113,27 @@ function resolveHistoryText(store: Store, row: HistoryRow): DesktopHistoryEntry 
   return entry
 }
 
-function readScopedHistory<T>(store: Store, session: string, select: (entries: HistoryRow[]) => T): T {
-  const matchesChannel = (channel: ChannelRef | undefined): boolean =>
-    channel?.source === 'cli' && channel.thread === session && channel.address?.desktop === '1'
+const matchesDesktopChannel = (session: string, channel: ChannelRef | undefined): boolean =>
+  channel?.source === 'cli' && channel.thread === session && channel.address?.desktop === '1'
 
+/**
+ * Replies the owner should see in this desktop conversation. History and live polling share this
+ * one rule, so a reply delivered late is exactly the one a reload would show. Call inside a snapshot.
+ */
+export function scopedDesktopReplies(store: Store, session: string): ReplyRow[] {
+  // Legacy reply rows omit the destination. Require unambiguous ownership
+  // for history and also honor any resolved destination saved with a reply.
+  const ticketIds = new Set<string>()
+  for (const ticket of store.listDocs<Ticket>('ticket')) {
+    const cliChannels = ticket.channels?.filter(channel => channel.source === 'cli') ?? []
+    if (cliChannels.length && cliChannels.every(channel => matchesDesktopChannel(session, channel))) ticketIds.add(ticket.id)
+  }
+  if (!ticketIds.size) return []
+  return store.listReplies({ desktopThread: session }).filter(reply => ticketIds.has(reply.ticketId) && reply.channel === 'cli'
+    && reply.status === 'sent' && !/^acknowledgement(?: |$)/.test(reply.purpose))
+}
+
+function readScopedHistory<T>(store: Store, session: string, select: (entries: HistoryRow[]) => T): T {
   return store.readSnapshot(() => {
     const entries: HistoryRow[] = []
     for (const trigger of store.listDocs<Trigger>('trigger')) {
@@ -125,21 +142,8 @@ function readScopedHistory<T>(store: Store, session: string, select: (entries: H
       }
     }
 
-    // Legacy reply rows omit the destination. Require unambiguous ownership
-    // for history and also honor any resolved destination saved with a reply.
-    const ticketIds = new Set<string>()
-    for (const ticket of store.listDocs<Ticket>('ticket')) {
-      const cliChannels = ticket.channels?.filter(channel => channel.source === 'cli') ?? []
-      if (cliChannels.length && cliChannels.every(matchesChannel)) ticketIds.add(ticket.id)
-    }
-
-    if (ticketIds.size) {
-      for (const reply of store.listReplies({ desktopThread: session })) {
-        if (ticketIds.has(reply.ticketId) && reply.channel === 'cli' && reply.status === 'sent'
-          && !/^acknowledgement(?: |$)/.test(reply.purpose)) {
-          entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt, ...(reply.previewId ? { previewId: reply.previewId } : {}) })
-        }
-      }
+    for (const reply of scopedDesktopReplies(store, session)) {
+      entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt, ...(reply.previewId ? { previewId: reply.previewId } : {}) })
     }
 
     // Stable sorting preserves insertion order within each row stream on timestamp ties.

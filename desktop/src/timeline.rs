@@ -4,7 +4,7 @@ use opencode_kit::model::{Assistant, Message, Part, TextPhase, Transcript};
 use rune_knobs::Knobs;
 use session_view::TimelineHost;
 
-use crate::bridge::{ApprovalContinuation, HistoryEntry, HistoryRole};
+use crate::bridge::{ApprovalContinuation, ContinuationReply, HistoryEntry, HistoryRole};
 use crate::{Chat, Turn};
 
 pub(crate) struct Timeline {
@@ -14,6 +14,8 @@ pub(crate) struct Timeline {
     revision: u64,
     continuation_session: String,
     continuation_slots: HashMap<String, usize>,
+    /// Results that arrived after a turn ended, each with the turn count when it arrived.
+    late: Vec<(usize, ContinuationReply)>,
 }
 
 impl Default for Timeline {
@@ -29,16 +31,37 @@ impl Default for Timeline {
             revision: 0,
             continuation_session: String::new(),
             continuation_slots: HashMap::new(),
+            late: Vec::new(),
         }
     }
 }
 
 impl Timeline {
-    pub(crate) fn observe_continuations(&mut self, turns: usize, busy: bool, continuations: &[ApprovalContinuation]) {
+    /// Keep a result that arrived after its turn ended. It sits after the turns that existed when it
+    /// arrived and before any later one, and a reload of the saved history replaces it (same id).
+    pub(crate) fn add_late(&mut self, turns: usize, busy: bool, replies: Vec<ContinuationReply>) {
+        // Decide which conversation these belong to first: otherwise the first rebuild would take
+        // an unset session for a switch and discard what was just added.
+        self.follow_session();
+        let slot = turns.saturating_sub(usize::from(busy));
+        for reply in replies {
+            if !self.late.iter().any(|(_, known)| known.id == reply.id) {
+                self.late.push((slot, reply));
+            }
+        }
+    }
+
+    /// Slots and late results belong to one conversation; drop them when the transcript moves to another.
+    fn follow_session(&mut self) {
         if self.continuation_session != self.transcript.session {
             self.continuation_session.clone_from(&self.transcript.session);
             self.continuation_slots.clear();
+            self.late.clear();
         }
+    }
+
+    pub(crate) fn observe_continuations(&mut self, turns: usize, busy: bool, continuations: &[ApprovalContinuation]) {
+        self.follow_session();
         let slot = turns.saturating_sub(usize::from(busy));
         for reply in continuations.iter().flat_map(|item| &item.replies) {
             self.continuation_slots.entry(reply.id.clone()).or_insert(slot);
@@ -76,6 +99,11 @@ impl Timeline {
                 (slot, reply)
             })
             .collect();
+        for (slot, reply) in &self.late {
+            if known_ids.insert(&reply.id) {
+                replies.push((*slot, reply));
+            }
+        }
         replies.sort_by(|(left_slot, left), (right_slot, right)| {
             (left_slot, &left.created_at, &left.id).cmp(&(right_slot, &right.created_at, &right.id))
         });
@@ -194,6 +222,62 @@ mod tests {
         let [Message::Assistant(approval), Message::User { .. }, Message::Assistant(_)] =
             timeline.transcript.messages.as_slice() else { panic!("unexpected message order") };
         assert_eq!(approval.id, "saved-continued");
+    }
+
+    fn late(id: &str, text: &str) -> crate::bridge::ContinuationReply {
+        crate::bridge::ContinuationReply { id: id.into(), text: text.into(), created_at: "2026-12-10T00:00:00Z".into() }
+    }
+    fn ids(timeline: &Timeline) -> Vec<String> {
+        timeline.transcript.messages.iter().map(|message| match message {
+            Message::User { id, .. } => id.clone(),
+            Message::Assistant(assistant) => assistant.id.clone(),
+            other => panic!("unexpected message kind in a chat timeline: {other:?}"),
+        }).collect()
+    }
+
+    #[test]
+    fn a_late_result_sits_after_the_turn_it_arrived_in_and_before_the_next_one() {
+        let mut timeline = Timeline::default();
+        let turn = |prompt: &str| Turn { prompt: prompt.into(), reply: "ok".into(), ..Turn::default() };
+        let mut turns = vec![turn("first")];
+        timeline.add_late(turns.len(), false, vec![late("result-1", "Final report")]);
+        timeline.rebuild(&[], &turns, false, &[]);
+        assert_eq!(ids(&timeline), ["prompt-0", "response-0", "saved-result-1"]);
+        // A message sent afterwards comes after the result that was already shown.
+        turns.push(turn("second"));
+        timeline.rebuild(&[], &turns, false, &[]);
+        assert_eq!(ids(&timeline), ["prompt-0", "response-0", "saved-result-1", "prompt-1", "response-1"]);
+        // A result that arrives while a turn is running goes before that running turn, not after it.
+        timeline.add_late(turns.len(), true, vec![late("result-2", "Another")]);
+        timeline.rebuild(&[], &turns, true, &[]);
+        assert_eq!(ids(&timeline), ["prompt-0", "response-0", "saved-result-1", "saved-result-2", "prompt-1", "response-1"]);
+    }
+
+    #[test]
+    fn a_late_result_is_kept_once_and_yields_to_the_saved_history_after_a_reload() {
+        let mut timeline = Timeline::default();
+        let turns = [Turn { prompt: "first".into(), reply: "ok".into(), ..Turn::default() }];
+        timeline.add_late(1, false, vec![late("result-1", "Final report")]);
+        timeline.add_late(1, false, vec![late("result-1", "Final report")]); // a repeated poll
+        assert_eq!(timeline.late.len(), 1, "a repeated result is stored once, not accumulated");
+        timeline.rebuild(&[], &turns, false, &[]);
+        assert_eq!(ids(&timeline).iter().filter(|id| id.as_str() == "saved-result-1").count(), 1);
+        // The history reload now contains the same reply (same id): it is shown once, from the history.
+        let history = [HistoryEntry { id: "result-1".into(), role: HistoryRole::Assistant, request_id: None, preview_id: None, text: "Final report".into() }];
+        timeline.rebuild(&history, &turns, false, &[]);
+        assert_eq!(ids(&timeline).iter().filter(|id| id.as_str() == "saved-result-1").count(), 1);
+        assert_eq!(ids(&timeline)[0], "saved-result-1");
+    }
+
+    #[test]
+    fn late_results_do_not_follow_a_switch_to_another_conversation() {
+        let mut timeline = Timeline::default();
+        timeline.add_late(0, false, vec![late("result-1", "Final report")]);
+        timeline.rebuild(&[], &[], false, &[]);
+        assert_eq!(ids(&timeline), ["saved-result-1"]);
+        timeline.transcript.session = "another".into();
+        timeline.rebuild(&[], &[], false, &[]);
+        assert!(ids(&timeline).is_empty());
     }
 
     #[test]

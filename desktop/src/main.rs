@@ -24,7 +24,7 @@ mod terminal_panel;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 
-use bridge::{Approval, ApprovalContinuation, ApprovalRequest, ApprovalResponse, Decision, Event, HistoryEntry, Request};
+use bridge::{Approval, ApprovalContinuation, ApprovalRequest, ApprovalResponse, Decision, Event, HistoryEntry, RepliesRequest, RepliesResponse, Request};
 use rune::{App, AppSpec, TextEdit, Tx, Waker};
 
 #[derive(Default)]
@@ -52,6 +52,23 @@ struct HistoryPager {
     next: u64,
     error: Option<String>,
 }
+
+/// Results that arrive after a chat turn has ended (a background task finishing). The bridge answers the
+/// turn as soon as the Router has replied; this asks for what comes later.
+#[derive(Default)]
+struct ReplyPoll {
+    /// The bridge advertised `chat.async` and `replies.poll`.
+    supported: bool,
+    /// A task may still produce a result: keep asking until a poll finds nothing running.
+    wanted: bool,
+    request: Option<String>,
+    next_poll: Option<f64>,
+    sequence: u64,
+    /// Polls in a row that found something running but nothing new; lengthens the interval.
+    idle_polls: usize,
+}
+
+const REPLY_POLL_SECONDS: [f64; 6] = [1.0, 2.0, 3.0, 5.0, 10.0, 15.0];
 
 #[derive(Default)]
 struct Approvals {
@@ -142,6 +159,7 @@ struct Chat {
     fixture: bool,
     requests: Option<Sender<Request>>,
     approvals: Approvals,
+    reply_poll: ReplyPoll,
     next_approval_request: u64,
     events: Option<Receiver<Event>>,
     shutdown: bridge::Shutdown,
@@ -206,6 +224,7 @@ impl Default for Chat {
             fixture: false,
             requests: None,
             approvals: Approvals::default(),
+            reply_poll: ReplyPoll::default(),
             next_approval_request: 0,
             events: None,
             shutdown: bridge::Shutdown::default(),
@@ -524,6 +543,79 @@ impl Chat {
         self.send_approval_request(|request_id| ApprovalRequest::List { request_id });
     }
 
+    fn want_replies(&mut self) {
+        if self.reply_poll.supported {
+            self.reply_poll.wanted = true;
+            self.reply_poll.idle_polls = 0;
+            self.reply_poll.next_poll = None;
+        }
+    }
+
+    fn poll_replies(&mut self, now: f64, tx: &mut Tx) {
+        if let Some(due) = self.reply_poll_step(now) {
+            tx.wake_at(due);
+        }
+    }
+
+    /// The scheduling decision, apart from the UI: sends a poll when one is due and returns the time to
+    /// wake at when one is still pending. A poll never overlaps a chat turn or another poll.
+    fn reply_poll_step(&mut self, now: f64) -> Option<f64> {
+        if self.fixture || self.busy || self.model.is_none() || !self.reply_poll.supported
+            || !self.reply_poll.wanted || self.reply_poll.request.is_some()
+        {
+            self.reply_poll.next_poll = None;
+            return None;
+        }
+        let wait = REPLY_POLL_SECONDS[self.reply_poll.idle_polls.min(REPLY_POLL_SECONDS.len() - 1)];
+        let due = *self.reply_poll.next_poll.get_or_insert(now + wait);
+        if now < due {
+            return Some(due);
+        }
+        self.reply_poll.next_poll = None;
+        self.reply_poll.sequence = self.reply_poll.sequence.wrapping_add(1);
+        let id = format!("replies-{}", self.reply_poll.sequence);
+        if self.requests.as_ref().is_some_and(|sender| {
+            sender.send(Request::Replies(RepliesRequest::Poll { request_id: id.clone() })).is_ok()
+        }) {
+            self.reply_poll.request = Some(id);
+        } else {
+            self.reply_poll.wanted = false;
+        }
+        None
+    }
+
+    fn apply_replies(&mut self, response: RepliesResponse) {
+        if self.reply_poll.request.as_deref() != Some(response.request_id()) {
+            return;
+        }
+        self.reply_poll.request = None;
+        match response {
+            RepliesResponse::Snapshot { replies, open, .. } => {
+                let arrived = !replies.is_empty();
+                if arrived {
+                    self.timeline.add_late(self.turns.len(), self.busy, replies);
+                    self.sync_timeline();
+                    if self.audio && !self.fixture {
+                        sound::play();
+                    }
+                    self.notify_while_unfocused("reply", "A background task finished.", true);
+                    self.refresh_approvals();
+                    self.refresh_visible_tasks();
+                }
+                // Keep asking while something is still running; stop once a poll finds nothing in flight.
+                self.reply_poll.wanted = open > 0;
+                self.reply_poll.idle_polls = if arrived { 0 } else { self.reply_poll.idle_polls + 1 };
+            }
+            RepliesResponse::Error { message, .. } => {
+                // Stop asking rather than hammer a failing bridge; the next turn or reconnect starts it again.
+                self.reply_poll.wanted = false;
+                if !self.busy {
+                    self.status = message;
+                }
+            }
+        }
+    }
+
     fn poll_approvals(&mut self, now: f64, tx: &mut Tx) {
         if self.fixture
             || self.busy
@@ -732,6 +824,7 @@ impl Chat {
     fn apply(&mut self, event: Event) {
         let event = match event {
             Event::Hello(hello) => {
+                self.reply_poll = ReplyPoll { supported: hello.supports("chat.async") && hello.supports("replies.poll"), ..ReplyPoll::default() };
                 self.retry_supported = hello.supports("chat.receipt");
                 self.cancellation.supported = hello.supports("task.cancel");
                 self.tasks.accept_hello(&hello);
@@ -777,6 +870,10 @@ impl Chat {
                 self.tasks.apply(response);
                 return;
             }
+            Event::Replies(response) => {
+                self.apply_replies(response);
+                return;
+            }
             Event::Approval(response) => {
                 self.apply_approval(response);
                 self.refresh_visible_tasks();
@@ -792,6 +889,7 @@ impl Chat {
                 self.checking_model = false;
                 self.model = Some(label);
                 self.connection_error = None;
+                self.want_replies();
                 if !self.busy {
                     self.status = "Ready".into();
                     self.refresh_approvals();
@@ -830,7 +928,7 @@ impl Chat {
             return;
         };
         match event {
-            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::HistoryPage(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Receipt(_) | Event::Approval(_) | Event::Tasks(_) | Event::Task(_) | Event::Cancel(_) => unreachable!(),
+            Event::Hello(_) | Event::Model(_) | Event::History(_) | Event::HistoryPage(_) | Event::Catalog(_) | Event::ConnectionError(_) | Event::Receipt(_) | Event::Approval(_) | Event::Tasks(_) | Event::Replies(_) | Event::Task(_) | Event::Cancel(_) => unreachable!(),
             Event::Preview(body) => {
                 if body.is_empty() {
                     turn.preview.clear();
@@ -910,6 +1008,8 @@ impl Chat {
                     self.status = "Ready".into();
                 }
                 self.busy = false;
+                // The turn may have handed work to a background task whose result comes later.
+                self.want_replies();
                 if self.audio && !self.fixture && !awaiting_approval {
                     sound::play();
                 }
@@ -1479,6 +1579,7 @@ impl Chat {
             self.sync_timeline();
         }
         self.poll_approvals(now, tx);
+        self.poll_replies(now, tx);
         self.timeline.clock = now;
         changed | terminal_changed | files_changed | git_changed | drafts_changed | session_view::poll(self, now, tx)
     }
@@ -1979,6 +2080,120 @@ mod tests {
         assert_eq!(reopened.selected_project, Some(older));
         assert!(reopened.settings_writer.take().unwrap().finish());
         assert_eq!(settings::load(&temp.0).project, Some(newer));
+    }
+
+    fn hello(capabilities: &[&str]) -> Event {
+        serde_json::from_value(serde_json::json!({ "type": "hello", "text": { "version": 1, "capabilities": capabilities } })).unwrap()
+    }
+    fn late_reply(id: &str, text: &str) -> bridge::ContinuationReply {
+        bridge::ContinuationReply { id: id.into(), text: text.into(), created_at: "2026-12-10T00:00:00Z".into() }
+    }
+    fn timeline_ids(chat: &Chat) -> Vec<String> {
+        chat.timeline.transcript.messages.iter().filter_map(|message| match message {
+            opencode_kit::model::Message::User { id, .. } => Some(id.clone()),
+            opencode_kit::model::Message::Assistant(assistant) => Some(assistant.id.clone()),
+            _ => None,
+        }).collect()
+    }
+    const ASYNC_CAPABILITIES: &[&str] = &["chat", "history", "catalog", "chat.async", "replies.poll"];
+
+    #[test]
+    fn a_late_result_is_polled_for_shown_after_its_turn_and_polling_stops_when_nothing_is_running() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat { requests: Some(requests), ..Default::default() };
+        chat.apply(hello(ASYNC_CAPABILITIES));
+        chat.apply(Event::Model("m".into())); // a fresh connection asks once, for results that arrived while closed
+        assert_eq!(chat.reply_poll_step(0.0), Some(1.0));
+        assert_eq!(chat.reply_poll_step(0.9), Some(1.0));
+        assert!(incoming.try_recv().is_err());
+        assert_eq!(chat.reply_poll_step(1.0), None);
+        let Request::Replies(RepliesRequest::Poll { request_id }) = incoming.try_recv().unwrap() else { panic!("expected a replies poll") };
+        assert_eq!(request_id, "replies-1");
+        // One poll at a time: nothing more is sent while it is outstanding.
+        assert_eq!(chat.reply_poll_step(1.5), None);
+        assert!(incoming.try_recv().is_err());
+
+        chat.turns.push(Turn { prompt: "Write the report".into(), reply: "On it.".into(), ..Turn::default() });
+        chat.apply(Event::Replies(RepliesResponse::Snapshot { request_id, replies: vec![late_reply("reply_9", "Final report")], open: 1 }));
+        assert_eq!(timeline_ids(&chat), ["prompt-0", "response-0", "saved-reply_9"]);
+        assert!(chat.reply_poll.wanted, "a task is still running, so keep asking");
+        // Something arrived, so the next check is soon again; the last one finds nothing running and ends polling.
+        assert_eq!(chat.reply_poll_step(3.0), Some(4.0));
+        assert_eq!(chat.reply_poll_step(4.0), None);
+        let Request::Replies(RepliesRequest::Poll { request_id }) = incoming.try_recv().unwrap() else { panic!("expected a second poll") };
+        assert_eq!(request_id, "replies-2");
+        chat.apply(Event::Replies(RepliesResponse::Snapshot { request_id, replies: vec![], open: 0 }));
+        assert!(!chat.reply_poll.wanted);
+        assert_eq!(chat.reply_poll_step(60.0), None);
+        assert!(incoming.try_recv().is_err());
+    }
+
+    #[test]
+    fn polling_backs_off_while_a_task_runs_without_producing_anything() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat { requests: Some(requests), ..Default::default() };
+        chat.apply(hello(ASYNC_CAPABILITIES));
+        chat.apply(Event::Model("m".into()));
+        let mut now = 0.0;
+        let mut gaps = Vec::new();
+        for round in 1..=7 {
+            let due = chat.reply_poll_step(now).expect("a poll is pending");
+            gaps.push(due - now);
+            now = due;
+            assert_eq!(chat.reply_poll_step(now), None);
+            let Request::Replies(RepliesRequest::Poll { request_id }) = incoming.try_recv().unwrap() else { panic!("poll {round}") };
+            chat.apply(Event::Replies(RepliesResponse::Snapshot { request_id, replies: vec![], open: 1 }));
+        }
+        assert_eq!(gaps, [1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 15.0]);
+    }
+
+    #[test]
+    fn a_bridge_that_did_not_advertise_async_replies_is_never_polled() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat { requests: Some(requests), ..Default::default() };
+        chat.apply(hello(&["chat", "history", "catalog", "chat.async"])); // one of the two is not enough
+        chat.apply(Event::Model("m".into()));
+        chat.turns.push(Turn::default());
+        chat.busy = true;
+        chat.apply(Event::Reply("Done".into()));
+        assert_eq!(chat.reply_poll_step(100.0), None);
+        assert!(incoming.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_finished_turn_asks_for_results_and_a_turn_in_progress_never_overlaps_a_poll() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat { requests: Some(requests), ..Default::default() };
+        chat.apply(hello(ASYNC_CAPABILITIES));
+        chat.apply(Event::Model("m".into()));
+        chat.reply_poll.wanted = false; // pretend the connect-time check already found nothing
+        chat.turns.push(Turn::default());
+        chat.busy = true;
+        assert_eq!(chat.reply_poll_step(10.0), None, "no poll while a turn is running");
+        chat.apply(Event::Reply("On it.".into()));
+        assert!(chat.reply_poll.wanted, "the answer may have started a background task");
+        assert_eq!(chat.reply_poll_step(10.0), Some(11.0));
+        chat.busy = true; // the owner sends another message before the due time
+        assert_eq!(chat.reply_poll_step(13.0), None);
+        assert!(incoming.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_response_to_someone_elses_poll_is_ignored_and_a_failed_poll_stops_polling_and_says_so() {
+        let (requests, incoming) = std::sync::mpsc::channel();
+        let mut chat = Chat { requests: Some(requests), ..Default::default() };
+        chat.apply(hello(ASYNC_CAPABILITIES));
+        chat.apply(Event::Model("m".into()));
+        assert_eq!(chat.reply_poll_step(0.0), Some(1.0));
+        assert_eq!(chat.reply_poll_step(1.0), None);
+        let Request::Replies(RepliesRequest::Poll { request_id }) = incoming.try_recv().unwrap() else { panic!("expected a poll") };
+        chat.apply(Event::Replies(RepliesResponse::Snapshot { request_id: "replies-99".into(), replies: vec![late_reply("x", "stray")], open: 0 }));
+        assert!(timeline_ids(&chat).is_empty(), "a foreign response must not add anything");
+        assert!(chat.reply_poll.request.is_some() && chat.reply_poll.wanted);
+        chat.apply(Event::Replies(RepliesResponse::Error { request_id, message: "Could not load new replies.".into() }));
+        assert!(!chat.reply_poll.wanted && chat.reply_poll.request.is_none());
+        assert_eq!(chat.status, "Could not load new replies.");
+        assert_eq!(chat.reply_poll_step(500.0), None);
     }
 
     #[test]

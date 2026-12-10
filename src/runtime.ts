@@ -4227,9 +4227,21 @@ export class Runtime {
     await this.workflowDispatch?.drain()
   }
 
+  /**
+   * Router decisions only: the reply and the dispatch. A Worker started by them keeps running, so
+   * a caller that must answer the owner now (the desktop window) does not wait for the task.
+   */
+  async routingSettled(): Promise<void> {
+    this.flushEvals()
+    await this.assessmentsSettled()
+    await this.harness.routingSettled()
+  }
+
+  /** Wait for the work: Router turns, built-in Workers and Agent CLI sessions. Shutdown uses the narrower harness wait. */
   async jobsSettled(): Promise<void> {
     this.flushEvals()
     await this.harness.jobsSettled()
+    await this.harness.agentCliSettled()
     await this.workflowDispatch?.drain()
   }
 

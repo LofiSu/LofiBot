@@ -81,6 +81,9 @@ session.
   A failed turn is an ERROR span with the CLI's real message. A tool call is shown when its result
   arrives; one that never gets a result is shown as unanswered rather than dropped. Steps appear
   about 0.1 s after the CLI prints them, but a long-running tool call is not visible until it finishes.
+- **Waiting for it:** `Runtime.jobsSettled()` (used by `lofibot chat` and `serve --once`) waits for CLI
+  turns; shutdown does not, because a CLI session outlives the process by design. The desktop window does
+  not wait either: see "Background tasks and late results" in `desktop/README.md`.
 - **Stop:** ending or stopping the ticket cancels its CLI. Follow-up messages on a ticket
   continue the same CLI conversation.
 - **Fallback:** the built-in Worker runs when no CLI is configured, the executable is not on

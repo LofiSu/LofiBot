@@ -58,6 +58,8 @@ export function parseMarketMarker(text: string): { body: string; outcome?: 'repo
 export class CliWorkers {
   private readonly attached = new Set<string>()
   private readonly scheduled = new Set<string>()
+  /** Each ticket's attached turn, through its report to the Router. */
+  private readonly turns = new Map<string, Promise<void>>()
   constructor(private readonly o: CliWorkerOptions) {}
 
   private reported(ticketId: string, turn: number): boolean { return !!this.o.store.getDoc('agent_cli_reported', `${ticketId}:${turn}`) }
@@ -199,11 +201,21 @@ export class CliWorkers {
         { 'lofibot.ticket_id': ticketId, 'lofibot.agent_cli': current?.kind ?? this.o.config.kind, 'lofibot.agent_cli_turn': current?.turns ?? 0, 'lofibot.agent_cli_session': current?.cliSessionId ?? '' },
         { cwd: current?.cwd, kind: current?.kind, turn: current?.turns, session: current?.cliSessionId ?? current?.cliSessionName }, watch, launchParent)
       : watch()
-    void traced
+    const turn = traced
       .catch(error => { if (error instanceof CliTurnFailure) return error.info; throw error })
       .then(info => this.turnEnded(ticketId, info))
       .catch(error => this.o.log(`[agent-cli] watch failed ticketId=${ticketId}: ${error instanceof Error ? error.message : String(error)}`))
-      .finally(() => { this.attached.delete(ticketId) })
+      .finally(() => { this.attached.delete(ticketId); this.turns.delete(ticketId) })
+    this.turns.set(ticketId, turn)
+  }
+
+  /**
+   * Resolve when every attached CLI turn has ended and been reported. For callers that mean
+   * "wait for the work" (`lofibot chat`, a window that has not negotiated async replies).
+   * Shutdown must not use this: a CLI session outlives the process by design.
+   */
+  async settled(): Promise<void> {
+    for (let wave = 0; wave < 1000 && this.turns.size; wave += 1) await Promise.allSettled([...this.turns.values()])
   }
 
   /** New CLI output was written: mirror it into the trace once per batch, not once per line. */
