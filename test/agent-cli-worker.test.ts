@@ -1,0 +1,289 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+import { isConversationTicket } from '../src/core/conversation.ts'
+import { AgentCliRunner } from '../src/env/agent-cli.ts'
+import { parseMarketMarker } from '../src/harness/cli-worker.ts'
+import type { Runtime } from '../src/runtime.ts'
+import type { Ticket, Trigger } from '../src/shared/types.ts'
+import { freshRuntime, shutdown, tempHome } from './fixtures.ts'
+import { field, lastPrompt, ScriptedModel } from './scripted-model.ts'
+
+// A claude-shaped fake (event shapes captured from claude 2.1.325). FAKE_MODE=hold waits for a release file.
+const FAKE = `#!/usr/bin/env node
+const fs = require('fs')
+const args = process.argv.slice(2)
+const stdin = fs.readFileSync(0, 'utf8')
+const dir = process.env.FAKE_DIR
+fs.appendFileSync(dir + '/calls.jsonl', JSON.stringify({ args, stdin, cwd: process.cwd() }) + '\\n')
+const at = args.indexOf('--resume') >= 0 ? args.indexOf('--resume') : args.indexOf('--session-id')
+const sid = args[at + 1]
+const out = o => console.log(JSON.stringify(o))
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+;(async () => {
+  out({ type: 'system', subtype: 'init', session_id: sid })
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: 'looking' }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }] } })
+  if (process.env.FAKE_MODE === 'hold') while (!fs.existsSync(dir + '/release')) await sleep(40)
+  out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'notes.txt', is_error: false }] } })
+  const title = (/Task: (.*)/.exec(stdin) || [])[1] || '?'
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'Final report for ' + title, session_id: sid, total_cost_usd: 0, usage: { input_tokens: 11, output_tokens: 4 } })
+})()
+`
+
+const runtimes: Runtime[] = []
+const roots: string[] = []
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0)) await shutdown(runtime)
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+})
+
+function direct(id: string, text: string): Trigger {
+  return {
+    id, source: 'im', threads: [{ source: 'im', id: 'feishu:oc_p2p' }], actor: { source: 'im', id: 'ou_user' },
+    human: true, addressed: 'direct', at: new Date().toISOString(), text,
+    channel: { source: 'im', thread: 'feishu:oc_p2p', address: { provider: 'feishu', chat_id: 'oc_p2p', message_id: id } }, meta: {},
+  }
+}
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+function turnTools(request: { messages: Array<{ role: string; name?: string }> }): string[] {
+  const last = request.messages.map(message => message.role).lastIndexOf('user')
+  return request.messages.slice(last + 1).filter(message => message.role === 'tool').map(message => message.name ?? '')
+}
+
+function setup(mode: 'ok' | 'hold', overrides: Record<string, string> = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-cli-worker-'))
+  roots.push(root)
+  const dir = path.join(root, 'fake'); fs.mkdirSync(dir)
+  const claude = path.join(dir, 'claude')
+  fs.writeFileSync(claude, FAKE, { mode: 0o755 })
+  const traces = path.join(root, 'traces')
+  const home = tempHome()
+  const workerCalls: string[] = []
+  const model = new ScriptedModel(request => {
+    if (request.role === 'worker') { workerCalls.push(lastPrompt(request)); return { text: 'builtin worker ran' } }
+    if (request.role !== 'router') return { text: 'noop' }
+    const prompt = lastPrompt(request)
+    if (!prompt.startsWith('CONVERSATION_INBOUND')) return { text: 'noop' }
+    const done = turnTools(request)
+    const thread = 'im:feishu:oc_p2p'
+    const longTask = prompt.includes('收盘日报')
+    if (!done.includes('reply_user')) {
+      return { toolCalls: [{ id: 'reply', name: 'reply_user', args: { ticketId: field(prompt, 'conversationTicketId'), text: longTask ? '好的，我安排去做。' : '在的。', purpose: 'progress', thread } }] }
+    }
+    if (longTask && !done.includes('dispatch_work')) {
+      return { toolCalls: [{ id: 'dispatch', name: 'dispatch_work', args: { triggerId: field(prompt, 'triggerId'), conversationTicketId: field(prompt, 'conversationTicketId'), title: '收盘日报', scope: '生成收盘日报', thread } }] }
+    }
+    return { text: 'done' }
+  })
+  const env = {
+    ...process.env, LOFIBOT_ALLOW_MOCK_FIXTURE: '1', LOFIBOT_ACTOR_ALLOWLIST: 'ou_user',
+    LOFIBOT_AGENT_CLI: 'claude', LOFIBOT_AGENT_CLI_COMMAND: claude, LOFIBOT_AGENT_CLI_ENV: 'FAKE_MODE,FAKE_DIR',
+    FAKE_MODE: mode, FAKE_DIR: dir, LOFIBOT_TRACE_ENABLED: '1', LOFIBOT_TRACE_RAW_DIR: traces, ...overrides,
+  }
+  const make = () => {
+    const runtime = freshRuntime({ home, model, allowMockModel: true, batchWindowMs: 0, jobDelayMs: 0, env })
+    runtime.start({ inbox: true, assessPending: false })
+    runtimes.push(runtime)
+    return runtime
+  }
+  const calls = () => (fs.existsSync(path.join(dir, 'calls.jsonl')) ? fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { args: string[]; stdin: string; cwd: string }) : [])
+  const work = (runtime: Runtime) => runtime.store.listDocs<Ticket>('ticket').find(ticket => !isConversationTicket(ticket))
+  const resultReplies = (runtime: Runtime) => runtime.store.listReplies().filter(reply => reply.text.includes('Final report'))
+  return { dir, traces, home, workerCalls, make, calls, work, resultReplies, release: () => fs.writeFileSync(path.join(dir, 'release'), '1') }
+}
+
+it('runs the ticket as a background Claude Code session: instant Router replies, gated result, trace of every step', async () => {
+  const t = setup('hold')
+  const runtime = t.make()
+  expect(await runtime.submitInboxTrigger(direct('m1', '帮我写今天的收盘日报'), 30_000)).toBe('stored')
+  await vi.waitFor(() => expect(t.calls()).toHaveLength(1), { timeout: 10_000 })
+
+  // The CLI is running (held). The built-in Worker never ran, and the owner can keep talking.
+  expect(t.workerCalls).toEqual([])
+  const started = Date.now()
+  expect(await runtime.submitInboxTrigger(direct('m2', '在吗？'), 30_000)).toBe('stored')
+  expect(Date.now() - started).toBeLessThan(3_000)
+  expect(runtime.store.listReplies().some(reply => reply.text === '在的。')).toBe(true)
+  const work = t.work(runtime)!
+  expect(work.ended).toBeUndefined()
+
+  // The task prompt reached the CLI on stdin, in the ticket's own session directory.
+  const [call] = t.calls()
+  expect(call!.stdin).toContain('Task: 收盘日报')
+  expect(call!.args).toContain('--session-id')
+  expect(call!.cwd).toContain(path.join('agent-workspaces', work.id))
+  // The session is addressable by ticket id, like `lofibot agent status <ticket>`.
+  const reader = new AgentCliRunner({ dir: path.join(t.home, 'agent-sessions'), env: {} })
+  expect(reader.info(work.id)).toMatchObject({ state: 'running', kind: 'claude', turns: 1 })
+
+  t.release()
+  await vi.waitFor(() => expect(t.resultReplies(runtime)).toHaveLength(1), { timeout: 15_000 })
+  expect(t.resultReplies(runtime)[0]!.text).toBe('Final report for 收盘日报') // delivered unchanged
+  await vi.waitFor(() => expect(runtime.store.getDoc<Ticket>('ticket', work.id)?.ended).toBeDefined(), { timeout: 10_000 })
+  expect(reader.info(work.id)).toMatchObject({ state: 'completed', turns: 1, result: 'Final report for 收盘日报' })
+  expect(t.workerCalls).toEqual([])
+
+  // The CLI's steps are in the trace the panel reads.
+  await vi.waitFor(() => {
+    const rows = fs.readdirSync(t.traces).flatMap(name => fs.readFileSync(path.join(t.traces, name), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { name: string; phase: string; attributes: Record<string, unknown>; output?: unknown }))
+    const bash = rows.find(row => row.name === 'tool.invoke' && row.attributes['tool.name'] === 'Bash' && row.attributes['lofibot.agent_cli'] === 'claude' && row.phase === 'end')
+    expect(bash?.output).toBe('notes.txt')
+    expect(rows.some(row => row.name === 'agent.cli.message' && row.phase === 'end' && row.output === 'looking')).toBe(true)
+    expect(rows.some(row => row.name === 'agent.cli.result' && row.attributes['llm.token_count.prompt'] === 11)).toBe(true)
+  }, { timeout: 10_000 })
+}, 60_000)
+
+it('reports a turn that finished while LofiBot was down exactly once and never reruns it', async () => {
+  const t = setup('hold')
+  const first = t.make()
+  await first.submitInboxTrigger(direct('m1', '帮我写今天的收盘日报'), 30_000)
+  await vi.waitFor(() => expect(t.calls()).toHaveLength(1), { timeout: 10_000 })
+  const workId = t.work(first)!.id
+  await first.finish() // LofiBot goes away; the CLI keeps running
+  runtimes.splice(runtimes.indexOf(first), 1)
+  t.release() // the CLI finishes while nobody is watching
+  await vi.waitFor(() => expect(new AgentCliRunner({ dir: path.join(t.home, 'agent-sessions'), env: {} }).info(workId)?.state).toBe('completed'), { timeout: 10_000 })
+
+  const second = t.make()
+  await vi.waitFor(() => expect(t.resultReplies(second)).toHaveLength(1), { timeout: 15_000 })
+  await second.drainInbox(); await sleep(500)
+  expect(t.resultReplies(second)).toHaveLength(1)
+  expect(t.calls()).toHaveLength(1) // not run a second time
+  expect(t.workerCalls).toEqual([])
+}, 60_000)
+
+it('falls back to the built-in Worker when the configured CLI is not installed', async () => {
+  const t = setup('ok', { LOFIBOT_AGENT_CLI_COMMAND: '/nonexistent/claude' })
+  const runtime = t.make()
+  await runtime.submitInboxTrigger(direct('m1', '帮我写今天的收盘日报'), 30_000)
+  await vi.waitFor(() => expect(t.workerCalls.length).toBeGreaterThan(0), { timeout: 15_000 })
+  expect(runtime.log.text()).toContain('not found on PATH; using the built-in Worker')
+  expect(t.calls()).toHaveLength(0)
+}, 60_000)
+
+it('forces the built-in Worker with LOFIBOT_WORKER_BACKEND=builtin even when a CLI is configured', async () => {
+  const t = setup('ok', { LOFIBOT_WORKER_BACKEND: 'builtin' })
+  const runtime = t.make()
+  await runtime.submitInboxTrigger(direct('m1', '帮我写今天的收盘日报'), 30_000)
+  await vi.waitFor(() => expect(t.workerCalls.length).toBeGreaterThan(0), { timeout: 15_000 })
+  expect(t.calls()).toHaveLength(0)
+}, 60_000)
+
+it('parses the market outcome marker only from the last lines of a final message', () => {
+  expect(parseMarketMarker('报告正文\nLOFIBOT_MARKET: report 2026-12-09')).toEqual({ body: '报告正文', outcome: 'report', date: '2026-12-09' })
+  expect(parseMarketMarker('无需播报\nLOFIBOT_MARKET: none\n')).toMatchObject({ body: '无需播报', outcome: 'none' })
+  expect(parseMarketMarker('数据源失败\nlofibot_market: source-failure')).toMatchObject({ outcome: 'source-failure' })
+  expect(parseMarketMarker('没有标记的正文')).toEqual({ body: '没有标记的正文' })
+  expect(parseMarketMarker('LOFIBOT_MARKET: report 2026-12-09\n后面又写了很多\n行\n行\n行')).toEqual({ body: 'LOFIBOT_MARKET: report 2026-12-09\n后面又写了很多\n行\n行\n行' })
+  expect(parseMarketMarker('正文\nLOFIBOT_MARKET: report 2026-13-99x')).toEqual({ body: '正文\nLOFIBOT_MARKET: report 2026-13-99x' })
+})
+
+// Direct tests of the launch/report state machine. A stub registry removes the report gate's own
+// idempotency, so these fail if the host-side guards (reported marker, no-rerun rule) are removed.
+import { Store } from '../src/store/sqlite.ts'
+import { CliWorkers } from '../src/harness/cli-worker.ts'
+import type { ToolRegistry } from '../src/harness/tools.ts'
+
+function direct_setup() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-cli-unit-'))
+  roots.push(root)
+  const dir = path.join(root, 'fake'); fs.mkdirSync(dir)
+  const claude = path.join(dir, 'claude'); fs.writeFileSync(claude, FAKE, { mode: 0o755 })
+  const store = new Store(path.join(root, 'state'))
+  const reports: Array<{ args: Record<string, unknown>; ctx: Record<string, unknown>; id: string }> = []
+  const tools = { invoke: async (call: { id: string; args: Record<string, unknown> }, ctx: Record<string, unknown>) => { reports.push({ args: call.args, ctx, id: call.id }); return { verdict: 'deliver' } } } as unknown as ToolRegistry
+  const runner = new AgentCliRunner({ dir: path.join(root, 'sessions'), env: { PATH: process.env.PATH, HOME: root, FAKE_DIR: dir, FAKE_MODE: 'ok' } })
+  const worker = new CliWorkers({
+    runner, config: { kind: 'claude', command: claude, env: ['FAKE_DIR', 'FAKE_MODE'] }, workspace: id => path.join(root, 'ws', id),
+    store, tools, redact: text => text, log: () => undefined, assignmentStarted: () => undefined, assignmentPlaced: () => undefined,
+  })
+  const ticket = (assignmentId: string): Ticket => ({
+    id: 'ticket_u1', title: '收盘日报', brief: '生成收盘日报', mandate: { strength: 'explicit', policyVersion: 'p', scope: 's', actor: { source: 'cli', id: 'you' }, basis: 'addressed' },
+    threadKeys: ['cli:local'], channels: [{ source: 'cli', thread: 'local' }], inputs: [], speculative: false, originTriggerId: 'trg_u1', createdAt: new Date().toISOString(),
+    assignments: [{ id: assignmentId, state: 'running', speculative: false }],
+  } as unknown as Ticket)
+  const calls = () => (fs.existsSync(path.join(dir, 'calls.jsonl')) ? fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').length : 0)
+  const save = (value: Ticket) => store.putDoc('ticket', value.id, value)
+  /** Another LofiBot process on the same state, with its own tool registry. */
+  const another = (invoke: (call: { id: string; args: Record<string, unknown> }, ctx: Record<string, unknown>) => Promise<unknown>) => new CliWorkers({
+    runner: new AgentCliRunner({ dir: path.join(root, 'sessions'), env: { PATH: process.env.PATH, HOME: root, FAKE_DIR: dir, FAKE_MODE: 'ok' } }),
+    config: { kind: 'claude', command: claude, env: ['FAKE_DIR', 'FAKE_MODE'] }, workspace: id => path.join(root, 'ws', id),
+    store, tools: { invoke } as unknown as ToolRegistry, redact: text => text, log: () => undefined, assignmentStarted: () => undefined, assignmentPlaced: () => undefined,
+  })
+  return { store, runner, worker, another, reports, calls, ticket, save, close: () => { runner.detach(); store.close() } }
+}
+
+it('reports a finished-but-unreported turn on relaunch and never runs it again (restart-recovery replacement assignment)', async () => {
+  const u = direct_setup()
+  try {
+    u.save(u.ticket('asg_1'))
+    // The first process dies before the report lands (modelled as a failing report: no marker is written).
+    let attempts = 0
+    const dying = u.another(async () => { attempts += 1; throw new Error('process died') })
+    dying.launch(u.ticket('asg_1'))
+    await vi.waitFor(() => expect(attempts).toBe(1), { timeout: 5000 })
+    expect(u.reports).toHaveLength(0)
+    // Restart recovery ends the interrupted assignment and relaunches a REPLACEMENT in a new process.
+    u.save(u.ticket('asg_2'))
+    const restarted = u.another(async (call, ctx) => { u.reports.push({ args: call.args, ctx, id: call.id }); return {} })
+    restarted.launch(u.ticket('asg_2'))
+    await vi.waitFor(() => expect(u.reports).toHaveLength(1), { timeout: 5000 })
+    expect(u.calls()).toBe(1) // the CLI ran once
+    expect(u.reports[0]!.args).toMatchObject({ kind: 'ready', deliver: true, text: 'Final report for 收盘日报' })
+    expect(u.reports[0]!.ctx).toMatchObject({ role: 'worker', ticketId: 'ticket_u1', assignmentId: 'asg_2' })
+    expect(u.reports[0]!.id).toBe('cli-report-ticket_u1-1')
+  } finally { u.close() }
+})
+
+it('does not report the same turn twice across recover() and a later relaunch', async () => {
+  const u = direct_setup()
+  try {
+    u.save(u.ticket('asg_1'))
+    u.worker.launch(u.ticket('asg_1'))
+    await vi.waitFor(() => expect(u.reports).toHaveLength(1), { timeout: 5000 })
+    await sleep(200)
+    u.worker.recover()
+    u.worker.recover()
+    await sleep(400)
+    expect(u.reports).toHaveLength(1)
+  } finally { u.close() }
+})
+
+it('runs a new turn in the same session for a genuine retry of a turn that was already reported', async () => {
+  const u = direct_setup()
+  try {
+    u.save(u.ticket('asg_1'))
+    u.worker.launch(u.ticket('asg_1'))
+    await vi.waitFor(() => expect(u.reports).toHaveLength(1), { timeout: 5000 })
+    await sleep(200)
+    u.save(u.ticket('asg_2')) // `lofibot retry`: a new assignment after the first was reported
+    u.worker.launch(u.ticket('asg_2'))
+    await vi.waitFor(() => expect(u.reports).toHaveLength(2), { timeout: 5000 })
+    expect(u.calls()).toBe(2)
+    expect(u.runner.info('ticket_u1')).toMatchObject({ turns: 2, state: 'completed' })
+    expect(u.reports[1]!.id).toBe('cli-report-ticket_u1-2')
+  } finally { u.close() }
+})
+
+it('reports a failed CLI turn as a failure with the real reason and how to take the session over', async () => {
+  const u = direct_setup()
+  try {
+    // A CLI that is not logged in: exit 0 with is_error (the shape captured from claude 2.1.325).
+    const broken = path.join(path.dirname(path.dirname(u.runner['options' as never]?.['dir' as never] ?? '')), 'x')
+    void broken
+    const failing = '#!/usr/bin/env node\nrequire("fs").readFileSync(0)\nconsole.log(JSON.stringify({type:"system",subtype:"init",session_id:process.argv[process.argv.indexOf("--session-id")+1]}))\nconsole.log(JSON.stringify({type:"result",subtype:"success",is_error:true,result:"Not logged in · Please run /login"}))\n'
+    const file = path.join(roots.at(-1)!, 'fake', 'claude-failing'); fs.writeFileSync(file, failing, { mode: 0o755 })
+    const worker = new CliWorkers({
+      runner: u.runner, config: { kind: 'claude', command: file }, workspace: id => path.join(roots.at(-1)!, 'ws2', id),
+      store: u.store, tools: { invoke: async (call: { id: string; args: Record<string, unknown> }, ctx: Record<string, unknown>) => { u.reports.push({ args: call.args, ctx, id: call.id }); return {} } } as unknown as ToolRegistry,
+      redact: text => text, log: () => undefined, assignmentStarted: () => undefined, assignmentPlaced: () => undefined,
+    })
+    u.save(u.ticket('asg_1'))
+    worker.launch(u.ticket('asg_1'))
+    await vi.waitFor(() => expect(u.reports).toHaveLength(1), { timeout: 5000 })
+    expect(u.reports[0]!.args).toMatchObject({ kind: 'failed', deliver: true })
+    expect(String(u.reports[0]!.args.text)).toContain('Not logged in')
+    expect(String(u.reports[0]!.args.text)).toContain('lofibot agent open ticket_u1')
+  } finally { u.close() }
+})

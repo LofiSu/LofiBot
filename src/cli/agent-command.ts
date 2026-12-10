@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
-import { AgentCliRunner, type AgentCliConfig, type AgentCliEvent, type AgentCliKind, type AgentCliSessionInfo } from '../env/agent-cli.ts'
+import { AgentCliRunner, agentCliConfig, oneOf, type AgentCliEvent, type AgentCliKind, type AgentCliSessionInfo } from '../env/agent-cli.ts'
+
+export { agentCliConfig }
 
 export const AGENT_USAGE = `lofibot agent start <key> [--dir <path>] [--kind claude|codex] [--model <m>] [--permission-mode <m>]
                      [--sandbox read-only|workspace-write|danger-full-access] [--timeout-min <n>] [--wait] <task...|->
@@ -33,27 +35,6 @@ function parse(args: string[], valueFlags: readonly string[], boolFlags: readonl
     else positional.push(arg)
   }
   return { positional, values, flags }
-}
-
-function oneOf<T extends string>(value: string | undefined, allowed: readonly T[], name: string): T | undefined {
-  if (value === undefined) return undefined
-  if (!(allowed as readonly string[]).includes(value)) throw new UserError(`${name} must be one of: ${allowed.join(', ')}`)
-  return value as T
-}
-
-/** Owner configuration for the CLI that runs sessions. Claude Code is the default. */
-export function agentCliConfig(env: NodeJS.ProcessEnv, overrides: Partial<AgentCliConfig> = {}): AgentCliConfig {
-  const kind = overrides.kind ?? oneOf(env.LOFIBOT_AGENT_CLI, ['claude', 'codex'] as const, 'LOFIBOT_AGENT_CLI') ?? 'claude'
-  const names = (env.LOFIBOT_AGENT_CLI_ENV ?? '').split(',').map(name => name.trim()).filter(name => /^[A-Z_][A-Z0-9_]*$/.test(name))
-  return {
-    kind,
-    ...(env.LOFIBOT_AGENT_CLI_COMMAND ? { command: env.LOFIBOT_AGENT_CLI_COMMAND } : {}),
-    ...(env.LOFIBOT_AGENT_CLI_MODEL ? { model: env.LOFIBOT_AGENT_CLI_MODEL } : {}),
-    ...(env.LOFIBOT_AGENT_CLI_PERMISSION ? { permissionMode: env.LOFIBOT_AGENT_CLI_PERMISSION } : {}),
-    ...(env.LOFIBOT_AGENT_CLI_SANDBOX ? { sandbox: oneOf(env.LOFIBOT_AGENT_CLI_SANDBOX, ['read-only', 'workspace-write', 'danger-full-access'] as const, 'LOFIBOT_AGENT_CLI_SANDBOX') } : {}),
-    env: names,
-    ...overrides,
-  }
 }
 
 export function agentSessionsDir(home: string): string { return path.join(home, 'agent-sessions') }

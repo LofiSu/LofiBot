@@ -19,6 +19,7 @@ import { TeamRegistry } from './team.ts'
 import { ToolRegistry } from './tools.ts'
 import type { Store } from '../store/sqlite.ts'
 import type { ReportDelivery, ReportDispatch } from './report-delivery.ts'
+import type { CliWorkers } from './cli-worker.ts'
 
 function scheduledTrigger(id: string | undefined): boolean {
   return id !== undefined && (id.startsWith(PROACTIVE_TRIGGER_PREFIX)
@@ -93,6 +94,11 @@ export interface HarnessOptions {
   skills?: readonly SkillInfo[]
   /** T45 bake-off baseline: one turn chain, no Router session. */
   singleSession?: boolean
+  /**
+   * Agent CLI Worker backend. When set, every normal (non-speculative) ticket's Worker is
+   * a resumable Claude Code / Codex session; the built-in ReAct Worker is the fallback.
+   */
+  agentCli?: CliWorkers
 }
 
 /** Bound for an in-process Worker backlog. Environment parsing already sanitizes. */
@@ -623,6 +629,16 @@ export class Harness {
         this.pump()
       })
     }
+    // Speculative work needs the built-in Worker's rollback; the CLI cannot undo its edits.
+    if (this.opts.agentCli && !ticket.speculative) {
+      try {
+        this.opts.agentCli.launch(ticket, node)
+        return Promise.resolve() // background session: the Router and the inbox are not held
+      } catch (error) {
+        // Could not start the CLI at all: nothing ran, so the built-in Worker is a safe fallback.
+        this.opts.log(`[agent-cli] launch failed ticketId=${ticket.id}; using the built-in Worker: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     this.activeWorkers.add(ticket.id)
     this.opts.log(`[harness] ExecutorSession start session=${sessionId} ticketId=${ticket.id} role=worker`)
     this.opts.assignmentStarted(ticket.id, assignment.id, sessionId)
@@ -684,11 +700,25 @@ export class Harness {
     if (owned) lines.push(`spillId=${owned}`)
     const refs = formatRefs(trigger.refs)
     if (refs) lines.push(refs)
+    if (this.opts.agentCli && this.opts.store.isOpen && this.opts.agentCli.hasSession(ticketId)) {
+      return this.track(this.opts.agentCli.followUp(ticketId, humanEvidence(this.opts.store, trigger) ?? trigger.text))
+    }
     const sessionId = workerSessionId(ticketId)
     return this.track(this.enqueue(sessionId, () => this.run(
       sessionId, 'worker', ticketId, lines.join('\n'), humanEvidence(this.opts.store, trigger),
     )))
   }
+
+  /** A ticket ended or was stopped: its CLI session must not keep running. */
+  ticketEnded(ticketId: string): void { this.opts.agentCli?.cancel(ticketId) }
+
+  /** After a restart: re-attach CLI sessions and report turns that finished while down. */
+  recoverCliWorkers(): void { this.opts.agentCli?.recover() }
+
+  detachCliWorkers(): void { this.opts.agentCli?.detach() }
+
+  /** New CLI output is available; mirror it into the trace. */
+  cliActivity(ticketId: string): void { this.opts.agentCli?.trace(ticketId) }
 
   /**
    * Continue a ticket whose pause was just cleared. Router and Worker both get a RESUME

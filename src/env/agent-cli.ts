@@ -478,3 +478,42 @@ export class AgentCliRunner {
   /** Stop watching without killing the CLIs; they keep running and `recover()` re-attaches. */
   detach(): void { for (const key of [...this.active.keys()]) this.release(key) }
 }
+
+export function oneOf<T extends string>(value: string | undefined, allowed: readonly T[], name: string): T | undefined {
+  if (value === undefined) return undefined
+  if (!(allowed as readonly string[]).includes(value)) throw new UserError(`${name} must be one of: ${allowed.join(', ')}`)
+  return value as T
+}
+
+/** Owner configuration for the CLI that runs sessions. Claude Code is the default. */
+export function agentCliConfig(env: NodeJS.ProcessEnv, overrides: Partial<AgentCliConfig> = {}): AgentCliConfig {
+  const kind = overrides.kind ?? oneOf(env.LOFIBOT_AGENT_CLI, ['claude', 'codex'] as const, 'LOFIBOT_AGENT_CLI') ?? 'claude'
+  const names = (env.LOFIBOT_AGENT_CLI_ENV ?? '').split(',').map(name => name.trim()).filter(name => /^[A-Z_][A-Z0-9_]*$/.test(name))
+  return {
+    kind,
+    ...(env.LOFIBOT_AGENT_CLI_COMMAND ? { command: env.LOFIBOT_AGENT_CLI_COMMAND } : {}),
+    ...(env.LOFIBOT_AGENT_CLI_MODEL ? { model: env.LOFIBOT_AGENT_CLI_MODEL } : {}),
+    ...(env.LOFIBOT_AGENT_CLI_PERMISSION ? { permissionMode: env.LOFIBOT_AGENT_CLI_PERMISSION } : {}),
+    ...(env.LOFIBOT_AGENT_CLI_SANDBOX ? { sandbox: oneOf(env.LOFIBOT_AGENT_CLI_SANDBOX, ['read-only', 'workspace-write', 'danger-full-access'] as const, 'LOFIBOT_AGENT_CLI_SANDBOX') } : {}),
+    env: names,
+    ...overrides,
+  }
+}
+
+/**
+ * The Worker backend is on when the owner configured a CLI (`LOFIBOT_AGENT_CLI`) or asked
+ * for it (`LOFIBOT_WORKER_BACKEND=agent-cli`); `builtin` forces the framework Worker.
+ */
+export function agentCliWorkerEnabled(env: NodeJS.ProcessEnv): boolean {
+  if (env.LOFIBOT_WORKER_BACKEND === 'builtin') return false
+  return env.LOFIBOT_WORKER_BACKEND === 'agent-cli' || !!env.LOFIBOT_AGENT_CLI
+}
+
+/** Whether `command` (a bare name looked up on PATH, or an absolute path) can be executed. */
+export function resolveExecutable(command: string, env: NodeJS.ProcessEnv): string | undefined {
+  const candidates = path.isAbsolute(command) ? [command] : (env.PATH ?? '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, command))
+  for (const file of candidates) {
+    try { fs.accessSync(file, fs.constants.X_OK); if (fs.statSync(file).isFile()) return file } catch { /* next */ }
+  }
+  return undefined
+}

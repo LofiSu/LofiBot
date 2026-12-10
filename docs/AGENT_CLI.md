@@ -49,10 +49,40 @@ real `HOME`, so the CLI's own login and session store are what `continue` resume
 `bypassPermissions` or Codex `danger-full-access` lets it act freely; do that only in a
 workspace you are prepared to lose.
 
+## As the Worker backend
+
+Set `LOFIBOT_AGENT_CLI=claude` (or `codex`), or `LOFIBOT_WORKER_BACKEND=agent-cli`, and every
+normal ticket's Worker is a CLI session keyed by the ticket id (`LOFIBOT_WORKER_BACKEND=builtin`
+forces the built-in Worker). The Router only answers and dispatches; it never waits for the
+session.
+
+- **Result path:** when a turn ends, its final message goes through the same `report_to_router`
+  gate as a built-in Worker, so the gate still decides whether you hear it and the Router
+  delivers it unchanged. A failed turn is reported as a failure with the real reason and the
+  `lofibot agent open <ticket>` / `continue` commands.
+- **Restart:** sessions keep running while LofiBot is down. On start, a turn that finished
+  meanwhile is reported once and never re-run, even though restart recovery relaunches a
+  replacement assignment. A real `lofibot retry` after a reported turn continues the same session.
+- **Trace:** CLI steps appear as spans under the ticket's execution: `tool.invoke` (tool name,
+  input, output, error), `agent.cli.message`, `agent.cli.result` (token counts), `agent.cli.error`.
+- **Stop:** ending or stopping the ticket cancels its CLI. Follow-up messages on a ticket
+  continue the same CLI conversation.
+- **Fallback:** the built-in Worker runs when no CLI is configured, the executable is not on
+  PATH, or the CLI cannot be launched. Speculative tickets always use the built-in Worker
+  (it can roll back; a CLI cannot).
+- **Market-close occurrences:** the CLI is told to end with `LOFIBOT_MARKET: report YYYY-MM-DD`,
+  `source-failure` or `none`; a missing marker is reported as a failure rather than a report.
+
+### What a CLI Worker cannot do
+
+It has no LofiBot tools, so **no `request_approval`, no `schedule_follow_up`, no memory tools**.
+Approvals and timed follow-ups must go through the Router (`manage_routine`) or the built-in
+Worker. It also runs **outside LofiBot's sandbox**, with your own CLI permissions, login, global
+`agents.md` and skills. With the default `acceptEdits` it cannot run shell commands that need
+approval; see the permission note above before loosening it.
+
 ## Status
 
-This slice is the session executor and its commands, verified against the real `claude`
-2.1.325 and `codex-cli` 0.164.0 binaries (flags, stdin delivery, error paths) but **not yet
-with a logged-in model**. It is **not yet wired in as the Worker backend**: Router tickets
-still run the built-in Worker. Wiring means turning a session result into a gated
-`report_to_router`, tracing CLI events, and re-attaching sessions at startup.
+Verified against fake CLIs that emit the event shapes captured from the real binaries, and
+against the real `claude` 2.1.325 and `codex-cli` 0.164.0 for flags, stdin delivery and error
+paths. **Not yet run with a logged-in model.**

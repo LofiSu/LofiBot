@@ -66,6 +66,8 @@ import { sendResidentPreview, type DesktopPreviewLease } from './harness/residen
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
+import { CliWorkers } from './harness/cli-worker.ts'
+import { AgentCliRunner, agentCliConfig, agentCliWorkerEnabled, resolveExecutable } from './env/agent-cli.ts'
 import { loadRoutines, nextRoutineDue, normalizeRoutines, RoutineScheduler, type RoutineSchedulerOptions, type RoutineSpec } from './harness/routines.ts'
 import {
   loadProactiveConfig,
@@ -1983,6 +1985,7 @@ export class Runtime {
         } catch (error) {
           log.info(`[timer] cancellation will be retried at due time ticketId=${ticket.id}: ${error instanceof Error ? error.message : String(error)}`)
         }
+        late.harness?.ticketEnded(ticket.id)
         // Capacity first, then let the scheduler start a queued Worker, but
         // only after the Engine transaction has committed the terminal state.
         releaseMesh(ticket.id)
@@ -2126,19 +2129,42 @@ export class Runtime {
       publishFeaturePr,
       ...(browserErrands ? { browserErrands } : {}),
     })
+    const assignmentStarted = (ticketId: string, assignmentId: string, sessionId: string): void => {
+      browserErrands?.beginAssignment(sessionId, assignmentId)
+      engine.assignmentStarted(ticketId, assignmentId, sessionId)
+    }
+    const assignmentPlaced = (ticketId: string, assignmentId: string, node: string): void => {
+      engine.assignmentPlaced(ticketId, assignmentId, node, placement.remote?.get(node)?.peerId)
+    }
+    // Agent CLI Worker backend: opt-in by configuration, with the built-in Worker as fallback
+    // when the CLI is not configured or its executable cannot be found.
+    let agentCli: CliWorkers | undefined
+    if (agentCliWorkerEnabled(baseEnv)) {
+      const config = agentCliConfig(baseEnv)
+      const found = resolveExecutable(config.command ?? config.kind, baseEnv)
+      if (!found) log.info(`[agent-cli] ${config.command ?? config.kind} not found on PATH; using the built-in Worker`)
+      else {
+        agentCli = new CliWorkers({
+          runner: new AgentCliRunner({
+            dir: path.join(opts.home, 'agent-sessions'), env: baseEnv, log: line => log.info(line),
+            onEvent: key => late.harness?.cliActivity(key),
+          }),
+          config: { ...config, command: found },
+          workspace: ticketId => path.join(opts.home, 'agent-workspaces', ticketId),
+          store, tools, tracing, redact, log: line => log.info(line), assignmentStarted, assignmentPlaced,
+        })
+        log.info(`[agent-cli] Workers run as ${config.kind} sessions (${found})`)
+      }
+    }
     const harness = new Harness({
       tracing,
       model,
       models,
       tools,
       store,
-      assignmentStarted: (ticketId, assignmentId, sessionId) => {
-        browserErrands?.beginAssignment(sessionId, assignmentId)
-        engine.assignmentStarted(ticketId, assignmentId, sessionId)
-      },
-      assignmentPlaced: (ticketId, assignmentId, node) => {
-        engine.assignmentPlaced(ticketId, assignmentId, node, placement.remote?.get(node)?.peerId)
-      },
+      ...(agentCli ? { agentCli } : {}),
+      assignmentStarted,
+      assignmentPlaced,
       journal,
       metrics,
       redact,
@@ -2796,6 +2822,7 @@ export class Runtime {
     try {
       this.armResidentRouters()
       this.recoverInterrupted()
+      this.harness.recoverCliWorkers()
       this.harness.recoverReportDeliveries()
       this.store.withInboxRun(runId, () => this.workflowDispatch?.recover())
       this.cleanupDirectConversationThreads()
@@ -4231,6 +4258,9 @@ export class Runtime {
       // survive finish().
       this.localAgents?.killAll()
       this.browserErrands?.killAll()
+      // Agent CLI sessions are deliberately NOT killed: they run detached, keep their state
+      // on disk, and the next start re-attaches. Only this process stops watching them.
+      this.harness.detachCliWorkers()
       await this.inboxDrain
       await this.startupRecovery
       await this.assessmentsSettled()
