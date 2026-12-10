@@ -1584,6 +1584,7 @@ fn library(
                                                     .truncate(),
                                                 );
                                             nsh_core::element::view()
+                                                .group()
                                                 .flex_row()
                                                 .items_center()
                                                 .child(preview)
@@ -1593,6 +1594,9 @@ fn library(
                                                         .w(px(36.0))
                                                         .h(px(36.0))
                                                         .flex_shrink_0()
+                                                        .opacity(move || -> f32 { if starred() { 1.0 } else { 0.0 } })
+                                                        .group_hover(|style| style.opacity(1.0))
+                                                        .group_focus_within(|style| style.opacity(1.0))
                                                         .items_center()
                                                         .justify_center()
                                                         .accessibility_label(move || entry.with(|file| {
