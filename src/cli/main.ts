@@ -1,3 +1,4 @@
+import { runAgentCommand } from './agent-command.ts'
 import { randomUUID } from 'node:crypto'
 import type { ManagedRoutine } from '../harness/managed-routines.ts'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
@@ -206,6 +207,7 @@ function help(): void {
   pnpm lofibot retry <ticketId> # new Assignment on the same Ticket
   pnpm lofibot status
   pnpm lofibot health
+  pnpm lofibot agent <start|continue|status|events|cancel|open>   # resumable Claude Code / Codex sessions
   pnpm lofibot always-on <pause|resume>
   pnpm lofibot serve [--imessage] [--feishu] [--handle <id>] [--chat <id>]
                             [--allow-any] [--allow-groups] [--interval <ms>]
@@ -716,6 +718,10 @@ async function main(): Promise<void> {
     })
     for (const line of report.lines) console.log(line)
     process.exitCode = report.code
+    return
+  }
+  if (cmd === 'agent') {
+    process.exitCode = await runAgentCommand(process.argv.slice(3), { home, env: process.env, out: line => console.log(line) })
     return
   }
   if (cmd === 'serve') {

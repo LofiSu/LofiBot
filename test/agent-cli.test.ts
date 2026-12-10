@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -223,5 +224,75 @@ describe('Codex sessions', () => {
     const bad = setup({ FAKE_MODE: 'failed' }); const b = bad.make()
     b.start('c', bad.work, 'x', bad.cfg('codex'))
     expect(await b.done('c')).toMatchObject({ state: 'failed', error: 'model unavailable' })
+  })
+})
+
+describe('sessions without a watching process', () => {
+  it('settles a finished detached turn when someone later asks for its status', async () => {
+    const t = setup(); const starter = t.make()
+    starter.start('s', t.work, 'task', t.cfg('claude'))
+    starter.detach() // the `lofibot agent start` process exits right after launching
+    await new Promise(resolve => setTimeout(resolve, 800)) // the CLI finishes with nobody watching
+    const reader = t.make() // a later `lofibot agent status`
+    expect(reader.info('s')).toMatchObject({ state: 'completed', turns: 1, result: 'done: task' })
+    expect(reader.events('s').map(event => event.type)).toEqual(['session', 'text', 'tool_call', 'tool_result', 'result'])
+    expect(reader.list().map(info => info.key)).toEqual(['s'])
+  })
+
+  it('times out a hung turn even when only a later reader notices', async () => {
+    const t = setup({ FAKE_MODE: 'hang' }); const starter = t.make()
+    starter.start('s', t.work, 'task', t.cfg('claude', { timeoutMs: 400 }))
+    starter.detach()
+    await new Promise(resolve => setTimeout(resolve, 700))
+    expect(t.make().info('s')).toMatchObject({ state: 'failed', error: expect.stringContaining('timed out') })
+  })
+
+  it('keeps one ordered copy of every event when two processes read the same session at once', async () => {
+    const t = setup({ FAKE_MODE: 'slow' }); const watcher = t.make()
+    watcher.start('s', t.work, 'task', t.cfg('claude'))
+    const reader = spawn(process.execPath, ['--import', 'tsx', path.resolve('test/helpers/agent-cli-reader.ts'), path.join(t.root, 'sessions'), 's', '2500'], { stdio: ['ignore', 'pipe', 'inherit'] })
+    let out = ''
+    reader.stdout.on('data', chunk => { out += String(chunk) })
+    const info = await watcher.done('s')
+    await new Promise<void>(resolve => reader.on('exit', () => resolve()))
+    expect(info.state).toBe('completed')
+    expect(JSON.parse(out).state).toBe('completed')
+    const events = watcher.events('s')
+    expect(events.map(event => event.seq)).toEqual(events.map((_, index) => index + 1))
+    expect(events.filter(event => event.type === 'result')).toHaveLength(1)
+    expect(events).toHaveLength(5)
+    expect(watcher.info('s')?.usage).toEqual({ input: 10, output: 5 }) // not double-counted
+  })
+
+  it('does not lose a cancel to a concurrent reader', async () => {
+    const t = setup({ FAKE_MODE: 'hang' }); const runner = t.make()
+    runner.start('s', t.work, 'task', t.cfg('claude'))
+    const reader = spawn(process.execPath, ['--import', 'tsx', path.resolve('test/helpers/agent-cli-reader.ts'), path.join(t.root, 'sessions'), 's', '1500'], { stdio: ['ignore', 'ignore', 'inherit'] })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    runner.cancel('s')
+    expect((await runner.done('s')).state).toBe('cancelled')
+    await new Promise<void>(resolve => reader.on('exit', () => resolve()))
+    expect(t.make().info('s')?.state).toBe('cancelled')
+  })
+
+  it('does not append the same output twice when a second reader arrives mid-read (deterministic)', async () => {
+    const t = setup({ FAKE_MODE: 'slow' })
+    const dir = path.join(t.root, 'sessions')
+    let other: AgentCliRunner | undefined
+    let armed = false
+    const env = { PATH: process.env.PATH, HOME: t.root, SECRET_TOKEN: 's3cret', FAKE_MODE: 'slow' }
+    const first = new AgentCliRunner({ dir, env, beforeOffsetCommit: () => { if (armed) { armed = false; other!.info('s') } } })
+    other = new AgentCliRunner({ dir, env })
+    runners.push(first, other)
+    first.start('s', t.work, 'task', t.cfg('claude'))
+    first.detach() // only explicit info() calls advance the session, so the interleaving is exact
+    await new Promise(resolve => setTimeout(resolve, 300)) // the CLI has printed its init line only
+    armed = true
+    first.info('s') // reads the init line; the second reader arrives before the offset is committed
+    expect(first.events('s').map(event => event.type)).toEqual(['session'])
+    const final = await (async () => { for (let i = 0; i < 60; i++) { const info = first.info('s'); if (info?.state !== 'running') return info; await new Promise(resolve => setTimeout(resolve, 50)) } })()
+    expect(final?.state).toBe('completed')
+    expect(first.events('s').map(event => event.seq)).toEqual([1, 2, 3, 4, 5])
+    expect(first.info('s')?.usage).toEqual({ input: 10, output: 5 })
   })
 })

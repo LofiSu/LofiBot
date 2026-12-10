@@ -77,7 +77,6 @@ interface Stored extends AgentCliSessionInfo {
   config: AgentCliConfig
   outOffset: number
   seq: number
-  cancelled?: boolean
   turnStartedAt?: number
 }
 
@@ -180,10 +179,12 @@ export interface AgentCliRunnerOptions {
   /** Called once when a turn ends, however it ended. */
   onTurnEnd?: (info: AgentCliSessionInfo) => void
   log?: (line: string) => void
+  /** Test seam: runs inside the window between appending events and committing the read offset. */
+  beforeOffsetCommit?: (key: string) => void
 }
 
 export class AgentCliRunner {
-  private readonly active = new Map<string, { timer: NodeJS.Timeout; deadline?: NodeJS.Timeout; waiters: Array<(info: AgentCliSessionInfo) => void>; lastText: string; polling: boolean }>()
+  private readonly active = new Map<string, { timer: NodeJS.Timeout; waiters: Array<(info: AgentCliSessionInfo) => void>; lastText: string; polling: boolean }>()
   private readonly env: NodeJS.ProcessEnv
   constructor(private readonly options: AgentCliRunnerOptions) {
     this.env = options.env ?? process.env
@@ -204,11 +205,12 @@ export class AgentCliRunner {
     fs.renameSync(file + '.tmp', file)
   }
   private publicInfo(stored: Stored): AgentCliSessionInfo {
-    const { config: _config, outOffset: _offset, seq: _seq, cancelled: _cancelled, turnStartedAt: _started, ...info } = stored
+    const { config: _config, outOffset: _offset, seq: _seq, turnStartedAt: _started, ...info } = stored
     return info
   }
 
   info(key: string): AgentCliSessionInfo | undefined {
+    this.reconcile(key)
     const stored = this.read(key)
     return stored ? this.publicInfo(stored) : undefined
   }
@@ -276,7 +278,7 @@ export class AgentCliRunner {
       this.write(stored)
       throw new UserError('could not start the agent process')
     }
-    Object.assign(stored, { state: 'running' as const, turns: turn, pid: child.pid, outOffset: 0, error: undefined, exitCode: undefined, turnStartedAt: Date.now(), cancelled: false })
+    Object.assign(stored, { state: 'running' as const, turns: turn, pid: child.pid, outOffset: 0, error: undefined, exitCode: undefined, turnStartedAt: Date.now() })
     this.write(stored)
     this.options.log?.(`[agent-cli] turn start key=${stored.key} kind=${config.kind} turn=${turn} pid=${child.pid ?? '-'}`)
     this.watch(stored.key)
@@ -287,11 +289,8 @@ export class AgentCliRunner {
     if (this.active.has(key)) return
     const stored = this.read(key)
     if (!stored) return
-    const entry = { waiters: [] as Array<(info: AgentCliSessionInfo) => void>, lastText: '', polling: false, timer: undefined as unknown as NodeJS.Timeout, deadline: undefined as NodeJS.Timeout | undefined }
+    const entry = { waiters: [] as Array<(info: AgentCliSessionInfo) => void>, lastText: '', polling: false, timer: undefined as unknown as NodeJS.Timeout }
     entry.timer = setInterval(() => this.poll(key), POLL_MS)
-    const limit = Math.min(MAX_AGENT_CLI_TIMEOUT_MS, stored.config.timeoutMs ?? DEFAULT_AGENT_CLI_TIMEOUT_MS)
-    const spent = stored.turnStartedAt ? Date.now() - stored.turnStartedAt : 0
-    entry.deadline = setTimeout(() => this.settle(key, 'failed', `agent turn timed out after ${Math.round(limit / 1000)}s`, true), Math.max(1, limit - spent))
     this.active.set(key, entry)
   }
 
@@ -300,18 +299,64 @@ export class AgentCliRunner {
     if (!entry || entry.polling) return
     entry.polling = true
     try {
-      const stored = this.read(key)
-      if (!stored || stored.state !== 'running') return void this.release(key)
-      this.drain(stored)
-      const turnExit = path.join(this.folder(key), `turn-${stored.turns}.exit`)
-      const exited = fs.existsSync(turnExit) || (stored.pid !== undefined && !alive(stored.pid))
-      if (exited) {
-        this.drain(this.read(key) ?? stored) // pick up lines written between the last read and exit
-        this.finish(key)
+      this.reconcile(key)
+      // `settle` removes the entry (and wakes its waiters) when this process ended the turn.
+      // Otherwise another process may have ended it; its waiters here must still be woken.
+      if (this.active.get(key) === entry) {
+        const latest = this.read(key)
+        if (!latest || latest.state !== 'running') {
+          const waiters = entry.waiters.splice(0)
+          this.release(key)
+          if (latest) {
+            const info = this.publicInfo(latest)
+            try { this.options.onTurnEnd?.(info) } catch { /* observer failure never changes the session */ }
+            for (const waiter of waiters) waiter(info)
+          }
+        }
       }
     } catch (error) {
       this.options.log?.(`[agent-cli] poll failed key=${key}: ${error instanceof Error ? error.message : String(error)}`)
     } finally { entry.polling = false }
+  }
+
+  /**
+   * One advance of a session: read new output, then settle the turn if the CLI exited or
+   * ran out of time. Safe with no watcher (a `lofibot agent status` after the starter
+   * exited) and across processes: a per-session lock stops two readers from both
+   * appending the same bytes or overwriting a cancel flag.
+   */
+  private reconcile(key: string): void {
+    if (!fs.existsSync(path.join(this.folder(key), 'session.json'))) return
+    this.locked(key, () => {
+      const stored = this.read(key)
+      if (!stored || stored.state !== 'running') return
+      this.drain(stored)
+      const fresh = this.read(key) ?? stored
+      const exited = fs.existsSync(path.join(this.folder(key), `turn-${fresh.turns}.exit`)) || (fresh.pid !== undefined && !alive(fresh.pid))
+      if (exited) {
+        this.drain(this.read(key) ?? fresh) // lines written between the last read and exit
+        this.finish(key)
+        return
+      }
+      const limit = Math.min(MAX_AGENT_CLI_TIMEOUT_MS, fresh.config.timeoutMs ?? DEFAULT_AGENT_CLI_TIMEOUT_MS)
+      if (fresh.turnStartedAt && Date.now() - fresh.turnStartedAt > limit) this.settle(key, 'failed', `agent turn timed out after ${Math.round(limit / 1000)}s`, true)
+    })
+  }
+
+  /** Run `fn` holding the session lock, or return without running it if another process has it. */
+  private locked<T>(key: string, fn: () => T, waitMs = 0): T | undefined {
+    const lock = path.join(this.folder(key), 'lock')
+    const deadline = Date.now() + waitMs
+    for (;;) {
+      try { fs.mkdirSync(lock, { mode: 0o700 }); break } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        // A reader that died mid-turn must not wedge the session forever.
+        try { if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) { fs.rmdirSync(lock); continue } } catch { /* released meanwhile */ }
+        if (Date.now() >= deadline) return undefined
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+      }
+    }
+    try { return fn() } finally { try { fs.rmdirSync(lock) } catch { /* already removed */ } }
   }
 
   /** Read newly written complete lines, persist their events, advance the offset. */
@@ -342,6 +387,7 @@ export class AgentCliRunner {
       }
       try { this.options.onEvent?.(stored.key, event) } catch { /* observers must not break the stream */ }
     }
+    this.options.beforeOffsetCommit?.(stored.key)
     stored.outOffset += cut + 1
     this.write(stored)
   }
@@ -359,7 +405,8 @@ export class AgentCliRunner {
     stored.exitCode = exitCode
     let state: AgentCliState
     let error: string | undefined
-    if (stored.cancelled) { state = 'cancelled'; error = 'cancelled by the owner' }
+    // The cancel mark is its own file: a flag inside session.json could be lost to a concurrent rewrite.
+    if (fs.existsSync(path.join(folder, `turn-${stored.turns}.cancel`))) { state = 'cancelled'; error = 'cancelled by the owner' }
     else if (terminal) {
       // The CLI can exit 0 while reporting a failure (e.g. not logged in), so the result decides.
       state = terminal.isError ? 'failed' : 'completed'
@@ -395,7 +442,6 @@ export class AgentCliRunner {
     const entry = this.active.get(key)
     if (!entry) return
     clearInterval(entry.timer)
-    if (entry.deadline) clearTimeout(entry.deadline)
     this.active.delete(key)
   }
 
@@ -404,8 +450,7 @@ export class AgentCliRunner {
     const stored = this.read(key)
     if (!stored) throw new UserError(`unknown agent session ${key}`)
     if (stored.state !== 'running') return this.publicInfo(stored)
-    stored.cancelled = true
-    this.write(stored)
+    fs.writeFileSync(path.join(this.folder(key), `turn-${stored.turns}.cancel`), new Date().toISOString(), { mode: 0o600 })
     killGroup(stored.pid)
     this.watch(key)
     // Escalate if the CLI ignores SIGTERM.
