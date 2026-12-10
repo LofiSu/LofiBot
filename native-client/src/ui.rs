@@ -54,7 +54,7 @@ pub(crate) fn icon(kind: Icon, size: f32) -> impl IntoElement {
     icon_color(kind, size, "#292929")
 }
 
-fn icon_color(kind: Icon, size: f32, stroke: &'static str) -> impl IntoElement {
+pub(crate) fn icon_color(kind: Icon, size: f32, stroke: &'static str) -> impl IntoElement {
     let path = match kind {
         Icon::File => "<path d='M6 3h8l4 4v14H6zM14 3v5h4M9 13h6m-6 4h6'/>",
         Icon::Media => {

@@ -1377,15 +1377,15 @@ fn library(
         .flex_row()
         .items_center()
         .px_3()
-        .gap_2()
-        .child(ui::icon(ui::Icon::Search, 16.0))
+        .gap_3()
+        .child(ui::icon_color(ui::Icon::Search, 16.0, "#808080"))
         .child(
             input()
                 .flex_1()
                 .min_w(px(0.0))
                 .h(px(34.0))
                 .placeholder("搜索")
-                .placeholder_color(ui::placeholder())
+                .placeholder_color(nsh_core::color::rgb(0x808080))
                 .text_size(px(13.0))
                 .value(move || query.get())
                 .on_change(move |value: &str| query.set(value.to_owned())),
