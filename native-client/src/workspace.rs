@@ -153,6 +153,9 @@ pub(crate) fn view(
         .child(when(
             move || state.with(|s| s.image_preview.is_some()),
             move || {
+                let marking = signal(false);
+                let drawing = signal(Vec::<Vec<(f32, f32)>>::new());
+                let dragging = signal(false);
                 nsh_core::element::view()
                     .flex_1()
                     .min_h(px(0.0))
@@ -185,6 +188,21 @@ pub(crate) fn view(
                                 text(move || state.with(|s| s.media_status.clone()))
                                     .text_color(ui::secondary()),
                             )
+                            .child(
+                                ui::pill("标注图片", move || {
+                                    marking.update(|enabled| *enabled = !*enabled);
+                                    dragging.set(false);
+                                })
+                                .style_when(marking, |style| style.bg(ui::selected())),
+                            )
+                            .child(when(marking, move || {
+                                ui::pill("撤销标注", move || {
+                                    drawing.update(|strokes| {
+                                        strokes.pop();
+                                    })
+                                })
+                                .disabled(move || drawing.with(|strokes| strokes.is_empty()))
+                            }))
                             .child(ui::pill("下载媒体", {
                                 let save_media = save_media.clone();
                                 move || {
@@ -226,13 +244,21 @@ pub(crate) fn view(
                             })),
                     )
                     .child(
-                        image(move || {
-                            state.with(|s| s.image_preview.clone().unwrap_or_else(|| "".into()))
-                        })
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .w_full()
-                        .object_fit(nsh_core::ResizeMode::Contain),
+                        nsh_core::element::view()
+                            .relative()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .child(
+                                image(move || {
+                                    state.with(|s| {
+                                        s.image_preview.clone().unwrap_or_else(|| "".into())
+                                    })
+                                })
+                                .w_full()
+                                .h_full()
+                                .object_fit(nsh_core::ResizeMode::Contain),
+                            )
+                            .child(crate::markup::overlay(marking, drawing, dragging)),
                     )
             },
         ))
