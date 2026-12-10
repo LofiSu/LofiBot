@@ -2812,7 +2812,7 @@ export class Runtime {
     let failed = false
     try {
       await this.assessmentsSettled()
-      await this.harness.jobsSettled()
+      await this.harness.routingSettled()
       await this.workflowDispatch?.drain()
     } catch (error) {
       failed = true
@@ -3656,7 +3656,9 @@ export class Runtime {
         else evaluate()
       }
       await this.assessmentsSettled()
-      await this.harness.jobsSettled()
+      // Router decisions only. Workers keep running after the event is acknowledged, so a
+      // long task never holds the owner inbox; startup recovery re-runs interrupted ones.
+      await this.harness.routingSettled()
       await this.workflowDispatch?.drain()
       const now = Date.now()
       if (retries.length || deferred.length) {

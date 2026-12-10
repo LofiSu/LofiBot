@@ -38,6 +38,7 @@ if (mode === 'seed') {
   await advance
   await runtime.drainInbox()
   await runtime.drainInbox()
+  await runtime.jobsSettled() // the recovered job is stopped by Worker-phase settling, not by the inbox
   const jobs = runtime.store.listJobs().map(job => ({ id: job.id, status: job.status }))
   const recovered = recoveryCalls > 0
   await runtime.finish()

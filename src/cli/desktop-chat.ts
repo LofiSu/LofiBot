@@ -182,6 +182,10 @@ export async function chatTurn(
       throw new Error('The Agent did not accept this message.')
     }
     await runtime.assessmentsSettled()
+    // The inbox now acknowledges an event once the Router has decided. This protocol is one
+    // request/response per turn, so it still waits for the turn's work to finish. Replying
+    // first and pushing the Worker's result later needs a desktop protocol change.
+    await runtime.jobsSettled()
     if (collectError) throw collectError
     collect()
     const pendingApproval = [...ids].filter(id => {

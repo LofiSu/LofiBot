@@ -191,6 +191,7 @@ it('reuses the stored job id when an interrupted run is retried', async () => {
     runtime.store.recoverInboxRuns(() => false, Date.now())
     runtime.start({ inbox: true })
     await runtime.drainInbox()
+    await runtime.jobsSettled() // the recovered job is stopped by Worker-phase settling, not by the inbox
     expect(runtime.store.listJobs().map(item => [item.id, item.status])).toEqual([[job.id, 'stopped']])
   } finally {
     await runtime.finish()
@@ -319,6 +320,7 @@ it('delivers a persisted job completion even after the job is already succeeded'
     runtime.start({ inbox: true })
     await runtime.drainInbox()
     await runtime.drainInbox()
+    await runtime.jobsSettled() // the persisted completion runs as Worker-phase work
     expect(completions).toEqual([`JOB_DONE\njobId=${job.id}`])
     expect(runtime.store.getDoc('job_completion', job.id)).toBeUndefined()
   } finally {

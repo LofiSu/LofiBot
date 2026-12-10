@@ -250,6 +250,7 @@ it('recovers approval reply provenance for a pending Inbox job after reopen', as
     runtime = Runtime.create({ home, model, env: {}, jobDelayMs: 0 })
     runtime.start({ inbox: true })
     await runtime.drainInbox()
+    await runtime.jobsSettled() // recovered job completions are Worker-phase work, not inbox work
     expect(runtime.store.listReplies().map(reply => reply.id).sort()).toEqual(['reply_approval', 'reply_ordinary'])
     expect(runtime.store.listApprovalContinuationReplies(ticketId, approvalId)).toEqual([
       { id: 'reply_approval', text: 'approval', createdAt: at },
@@ -290,7 +291,7 @@ it('records a failed approval continuation when the resumed worker model fails',
     runtime.store.putDoc('ticket', id, ticket)
     runtime.store.putDoc('disposition', ticket.originTriggerId, { fanout: [id], shards: ['default'], at } satisfies Disposition)
     const frames: object[] = []
-    const drain = vi.spyOn(runtime.harness, 'jobsSettled').mockRejectedValueOnce(new Error('fixture drain interrupted'))
+    const drain = vi.spyOn(runtime.harness, 'routingSettled').mockRejectedValueOnce(new Error('fixture drain interrupted'))
     await runDesktopApprovalRequest(runtime, 'desktop-local', {
       type: 'approval.decide', requestId: 'decide', taskId: id, approvalId, actionId, decision: 'approved',
     }, frame => frames.push(frame))

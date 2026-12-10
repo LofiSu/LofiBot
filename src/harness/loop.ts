@@ -187,6 +187,11 @@ export function conversationPromptFor(envelope: Ticket, trigger: Trigger, extraL
 export class Harness {
   private readonly chains = new Map<string, Promise<void>>()
   private inflight: Promise<void>[] = []
+  /**
+   * Router-phase work for delivered tickets. The owner inbox waits for this, never for
+   * Worker execution: a long task must not hold the Router or the next message.
+   */
+  private routing = new Set<Promise<void>>()
   private settling?: Promise<void>
   private readonly running = new Set<string>()
   private readonly pendingJobs: Promise<void>[] = []
@@ -382,6 +387,8 @@ export class Harness {
         )))
       }
     }
+    // Only the Router decisions are inbox-blocking; the Worker below runs behind them.
+    this.trackRouting(chain)
     const work = chain
       .then(startWorker)
       .then(() => undefined)
@@ -1058,6 +1065,26 @@ export class Harness {
       if (failed && failed.status === 'rejected') throw failed.reason
     }
     if (this.inflight.length > 0) throw new Error('harness settle did not settle')
+  }
+
+  private trackRouting(work: Promise<void>): void {
+    this.routing.add(work)
+    const release = (): void => { this.routing.delete(work) }
+    work.then(release, release)
+  }
+
+  /**
+   * Wait until every delivered ticket's Router turns are done, without waiting for
+   * the Workers they started. A Router failure still rejects so the inbox event retries.
+   */
+  async routingSettled(): Promise<void> {
+    for (let wave = 0; wave < 40; wave += 1) {
+      if (this.routing.size === 0) return
+      const results = await Promise.allSettled([...this.routing])
+      const failed = results.find(result => result.status === 'rejected')
+      if (failed && failed.status === 'rejected') throw failed.reason
+    }
+    throw new Error('router turns did not settle')
   }
 
   private track(work: Promise<void>): Promise<void> {
