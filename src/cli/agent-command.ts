@@ -1,11 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
-import { AgentCliRunner, agentCliConfig, oneOf, type AgentCliEvent, type AgentCliKind, type AgentCliSessionInfo } from '../env/agent-cli.ts'
+import { AGENT_CLI_KINDS, AgentCliRunner, agentCliConfig, agentCliOpenCommand, oneOf, type AgentCliEvent, type AgentCliKind, type AgentCliSessionInfo } from '../env/agent-cli.ts'
 
 export { agentCliConfig }
 
-export const AGENT_USAGE = `lofibot agent start <key> [--dir <path>] [--kind claude|codex] [--model <m>] [--permission-mode <m>]
+export const AGENT_USAGE = `lofibot agent start <key> [--dir <path>] [--kind claude|codex|opencode|hermes|deepseek|pi] [--model <m>] [--permission-mode <m>]
                      [--sandbox read-only|workspace-write|danger-full-access] [--timeout-min <n>] [--wait] <task...|->
 lofibot agent continue <key> [--wait] <text...|->   send a follow-up to the same CLI session
 lofibot agent status [key] [--json]                  one session, or all of them
@@ -41,9 +41,9 @@ export function agentSessionsDir(home: string): string { return path.join(home, 
 
 /** The command that continues this exact conversation in the CLI's own interface. */
 export function agentOpenCommand(info: AgentCliSessionInfo): string {
-  if (!info.cliSessionId) throw new UserError('this session never reported a CLI session id, so it cannot be opened yet')
+  if (!info.cliSessionId && !info.cliSessionName) throw new UserError('this session never reported a CLI session id, so it cannot be opened yet')
   const quoted = `'${info.cwd.replace(/'/g, `'\\''`)}'`
-  return `cd ${quoted} && ${info.kind === 'claude' ? 'claude --resume' : 'codex resume'} ${info.cliSessionId}`
+  return `cd ${quoted} && ${agentCliOpenCommand(info)}`
 }
 
 function describe(info: AgentCliSessionInfo): string {
@@ -79,7 +79,7 @@ export async function runAgentCommand(args: string[], io: AgentCommandIo): Promi
       const timeoutMin = values.has('--timeout-min') ? Number(values.get('--timeout-min')) : undefined
       if (timeoutMin !== undefined && (!Number.isFinite(timeoutMin) || timeoutMin <= 0)) throw new UserError('--timeout-min must be a positive number')
       const config = agentCliConfig(io.env, {
-        ...(values.has('--kind') ? { kind: oneOf(values.get('--kind'), ['claude', 'codex'] as const, '--kind') as AgentCliKind } : {}),
+        ...(values.has('--kind') ? { kind: oneOf(values.get('--kind'), AGENT_CLI_KINDS, '--kind') as AgentCliKind } : {}),
         ...(values.has('--model') ? { model: values.get('--model') } : {}),
         ...(values.has('--permission-mode') ? { permissionMode: values.get('--permission-mode') } : {}),
         ...(values.has('--sandbox') ? { sandbox: oneOf(values.get('--sandbox'), ['read-only', 'workspace-write', 'danger-full-access'] as const, '--sandbox') } : {}),

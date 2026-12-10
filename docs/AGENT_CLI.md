@@ -1,7 +1,9 @@
 # Resumable Agent CLI sessions
 
-`lofibot agent` runs Claude Code (default) or Codex headless as a **session you can
-inspect and continue**, instead of a black-box loop inside the framework.
+`lofibot agent` runs an external coding agent headless as a **session you can inspect and
+continue**, instead of a black-box loop inside the framework. Supported: **Claude Code**
+(default), **Codex CLI**, **OpenCode**, **Hermes Agent**, **DeepSeek** (CodeWhale, formerly
+DeepSeek TUI) and **Pi**. Pick one with `--kind` or `LOFIBOT_AGENT_CLI`.
 
 ```bash
 lofibot agent start daily-report --dir ~/work/reports "write today's A-share close report"
@@ -34,20 +36,28 @@ from stdin.
 
 | Variable | Meaning |
 | --- | --- |
-| `LOFIBOT_AGENT_CLI` | `claude` (default) or `codex` |
-| `LOFIBOT_AGENT_CLI_COMMAND` | executable name or absolute path |
-| `LOFIBOT_AGENT_CLI_MODEL` | model passed to the CLI |
-| `LOFIBOT_AGENT_CLI_PERMISSION` | Claude `--permission-mode`, default `acceptEdits` |
+| `LOFIBOT_AGENT_CLI` | `claude` (default), `codex`, `opencode`, `hermes`, `deepseek` or `pi` |
+| `LOFIBOT_AGENT_CLI_COMMAND` | executable name or absolute path (default: `claude`, `codex`, `opencode`, `hermes`, `codewhale` then `deepseek`, `pi`) |
+| `LOFIBOT_AGENT_CLI_MODEL` | model passed to the CLI, in that CLI's own format |
+| `LOFIBOT_AGENT_CLI_PERMISSION` | see the permission table below |
 | `LOFIBOT_AGENT_CLI_SANDBOX` | Codex sandbox, default `workspace-write` |
 | `LOFIBOT_AGENT_CLI_ENV` | comma-separated variable names to pass through, e.g. `ANTHROPIC_API_KEY` |
 
 The child gets only the base environment allowlist plus the names listed above. It uses the
 real `HOME`, so the CLI's own login and session store are what `continue` resumes.
 
-**Unattended permission:** headless runs cannot answer permission prompts. With the default
-`acceptEdits`, Claude Code edits files but denies shell commands that need approval. Setting
-`bypassPermissions` or Codex `danger-full-access` lets it act freely; do that only in a
-workspace you are prepared to lose.
+**Unattended permission:** headless runs cannot answer permission prompts, so each CLI needs a
+stance chosen up front. Loosening it lets the agent act freely; do that only in a workspace you
+are prepared to lose.
+
+| CLI | Default | How to loosen |
+| --- | --- | --- |
+| Claude Code | `--permission-mode acceptEdits`: edits files, denies shell commands that need approval | `bypassPermissions` |
+| Codex | sandbox `workspace-write` | `LOFIBOT_AGENT_CLI_SANDBOX=danger-full-access` |
+| OpenCode | its own configured permissions | `bypassPermissions` adds `--auto` |
+| DeepSeek (CodeWhale) | `--permission-mode accept-edits` | `full-access` |
+| Hermes | **no** `--yolo`, so approvals use Hermes' own policy (see the note below) | `bypassPermissions` adds `--yolo` |
+| Pi | none: Pi never asks for approval and runs with your full user permissions | not applicable |
 
 ## As the Worker backend
 
@@ -81,8 +91,40 @@ Worker. It also runs **outside LofiBot's sandbox**, with your own CLI permission
 `agents.md` and skills. With the default `acceptEdits` it cannot run shell commands that need
 approval; see the permission note above before loosening it.
 
+## Per-CLI notes and what was verified
+
+All six take the task on **stdin** (Hermes via `--query-file -`), and all stream JSON events
+that are normalized the same way. "Verified" means observed against the real binary on this
+host; "from docs" means taken from the vendor's documentation only.
+
+| CLI (version tested) | Session | Verified against the real binary | Not verified |
+| --- | --- | --- | --- |
+| Claude Code 2.1.325 | id chosen by LofiBot (`--session-id` / `--resume`) | flags, stdin, init/result events, not-logged-in result (exit 0 with `is_error`) | a logged-in run |
+| Codex CLI 0.164.0 | id reported in `thread.started` (`exec resume`) | flags, stdin, 401 reconnect events, `turn.failed` | a logged-in run |
+| OpenCode 1.19.0 | id reported on every event (`-s`) | **a full live run**: tool call, file written, resume remembered the earlier turn, usage, bad-model error, bad-session error | permission prompts (none arose) |
+| Pi 1.4.0 | id chosen by LofiBot (`--session-id` creates or reuses) | flags, stdin delivery, session header, a 401: the **process exits 0** and only `stopReason:"error"` shows it | tool and success events (from docs) |
+| Hermes 1.0.0 | named after the ticket and this LofiBot home (`-c <name> --create-if-missing`) | flags, stdin via `--query-file -`, init/result events, same name reuses the session, a different name does not | tool and message events, behaviour of approval prompts without `--yolo` |
+| DeepSeek / CodeWhale 0.10.5 | id reported in `provider_request_receipt` (`--resume`) | flags, **stdin delivery (checked by hashing the prompt it reports)**, receipt/error/terminal-metadata/done events with a deliberately fake key | **the whole success path**: needs a DeepSeek key |
+
+**DeepSeek / CodeWhale is experimental.** Its answer text and success value of `stop_reason`
+are undocumented, so the adapter accepts the common text-event shapes. If it cannot find the
+answer, the turn is reported as a failure and says so, rather than reporting an empty success.
+It also has usage reporting **on by default**; turn it off with `codewhale config set telemetry false`.
+
+**Hermes:** without `--yolo`, a headless run that needs approval may wait on a prompt nobody can
+answer until the turn timeout (30 minutes by default). Set a shorter `--timeout-min`, or opt in
+with `bypassPermissions` only in a disposable workspace. Hermes also writes its own session store
+under `~/.hermes`; sessions are named with a hash of this LofiBot home so two homes never resume
+each other's session.
+
+**Pi:** it exits 0 on a provider error. The adapter therefore decides success from the last
+assistant message's `stopReason` and `agent_settled`, never from the exit code.
+
+`agent open <key>` prints the right command for each CLI (`claude --resume`, `codex resume`,
+`opencode -s`, `pi --session`, `codewhale resume`, `hermes --resume`).
+
 ## Status
 
-Verified against fake CLIs that emit the event shapes captured from the real binaries, and
-against the real `claude` 2.1.325 and `codex-cli` 0.164.0 for flags, stdin delivery and error
-paths. **Not yet run with a logged-in model.**
+The executor, the commands and the Worker backend are tested with fake CLIs that print the
+captured event shapes, plus real runs described in the table above. **No CLI has yet been run
+as a LofiBot Worker with a logged-in model of the owner's.**

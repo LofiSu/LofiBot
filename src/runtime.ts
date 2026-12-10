@@ -67,7 +67,7 @@ import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
 import { CliWorkers } from './harness/cli-worker.ts'
-import { AgentCliRunner, agentCliConfig, agentCliWorkerEnabled, resolveExecutable } from './env/agent-cli.ts'
+import { AgentCliRunner, agentCliConfig, agentCliWorkerEnabled, resolveAgentCliCommand } from './env/agent-cli.ts'
 import { loadRoutines, nextRoutineDue, normalizeRoutines, RoutineScheduler, type RoutineSchedulerOptions, type RoutineSpec } from './harness/routines.ts'
 import {
   loadProactiveConfig,
@@ -2141,7 +2141,7 @@ export class Runtime {
     let agentCli: CliWorkers | undefined
     if (agentCliWorkerEnabled(baseEnv)) {
       const config = agentCliConfig(baseEnv)
-      const found = resolveExecutable(config.command ?? config.kind, baseEnv)
+      const found = resolveAgentCliCommand(config, baseEnv)
       if (!found) log.info(`[agent-cli] ${config.command ?? config.kind} not found on PATH; using the built-in Worker`)
       else {
         agentCli = new CliWorkers({
