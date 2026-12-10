@@ -61,6 +61,7 @@ pub(crate) struct ClientState {
     pub library_path: String,
     pub library_cursor: Option<String>,
     pub file_preview: Option<String>,
+    pub image_preview_name: String,
     pub image_preview: Option<nsh_core::element::ImageSrc>,
     pub preview: Option<String>,
     pub busy: bool,
@@ -84,6 +85,7 @@ impl Default for ClientState {
             library_path: String::new(),
             library_cursor: None,
             file_preview: None,
+            image_preview_name: String::new(),
             image_preview: None,
             preview: None,
             busy: false,
@@ -185,7 +187,8 @@ impl ClientState {
                             value["text"]["path"].as_str(),
                             value["text"]["starred"].as_bool(),
                         ) {
-                            if let Some(file) = self.files.iter_mut().find(|file| file.path == path) {
+                            if let Some(file) = self.files.iter_mut().find(|file| file.path == path)
+                            {
                                 file.starred = starred;
                             }
                         }
@@ -240,6 +243,11 @@ impl ClientState {
                             })
                             .filter(|pixels| pixels.len() == 192 * 192 * 4)
                             .map(|pixels| nsh_core::element::ImageSrc::rgba(192, 192, pixels));
+                        self.image_preview_name = value["path"]
+                            .as_str()
+                            .and_then(|path| path.rsplit('/').next())
+                            .unwrap_or_default()
+                            .to_owned();
                         self.file_preview = if self.image_preview.is_some() {
                             None
                         } else {
@@ -457,7 +465,10 @@ pub(crate) fn start() -> (Sender<Request>, Receiver<Event>) {
                 }
                 Request::SetFileStar(path, starred) => {
                     if let Some((_, input)) = &mut session {
-                        let _ = write(input, json!({"type":"workspace.star","path":path,"starred":starred}));
+                        let _ = write(
+                            input,
+                            json!({"type":"workspace.star","path":path,"starred":starred}),
+                        );
                     }
                 }
                 Request::PreviewFile(path) => {

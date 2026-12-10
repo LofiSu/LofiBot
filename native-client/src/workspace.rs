@@ -56,83 +56,135 @@ pub(crate) fn view(
     let manage_commands = commands.clone();
     let left_resize = commands.clone();
     let right_resize = commands.clone();
-    h_resizable()
+    nsh_core::element::view()
         .flex_1()
-        .bg(ui::canvas())
-        .handle_class("bg-transparent group-hover:bg-border")
-        .handle_accessibility_label("调整分栏大小")
-        .disabled(move || !state.with(|s| s.ready))
-        .child(
-            resizable_panel()
-                .size(move || Some(px(state.with(|s| s.pane_widths.0))))
-                .min_size(px(200.0))
-                .max_size(Some(px(328.0)))
-                .fixed(true)
-                .on_resize(move |width: &Points| {
-                    let width = f32::from(*width).round() as u16;
-                    if left_resize.send(Request::ResizeSidebar(width)).is_ok() {
-                        state.update(|state| state.pane_widths.0 = f32::from(width));
-                    }
-                })
-                .child(sidebar(
-                    state,
-                    commands.clone(),
-                    search_open,
-                    search,
-                    management_open,
-                )),
-        )
-        .child(resizable_panel().min_size(px(232.0)).child({
-            let composer = composer.clone();
-            nsh_core::element::view()
-                .flex_1()
-                .child(when(management_open, move || {
-                    management(state, manage_commands.clone(), management_open)
-                }))
-                .child(when(
-                    move || !management_open.get(),
-                    move || {
-                        conversation(
-                            state,
-                            draft,
-                            composer.clone(),
-                            chat_commands.clone(),
-                            inspector_open,
-                            tab,
-                            timeline_offset,
-                        )
-                    },
-                ))
-        }))
-        .child(
-            resizable_panel()
-                .size(move || Some(px(state.with(|s| s.pane_widths.1))))
-                .min_size(px(224.0))
-                .max_size(Some(px(400.0)))
-                .fixed(true)
-                .visible(move || inspector_open.get() && !management_open.get())
-                .on_resize(move |width: &Points| {
-                    let width = f32::from(*width).round() as u16;
-                    if right_resize.send(Request::ResizeInspector(width)).is_ok() {
-                        state.update(|state| state.pane_widths.1 = f32::from(width));
-                    }
-                })
-                .child(when(
-                    move || inspector_open.get() && !management_open.get(),
-                    move || {
-                        inspector(
-                            state,
-                            tab,
-                            commands.clone(),
-                            inspector_open,
-                            management_open,
-                            show_suggestion,
-                            draft,
-                            composer.clone(),
-                        )
-                    },
-                )),
-        )
+        .min_h(px(0.0))
+        .child(when(
+            move || state.with(|s| s.image_preview.is_none()),
+            move || {
+                let commands = commands.clone();
+                let chat_commands = chat_commands.clone();
+                let manage_commands = manage_commands.clone();
+                let left_resize = left_resize.clone();
+                let right_resize = right_resize.clone();
+                let composer = composer.clone();
+                h_resizable()
+                    .flex_1()
+                    .bg(ui::canvas())
+                    .handle_class("bg-transparent group-hover:bg-border")
+                    .handle_accessibility_label("调整分栏大小")
+                    .disabled(move || !state.with(|s| s.ready))
+                    .child(
+                        resizable_panel()
+                            .size(move || Some(px(state.with(|s| s.pane_widths.0))))
+                            .min_size(px(200.0))
+                            .max_size(Some(px(328.0)))
+                            .fixed(true)
+                            .on_resize(move |width: &Points| {
+                                let width = f32::from(*width).round() as u16;
+                                if left_resize.send(Request::ResizeSidebar(width)).is_ok() {
+                                    state.update(|state| state.pane_widths.0 = f32::from(width));
+                                }
+                            })
+                            .child(sidebar(
+                                state,
+                                commands.clone(),
+                                search_open,
+                                search,
+                                management_open,
+                            )),
+                    )
+                    .child(resizable_panel().min_size(px(232.0)).child({
+                        let composer = composer.clone();
+                        nsh_core::element::view()
+                            .flex_1()
+                            .child(when(management_open, move || {
+                                management(state, manage_commands.clone(), management_open)
+                            }))
+                            .child(when(
+                                move || !management_open.get(),
+                                move || {
+                                    conversation(
+                                        state,
+                                        draft,
+                                        composer.clone(),
+                                        chat_commands.clone(),
+                                        inspector_open,
+                                        tab,
+                                        timeline_offset,
+                                    )
+                                },
+                            ))
+                    }))
+                    .child(
+                        resizable_panel()
+                            .size(move || Some(px(state.with(|s| s.pane_widths.1))))
+                            .min_size(px(224.0))
+                            .max_size(Some(px(400.0)))
+                            .fixed(true)
+                            .visible(move || inspector_open.get() && !management_open.get())
+                            .on_resize(move |width: &Points| {
+                                let width = f32::from(*width).round() as u16;
+                                if right_resize.send(Request::ResizeInspector(width)).is_ok() {
+                                    state.update(|state| state.pane_widths.1 = f32::from(width));
+                                }
+                            })
+                            .child(when(
+                                move || inspector_open.get() && !management_open.get(),
+                                move || {
+                                    inspector(
+                                        state,
+                                        tab,
+                                        commands.clone(),
+                                        inspector_open,
+                                        management_open,
+                                        show_suggestion,
+                                        draft,
+                                        composer.clone(),
+                                    )
+                                },
+                            )),
+                    )
+            },
+        ))
+        .child(when(
+            move || state.with(|s| s.image_preview.is_some()),
+            move || {
+                nsh_core::element::view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .bg(ui::canvas())
+                    .child(
+                        nsh_core::element::view()
+                            .h(px(60.0))
+                            .flex_shrink_0()
+                            .px_4()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                text(move || state.with(|s| s.image_preview_name.clone()))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_color(ui::foreground())
+                                    .text_size(px(14.0)),
+                            )
+                            .child(ui::pill("返回聊天", move || {
+                                state.update(|s| s.image_preview = None)
+                            })),
+                    )
+                    .child(
+                        image(move || {
+                            state.with(|s| s.image_preview.clone().unwrap_or_else(|| "".into()))
+                        })
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .object_fit(nsh_core::ResizeMode::Contain),
+                    )
+            },
+        ))
 }
 
 fn sidebar(
@@ -527,9 +579,17 @@ fn conversation(
                 .px_3()
                 .flex_row()
                 .items_center()
-                .child(nsh_core::element::view().w(move || {
-                    px(if state.with(|s| s.project.is_some()) { 104.0 } else { 62.0 })
-                }).flex_shrink_0())
+                .child(
+                    nsh_core::element::view()
+                        .w(move || {
+                            px(if state.with(|s| s.project.is_some()) {
+                                104.0
+                            } else {
+                                62.0
+                            })
+                        })
+                        .flex_shrink_0(),
+                )
                 .child(nsh_core::element::view().flex_1())
                 .child(
                     button()
@@ -612,23 +672,26 @@ fn conversation(
                             }
                         }),
                 )
-                .child(when(move || state.with(|s| s.project.is_some()), move || {
-                    button()
-                        .accessibility_label("Bot 的电脑")
-                        .w(px(36.0))
-                        .h(px(36.0))
-                        .ml(px(6.0))
-                        .flex_shrink_0()
-                        .rounded(px(18.0))
-                        .items_center()
-                        .justify_center()
-                        .hover(|style| style.bg(ui::muted()))
-                        .on_press(move || {
-                            tab.set(PanelTab::Activity);
-                            inspector_open.set(true);
-                        })
-                        .child(ui::icon_color(ui::Icon::Computer, 16.0, "#686868"))
-                })),
+                .child(when(
+                    move || state.with(|s| s.project.is_some()),
+                    move || {
+                        button()
+                            .accessibility_label("Bot 的电脑")
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .ml(px(6.0))
+                            .flex_shrink_0()
+                            .rounded(px(18.0))
+                            .items_center()
+                            .justify_center()
+                            .hover(|style| style.bg(ui::muted()))
+                            .on_press(move || {
+                                tab.set(PanelTab::Activity);
+                                inspector_open.set(true);
+                            })
+                            .child(ui::icon_color(ui::Icon::Computer, 16.0, "#686868"))
+                    },
+                )),
         )
         .child(
             scroll()
@@ -1655,15 +1718,6 @@ fn library(
                         let _ = more.send(request);
                     }
                 })
-            },
-        ))
-        .child(when(
-            move || state.with(|s| s.image_preview.is_some()),
-            move || {
-                ui::card().items_center().p_2().child(
-                    image(move || state.with(|s| s.image_preview.clone().unwrap_or_else(|| "".into())))
-                        .w(px(160.0)).h(px(160.0)).rounded(px(8.0)),
-                )
             },
         ))
         .child(when(
