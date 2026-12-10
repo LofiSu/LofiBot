@@ -56,6 +56,7 @@ pub(crate) fn view(
     let manage_commands = commands.clone();
     let left_resize = commands.clone();
     let right_resize = commands.clone();
+    let save_media = commands.clone();
     nsh_core::element::view()
         .flex_1()
         .min_h(px(0.0))
@@ -165,13 +166,61 @@ pub(crate) fn view(
                             .items_center()
                             .gap_3()
                             .child(
-                                text(move || state.with(|s| s.image_preview_name.clone()))
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .text_color(ui::foreground())
-                                    .text_size(px(14.0)),
+                                text(move || {
+                                    state.with(|s| {
+                                        s.image_preview_path
+                                            .rsplit('/')
+                                            .next()
+                                            .unwrap_or_default()
+                                            .to_owned()
+                                    })
+                                })
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_color(ui::foreground())
+                                .text_size(px(14.0)),
                             )
+                            .child(
+                                text(move || state.with(|s| s.media_status.clone()))
+                                    .text_color(ui::secondary()),
+                            )
+                            .child(ui::pill("下载媒体", {
+                                let save_media = save_media.clone();
+                                move || {
+                                    let path =
+                                        state.with_untracked(|s| s.image_preview_path.clone());
+                                    let name =
+                                        path.rsplit('/').next().unwrap_or_default().to_owned();
+                                    let save_media = save_media.clone();
+                                    spawn(async move {
+                                        let dialog = OpenDialog::folders()
+                                            .title("选择图片保存位置")
+                                            .button_label("保存");
+                                        match pick_paths(dialog).await {
+                                            Ok(Some(paths)) => {
+                                                let Some(directory) = paths.into_iter().next()
+                                                else {
+                                                    return;
+                                                };
+                                                let destination = directory.join(name);
+                                                if save_media
+                                                    .send(Request::SaveMedia(path, destination))
+                                                    .is_err()
+                                                {
+                                                    state.update(|s| {
+                                                        s.media_status = "无法保存图片".into()
+                                                    });
+                                                }
+                                            }
+                                            Ok(None) => {}
+                                            Err(_) => state.update(|s| {
+                                                s.media_status = "无法打开保存窗口".into()
+                                            }),
+                                        }
+                                    });
+                                }
+                            }))
                             .child(ui::pill("返回聊天", move || {
                                 state.update(|s| s.image_preview = None)
                             })),

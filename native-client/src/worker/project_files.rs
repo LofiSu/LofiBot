@@ -118,21 +118,36 @@ mod unix {
             self.image_pixels(path, crate::media_preview::SIDE, false)
         }
 
+        pub(crate) fn read_media(&self, path: &Path) -> io::Result<Vec<u8>> {
+            const LIMIT: u64 = 2 * 1024 * 1024;
+            let extension = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default();
+            if !matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg"
+            ) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Unsupported media type",
+                ));
+            }
+            let (file, size) = self.open_regular_file(&relative_parts(path)?)?;
+            if size > LIMIT {
+                return Err(io::Error::other("Media exceeds size limit"));
+            }
+            let mut bytes = Vec::new();
+            file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > LIMIT {
+                return Err(io::Error::other("Media exceeds size limit"));
+            }
+            Ok(bytes)
+        }
+
         fn image_pixels(&self, path: &Path, side: usize, crop: bool) -> Option<String> {
-            const INPUT_LIMIT: u64 = 2 * 1024 * 1024;
             let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-            if !matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
-                return None;
-            }
-            let (file, size) = self.open_regular_file(&relative_parts(path).ok()?).ok()?;
-            if size > INPUT_LIMIT {
-                return None;
-            }
-            let mut encoded = Vec::new();
-            file.take(INPUT_LIMIT + 1).read_to_end(&mut encoded).ok()?;
-            if encoded.len() as u64 > INPUT_LIMIT {
-                return None;
-            }
+            let encoded = self.read_media(path).ok()?;
             let (decoded, width, height, line_size, channels) = match extension.as_str() {
                 "png" => Self::decode_png(encoded)?,
                 "jpg" | "jpeg" => Self::decode_jpeg(&encoded)?,
@@ -495,6 +510,8 @@ mod unix {
             let preview = files.image_preview(Path::new("sample.png")).unwrap();
             assert_eq!(preview.len(), 768 * 1024);
             assert!(files.image_preview(Path::new("link.png")).is_none());
+            assert_eq!(files.read_media(Path::new("sample.png")).unwrap(), png);
+            assert!(files.read_media(Path::new("link.png")).is_err());
         }
 
         #[test]
@@ -531,6 +548,10 @@ impl ProjectFiles {
     }
 
     pub(crate) fn directory(&self, _: &Path) -> io::Result<ProjectDirectory> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn read_media(&self, _: &Path) -> io::Result<Vec<u8>> {
         Err(unsupported())
     }
 

@@ -26,6 +26,9 @@ enum Request {
         image: bool,
     },
     FilesNext {},
+    ReadMedia {
+        path: PathBuf,
+    },
     GitStatus {},
     GitDiff {
         path: PathBuf,
@@ -116,6 +119,11 @@ impl Worker {
                 self.next_page()?
             }
             Request::FilesNext {} => self.next_page()?,
+            Request::ReadMedia { path } => {
+                use base64::Engine as _;
+                let bytes = self.files.read_media(&path)?;
+                json!({"media":base64::engine::general_purpose::STANDARD.encode(bytes)})
+            }
             Request::Preview { path, image } => {
                 if image {
                     if let Some(pixels) = self.files.image_preview(&path) {

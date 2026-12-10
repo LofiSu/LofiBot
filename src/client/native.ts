@@ -244,6 +244,14 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
       const entry = { projectId, root: selected.root, path: directory, worker }
       try { return savePage(entry, record(await worker.request({ op: 'files', path: directory }))) } catch (error) { await worker.close(); throw error }
     },
+    async readMedia(projectId: string, file: string): Promise<{ media: string }> {
+      relative(file)
+      const result = record(await once((await project(projectId)).root, { op: 'read_media', path: file }))
+      if (typeof result.media !== 'string' || !result.media.length || result.media.length > Math.ceil(2 * 1024 * 1024 / 3) * 4) {
+        throw new NativeClientError('Invalid media response.', 502)
+      }
+      return { media: result.media }
+    },
     async preview(projectId: string, file: string, image = false): Promise<{ text: string; truncated?: boolean; image?: string }> {
       relative(file)
       const result = record(await once((await project(projectId)).root, { op: 'preview', path: file, ...(image ? { image: true } : {}) }))

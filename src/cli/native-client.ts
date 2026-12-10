@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { link, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { validateClientConnection, type ClientConnection } from '../client/discovery.ts'
 import { validDesktopConversationId } from './desktop-history.ts'
@@ -18,14 +20,14 @@ async function write(output: Writable, value: unknown): Promise<void> {
   if (Buffer.byteLength(line) > RESPONSE_LIMIT) throw unavailable()
   await new Promise<void>((resolve, reject) => output.write(line, error => error ? reject(unavailable()) : resolve()))
 }
-async function boundedJson(response: Response): Promise<unknown> {
+async function boundedJson(response: Response, limit = RESPONSE_LIMIT): Promise<unknown> {
   if (!response.ok || !response.body) throw unavailable()
   const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let count = 0
   try {
     while (true) {
       const { done, value } = await reader.read(); if (done) break
       count += value.length
-      if (count > RESPONSE_LIMIT) throw unavailable()
+      if (count > limit) throw unavailable()
       chunks.push(value)
     }
     return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
@@ -156,6 +158,35 @@ export async function runNativeBridge({ home, connect = connector, input = proce
           } catch { await emit({ type: 'workspace.layout.error' }) }
         })
         await layoutRequest
+        return
+      }
+      if (raw.type === 'workspace.media.save') {
+        try {
+          if (!projectId || typeof raw.path !== 'string' || typeof raw.destination !== 'string' || !path.isAbsolute(raw.destination)) throw unavailable()
+          const url = new URL(connection.address + '/api/workspace/projects/' + projectId + '/media')
+          url.searchParams.set('path', raw.path)
+          const response = await fetch(url, {
+            redirect: 'error', headers: { authorization: 'Bearer ' + connection.token },
+            signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]),
+          })
+          const result = await boundedJson(response, 3 * RESPONSE_LIMIT) as Record<string, unknown>
+          if (typeof result.media !== 'string') throw unavailable()
+          const bytes = Buffer.from(result.media, 'base64')
+          if (!bytes.length || bytes.length > 2 * RESPONSE_LIMIT || bytes.toString('base64') !== result.media) throw unavailable()
+          const temporary = path.join(path.dirname(raw.destination), '.lofibot-media-' + randomUUID())
+          await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 }).catch(async error => {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await rm(temporary, { force: true })
+            throw error
+          })
+          try { await link(temporary, raw.destination) }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+            await emit({ type: 'workspace.media.status', text: '目标位置已有同名文件' })
+            return
+          }
+          finally { await rm(temporary, { force: true }) }
+          await emit({ type: 'workspace.media.status', text: '已保存图片' })
+        } catch { await emit({ type: 'workspace.media.status', text: '无法保存图片' }) }
         return
       }
       if (raw.type === 'workspace.star') {

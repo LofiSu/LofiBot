@@ -69,7 +69,7 @@ export function createWorkspaceRoutes({ state, native, registry, store }: { stat
         const project = state.registerValidatedProjectRoot(root)
         return json({ project: summary(project) }, 201)
       }
-      const projectRoute = new RegExp(`^/api/workspace/projects/(${IDENTIFIER})/(validate|open|conversations|files|star|preview|git/status|git/diff|terminal/open)$`).exec(url.pathname)
+      const projectRoute = new RegExp(`^/api/workspace/projects/(${IDENTIFIER})/(validate|open|conversations|files|star|media|preview|git/status|git/diff|terminal/open)$`).exec(url.pathname)
       if (projectRoute) {
         const [, projectId, operation] = projectRoute
         const selected = state.listProjects().find(project => project.id === projectId)
@@ -120,6 +120,10 @@ export function createWorkspaceRoutes({ state, native, registry, store }: { stat
           if (Buffer.byteLength(file) > 4096 || file.includes('\0') || file.split('/').some(part => !part || part === '.' || part === '..') || typeof input.starred !== 'boolean') throw new NativeClientError('Invalid file star.')
           state.setLibraryFileStarred(projectId, file, input.starred)
           return json({ path: file, starred: input.starred })
+        }
+        if (request.method === 'GET' && operation === 'media') {
+          query(url, ['path'])
+          return json(await native.readMedia(projectId, text(url.searchParams.get('path'))))
         }
         if (request.method === 'POST' && operation === 'preview') {
           query(url, [])

@@ -61,7 +61,8 @@ pub(crate) struct ClientState {
     pub library_path: String,
     pub library_cursor: Option<String>,
     pub file_preview: Option<String>,
-    pub image_preview_name: String,
+    pub image_preview_path: String,
+    pub media_status: String,
     pub image_preview: Option<nsh_core::element::ImageSrc>,
     pub preview: Option<String>,
     pub busy: bool,
@@ -85,7 +86,8 @@ impl Default for ClientState {
             library_path: String::new(),
             library_cursor: None,
             file_preview: None,
-            image_preview_name: String::new(),
+            image_preview_path: String::new(),
+            media_status: String::new(),
             image_preview: None,
             preview: None,
             busy: false,
@@ -244,17 +246,20 @@ impl ClientState {
                                 base64::engine::general_purpose::STANDARD.decode(image).ok()
                             })
                             .filter(|pixels| pixels.len() == RGBA_BYTES)
-                            .map(|pixels| nsh_core::element::ImageSrc::rgba(SIDE as u32, SIDE as u32, pixels));
-                        self.image_preview_name = value["path"]
-                            .as_str()
-                            .and_then(|path| path.rsplit('/').next())
-                            .unwrap_or_default()
-                            .to_owned();
+                            .map(|pixels| {
+                                nsh_core::element::ImageSrc::rgba(SIDE as u32, SIDE as u32, pixels)
+                            });
+                        self.image_preview_path =
+                            value["path"].as_str().unwrap_or_default().to_owned();
+                        self.media_status.clear();
                         self.file_preview = if self.image_preview.is_some() {
                             None
                         } else {
                             value["text"]["text"].as_str().map(str::to_owned)
                         };
+                    }
+                    Some("workspace.media.status") => {
+                        self.media_status = value["text"].as_str().unwrap_or_default().to_owned();
                     }
                     Some("workspace.error") => {
                         self.image_preview = None;
@@ -302,6 +307,7 @@ pub(crate) enum Request {
     Browse(String),
     BrowseMore(String, String),
     PreviewFile(String),
+    SaveMedia(String, PathBuf),
     SetFileStar(String, bool),
     Reconnect,
 }
@@ -470,6 +476,14 @@ pub(crate) fn start() -> (Sender<Request>, Receiver<Event>) {
                         let _ = write(
                             input,
                             json!({"type":"workspace.star","path":path,"starred":starred}),
+                        );
+                    }
+                }
+                Request::SaveMedia(path, destination) => {
+                    if let Some((_, input)) = &mut session {
+                        let _ = write(
+                            input,
+                            json!({"type":"workspace.media.save","path":path,"destination":destination}),
                         );
                     }
                 }

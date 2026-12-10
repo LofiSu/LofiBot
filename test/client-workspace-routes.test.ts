@@ -26,6 +26,7 @@ for await(const line of readline.createInterface({input:process.stdin})) {
  if(q.op==='git_diff')result={bytes:[100,105,102,102]};
  if(q.op==='files')result={entries:[{name:'hello.ts',kind:'file'}],has_more:false};
  if(q.op==='preview')result=q.image ? {kind:'image',pixels:'A'.repeat(768*1024)} : {kind:'text',text:'hello'};
+ if(q.op==='read_media')result={media:'aGVsbG8='};
  if(q.op==='terminal_poll')result=polls[Math.min(poll++,polls.length-1)];
  process.stdout.write(JSON.stringify({version:1,ok:true,result})+'\\n');
 }`)
@@ -76,6 +77,7 @@ test('files, Git and byte-terminal route shapes match the shared frontend contra
   expect(await (await request(base + '/preview', 'POST', { path: 'hello.ts' }))!.json()).toEqual({ text: 'hello' })
   const image = await (await request(base + '/preview', 'POST', { path: 'hello.png', image: true }))!.json()
   expect(image.image).toHaveLength(768 * 1024)
+  expect(await (await request(base + '/media?path=hello.png'))!.json()).toEqual({ media: 'aGVsbG8=' })
   expect(await (await request(base + '/git/status'))!.json()).toEqual({ text: '' })
   expect(await (await request(base + '/git/diff?path=hello.ts'))!.json()).toEqual({ text: 'diff' })
   const opened = await request(base + '/terminal/open', 'POST', {})
