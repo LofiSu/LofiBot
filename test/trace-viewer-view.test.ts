@@ -298,3 +298,22 @@ it('does not warn about omitted content for faithfully tagged non-JSON values', 
   expect(nodes.get('input-warning')!.hidden).toBe(true)
   expect(nodes.get('output-warning')!.hidden).toBe(false)
 })
+
+it('counts Agent CLI steps that report usage in the token total and leaves CLI steps without usage out of it', async () => {
+  const cli = (id: string, tokens?: { 'llm.token_count.prompt': number; 'llm.token_count.completion': number }) => ({ ...base, id, kind: 'CHAIN', parentId: 'root', category: 'agent', name: 'agent.cli.usage', label: 'Agent 用量', startTime: spans[0].startTime, attributes: tokens ?? {} })
+  const { nodes, settle } = await fixture({ spans: [
+    spans[1],
+    { ...base, id: 'm', category: 'model', label: 'Router model', startTime: spans[0].startTime, attributes: { 'llm.token_count.prompt': 10, 'llm.token_count.completion': 5 } },
+    cli('a', { 'llm.token_count.prompt': 6000, 'llm.token_count.completion': 50 }),
+    cli('b', { 'llm.token_count.prompt': 200, 'llm.token_count.completion': 70 }),
+    { ...cli('c'), label: 'Agent 回复', name: 'agent.cli.message' }, // no usage: not a model call, must not make the total "incomplete"
+  ] })
+  expect(nodes.get('token-total')!.textContent).toContain('总 Tokens：6,335')
+  expect(nodes.get('token-total')!.textContent).toContain('3/3')
+  expect(nodes.get('token-total')!.textContent).not.toContain('用量不完整')
+  await nodes.get('steps')!.children.find(row => row.dataset.spanId === 'a')!.fire('click'); await settle()
+  expect(nodes.get('detail-tokens')!.hidden).toBe(false)
+  expect(nodes.get('detail-tokens')!.textContent).toContain('合计 6050')
+  await nodes.get('steps')!.children.find(row => row.dataset.spanId === 'c')!.fire('click'); await settle()
+  expect(nodes.get('detail-tokens')!.hidden).toBe(true)
+})

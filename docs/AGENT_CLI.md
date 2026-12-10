@@ -73,8 +73,14 @@ session.
 - **Restart:** sessions keep running while LofiBot is down. On start, a turn that finished
   meanwhile is reported once and never re-run, even though restart recovery relaunches a
   replacement assignment. A real `lofibot retry` after a reported turn continues the same session.
-- **Trace:** CLI steps appear as spans under the ticket's execution: `tool.invoke` (tool name,
-  input, output, error), `agent.cli.message`, `agent.cli.result` (token counts), `agent.cli.error`.
+- **Trace:** each CLI turn is one `Agent CLI · <cli> · 第 N 轮` span where the Worker was launched,
+  and every step the CLI took nests under it: its tool calls (`工具 · bash（opencode）`, with full
+  input, output and error, labelled with the CLI so they are not mistaken for LofiBot's own tools),
+  `Agent 回复`, `Agent 会话已建立`, `Agent 本轮结束` and, for CLIs that report usage per step,
+  `Agent 用量`. Token counts sit on exactly one span per report, so the panel's total is exact.
+  A failed turn is an ERROR span with the CLI's real message. A tool call is shown when its result
+  arrives; one that never gets a result is shown as unanswered rather than dropped. Steps appear
+  about 0.1 s after the CLI prints them, but a long-running tool call is not visible until it finishes.
 - **Stop:** ending or stopping the ticket cancels its CLI. Follow-up messages on a ticket
   continue the same CLI conversation.
 - **Fallback:** the built-in Worker runs when no CLI is configured, the executable is not on

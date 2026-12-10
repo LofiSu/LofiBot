@@ -34,6 +34,10 @@ export interface CliWorkerOptions {
 }
 
 export const MARKET_PREFIX = 'LOFIBOT_MARKET:'
+/** Thrown inside the turn span so a failed turn is recorded as an ERROR span; carries the session info on. */
+class CliTurnFailure extends Error {
+  constructor(readonly info: AgentCliSessionInfo) { super(info.error ?? 'Agent CLI turn failed') }
+}
 const MAX_REPORT_CHARS = 20_000
 const MAX_SPILL_CHARS = 60_000
 
@@ -52,7 +56,7 @@ export function parseMarketMarker(text: string): { body: string; outcome?: 'repo
 
 export class CliWorkers {
   private readonly attached = new Set<string>()
-  private readonly pendingCalls = new Map<string, AgentCliEvent>()
+  private readonly scheduled = new Set<string>()
   constructor(private readonly o: CliWorkerOptions) {}
 
   private reported(ticketId: string, turn: number): boolean { return !!this.o.store.getDoc('agent_cli_reported', `${ticketId}:${turn}`) }
@@ -122,8 +126,9 @@ export class CliWorkers {
     } else {
       runner.continue(ticket.id, this.task(ticket, true)) // a real retry of a turn that was already reported
     }
+    // Where in the ticket's execution tree this session hangs; each turn's span is created under it.
     const parent = this.o.tracing?.carrier()
-    if (parent) this.o.store.putDoc('agent_cli_trace_parent', ticket.id, parent)
+    if (parent) this.o.store.putDoc('agent_cli_launch_parent', ticket.id, parent)
     this.o.store.startInboxSession({ id: sessionId, role: 'worker', ticketId: ticket.id, status: 'running', heartbeat: new Date().toISOString(), createdAt: new Date().toISOString() })
     this.o.log(`[agent-cli] worker launched ticketId=${ticket.id} kind=${this.o.config.kind} session=${runner.info(ticket.id)?.cliSessionId ?? '-'}`)
     this.attach(ticket.id)
@@ -165,46 +170,84 @@ export class CliWorkers {
   private attach(ticketId: string): void {
     if (this.attached.has(ticketId)) return
     this.attached.add(ticketId)
-    void this.o.runner.done(ticketId)
+    const { runner, tracing, store } = this.o
+    const watch = async (): Promise<AgentCliSessionInfo> => {
+      // Inside the turn span: CLI steps recorded from here on nest under it.
+      const turnSpan = tracing?.carrier()
+      if (turnSpan) store.putDoc('agent_cli_trace_parent', ticketId, turnSpan)
+      const info = await runner.done(ticketId)
+      this.trace(ticketId, true)
+      // A failed turn marks its own span ERROR so the panel's first-error logic points at it.
+      if (info.state === 'failed') throw new CliTurnFailure(info)
+      return info
+    }
+    const current = runner.info(ticketId)
+    const launchParent = normalizeTraceCarrier(store.getDoc<TraceCarrier>('agent_cli_launch_parent', ticketId))
+    const traced: Promise<AgentCliSessionInfo> = tracing
+      ? tracing.run('agent.cli.turn', 'CHAIN',
+        { 'lofibot.ticket_id': ticketId, 'lofibot.agent_cli': current?.kind ?? this.o.config.kind, 'lofibot.agent_cli_turn': current?.turns ?? 0, 'lofibot.agent_cli_session': current?.cliSessionId ?? '' },
+        { cwd: current?.cwd, kind: current?.kind, turn: current?.turns, session: current?.cliSessionId ?? current?.cliSessionName }, watch, launchParent)
+      : watch()
+    void traced
+      .catch(error => { if (error instanceof CliTurnFailure) return error.info; throw error })
       .then(info => this.turnEnded(ticketId, info))
       .catch(error => this.o.log(`[agent-cli] watch failed ticketId=${ticketId}: ${error instanceof Error ? error.message : String(error)}`))
       .finally(() => { this.attached.delete(ticketId) })
   }
 
-  /** Stream new CLI events into the trace as spans. Safe to call from any trigger; idempotent. */
+  /** New CLI output was written: mirror it into the trace once per batch, not once per line. */
+  activity(ticketId: string): void {
+    if (this.scheduled.has(ticketId)) return
+    this.scheduled.add(ticketId)
+    const timer = setTimeout(() => { this.scheduled.delete(ticketId); try { this.trace(ticketId) } catch { /* tracing never changes execution */ } }, 60)
+    timer.unref()
+  }
+
+  /**
+   * Mirror new CLI events into the trace as spans under the current turn span. Idempotent
+   * (a persisted cursor) and restart-safe (an unanswered tool call is persisted, not held in memory).
+   */
   trace(ticketId: string, final = false): void {
     const { tracing, store, runner } = this.o
     if (!tracing || !store.isOpen) return
     const cursor = store.getDoc<{ seq: number }>('agent_cli_trace_cursor', ticketId)?.seq ?? 0
     const events = runner.events(ticketId, cursor)
-    if (!events.length) return
+    if (!events.length && !final) return
     const parent = normalizeTraceCarrier(store.getDoc<TraceCarrier>('agent_cli_trace_parent', ticketId))
-    const base = { 'lofibot.ticket_id': ticketId, 'lofibot.agent_cli': this.o.config.kind }
+    const cli = runner.info(ticketId)?.kind ?? this.o.config.kind
+    let pending = store.getDoc<AgentCliEvent>('agent_cli_trace_pending', ticketId)
     const emit = (name: string, kind: 'CHAIN' | 'TOOL', attrs: Record<string, string | number | boolean>, input: unknown, output: unknown, error?: string): void => {
       try {
-        tracing.runSync(name, kind, { ...base, ...attrs }, input, () => { if (error) throw new Error(error); return output }, parent)
+        tracing.runSync(name, kind, { 'lofibot.ticket_id': ticketId, 'lofibot.agent_cli': cli, ...attrs }, input, () => { if (error) throw new Error(error); return output }, parent)
       } catch { /* the span records the failure; tracing never changes execution */ }
     }
+    const meta = (event: AgentCliEvent): Record<string, string | number | boolean> => ({ 'lofibot.agent_cli_seq': event.seq, 'lofibot.agent_cli_turn': event.turn })
+    // Token counts ride on the one span of the event that reported them, so a sum over spans is exact.
+    const tokens = (event: AgentCliEvent): Record<string, number> => ({
+      ...(event.usage?.input !== undefined ? { 'llm.token_count.prompt': event.usage.input } : {}),
+      ...(event.usage?.output !== undefined ? { 'llm.token_count.completion': event.usage.output } : {}),
+    })
+    const call = (open: AgentCliEvent, result?: AgentCliEvent): void => emit('tool.invoke', 'TOOL',
+      { 'tool.name': open.tool ?? result?.tool ?? 'tool', ...meta(result ?? open), ...(result ? {} : { 'lofibot.agent_cli_unanswered': true }) },
+      open.input ?? result?.input, result ? result.output : '（Agent 没有返回这次调用的结果）',
+      result?.isError ? String(typeof result.output === 'string' ? result.output : JSON.stringify(result.output ?? 'tool error')).slice(0, 2000) : undefined)
     for (const event of events) {
-      const common = { 'lofibot.agent_cli_seq': event.seq, 'lofibot.agent_cli_turn': event.turn }
       if (event.type === 'tool_call') {
-        const open = this.pendingCalls.get(ticketId)
-        if (open) emit('tool.invoke', 'TOOL', { 'tool.name': open.tool ?? 'tool', 'lofibot.agent_cli_seq': open.seq, 'lofibot.agent_cli_turn': open.turn }, open.input, undefined)
-        this.pendingCalls.set(ticketId, event)
+        if (pending) call(pending)
+        pending = event
       } else if (event.type === 'tool_result') {
-        const call = this.pendingCalls.get(ticketId)
-        this.pendingCalls.delete(ticketId)
-        emit('tool.invoke', 'TOOL', { 'tool.name': call?.tool ?? event.tool ?? 'tool', ...common }, call?.input ?? event.input, event.output, event.isError ? String(typeof event.output === 'string' ? event.output : JSON.stringify(event.output ?? 'tool error')).slice(0, 2000) : undefined)
-      } else if (event.type === 'text') emit('agent.cli.message', 'CHAIN', common, undefined, event.text)
-      else if (event.type === 'session') emit('agent.cli.session', 'CHAIN', { ...common, 'lofibot.agent_cli_session': event.sessionId ?? '' }, undefined, event.sessionId)
-      else if (event.type === 'result') emit('agent.cli.result', 'CHAIN', { ...common, ...(event.usage?.input !== undefined ? { 'llm.token_count.prompt': event.usage.input } : {}), ...(event.usage?.output !== undefined ? { 'llm.token_count.completion': event.usage.output } : {}) }, undefined, event.text, event.isError ? event.text || 'agent reported an error' : undefined)
-      else if (event.type === 'error') emit('agent.cli.error', 'CHAIN', common, undefined, event.text)
+        const open = pending ?? { ...event, type: 'tool_call' as const, output: undefined }
+        pending = undefined
+        call(open, event)
+      } else if (event.type === 'text') emit('agent.cli.message', 'CHAIN', { ...meta(event), ...tokens(event) }, undefined, event.text, event.isError ? event.text || 'Agent 消息报告了错误' : undefined)
+      else if (event.type === 'session') emit('agent.cli.session', 'CHAIN', { ...meta(event), 'lofibot.agent_cli_session': event.sessionId ?? '' }, undefined, event.sessionId)
+      else if (event.type === 'result') emit('agent.cli.result', 'CHAIN', { ...meta(event), ...tokens(event) }, undefined, event.text, event.isError ? event.text || 'Agent 报告本轮失败' : undefined)
+      else if (event.type === 'error') emit('agent.cli.error', 'CHAIN', meta(event), undefined, event.text)
+      else if (event.usage && Object.keys(tokens(event)).length) emit('agent.cli.usage', 'CHAIN', { ...meta(event), ...tokens(event) }, undefined, undefined)
     }
-    if (final) {
-      const open = this.pendingCalls.get(ticketId)
-      if (open) { emit('tool.invoke', 'TOOL', { 'tool.name': open.tool ?? 'tool', 'lofibot.agent_cli_seq': open.seq, 'lofibot.agent_cli_turn': open.turn }, open.input, undefined); this.pendingCalls.delete(ticketId) }
-    }
-    store.putDoc('agent_cli_trace_cursor', ticketId, { seq: events.at(-1)!.seq })
+    if (final && pending) { call(pending); pending = undefined }
+    if (pending) store.putDoc('agent_cli_trace_pending', ticketId, pending); else store.deleteDoc('agent_cli_trace_pending', ticketId)
+    if (events.length) store.putDoc('agent_cli_trace_cursor', ticketId, { seq: events.at(-1)!.seq })
   }
 
   private async turnEnded(ticketId: string, info: AgentCliSessionInfo): Promise<void> {
@@ -250,7 +293,7 @@ export class CliWorkers {
         args: { text: this.o.redact(text).slice(0, MAX_REPORT_CHARS), kind, deliver, ...(marketOutcome ? { marketOutcome } : {}), ...(marketDate ? { marketDate } : {}) },
       }
       const invoke = () => withSessionRole('worker', () => tools.invoke(call, { sessionId, role: 'worker', ticketId, assignmentId: assignment.id }))
-      if (tracing) await tracing.run('tool.invoke', 'TOOL', { 'tool.name': call.name, 'lofibot.agent_cli_report': true, 'lofibot.ticket_id': ticketId }, call.args, invoke, normalizeTraceCarrier(store.getDoc('agent_cli_trace_parent', ticketId)))
+      if (tracing) await tracing.run('tool.invoke', 'TOOL', { 'tool.name': call.name, 'lofibot.agent_cli_report': true, 'lofibot.ticket_id': ticketId }, call.args, invoke, normalizeTraceCarrier(store.getDoc('agent_cli_launch_parent', ticketId)))
       else await invoke()
       store.putDoc('agent_cli_reported', `${ticketId}:${info.turns}`, { at: new Date().toISOString(), state: info.state })
     } catch (error) {

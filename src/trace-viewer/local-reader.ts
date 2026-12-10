@@ -118,7 +118,7 @@ export class LocalTraceReader {
       captureSource: 'local-original', ...(background ? { background: true } : {}),
       spanCount: spans.length, errorCount: spans.filter(span => span.status === 'ERROR').length,
       ...(errorReason ? { errorReason } : {}),
-      models: [...new Set(spans.flatMap(span => span.model ? [span.model] : []))], deliveryCount: spans.filter(span => span.name === 'outbox.receipt').length },
+      models: [...new Set([...spans.flatMap(span => span.model ? [span.model] : []), ...spans.flatMap(span => typeof span.attributes['lofibot.agent_cli'] === 'string' ? [`${span.attributes['lofibot.agent_cli']}（CLI）`] : [])])], deliveryCount: spans.filter(span => span.name === 'outbox.receipt').length },
     spans, truncated }
   }
 }

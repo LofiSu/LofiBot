@@ -10,7 +10,7 @@ export interface TraceSummary {
   /** Runtime bookkeeping with no owner request, e.g. an idle inbox claim. Hidden from the default task list. */
   background?: boolean
 }
-export type SpanCategory = 'task' | 'model' | 'tool' | 'memory' | 'schedule' | 'delivery' | 'recovery' | 'internal'
+export type SpanCategory = 'task' | 'model' | 'agent' | 'tool' | 'memory' | 'schedule' | 'delivery' | 'recovery' | 'internal'
 export interface TraceSpan {
   id: string; parentId: string | null; name: string; label: string; category: SpanCategory; kind: string
   startTime: string; endTime: string; durationMs: number; status: 'OK' | 'ERROR' | 'UNSET'
@@ -58,6 +58,7 @@ function field(attrs: Record<string, unknown>, name: string): unknown {
   for (const part of name.split('.')) current = object(current)[part]
   return current
 }
+function num(value: unknown): number | undefined { return typeof value === 'number' && Number.isFinite(value) ? value : undefined }
 function text(value: unknown): string | undefined { return typeof value === 'string' && value.length ? value : undefined }
 function iso(value: string | null): string {
   if (!value) return ''
@@ -72,6 +73,8 @@ function category(name: string, kind: string, parent: string | null): SpanCatego
   if (name.startsWith('timer.')) return 'schedule'
   if (name.startsWith('recovery.')) return 'recovery'
   if (name.startsWith('outbox.') && name !== 'outbox.flush') return 'delivery'
+  // An external Agent CLI's own steps (its tool calls stay `tool`, labelled with the CLI).
+  if (name.startsWith('agent.cli.')) return 'agent'
   if (kind === 'LLM' || name.includes('model.complete')) return 'model'
   if (kind === 'TOOL' || name === 'tool.invoke') return 'tool'
   if (!parent) return 'task'
@@ -88,6 +91,8 @@ const LABELS: Record<string, string> = {
   'inbox.admit': '收到消息', 'inbox.event': '处理消息事件', 'inbox.evaluate': '判断是否需要处理', 'inbox.run.begin': '开始处理队列', 'inbox.run.end': '队列处理结束',
   'ingress.receive': '消息入站', 'domain.trigger.received': '记录触发来源', 'domain.thread.subscribed': '关联会话线程',
   'domain.eval.started': '开始评估', 'domain.decision.recorded': '记录处理决定', 'domain.ticket.created': '创建工单', 'domain.ticket.ended': '工单结束',
+  'agent.cli.session': 'Agent 会话已建立', 'agent.cli.message': 'Agent 回复', 'agent.cli.result': 'Agent 本轮结束',
+  'agent.cli.error': 'Agent 报错', 'agent.cli.usage': 'Agent 用量',
   'domain.assignment.started': '开始分派', 'domain.assignment.placed': '分派给执行者', 'domain.assignment.ended': '分派结束',
 }
 const ROLE_LABELS: Record<string, string> = { router: 'Router', worker: 'Worker', reviewer: 'Reviewer' }
@@ -101,8 +106,13 @@ export function normalize(row: SpanRow): TraceSpan {
   const startTime = iso(row.start_time); const endTime = iso(row.end_time)
   const spanCategory = category(row.name, kind, row.parent_id)
   const role = text(field(attributes, 'lofibot.role'))
-  const label = spanCategory === 'model' ? `模型 · ${model ?? row.name}` : row.name === 'tool.invoke' ? `工具 · ${toolName ?? row.name}`
-    : row.name === 'agent.turn' && role ? `${ROLE_LABELS[role] ?? role} 执行回合` : LABELS[row.name] ?? row.name
+  const cli = text(field(attributes, 'lofibot.agent_cli'))
+  const label = spanCategory === 'model' ? `模型 · ${model ?? row.name}`
+    // A tool the external Agent ran, not one of LofiBot's own.
+    : row.name === 'tool.invoke' ? `工具 · ${toolName ?? row.name}${cli && !attributes['lofibot.agent_cli_report'] ? `（${cli}）` : ''}`
+      : row.name === 'agent.turn' && role ? `${ROLE_LABELS[role] ?? role} 执行回合`
+        : row.name === 'agent.cli.turn' ? `Agent CLI · ${cli ?? 'agent'} · 第 ${num(field(attributes, 'lofibot.agent_cli_turn')) ?? 1} 轮`
+          : LABELS[row.name] ?? row.name
   return { id: row.span_id, parentId: row.parent_id, name: row.name, label, category: spanCategory, kind, startTime, endTime,
     durationMs: duration(startTime, endTime), status: row.status_code === 'ERROR' ? 'ERROR' : row.status_code === 'OK' ? 'OK' : 'UNSET',
     outcome: text(field(attributes, 'lofibot.outcome')), model, toolName,

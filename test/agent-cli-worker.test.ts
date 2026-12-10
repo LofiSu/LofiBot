@@ -287,3 +287,139 @@ it('reports a failed CLI turn as a failure with the real reason and how to take 
     expect(String(u.reports[0]!.args.text)).toContain('lofibot agent open ticket_u1')
   } finally { u.close() }
 })
+
+// ---- Agent CLI steps in the trace: structure the panel reads --------------------------------
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace'
+import { createAgentTracing } from '../src/harness/tracing.ts'
+import { LocalTraceReader } from '../src/trace-viewer/local-reader.ts'
+
+// An opencode-shaped fake: usage arrives on every step_finish, and only reason=stop ends the turn.
+const FAKE_OPENCODE = `#!/usr/bin/env node
+const out = o => console.log(JSON.stringify(o)); const sid = 'ses_fake1'
+require('fs').readFileSync(0)
+out({ type: 'step_start', sessionID: sid, part: { type: 'step-start' } })
+out({ type: 'tool_use', sessionID: sid, part: { type: 'tool', tool: 'bash', state: { status: 'completed', input: { command: 'ls' }, output: 'a.txt', metadata: { exit: 0 } } } })
+out({ type: 'step_finish', sessionID: sid, part: { reason: 'tool-calls', tokens: { input: 100, output: 10 } } })
+out({ type: 'step_start', sessionID: sid, part: { type: 'step-start' } })
+out({ type: 'tool_use', sessionID: sid, part: { type: 'tool', tool: 'read', state: { status: 'completed', input: { path: 'a.txt' }, output: 'x', metadata: {} } } })
+out({ type: 'step_finish', sessionID: sid, part: { reason: 'tool-calls', tokens: { input: 200, output: 20 } } })
+out({ type: 'text', sessionID: sid, part: { type: 'text', text: 'opencode done' } })
+out({ type: 'step_finish', sessionID: sid, part: { reason: 'stop', tokens: { input: 30, output: 5 } } })
+`
+function traced_setup(mode: 'ok' | 'hold' | 'fail', kind: 'claude' | 'opencode' = 'claude') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-cli-trace-')); roots.push(root)
+  const dir = path.join(root, 'fake'); fs.mkdirSync(dir)
+  const claude = path.join(dir, kind)
+  const failing = '#!/usr/bin/env node\nrequire("fs").readFileSync(0)\nconsole.log(JSON.stringify({type:"system",subtype:"init",session_id:process.argv[process.argv.indexOf("--session-id")+1]}))\nconsole.log(JSON.stringify({type:"result",subtype:"success",is_error:true,result:"Not logged in · Please run /login"}))\n'
+  fs.writeFileSync(claude, kind === 'opencode' ? FAKE_OPENCODE : mode === 'fail' ? failing : FAKE, { mode: 0o755 })
+  const rawDir = path.join(root, 'traces')
+  const tracer = createAgentTracing({ LOFIBOT_TRACE_ENABLED: '1' }, String, new InMemorySpanExporter(), { rawDir })!
+  const store = new Store(path.join(root, 'state'))
+  const reports: string[] = []
+  const tools = { invoke: async (call: { id: string }) => { reports.push(call.id); return {} } } as unknown as ToolRegistry
+  const env = { PATH: process.env.PATH, HOME: root, FAKE_DIR: dir, FAKE_MODE: mode }
+  const runner = new AgentCliRunner({ dir: path.join(root, 'sessions'), env })
+  const make = () => new CliWorkers({
+    runner, config: { kind, command: claude, env: ['FAKE_DIR', 'FAKE_MODE'] }, workspace: id => path.join(root, 'ws', id),
+    store, tools, tracing: tracer, redact: text => text, log: () => undefined, assignmentStarted: () => undefined, assignmentPlaced: () => undefined,
+  })
+  const ticket = {
+    id: 'ticket_t1', title: '写日报', brief: '写日报', mandate: { strength: 'explicit', policyVersion: 'p', scope: 's', actor: { source: 'cli', id: 'you' }, basis: 'addressed' },
+    threadKeys: ['cli:local'], channels: [{ source: 'cli', thread: 'local' }], inputs: [], speculative: false, originTriggerId: 'trg_t1', createdAt: new Date().toISOString(),
+    assignments: [{ id: 'asg_1', state: 'running', speculative: false }],
+  } as unknown as Ticket
+  store.putDoc('ticket', ticket.id, ticket)
+  const spans = async () => { await tracer.flush(); const reader = new LocalTraceReader(rawDir); const traces = reader.list().traces; expect(traces).toHaveLength(1); return reader.detail(traces[0]!.id)! }
+  return { dir, tracer, store, runner, make, ticket, reports, spans, close: async () => { runner.detach(); await tracer.shutdown(); store.close() }, release: () => fs.writeFileSync(path.join(dir, 'release'), '1') }
+}
+
+it('records one Agent CLI turn span with every step nested under it, tool calls paired with results, and exact token usage', async () => {
+  const t = traced_setup('ok')
+  try {
+    await t.tracer.run('ticket.exec', 'CHAIN', {}, {}, async () => { t.make().launch(t.ticket) })
+    await vi.waitFor(() => expect(t.reports).toHaveLength(1), { timeout: 8000 })
+    const detail = await t.spans()
+    const byId = new Map(detail.spans.map(span => [span.id, span]))
+    const turn = detail.spans.find(span => span.name === 'agent.cli.turn')!
+    expect(turn).toMatchObject({ label: 'Agent CLI · claude · 第 1 轮', category: 'agent', status: 'OK' })
+    expect(byId.get(turn.parentId!)?.name).toBe('ticket.exec') // hangs where the Worker was launched
+    const children = detail.spans.filter(span => span.parentId === turn.id)
+    expect(children.map(span => span.label)).toEqual(['Agent 会话已建立', 'Agent 回复', '工具 · Bash（claude）', 'Agent 本轮结束'])
+    const bash = children.find(span => span.toolName === 'Bash')!
+    expect(bash.input).toEqual({ command: 'ls' })
+    expect(bash.output).toBe('notes.txt')
+    // Tokens are on exactly one span per report, so a plain sum is exact.
+    const sum = (key: string) => children.reduce((total, span) => total + (typeof span.attributes[key] === 'number' ? span.attributes[key] as number : 0), 0)
+    expect([sum('llm.token_count.prompt'), sum('llm.token_count.completion')]).toEqual([11, 4])
+    expect(detail.trace.models).toContain('claude（CLI）')
+    // The gated report is the LofiBot Worker's own action: not labelled as the CLI's and not nested under the finished turn.
+    const report = detail.spans.find(span => span.toolName === 'report_to_router')
+    expect(report?.label).toBe('工具 · report_to_router')
+    expect(report?.parentId).not.toBe(turn.id)
+  } finally { await t.close() }
+})
+
+it('marks a failed Agent CLI turn ERROR with the real reason so the panel points at it', async () => {
+  const t = traced_setup('fail')
+  try {
+    await t.tracer.run('ticket.exec', 'CHAIN', {}, {}, async () => { t.make().launch(t.ticket) })
+    await vi.waitFor(() => expect(t.reports).toHaveLength(1), { timeout: 8000 })
+    const detail = await t.spans()
+    const turn = detail.spans.find(span => span.name === 'agent.cli.turn')!
+    expect(turn.status).toBe('ERROR')
+    expect(detail.trace.errorReason).toContain('Not logged in')
+    const result = detail.spans.find(span => span.name === 'agent.cli.result')!
+    expect(result).toMatchObject({ status: 'ERROR', label: 'Agent 本轮结束' })
+  } finally { await t.close() }
+})
+
+it('does not lose or duplicate a tool call whose result arrives after a restart', async () => {
+  const t = traced_setup('hold')
+  try {
+    await t.tracer.run('ticket.exec', 'CHAIN', {}, {}, async () => { t.make().launch(t.ticket) })
+    // The CLI has printed its tool call and is waiting; this process "dies" after mirroring it.
+    await vi.waitFor(() => expect(t.runner.events('ticket_t1').some(event => event.type === 'tool_call')).toBe(true), { timeout: 8000 })
+    const first = t.make()
+    first.trace('ticket_t1')
+    expect((await t.spans()).spans.filter(span => span.toolName === 'Bash')).toHaveLength(0) // not emitted until its result exists
+    t.release()
+    await vi.waitFor(() => expect(t.runner.info('ticket_t1')?.state).toBe('completed'), { timeout: 8000 })
+    const second = t.make() // a new process: nothing held in memory
+    second.trace('ticket_t1', true)
+    second.trace('ticket_t1', true)
+    const bash = (await t.spans()).spans.filter(span => span.toolName === 'Bash')
+    expect(bash).toHaveLength(1)
+    expect(bash[0]).toMatchObject({ input: { command: 'ls' }, output: 'notes.txt' })
+  } finally { await t.close() }
+})
+
+it('records a tool call that never got a result as unanswered instead of dropping it', async () => {
+  const t = traced_setup('ok')
+  try {
+    t.runner.start('ticket_t1', fs.mkdtempSync(path.join(roots.at(-1)!, 'cwd-')), 'x', { kind: 'claude', command: path.join(t.dir, 'claude'), env: ['FAKE_DIR', 'FAKE_MODE'] })
+    await t.runner.done('ticket_t1')
+    // Rewrite the log so the last tool call has no result, as after a crash mid-call.
+    const file = path.join(roots.at(-1)!, 'sessions', 'ticket_t1', 'events.jsonl')
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter(line => line && !line.includes('"type":"tool_result"') && JSON.parse(line).type !== 'tool_result').join('\n') + '\n')
+    // No launch here, so give the mirrored steps one parent; otherwise each becomes its own trace.
+    await t.tracer.run('ticket.exec', 'CHAIN', {}, {}, async () => { t.make().trace('ticket_t1', true) })
+    const bash = (await t.spans()).spans.find(span => span.toolName === 'Bash')!
+    expect(bash.output).toBe('（Agent 没有返回这次调用的结果）')
+    expect(bash.attributes['lofibot.agent_cli_unanswered']).toBe(true)
+  } finally { await t.close() }
+})
+
+it('opencode: each tool step reports its usage on one span, so the per-step usage sums exactly and nothing is counted twice', async () => {
+  const t = traced_setup('ok', 'opencode')
+  try {
+    await t.tracer.run('ticket.exec', 'CHAIN', {}, {}, async () => { t.make().launch(t.ticket) })
+    await vi.waitFor(() => expect(t.reports).toHaveLength(1), { timeout: 8000 })
+    const detail = await t.spans()
+    const turn = detail.spans.find(span => span.name === 'agent.cli.turn')!
+    const children = detail.spans.filter(span => span.parentId === turn.id)
+    expect(children.map(span => span.label)).toEqual(['工具 · bash（opencode）', 'Agent 用量', '工具 · read（opencode）', 'Agent 用量', 'Agent 回复', 'Agent 本轮结束'])
+    const sum = (key: string) => children.reduce((total, span) => total + (typeof span.attributes[key] === 'number' ? span.attributes[key] as number : 0), 0)
+    expect([sum('llm.token_count.prompt'), sum('llm.token_count.completion')]).toEqual([330, 35]) // 100+200+30, 10+20+5
+    expect(t.runner.info('ticket_t1')?.usage).toEqual({ input: 330, output: 35 }) // the trace agrees with the session record
+  } finally { await t.close() }
+})

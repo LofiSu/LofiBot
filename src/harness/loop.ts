@@ -718,7 +718,7 @@ export class Harness {
   detachCliWorkers(): void { this.opts.agentCli?.detach() }
 
   /** New CLI output is available; mirror it into the trace. */
-  cliActivity(ticketId: string): void { this.opts.agentCli?.trace(ticketId) }
+  cliActivity(ticketId: string): void { this.opts.agentCli?.activity(ticketId) }
 
   /**
    * Continue a ticket whose pause was just cleared. Router and Worker both get a RESUME
