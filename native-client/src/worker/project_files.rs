@@ -115,7 +115,7 @@ mod unix {
         }
 
         pub(crate) fn image_preview(&self, path: &Path) -> Option<String> {
-            self.image_pixels(path, 192, false)
+            self.image_pixels(path, crate::media_preview::SIDE, false)
         }
 
         fn image_pixels(&self, path: &Path, side: usize, crop: bool) -> Option<String> {
@@ -492,6 +492,9 @@ mod unix {
                 5464
             );
             assert!(files.thumbnail(Path::new("link.png")).is_none());
+            let preview = files.image_preview(Path::new("sample.png")).unwrap();
+            assert_eq!(preview.len(), 768 * 1024);
+            assert!(files.image_preview(Path::new("link.png")).is_none());
         }
 
         #[test]

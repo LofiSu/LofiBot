@@ -247,7 +247,7 @@ export function createNativeClient({ executable = process.env.LOFIBOT_NATIVE_WOR
     async preview(projectId: string, file: string, image = false): Promise<{ text: string; truncated?: boolean; image?: string }> {
       relative(file)
       const result = record(await once((await project(projectId)).root, { op: 'preview', path: file, ...(image ? { image: true } : {}) }))
-      if (image && result.kind === 'image' && typeof result.pixels === 'string' && result.pixels.length === 196_608) return { text: '', image: result.pixels }
+      if (image && result.kind === 'image' && typeof result.pixels === 'string' && result.pixels.length === 768 * 1024) return { text: '', image: result.pixels }
       if (result.kind === 'text' && typeof result.text === 'string') return { text: result.text }
       if (result.kind === 'too_large') return { text: '', truncated: true }
       if (result.kind === 'binary') throw new NativeClientError('Binary files cannot be previewed.', 415)

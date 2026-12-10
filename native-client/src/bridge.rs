@@ -234,15 +234,17 @@ impl ClientState {
                         self.layout_status = "无法读取或保存布局设置。"
                     }
                     Some("workspace.preview") => {
+                        use crate::media_preview::SIDE;
                         use base64::Engine as _;
+                        const RGBA_BYTES: usize = SIDE * SIDE * 4;
                         self.image_preview = value["text"]["image"]
                             .as_str()
-                            .filter(|image| image.len() == 196_608)
+                            .filter(|image| image.len() == RGBA_BYTES.div_ceil(3) * 4)
                             .and_then(|image| {
                                 base64::engine::general_purpose::STANDARD.decode(image).ok()
                             })
-                            .filter(|pixels| pixels.len() == 192 * 192 * 4)
-                            .map(|pixels| nsh_core::element::ImageSrc::rgba(192, 192, pixels));
+                            .filter(|pixels| pixels.len() == RGBA_BYTES)
+                            .map(|pixels| nsh_core::element::ImageSrc::rgba(SIDE as u32, SIDE as u32, pixels));
                         self.image_preview_name = value["path"]
                             .as_str()
                             .and_then(|path| path.rsplit('/').next())

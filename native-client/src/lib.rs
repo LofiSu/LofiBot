@@ -1,4 +1,5 @@
 mod bridge;
+mod media_preview;
 mod ui;
 mod workspace;
 

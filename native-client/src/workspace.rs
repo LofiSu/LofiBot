@@ -59,94 +59,96 @@ pub(crate) fn view(
     nsh_core::element::view()
         .flex_1()
         .min_h(px(0.0))
-        .child(when(
-            move || state.with(|s| s.image_preview.is_none()),
-            move || {
-                let commands = commands.clone();
-                let chat_commands = chat_commands.clone();
-                let manage_commands = manage_commands.clone();
-                let left_resize = left_resize.clone();
-                let right_resize = right_resize.clone();
-                let composer = composer.clone();
-                h_resizable()
-                    .flex_1()
-                    .bg(ui::canvas())
-                    .handle_class("bg-transparent group-hover:bg-border")
-                    .handle_accessibility_label("调整分栏大小")
-                    .disabled(move || !state.with(|s| s.ready))
-                    .child(
-                        resizable_panel()
-                            .size(move || Some(px(state.with(|s| s.pane_widths.0))))
-                            .min_size(px(200.0))
-                            .max_size(Some(px(328.0)))
-                            .fixed(true)
-                            .on_resize(move |width: &Points| {
-                                let width = f32::from(*width).round() as u16;
-                                if left_resize.send(Request::ResizeSidebar(width)).is_ok() {
-                                    state.update(|state| state.pane_widths.0 = f32::from(width));
-                                }
-                            })
-                            .child(sidebar(
-                                state,
-                                commands.clone(),
-                                search_open,
-                                search,
-                                management_open,
-                            )),
-                    )
-                    .child(resizable_panel().min_size(px(232.0)).child({
-                        let composer = composer.clone();
-                        nsh_core::element::view()
-                            .flex_1()
-                            .child(when(management_open, move || {
-                                management(state, manage_commands.clone(), management_open)
-                            }))
-                            .child(when(
-                                move || !management_open.get(),
-                                move || {
-                                    conversation(
-                                        state,
-                                        draft,
-                                        composer.clone(),
-                                        chat_commands.clone(),
-                                        inspector_open,
-                                        tab,
-                                        timeline_offset,
-                                    )
-                                },
-                            ))
-                    }))
-                    .child(
-                        resizable_panel()
-                            .size(move || Some(px(state.with(|s| s.pane_widths.1))))
-                            .min_size(px(224.0))
-                            .max_size(Some(px(400.0)))
-                            .fixed(true)
-                            .visible(move || inspector_open.get() && !management_open.get())
-                            .on_resize(move |width: &Points| {
-                                let width = f32::from(*width).round() as u16;
-                                if right_resize.send(Request::ResizeInspector(width)).is_ok() {
-                                    state.update(|state| state.pane_widths.1 = f32::from(width));
-                                }
-                            })
-                            .child(when(
-                                move || inspector_open.get() && !management_open.get(),
-                                move || {
-                                    inspector(
-                                        state,
-                                        tab,
-                                        commands.clone(),
-                                        inspector_open,
-                                        management_open,
-                                        show_suggestion,
-                                        draft,
-                                        composer.clone(),
-                                    )
-                                },
-                            )),
-                    )
-            },
-        ))
+        .child(
+            nsh_core::element::view()
+                .flex_1()
+                .min_h(px(0.0))
+                .style_when(
+                    move || state.with(|s| s.image_preview.is_some()),
+                    |style| style.hidden().invisible(),
+                )
+                .child(
+                    h_resizable()
+                        .flex_1()
+                        .bg(ui::canvas())
+                        .handle_class("bg-transparent group-hover:bg-border")
+                        .handle_accessibility_label("调整分栏大小")
+                        .disabled(move || !state.with(|s| s.ready))
+                        .child(
+                            resizable_panel()
+                                .size(move || Some(px(state.with(|s| s.pane_widths.0))))
+                                .min_size(px(200.0))
+                                .max_size(Some(px(328.0)))
+                                .fixed(true)
+                                .on_resize(move |width: &Points| {
+                                    let width = f32::from(*width).round() as u16;
+                                    if left_resize.send(Request::ResizeSidebar(width)).is_ok() {
+                                        state
+                                            .update(|state| state.pane_widths.0 = f32::from(width));
+                                    }
+                                })
+                                .child(sidebar(
+                                    state,
+                                    commands.clone(),
+                                    search_open,
+                                    search,
+                                    management_open,
+                                )),
+                        )
+                        .child(resizable_panel().min_size(px(232.0)).child({
+                            let composer = composer.clone();
+                            nsh_core::element::view()
+                                .flex_1()
+                                .child(when(management_open, move || {
+                                    management(state, manage_commands.clone(), management_open)
+                                }))
+                                .child(when(
+                                    move || !management_open.get(),
+                                    move || {
+                                        conversation(
+                                            state,
+                                            draft,
+                                            composer.clone(),
+                                            chat_commands.clone(),
+                                            inspector_open,
+                                            tab,
+                                            timeline_offset,
+                                        )
+                                    },
+                                ))
+                        }))
+                        .child(
+                            resizable_panel()
+                                .size(move || Some(px(state.with(|s| s.pane_widths.1))))
+                                .min_size(px(224.0))
+                                .max_size(Some(px(400.0)))
+                                .fixed(true)
+                                .visible(move || inspector_open.get() && !management_open.get())
+                                .on_resize(move |width: &Points| {
+                                    let width = f32::from(*width).round() as u16;
+                                    if right_resize.send(Request::ResizeInspector(width)).is_ok() {
+                                        state
+                                            .update(|state| state.pane_widths.1 = f32::from(width));
+                                    }
+                                })
+                                .child(when(
+                                    move || inspector_open.get() && !management_open.get(),
+                                    move || {
+                                        inspector(
+                                            state,
+                                            tab,
+                                            commands.clone(),
+                                            inspector_open,
+                                            management_open,
+                                            show_suggestion,
+                                            draft,
+                                            composer.clone(),
+                                        )
+                                    },
+                                )),
+                        ),
+                ),
+        )
         .child(when(
             move || state.with(|s| s.image_preview.is_some()),
             move || {

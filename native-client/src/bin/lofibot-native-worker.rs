@@ -1,3 +1,5 @@
+#[path = "../media_preview.rs"]
+mod media_preview;
 #[path = "../worker/local_pty.rs"]
 mod local_pty;
 #[path = "../worker/native_worker.rs"]
