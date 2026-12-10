@@ -40,6 +40,8 @@ pub(crate) struct FileEntry {
     #[serde(rename = "modifiedAt")]
     pub modified_at: Option<i64>,
     pub thumbnail: Option<String>,
+    #[serde(default)]
+    pub starred: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -178,6 +180,16 @@ impl ClientState {
                             self.tasks = items;
                         }
                     }
+                    Some("workspace.star") => {
+                        if let (Some(path), Some(starred)) = (
+                            value["text"]["path"].as_str(),
+                            value["text"]["starred"].as_bool(),
+                        ) {
+                            if let Some(file) = self.files.iter_mut().find(|file| file.path == path) {
+                                file.starred = starred;
+                            }
+                        }
+                    }
                     Some("workspace.files") => {
                         if let Ok(items) =
                             serde_json::from_value::<Vec<FileEntry>>(value["text"]["files"].clone())
@@ -280,6 +292,7 @@ pub(crate) enum Request {
     Browse(String),
     BrowseMore(String, String),
     PreviewFile(String),
+    SetFileStar(String, bool),
     Reconnect,
 }
 
@@ -440,6 +453,11 @@ pub(crate) fn start() -> (Sender<Request>, Receiver<Event>) {
                             input,
                             json!({"type":"workspace.files","path":path,"cursor":cursor}),
                         );
+                    }
+                }
+                Request::SetFileStar(path, starred) => {
+                    if let Some((_, input)) = &mut session {
+                        let _ = write(input, json!({"type":"workspace.star","path":path,"starred":starred}));
                     }
                 }
                 Request::PreviewFile(path) => {

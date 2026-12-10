@@ -1517,11 +1517,14 @@ fn library(
                                         |file| file.path.clone(),
                                         move |entry, _| {
                                             let commands = commands.clone();
-                                            button()
+                                            let star_commands = commands.clone();
+                                            let starred = move || entry.with(|file| file.starred);
+                                            let preview = button()
                                                 .accessibility_label(move || entry.with(|file| {
                                                     Some(SharedString::from(library_file_label(file, Local::now().timestamp())))
                                                 }))
-                                                .w_full()
+                                                .flex_1()
+                                                .min_w(px(0.0))
                                                 .h(px(36.0))
                                                 .px_3()
                                                 .flex_row()
@@ -1579,7 +1582,34 @@ fn library(
                                                     .text_color(ui::foreground())
                                                     .text_size(px(13.0))
                                                     .truncate(),
-                                                )
+                                                );
+                                            nsh_core::element::view()
+                                                .flex_row()
+                                                .items_center()
+                                                .child(preview)
+                                                .child(when(
+                                                    move || entry.with(|file| file.kind == "file"),
+                                                    move || button()
+                                                        .w(px(36.0))
+                                                        .h(px(36.0))
+                                                        .flex_shrink_0()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .accessibility_label(move || entry.with(|file| {
+                                                            let action = if starred() { "取消星标" } else { "加星标" };
+                                                            Some(SharedString::from(format!("{action} {}", file.name)))
+                                                        }))
+                                                        .on_press({
+                                                            let star_commands = star_commands.clone();
+                                                            move || {
+                                                                let path = entry.with_untracked(|file| file.path.clone());
+                                                                let _ = star_commands.send(Request::SetFileStar(path, !starred()));
+                                                            }
+                                                        })
+                                                        .child(text(move || if starred() { "★" } else { "☆" })
+                                                            .text_color(ui::secondary())
+                                                            .text_size(px(16.0))),
+                                                ))
                                         },
                                     )))
                             }

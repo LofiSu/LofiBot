@@ -69,7 +69,7 @@ export function createWorkspaceRoutes({ state, native, registry, store }: { stat
         const project = state.registerValidatedProjectRoot(root)
         return json({ project: summary(project) }, 201)
       }
-      const projectRoute = new RegExp(`^/api/workspace/projects/(${IDENTIFIER})/(validate|open|conversations|files|preview|git/status|git/diff|terminal/open)$`).exec(url.pathname)
+      const projectRoute = new RegExp(`^/api/workspace/projects/(${IDENTIFIER})/(validate|open|conversations|files|star|preview|git/status|git/diff|terminal/open)$`).exec(url.pathname)
       if (projectRoute) {
         const [, projectId, operation] = projectRoute
         const selected = state.listProjects().find(project => project.id === projectId)
@@ -110,7 +110,16 @@ export function createWorkspaceRoutes({ state, native, registry, store }: { stat
         }
         if (request.method === 'GET' && operation === 'files') {
           query(url, ['path', 'cursor'])
-          return json(await native.files(projectId, url.searchParams.get('path') ?? '', url.searchParams.get('cursor') ?? undefined))
+          const result = await native.files(projectId, url.searchParams.get('path') ?? '', url.searchParams.get('cursor') ?? undefined)
+          return json({ ...result, files: result.files.map(file => file.type === 'file' && state.isLibraryFileStarred(projectId, file.path) ? { ...file, starred: true } : file) })
+        }
+        if (request.method === 'POST' && operation === 'star') {
+          query(url, [])
+          const input = await body(request, ['path', 'starred'], ['path', 'starred'])
+          const file = text(input.path)
+          if (Buffer.byteLength(file) > 4096 || file.includes('\0') || file.split('/').some(part => !part || part === '.' || part === '..') || typeof input.starred !== 'boolean') throw new NativeClientError('Invalid file star.')
+          state.setLibraryFileStarred(projectId, file, input.starred)
+          return json({ path: file, starred: input.starred })
         }
         if (request.method === 'POST' && operation === 'preview') {
           query(url, [])

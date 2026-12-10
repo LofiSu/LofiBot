@@ -54,6 +54,16 @@ function revision(value: string | null): void { if (value !== null) identifier(v
 export class ClientState {
   constructor(private readonly store: Store) {}
 
+  isLibraryFileStarred(projectId: string, path: string): boolean {
+    return this.store.getDoc<{ starred: boolean }>('client_library_star_v1', JSON.stringify([projectId, path]))?.starred === true
+  }
+
+  setLibraryFileStarred(projectId: string, path: string, starred: boolean): void {
+    const key = JSON.stringify([projectId, path])
+    if (starred) this.store.putDoc('client_library_star_v1', key, { starred })
+    else this.store.deleteDoc('client_library_star_v1', key)
+  }
+
   /** A registered Bot's Web composer aliases its native conversation identity. */
   composerKey(key: string): string {
     if (!key.startsWith('bot:')) return key

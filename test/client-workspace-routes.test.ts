@@ -130,3 +130,26 @@ test('terminal output preserves UTF8 split across polling frames and flushes at 
   expect(await (await poll())!.json()).toEqual({ output: '�', exited: true })
   routes.close()
 })
+
+test('library file stars persist in the profile and remain scoped to the project', async () => {
+  const { home, root, request, state } = fixture()
+  const { id } = state.registerValidatedProjectRoot(root)
+  const otherRoot = path.join(home, 'other')
+  mkdirSync(otherRoot)
+  const other = state.registerValidatedProjectRoot(otherRoot)
+  const base = '/api/workspace/projects/' + id
+  const file = { path: 'hello.ts', starred: true }
+  expect((await request(base + '/star', 'POST', { ...file, path: '../hello.ts' }))?.status).toBe(400)
+  expect(await (await request(base + '/star', 'POST', file))!.json()).toEqual(file)
+  const reopened = new Store(path.join(home, 'profile'))
+  try {
+    expect(new ClientState(reopened).isLibraryFileStarred(id, file.path)).toBe(true)
+  } finally {
+    reopened.close()
+  }
+  const list = async (projectId: string) => (await request('/api/workspace/projects/' + projectId + '/files'))!.json()
+  expect((await list(id)).files[0]).toMatchObject(file)
+  expect((await list(other.id)).files[0]).not.toHaveProperty('starred')
+  expect((await request(base + '/star', 'POST', { ...file, starred: false }))?.status).toBe(200)
+  expect((await list(id)).files[0]).not.toHaveProperty('starred')
+})

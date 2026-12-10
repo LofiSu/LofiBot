@@ -130,6 +130,7 @@ export async function runNativeBridge({ home, connect = connector, input = proce
     }
     await emit({ type: 'status', text: 'Ready' })
     let layoutRequest = Promise.resolve()
+    let libraryRequest = Promise.resolve()
     const dispatch = async (raw: Record<string, unknown>) => {
       if (raw.type === 'workspace.layout') {
         layoutRequest = layoutRequest.then(async () => {
@@ -155,6 +156,19 @@ export async function runNativeBridge({ home, connect = connector, input = proce
           } catch { await emit({ type: 'workspace.layout.error' }) }
         })
         await layoutRequest
+        return
+      }
+      if (raw.type === 'workspace.star') {
+        try {
+          if (!projectId || typeof raw.path !== 'string' || typeof raw.starred !== 'boolean') throw unavailable()
+          const response = await fetch(connection.address + '/api/workspace/projects/' + projectId + '/star', {
+            method: 'POST', redirect: 'error',
+            headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' },
+            body: JSON.stringify({ path: raw.path, starred: raw.starred }),
+            signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]),
+          })
+          await emit({ type: 'workspace.star', text: await boundedJson(response) })
+        } catch { await emit({ type: 'workspace.error', text: '无法保存文件星标。' }) }
         return
       }
       if (raw.type === 'workspace.files' || raw.type === 'workspace.preview') {
@@ -201,7 +215,12 @@ export async function runNativeBridge({ home, connect = connector, input = proce
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw unavailable()
         if ((raw as Record<string, unknown>).shutdown === true) { lifetime.abort(); return }
         if (inFlight.size >= 16) throw unavailable()
-        const work = dispatch(raw as Record<string, unknown>).catch(() => { lifetime.abort() }); inFlight.add(work); void work.then(() => inFlight.delete(work))
+        const message = raw as Record<string, unknown>
+        const run = () => dispatch(message).catch(() => { lifetime.abort() })
+        const work = message.type === 'workspace.files' || message.type === 'workspace.star'
+          ? (libraryRequest = libraryRequest.then(run))
+          : run()
+        inFlight.add(work); void work.then(() => inFlight.delete(work))
       }
       if (Buffer.byteLength(pending) > LIMIT) throw unavailable()
     }
