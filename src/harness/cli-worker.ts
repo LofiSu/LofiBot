@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import { withSessionRole } from '../core/session-role.ts'
 import type { AgentCliConfig, AgentCliEvent, AgentCliRunner, AgentCliSessionInfo } from '../env/agent-cli.ts'
+import { relatedTickets } from '../core/correlation.ts'
 import { triggerRef } from '../memory/graph.ts'
 import { normalizeTraceCarrier, type TraceCarrier } from '../shared/trace.ts'
 import type { Ticket, Trigger } from '../shared/types.ts'
@@ -80,6 +81,15 @@ export class CliWorkers {
     return text
   }
 
+  /** Earlier tasks that share a stable identifier (same link, mail thread, adapter key) with this one. */
+  private relatedBlock(ticket: Ticket): string[] {
+    let related: ReturnType<typeof relatedTickets>
+    try { related = relatedTickets(this.o.store, ticket.id) } catch { return [] }
+    if (!related.length) return []
+    return ['', 'Related earlier tasks (they share a stable identifier with this one, such as the same link or mail thread). Treat them as context; do not redo their work:',
+      ...related.map(item => `- ${item.id} "${item.title}" (${item.state}) via ${item.via.join(', ')}`)]
+  }
+
   task(ticket: Ticket, retry: boolean): string {
     const lines = [
       `You are doing one task for the owner of a personal agent. Work in the current directory${retry ? ' (this is a retry of an earlier attempt in the same session; continue from what you already did)' : ''}.`,
@@ -87,6 +97,7 @@ export class CliWorkers {
       `Task: ${ticket.title}`,
       ...(ticket.brief && ticket.brief !== ticket.title ? [`Scope: ${ticket.brief}`] : []),
       ...(this.request(ticket) ? ['', 'The owner wrote:', this.request(ticket)] : []),
+      ...this.relatedBlock(ticket),
       '',
       'Rules:',
       '- Do the work yourself with your own tools. Verify before you claim anything is done.',

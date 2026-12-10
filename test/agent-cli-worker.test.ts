@@ -423,3 +423,23 @@ it('opencode: each tool step reports its usage on one span, so the per-step usag
     expect(t.runner.info('ticket_t1')?.usage).toEqual({ input: 330, output: 35 }) // the trace agrees with the session record
   } finally { await t.close() }
 })
+
+import { setLink } from '../src/core/correlation.ts'
+it('tells the Agent CLI about related earlier tasks (id, title, state, matched key) and nothing from their contents', () => {
+  const u = direct_setup()
+  try {
+    const current = u.ticket('asg_1')
+    u.save(current)
+    expect(u.worker.task(current, false)).not.toContain('Related earlier tasks')
+    const earlier = { ...u.ticket('asg_0'), id: 'ticket_old', title: '审 PR 285', brief: 'SECRET-BRIEF-TEXT', ended: { outcome: 'ready', by: 'worker', at: '2026-12-09T00:00:00Z' } } as unknown as Ticket
+    u.save(earlier)
+    // A link as Ticket creation records it, with the key that matched.
+    u.store.putDoc('ticket_link', 'ticket_old|ticket_u1', { a: 'ticket_u1', b: 'ticket_old', via: ['gh:lofisu/lofibot#285'], origin: 'auto', at: '2026-12-10T00:00:00Z' })
+    const prompt = u.worker.task(current, false)
+    expect(prompt).toContain('Related earlier tasks')
+    expect(prompt).toContain('- ticket_old "审 PR 285" (ended:ready) via gh:lofisu/lofibot#285')
+    expect(prompt).not.toContain('SECRET-BRIEF-TEXT') // titles and keys only, never another task's contents
+    setLink(u.store, 'ticket_u1', 'ticket_old', false, '2026-12-10T01:00:00Z') // the owner removes it
+    expect(u.worker.task(current, false)).not.toContain('Related earlier tasks')
+  } finally { u.close() }
+})

@@ -1,4 +1,5 @@
 import { runAgentCommand } from './agent-command.ts'
+import { relatedTickets, setLink } from '../core/correlation.ts'
 import { randomUUID } from 'node:crypto'
 import type { ManagedRoutine } from '../harness/managed-routines.ts'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
@@ -205,6 +206,8 @@ function help(): void {
   pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
   pnpm lofibot receipt <ticketId> [--json] # read-only execution evidence from local state
   pnpm lofibot retry <ticketId> # new Assignment on the same Ticket
+  pnpm lofibot related <ticketId>       # tickets that share a link / mail thread / adapter key with it
+  pnpm lofibot link|unlink <ticketId> <ticketId>   # correct a missed or wrong relation (never merges)
   pnpm lofibot status
   pnpm lofibot health
   pnpm lofibot agent <start|continue|status|events|cancel|open>   # resumable Claude Code / Codex sessions
@@ -656,6 +659,28 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(receipt, null, 2))
       } else {
         console.log(formatExecutionReceipt(receipt))
+      }
+    } finally {
+      store.close()
+    }
+    return
+  }
+  if (cmd === 'related' || cmd === 'link' || cmd === 'unlink') {
+    // Links relate tickets that share a stable identifier; they never merge. `link`/`unlink` are the owner's correction.
+    const refs = bare(3)
+    if (cmd === 'related' ? refs.length !== 1 : refs.length !== 2) throw new Error(cmd === 'related' ? 'usage: lofibot related <ticketId>' : `usage: lofibot ${cmd} <ticketId> <ticketId>`)
+    assertDatabaseExists(home)
+    const store = new Store(home)
+    try {
+      const first = resolveTicket(store, refs[0])
+      if (cmd === 'related') {
+        const related = relatedTickets(store, first.id)
+        if (related.length === 0) console.log(`${first.id}: no related tickets`)
+        for (const item of related) console.log(`${item.id}\t${item.state}\t${item.origin}\t${item.title}\tvia ${item.via.join(', ')}`)
+      } else {
+        const second = resolveTicket(store, refs[1])
+        const result = store.atomic(() => setLink(store, first.id, second.id, cmd === 'link', new Date().toISOString()), 'immediate')
+        console.log(`${result} ${first.id} <-> ${second.id}`)
       }
     } finally {
       store.close()

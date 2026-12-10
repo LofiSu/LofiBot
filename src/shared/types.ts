@@ -70,6 +70,12 @@ export interface Trigger {
   text: string
   channel?: ChannelRef
   meta: Record<string, unknown>
+  /**
+   * Correlation keys the adapter knows to be stable identifiers of the subject, as `kind:value`
+   * (a mail `mid:<message-id>`, a work-item `workitem:ACME-42`, a WeCom `wecom:<conversation>`).
+   * Two Tickets sharing a key are linked, never merged. Malformed entries are dropped.
+   */
+  keys?: string[]
   /** Engine-owned next-hop refs for Chain of Recall. Adapters cannot set this. */
   refs?: ObjectRef[]
 }

@@ -1,5 +1,6 @@
 import { grantTicketSpill } from '../memory/acl.ts'
-import { refsForDecision, refsForTicket } from '../memory/graph.ts'
+import { mergeRefs, refsForDecision, refsForTicket } from '../memory/graph.ts'
+import { linkNewTicket } from './correlation.ts'
 import { isSpeculative } from '../speculate/gate.ts'
 import { UserError } from '../shared/errors.ts'
 import { threadKey, type Decision, type Strength, type Thread, type Ticket, type Trigger } from '../shared/types.ts'
@@ -71,6 +72,17 @@ export class Tickets {
       createdAt: now,
     }
     ticket.refs = refsForTicket(ticket)
+    // Create-and-link: relate this ticket to earlier ones that share a stable identifier. It must
+    // never block or fail the creation itself.
+    try {
+      const linked = linkNewTicket(this.host.repo, ticket, input.triggers, now)
+      if (linked.refs.length) {
+        ticket.refs = mergeRefs(ticket.refs, linked.refs)
+        this.host.log(`[correlation] ticketId=${id} related=${linked.refs.map(ref => ref.id.replace(/^ticket:/, '')).join(',')}`)
+      }
+    } catch (error) {
+      this.host.log(`[correlation] link failed ticketId=${id}: ${error instanceof Error ? error.message : String(error)}`)
+    }
     this.host.repo.putDoc('ticket', id, ticket)
     if (!speculative && ticket.mandate.strength === 'explicit' && input.primary.human) {
       this.host.attachWorkflow?.(ticket)
