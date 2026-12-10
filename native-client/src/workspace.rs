@@ -156,10 +156,23 @@ pub(crate) fn view(
                 let marking = signal(false);
                 let drawing = signal(Vec::<Vec<(f32, f32)>>::new());
                 let dragging = signal(false);
+                let back = element_ref();
+                spawn({
+                    let back = back.clone();
+                    async move {
+                        next_frame().await;
+                        back.focus();
+                    }
+                });
                 nsh_core::element::view()
                     .flex_1()
                     .min_h(px(0.0))
                     .bg(ui::canvas())
+                    .on_key_down(move |event: &nsh_core::keyboard::KeyEvent| {
+                        if event.key.as_str() == "Escape" {
+                            state.update(|s| s.image_preview = None);
+                        }
+                    })
                     .child(
                         nsh_core::element::view()
                             .h(px(60.0))
@@ -239,9 +252,12 @@ pub(crate) fn view(
                                     });
                                 }
                             }))
-                            .child(ui::pill("返回聊天", move || {
-                                state.update(|s| s.image_preview = None)
-                            })),
+                            .child(
+                                ui::pill("返回聊天", move || {
+                                    state.update(|s| s.image_preview = None)
+                                })
+                                .element_ref(&back),
+                            ),
                     )
                     .child(
                         nsh_core::element::view()
