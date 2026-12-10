@@ -98,6 +98,7 @@ pub(crate) fn view(
                             composer.clone(),
                             chat_commands.clone(),
                             inspector_open,
+                            tab,
                             timeline_offset,
                         )
                     },
@@ -471,6 +472,7 @@ fn conversation(
     composer: ElementRef,
     commands: Sender<Request>,
     inspector_open: Signal<bool>,
+    tab: Signal<PanelTab>,
     timeline_offset: Signal<Option<Points>>,
 ) -> impl IntoElement {
     let messages = computed(move || state.with(|s| timeline_rows(&s.messages)));
@@ -525,7 +527,9 @@ fn conversation(
                 .px_3()
                 .flex_row()
                 .items_center()
-                .child(nsh_core::element::view().w(px(62.0)).flex_shrink_0())
+                .child(nsh_core::element::view().w(move || {
+                    px(if state.with(|s| s.project.is_some()) { 104.0 } else { 62.0 })
+                }).flex_shrink_0())
                 .child(nsh_core::element::view().flex_1())
                 .child(
                     button()
@@ -607,7 +611,24 @@ fn conversation(
                                 });
                             }
                         }),
-                ),
+                )
+                .child(when(move || state.with(|s| s.project.is_some()), move || {
+                    button()
+                        .accessibility_label("Bot 的电脑")
+                        .w(px(36.0))
+                        .h(px(36.0))
+                        .ml(px(6.0))
+                        .flex_shrink_0()
+                        .rounded(px(18.0))
+                        .items_center()
+                        .justify_center()
+                        .hover(|style| style.bg(ui::muted()))
+                        .on_press(move || {
+                            tab.set(PanelTab::Activity);
+                            inspector_open.set(true);
+                        })
+                        .child(ui::icon_color(ui::Icon::Computer, 16.0, "#686868"))
+                })),
         )
         .child(
             scroll()
