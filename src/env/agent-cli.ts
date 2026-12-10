@@ -1,0 +1,435 @@
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { UserError } from '../shared/errors.ts'
+import { ENV_ALLOWLIST } from './sanitize.ts'
+
+/**
+ * Resumable Agent CLI sessions (Claude Code, Codex).
+ *
+ * Unlike one-shot `delegate_agent`, a session is addressable: every turn runs the
+ * CLI headless with a stable session id, its stream is persisted verbatim, and the
+ * owner can continue the same conversation later. The CLI runs detached and writes
+ * stdout to a file, so a LofiBot restart neither kills it nor loses its output.
+ *
+ * Safety: the argv comes from owner configuration only; the model-authored task goes
+ * to the CLI on stdin (never argv), the child gets the base env allowlist plus
+ * explicitly opted-in names, and every file is private to the OS user.
+ */
+export type AgentCliKind = 'claude' | 'codex'
+export type AgentCliState = 'running' | 'completed' | 'failed' | 'cancelled'
+
+export interface AgentCliConfig {
+  kind: AgentCliKind
+  /** Executable name or absolute path. Defaults to the kind. Never a shell string. */
+  command?: string
+  model?: string
+  /** Claude `--permission-mode`. Unattended runs cannot answer prompts; default acceptEdits. */
+  permissionMode?: string
+  /** Codex sandbox. Default workspace-write. */
+  sandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
+  /** Extra environment names to pass through, e.g. ANTHROPIC_API_KEY. */
+  env?: string[]
+  /** Per-turn limit. Default 30 minutes, at most 6 hours. */
+  timeoutMs?: number
+  /** Owner-configured extra flags appended to every turn. */
+  extraArgs?: string[]
+}
+
+export type AgentCliEventType = 'session' | 'text' | 'tool_call' | 'tool_result' | 'error' | 'result' | 'other'
+export interface AgentCliEvent {
+  seq: number
+  at: string
+  turn: number
+  type: AgentCliEventType
+  text?: string
+  tool?: string
+  input?: unknown
+  output?: unknown
+  isError?: boolean
+  sessionId?: string
+  usage?: { input?: number; output?: number }
+  costUsd?: number
+  /** The CLI's original line, byte for byte. */
+  raw: string
+}
+
+export interface AgentCliSessionInfo {
+  key: string
+  kind: AgentCliKind
+  cliSessionId?: string
+  cwd: string
+  state: AgentCliState
+  turns: number
+  pid?: number
+  startedAt: string
+  updatedAt: string
+  /** Final text of the latest finished turn. */
+  result?: string
+  error?: string
+  exitCode?: number
+  usage?: { input: number; output: number }
+  costUsd?: number
+}
+
+interface Stored extends AgentCliSessionInfo {
+  config: AgentCliConfig
+  outOffset: number
+  seq: number
+  cancelled?: boolean
+  turnStartedAt?: number
+}
+
+export const DEFAULT_AGENT_CLI_TIMEOUT_MS = 30 * 60_000
+export const MAX_AGENT_CLI_TIMEOUT_MS = 6 * 60 * 60_000
+export const MAX_AGENT_CLI_TASK_CHARS = 200_000
+const POLL_MS = 100
+const KEY = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Argv for one headless turn. The prompt is not here: it arrives on stdin. */
+export function agentCliArgs(config: AgentCliConfig, resumeId?: string, newClaudeId?: string): string[] {
+  const extra = config.extraArgs ?? []
+  if (config.kind === 'claude') {
+    const mode = config.permissionMode ?? 'acceptEdits'
+    return ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', mode,
+      ...(config.model ? ['--model', config.model] : []),
+      ...(resumeId ? ['--resume', resumeId] : newClaudeId ? ['--session-id', newClaudeId] : []),
+      ...extra]
+  }
+  // `codex exec resume` takes neither -s nor -C; the working directory and a config
+  // override keep both turns identical.
+  const sandbox = config.sandbox ?? 'workspace-write'
+  return ['exec', ...(resumeId ? ['resume', resumeId] : []), '--json', '--skip-git-repo-check',
+    '-c', `sandbox_mode="${sandbox}"`, ...(config.model ? ['-m', config.model] : []), ...extra, '-']
+}
+
+type Parsed = Omit<AgentCliEvent, 'seq' | 'at' | 'turn' | 'raw'>
+const obj = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+const num = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
+const str = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined
+
+/** Normalize one CLI stream line. Unknown shapes become `other`; nothing is dropped. */
+export function parseAgentCliLine(kind: AgentCliKind, line: string): Parsed[] {
+  let data: Record<string, unknown>
+  try { data = obj(JSON.parse(line)) } catch { return [{ type: 'other', text: line.slice(0, 2000) }] }
+  const type = str(data.type)
+  if (kind === 'claude') {
+    if (type === 'system' && data.subtype === 'init') return [{ type: 'session', sessionId: str(data.session_id) }]
+    if (type === 'assistant' || type === 'user') {
+      const content = obj(data.message).content
+      const out: Parsed[] = []
+      for (const block of Array.isArray(content) ? content : []) {
+        const item = obj(block)
+        if (item.type === 'text' && str(item.text)) out.push({ type: 'text', text: item.text as string })
+        else if (item.type === 'tool_use') out.push({ type: 'tool_call', tool: str(item.name) ?? 'tool', input: item.input })
+        else if (item.type === 'tool_result') out.push({ type: 'tool_result', output: item.content, isError: item.is_error === true })
+      }
+      return out.length ? out : [{ type: 'other' }]
+    }
+    if (type === 'result') {
+      const usage = obj(data.usage)
+      return [{ type: 'result', text: str(data.result) ?? '', isError: data.is_error === true || (str(data.subtype) !== undefined && data.subtype !== 'success'),
+        sessionId: str(data.session_id), usage: { input: num(usage.input_tokens), output: num(usage.output_tokens) }, costUsd: num(data.total_cost_usd) }]
+    }
+    return [{ type: 'other' }]
+  }
+  if (type === 'thread.started') return [{ type: 'session', sessionId: str(data.thread_id) }]
+  if (type === 'turn.completed') {
+    const usage = obj(data.usage)
+    return [{ type: 'result', text: '', isError: false, usage: { input: num(usage.input_tokens), output: num(usage.output_tokens) } }]
+  }
+  if (type === 'turn.failed') return [{ type: 'result', text: str(obj(data.error).message) ?? str(data.message) ?? 'turn failed', isError: true }]
+  // Codex reports transient "Reconnecting..." as `error`; only `turn.failed` ends a turn.
+  if (type === 'error') return [{ type: 'error', text: str(data.message) ?? 'error' }]
+  if (type === 'item.completed' || type === 'item.started') {
+    const item = obj(data.item)
+    const done = type === 'item.completed'
+    if (item.type === 'agent_message' && done) return [{ type: 'text', text: str(item.text) ?? '' }]
+    if (item.type === 'command_execution') {
+      return done ? [{ type: 'tool_result', tool: 'bash', input: { command: item.command }, output: item.aggregated_output, isError: typeof item.exit_code === 'number' && item.exit_code !== 0 }]
+        : [{ type: 'tool_call', tool: 'bash', input: { command: item.command } }]
+    }
+    if (item.type === 'file_change' || item.type === 'mcp_tool_call' || item.type === 'web_search') {
+      return [{ type: done ? 'tool_result' : 'tool_call', tool: String(item.type), input: item }]
+    }
+  }
+  return [{ type: 'other' }]
+}
+
+function agentEnv(parent: NodeJS.ProcessEnv, extra: readonly string[]): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const name of [...ENV_ALLOWLIST, ...extra]) {
+    const value = parent[name]
+    if (typeof value === 'string') env[name] = value
+  }
+  return env
+}
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' } }
+function killGroup(pid: number | undefined, signal: NodeJS.Signals = 'SIGTERM'): void {
+  if (pid === undefined) return
+  try { process.kill(-pid, signal) } catch { try { process.kill(pid, signal) } catch { /* already gone */ } }
+}
+
+export interface AgentCliRunnerOptions {
+  /** Directory that holds one folder per session. Created private. */
+  dir: string
+  env?: NodeJS.ProcessEnv
+  onEvent?: (key: string, event: AgentCliEvent) => void
+  /** Called once when a turn ends, however it ended. */
+  onTurnEnd?: (info: AgentCliSessionInfo) => void
+  log?: (line: string) => void
+}
+
+export class AgentCliRunner {
+  private readonly active = new Map<string, { timer: NodeJS.Timeout; deadline?: NodeJS.Timeout; waiters: Array<(info: AgentCliSessionInfo) => void>; lastText: string; polling: boolean }>()
+  private readonly env: NodeJS.ProcessEnv
+  constructor(private readonly options: AgentCliRunnerOptions) {
+    this.env = options.env ?? process.env
+    fs.mkdirSync(options.dir, { recursive: true, mode: 0o700 })
+  }
+
+  private folder(key: string): string {
+    if (!KEY.test(key)) throw new UserError('invalid agent session key')
+    return path.join(this.options.dir, key)
+  }
+  private read(key: string): Stored | undefined {
+    try { return JSON.parse(fs.readFileSync(path.join(this.folder(key), 'session.json'), 'utf8')) as Stored } catch { return undefined }
+  }
+  private write(stored: Stored): void {
+    stored.updatedAt = new Date().toISOString()
+    const file = path.join(this.folder(stored.key), 'session.json')
+    fs.writeFileSync(file + '.tmp', JSON.stringify(stored, null, 2), { mode: 0o600 })
+    fs.renameSync(file + '.tmp', file)
+  }
+  private publicInfo(stored: Stored): AgentCliSessionInfo {
+    const { config: _config, outOffset: _offset, seq: _seq, cancelled: _cancelled, turnStartedAt: _started, ...info } = stored
+    return info
+  }
+
+  info(key: string): AgentCliSessionInfo | undefined {
+    const stored = this.read(key)
+    return stored ? this.publicInfo(stored) : undefined
+  }
+  list(): AgentCliSessionInfo[] {
+    return fs.readdirSync(this.options.dir, { withFileTypes: true }).filter(entry => entry.isDirectory() && KEY.test(entry.name))
+      .flatMap(entry => this.info(entry.name) ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+  /** Every event so far, in order; pass `after` to read only newer ones. */
+  events(key: string, after = 0): AgentCliEvent[] {
+    let text: string
+    try { text = fs.readFileSync(path.join(this.folder(key), 'events.jsonl'), 'utf8') } catch { return [] }
+    return text.split('\n').flatMap(line => { try { const event = JSON.parse(line) as AgentCliEvent; return event.seq > after ? [event] : [] } catch { return [] } })
+  }
+
+  /** Begin a session and run its first turn in the background. */
+  start(key: string, cwd: string, task: string, config: AgentCliConfig): AgentCliSessionInfo {
+    const folder = this.folder(key)
+    if (fs.existsSync(path.join(folder, 'session.json'))) throw new UserError(`agent session ${key} already exists; use continue`)
+    if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new UserError('agent session working directory does not exist')
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const now = new Date().toISOString()
+    const stored: Stored = {
+      key, kind: config.kind, cwd: fs.realpathSync(cwd), state: 'running', turns: 0, startedAt: now, updatedAt: now, config, outOffset: 0, seq: 0,
+      // Claude lets us pick the id up front, so a restart before the first event still knows it.
+      ...(config.kind === 'claude' ? { cliSessionId: randomUUID() } : {}),
+    }
+    return this.turn(stored, task, false)
+  }
+
+  /** Send a follow-up to the same CLI conversation. */
+  continue(key: string, text: string): AgentCliSessionInfo {
+    const stored = this.read(key)
+    if (!stored) throw new UserError(`unknown agent session ${key}`)
+    if (stored.state === 'running') throw new UserError(`agent session ${key} is still running; wait for it or cancel it first`)
+    if (!stored.cliSessionId) throw new UserError(`agent session ${key} never reported a CLI session id, so it cannot be resumed`)
+    return this.turn(stored, text, true)
+  }
+
+  private turn(stored: Stored, task: string, resume: boolean): AgentCliSessionInfo {
+    const body = task.trim()
+    if (!body) throw new UserError('agent task must not be empty')
+    if (body.length > MAX_AGENT_CLI_TASK_CHARS) throw new UserError(`agent task is too long (max ${MAX_AGENT_CLI_TASK_CHARS} characters)`)
+    if (stored.cliSessionId && !UUID.test(stored.cliSessionId)) throw new UserError('stored CLI session id is not a UUID')
+    const config = stored.config
+    const folder = this.folder(stored.key)
+    const turn = stored.turns + 1
+    const inFile = path.join(folder, `turn-${turn}.in`)
+    const outFile = path.join(folder, `turn-${turn}.out`)
+    const errFile = path.join(folder, `turn-${turn}.err`)
+    const exitFile = path.join(folder, `turn-${turn}.exit`)
+    fs.writeFileSync(inFile, body, { mode: 0o600 })
+    const [inFd, outFd, errFd] = [fs.openSync(inFile, 'r'), fs.openSync(outFile, 'a', 0o600), fs.openSync(errFile, 'a', 0o600)]
+    const args = agentCliArgs(config, resume ? stored.cliSessionId : undefined, !resume && config.kind === 'claude' ? stored.cliSessionId : undefined)
+    let child: ReturnType<typeof spawn>
+    try {
+      // The wrapper records the real exit status, which survives a LofiBot restart.
+      child = spawn('/bin/sh', ['-c', '"$@"; printf %s "$?" > "$0"', exitFile, config.command ?? config.kind, ...args], {
+        cwd: stored.cwd, env: agentEnv(this.env, config.env ?? []), detached: true, stdio: [inFd, outFd, errFd],
+      })
+    } finally { for (const fd of [inFd, outFd, errFd]) fs.closeSync(fd) }
+    child.unref()
+    child.on('error', error => this.options.log?.(`[agent-cli] spawn failed key=${stored.key}: ${error.message}`))
+    if (child.pid === undefined) {
+      Object.assign(stored, { state: 'failed' as const, turns: turn, error: 'could not start the agent process', pid: undefined })
+      this.write(stored)
+      throw new UserError('could not start the agent process')
+    }
+    Object.assign(stored, { state: 'running' as const, turns: turn, pid: child.pid, outOffset: 0, error: undefined, exitCode: undefined, turnStartedAt: Date.now(), cancelled: false })
+    this.write(stored)
+    this.options.log?.(`[agent-cli] turn start key=${stored.key} kind=${config.kind} turn=${turn} pid=${child.pid ?? '-'}`)
+    this.watch(stored.key)
+    return this.publicInfo(stored)
+  }
+
+  private watch(key: string): void {
+    if (this.active.has(key)) return
+    const stored = this.read(key)
+    if (!stored) return
+    const entry = { waiters: [] as Array<(info: AgentCliSessionInfo) => void>, lastText: '', polling: false, timer: undefined as unknown as NodeJS.Timeout, deadline: undefined as NodeJS.Timeout | undefined }
+    entry.timer = setInterval(() => this.poll(key), POLL_MS)
+    const limit = Math.min(MAX_AGENT_CLI_TIMEOUT_MS, stored.config.timeoutMs ?? DEFAULT_AGENT_CLI_TIMEOUT_MS)
+    const spent = stored.turnStartedAt ? Date.now() - stored.turnStartedAt : 0
+    entry.deadline = setTimeout(() => this.settle(key, 'failed', `agent turn timed out after ${Math.round(limit / 1000)}s`, true), Math.max(1, limit - spent))
+    this.active.set(key, entry)
+  }
+
+  private poll(key: string): void {
+    const entry = this.active.get(key)
+    if (!entry || entry.polling) return
+    entry.polling = true
+    try {
+      const stored = this.read(key)
+      if (!stored || stored.state !== 'running') return void this.release(key)
+      this.drain(stored)
+      const turnExit = path.join(this.folder(key), `turn-${stored.turns}.exit`)
+      const exited = fs.existsSync(turnExit) || (stored.pid !== undefined && !alive(stored.pid))
+      if (exited) {
+        this.drain(this.read(key) ?? stored) // pick up lines written between the last read and exit
+        this.finish(key)
+      }
+    } catch (error) {
+      this.options.log?.(`[agent-cli] poll failed key=${key}: ${error instanceof Error ? error.message : String(error)}`)
+    } finally { entry.polling = false }
+  }
+
+  /** Read newly written complete lines, persist their events, advance the offset. */
+  private drain(stored: Stored): void {
+    const file = path.join(this.folder(stored.key), `turn-${stored.turns}.out`)
+    let size: number
+    try { size = fs.statSync(file).size } catch { return }
+    if (size <= stored.outOffset) return
+    const fd = fs.openSync(file, 'r')
+    let chunk: Buffer
+    try { chunk = Buffer.alloc(size - stored.outOffset); fs.readSync(fd, chunk, 0, chunk.length, stored.outOffset) } finally { fs.closeSync(fd) }
+    const cut = chunk.lastIndexOf(0x0a)
+    if (cut < 0) return // wait for the rest of the line
+    const lines = chunk.subarray(0, cut).toString('utf8').split('\n').filter(line => line.trim())
+    const entry = this.active.get(stored.key)
+    const log = path.join(this.folder(stored.key), 'events.jsonl')
+    for (const line of lines) for (const parsed of parseAgentCliLine(stored.kind, line)) {
+      const event: AgentCliEvent = { ...parsed, seq: ++stored.seq, at: new Date().toISOString(), turn: stored.turns, raw: line }
+      fs.appendFileSync(log, JSON.stringify(event) + '\n', { mode: 0o600 })
+      if (event.type === 'session' && event.sessionId) stored.cliSessionId = event.sessionId
+      if (event.type === 'text' && event.text && entry) entry.lastText = event.text
+      if (event.type === 'result') {
+        stored.result = event.text || entry?.lastText || stored.result
+        if (event.usage) stored.usage = { input: (stored.usage?.input ?? 0) + (event.usage.input ?? 0), output: (stored.usage?.output ?? 0) + (event.usage.output ?? 0) }
+        if (event.costUsd !== undefined) stored.costUsd = (stored.costUsd ?? 0) + event.costUsd
+        if (event.isError) stored.error = event.text || 'agent reported an error'
+        else stored.error = undefined
+      }
+      try { this.options.onEvent?.(stored.key, event) } catch { /* observers must not break the stream */ }
+    }
+    stored.outOffset += cut + 1
+    this.write(stored)
+  }
+
+  private finish(key: string): void {
+    const stored = this.read(key)
+    if (!stored || stored.state !== 'running') return void this.release(key)
+    const folder = this.folder(key)
+    let exitCode: number | undefined
+    try { const raw = fs.readFileSync(path.join(folder, `turn-${stored.turns}.exit`), 'utf8').trim(); if (/^\d+$/.test(raw)) exitCode = Number(raw) } catch { /* killed before the wrapper wrote it */ }
+    const turnEvents = this.events(key).filter(event => event.turn === stored.turns)
+    const terminal = turnEvents.filter(event => event.type === 'result').at(-1)
+    // Read from disk, not memory: after a restart the in-memory last message is gone.
+    stored.result = terminal?.text || turnEvents.filter(event => event.type === 'text').at(-1)?.text || stored.result
+    stored.exitCode = exitCode
+    let state: AgentCliState
+    let error: string | undefined
+    if (stored.cancelled) { state = 'cancelled'; error = 'cancelled by the owner' }
+    else if (terminal) {
+      // The CLI can exit 0 while reporting a failure (e.g. not logged in), so the result decides.
+      state = terminal.isError ? 'failed' : 'completed'
+      error = terminal.isError ? terminal.text || 'agent reported an error' : undefined
+    } else {
+      state = 'failed'
+      let tail = ''
+      try { tail = fs.readFileSync(path.join(folder, `turn-${stored.turns}.err`), 'utf8').trim().slice(-1500) } catch { /* no stderr */ }
+      error = `agent exited ${exitCode ?? 'abnormally'} without a result${tail ? `: ${tail}` : ''}`
+    }
+    this.settle(key, state, error, false, stored)
+  }
+
+  private settle(key: string, state: AgentCliState, error: string | undefined, kill: boolean, loaded?: Stored): void {
+    const stored = loaded ?? this.read(key)
+    if (!stored || stored.state !== 'running') return void this.release(key)
+    if (kill) killGroup(stored.pid, 'SIGKILL')
+    stored.state = state
+    stored.error = error
+    stored.pid = undefined
+    const entry = this.active.get(key)
+    if (!stored.result && entry?.lastText) stored.result = entry.lastText
+    this.write(stored)
+    const info = this.publicInfo(stored)
+    this.options.log?.(`[agent-cli] turn end key=${key} state=${state}${error ? ` error=${error.slice(0, 200)}` : ''}`)
+    const waiters = entry?.waiters.splice(0) ?? []
+    this.release(key)
+    try { this.options.onTurnEnd?.(info) } catch { /* observer failure never changes the session */ }
+    for (const waiter of waiters) waiter(info)
+  }
+
+  private release(key: string): void {
+    const entry = this.active.get(key)
+    if (!entry) return
+    clearInterval(entry.timer)
+    if (entry.deadline) clearTimeout(entry.deadline)
+    this.active.delete(key)
+  }
+
+  /** Stop the running turn (the whole process group) and mark the session cancelled. */
+  cancel(key: string): AgentCliSessionInfo {
+    const stored = this.read(key)
+    if (!stored) throw new UserError(`unknown agent session ${key}`)
+    if (stored.state !== 'running') return this.publicInfo(stored)
+    stored.cancelled = true
+    this.write(stored)
+    killGroup(stored.pid)
+    this.watch(key)
+    // Escalate if the CLI ignores SIGTERM.
+    const pid = stored.pid
+    setTimeout(() => { if (pid !== undefined && alive(pid)) killGroup(pid, 'SIGKILL') }, 3000).unref()
+    return this.publicInfo(stored)
+  }
+
+  /** Resolve when the current turn ends (immediately if none is running). */
+  done(key: string): Promise<AgentCliSessionInfo> {
+    const stored = this.read(key)
+    if (!stored) return Promise.reject(new UserError(`unknown agent session ${key}`))
+    if (stored.state !== 'running') return Promise.resolve(this.publicInfo(stored))
+    this.watch(key)
+    return new Promise(resolve => this.active.get(key)!.waiters.push(resolve))
+  }
+
+  /** After a LofiBot restart: re-attach to turns that were running, or settle them from disk. */
+  recover(): AgentCliSessionInfo[] {
+    const running = this.list().filter(info => info.state === 'running')
+    for (const info of running) this.watch(info.key)
+    return running
+  }
+
+  /** Stop watching without killing the CLIs; they keep running and `recover()` re-attaches. */
+  detach(): void { for (const key of [...this.active.keys()]) this.release(key) }
+}
