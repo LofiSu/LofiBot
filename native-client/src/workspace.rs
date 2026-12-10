@@ -1589,7 +1589,7 @@ fn library(
                                                 .items_center()
                                                 .child(preview)
                                                 .child(when(
-                                                    move || entry.with(|file| file.kind == "file"),
+                                                    move || entry.with(|file| file.kind == "file" && !LibraryFilter::is_media(file)),
                                                     move || button()
                                                         .w(px(36.0))
                                                         .h(px(36.0))
