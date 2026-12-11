@@ -73,6 +73,11 @@ export interface AgentCliSessionInfo {
   pid?: number
   startedAt: string
   updatedAt: string
+  /**
+   * When the CLI last wrote output (or the turn started). Unlike `updatedAt` it does not move when a
+   * reader merely looks at the session, so it is safe to use as a liveness signal.
+   */
+  lastActivityAt?: string
   /** Final text of the latest finished turn. */
   result?: string
   error?: string
@@ -457,7 +462,7 @@ export class AgentCliRunner {
       this.write(stored)
       throw new UserError('could not start the agent process')
     }
-    Object.assign(stored, { state: 'running' as const, turns: turn, pid: child.pid, outOffset: 0, error: undefined, exitCode: undefined, turnStartedAt: Date.now() })
+    Object.assign(stored, { state: 'running' as const, turns: turn, pid: child.pid, outOffset: 0, error: undefined, exitCode: undefined, turnStartedAt: Date.now(), lastActivityAt: new Date().toISOString() })
     this.write(stored)
     this.options.log?.(`[agent-cli] turn start key=${stored.key} kind=${config.kind} turn=${turn} pid=${child.pid ?? '-'}`)
     this.watch(stored.key)
@@ -572,6 +577,7 @@ export class AgentCliRunner {
       try { this.options.onEvent?.(stored.key, event) } catch { /* observers must not break the stream */ }
     }
     this.options.beforeOffsetCommit?.(stored.key)
+    stored.lastActivityAt = new Date().toISOString()
     stored.outOffset += cut + 1
     this.write(stored)
   }

@@ -443,3 +443,54 @@ it('tells the Agent CLI about related earlier tasks (id, title, state, matched k
     expect(u.worker.task(current, false)).not.toContain('Related earlier tasks')
   } finally { u.close() }
 })
+
+// ---- the watchdog must not kill a CLI that is working (found with a real OpenCode stock-report task) ----
+const FAKE_SLOW = `#!/usr/bin/env node
+const fs = require('fs'); const args = process.argv.slice(2); fs.readFileSync(0)
+const at = args.indexOf('--resume') >= 0 ? args.indexOf('--resume') : args.indexOf('--session-id'); const sid = args[at + 1]
+const out = o => console.log(JSON.stringify(o)); const sleep = ms => new Promise(r => setTimeout(r, ms))
+;(async () => {
+  out({ type: 'system', subtype: 'init', session_id: sid })
+  // Keeps producing output every 300ms for ~9s: far longer than the 6s stuck limit used below, yet each gap is
+  // a twentieth of it, so a loaded machine has to stall the process for seconds before it looks silent.
+  for (let i = 0; i < 30; i++) { await sleep(300); out({ type: 'assistant', message: { content: [{ type: 'text', text: 'step ' + i }] } }) }
+  if (process.env.FAKE_SILENT === '1') await sleep(30000)
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'Final report: slow task', session_id: sid, usage: { input_tokens: 1, output_tokens: 1 } })
+})()
+`
+function slow(silent: boolean) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-cli-slow-')); roots.push(root)
+  const dir = path.join(root, 'fake'); fs.mkdirSync(dir)
+  fs.writeFileSync(path.join(dir, 'claude'), FAKE_SLOW, { mode: 0o755 })
+  const home = tempHome()
+  const model = new ScriptedModel(request => {
+    if (request.role !== 'router') return { text: 'noop' }
+    const prompt = lastPrompt(request)
+    const replied = request.messages.slice(request.messages.map(m => m.role).lastIndexOf('user') + 1).some(m => m.role === 'tool')
+    if (!prompt.startsWith('CONVERSATION_INBOUND') || replied) return { text: 'done' }
+    const thread = 'im:feishu:oc_p2p'
+    return { toolCalls: [{ id: 'd', name: 'dispatch_work', args: { triggerId: field(prompt, 'triggerId'), conversationTicketId: field(prompt, 'conversationTicketId'), title: '慢任务', scope: '慢任务', thread } }] }
+  })
+  const runtime = freshRuntime({ home, model, allowMockModel: true, batchWindowMs: 0, jobDelayMs: 0, stuckMs: 6_000, watchdogIntervalMs: 500,
+    env: { ...process.env, LOFIBOT_ALLOW_MOCK_FIXTURE: '1', LOFIBOT_ACTOR_ALLOWLIST: 'ou_user', LOFIBOT_AGENT_CLI: 'claude',
+      LOFIBOT_AGENT_CLI_COMMAND: path.join(dir, 'claude'), LOFIBOT_AGENT_CLI_ENV: 'FAKE_SILENT', FAKE_SILENT: silent ? '1' : '0' } })
+  runtime.start({ inbox: true, assessPending: false })
+  runtimes.push(runtime)
+  return runtime
+}
+const work = (runtime: Runtime) => runtime.store.listDocs<Ticket>('ticket').find(ticket => ticket.assignments.length && !ticket.conversation)
+
+it('a CLI that keeps working past the watchdog limit is not failed and its result is delivered', async () => {
+  const runtime = slow(false)
+  await runtime.submitInboxTrigger(direct('m1', '帮我做个慢任务'), 30_000)
+  await vi.waitFor(() => expect(runtime.store.listReplies().some(reply => reply.text.includes('Final report: slow task'))).toBe(true), { timeout: 45_000 })
+  const ticket = work(runtime)!
+  expect(ticket.assignments.at(-1)?.report?.kind).not.toBe('failed')
+  expect(runtime.log.text()).not.toContain('[watchdog] nudge session=worker_' + ticket.id)
+}, 60_000)
+
+it('a CLI that goes silent is still failed by the watchdog and the owner is told', async () => {
+  const runtime = slow(true)
+  await runtime.submitInboxTrigger(direct('m1', '帮我做个会卡住的任务'), 30_000)
+  await vi.waitFor(() => expect(work(runtime)?.assignments.at(-1)?.report?.kind).toBe('failed'), { timeout: 60_000 })
+}, 90_000)

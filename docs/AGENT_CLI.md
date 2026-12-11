@@ -86,6 +86,13 @@ session.
   not wait either: see "Background tasks and late results" in `desktop/README.md`.
 - **Stop:** ending or stopping the ticket cancels its CLI. Follow-up messages on a ticket
   continue the same CLI conversation.
+- **Watchdog:** a CLI session that is producing output is alive however long the task runs, so a task
+  that browses for several minutes is not failed after 60 seconds. The watchdog reads each running
+  session's last output time from disk; a session that goes silent for the stuck limit (60 s by default,
+  `stuckMs`) is nudged once and then failed, exactly like a silent built-in Worker. A long silent step
+  inside the CLI (a slow build, one slow download) therefore counts as stuck: raise `stuckMs` if your
+  tasks have long silent steps. This was found by running a real market-close task with OpenCode, which
+  took 4 min 44 s and was failed at 2 minutes before the fix.
 - **Fallback:** the built-in Worker runs when no CLI is configured, the executable is not on
   PATH, or the CLI cannot be launched. Speculative tickets always use the built-in Worker
   (it can roll back; a CLI cannot).

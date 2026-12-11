@@ -149,6 +149,21 @@ export class CliWorkers {
 
   hasSession(ticketId: string): boolean { return !!this.o.runner.info(ticketId) }
 
+  /**
+   * When each running CLI session last did something, by ticket id: the later of its last event and
+   * the turn's start. Read from disk, so it is right across restarts and for a session another
+   * process is driving. A session that is not running is not alive, whatever it last wrote.
+   */
+  livenessByTicket(): ReadonlyMap<string, number> {
+    const seen = new Map<string, number>()
+    for (const info of this.o.runner.list()) {
+      if (info.state !== 'running') continue
+      const at = Date.parse(info.lastActivityAt ?? info.updatedAt)
+      if (Number.isFinite(at)) seen.set(info.key, at)
+    }
+    return seen
+  }
+
   /** Owner follow-up on a ticket that has a CLI session: same conversation, next turn. */
   followUp(ticketId: string, text: string): Promise<void> {
     const { runner } = this.o

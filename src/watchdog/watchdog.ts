@@ -4,11 +4,14 @@ import type { JobRow, SessionRow, Ticket } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 import { loadWatchdogRules, type WatchdogRules } from './rules.ts'
 
-export function stuckSessions(sessions: SessionRow[], nowMs: number, stuckMs: number): SessionRow[] {
-  return sessions.filter(session =>
-    session.role === 'worker'
-    && session.status === 'running'
-    && nowMs - Date.parse(session.heartbeat) > stuckMs)
+export function stuckSessions(sessions: SessionRow[], nowMs: number, stuckMs: number, activity: ReadonlyMap<string, number> = new Map()): SessionRow[] {
+  return sessions.filter(session => {
+    if (session.role !== 'worker' || session.status !== 'running') return false
+    const seen = usableActivity(session.ticketId ? activity.get(session.ticketId) : undefined, nowMs)
+    const beat = Date.parse(session.heartbeat)
+    const last = Number.isFinite(seen) && (!Number.isFinite(beat) || seen > beat) ? seen : beat
+    return nowMs - last > stuckMs
+  })
 }
 
 export interface StuckAssignment {
@@ -19,11 +22,28 @@ export interface StuckAssignment {
 }
 
 /** A running assignment with no report, or two failed jobs, is the watchdog's signal. */
+/**
+ * The activity time is written by another thread or process while a tick is running, so it can be a few
+ * milliseconds later than the tick's own `now`. That is the same instant, not evidence of tampering.
+ * Anything further ahead than this is a bad clock or bad data and is ignored.
+ */
+export const ACTIVITY_CLOCK_SKEW_MS = 5_000
+/** A usable activity time, or NaN when it is missing, non-finite or too far in the future. A time a few ms ahead is kept: it only makes the session look as fresh as "now". */
+function usableActivity(seen: number | undefined, nowMs: number): number {
+  return seen !== undefined && Number.isFinite(seen) && seen <= nowMs + ACTIVITY_CLOCK_SKEW_MS ? seen : Number.NaN
+}
+
+/**
+ * `activity` maps a ticket id to the last time its executor was seen working outside the model loop
+ * (an Agent CLI session writing events). A silent CLI is judged exactly like a silent built-in Worker;
+ * one that is still producing output is alive however long the task runs.
+ */
 export function stuckAssignments(
   tickets: Ticket[],
   jobs: JobRow[],
   nowMs: number,
   stuckMs: number,
+  activity: ReadonlyMap<string, number> = new Map(),
 ): StuckAssignment[] {
   const stuck: StuckAssignment[] = []
   for (const ticket of tickets) {
@@ -43,7 +63,9 @@ export function stuckAssignments(
     // "still working" and then hangs must still be detected.
     const reportedAt = Date.parse(assignment.report?.at ?? '')
     const started = Date.parse(assignment.startedAt ?? '')
-    const lastSeen = Number.isFinite(reportedAt) ? reportedAt : started
+    const active = usableActivity(activity.get(ticket.id), nowMs)
+    const base = Number.isFinite(reportedAt) ? reportedAt : started
+    const lastSeen = Number.isFinite(active) && (!Number.isFinite(base) || active > base) ? active : base
     if (!Number.isFinite(lastSeen) || nowMs - lastSeen <= stuckMs) continue
     stuck.push({ ticketId: ticket.id, assignmentId: assignment.id, sessionId, reason: 'stale' })
   }
@@ -95,6 +117,8 @@ export class Watchdog {
     journal: SessionJournal
     log: (line: string) => void
     metrics: Metrics
+    /** Last time an executor outside the model loop (an Agent CLI) was seen working, by ticket id. */
+    activity?: () => ReadonlyMap<string, number>
     intervalMs: number
     stuckMs: number
     /** Terminal-path callback for a speculative workdir (promote on deliver, delete on discard). */
@@ -113,7 +137,8 @@ export class Watchdog {
     const db = this.opts.store.health()
     const now = this.opts.now?.() ?? Date.now()
     const tickets = this.opts.store.listDocs<Ticket>('ticket')
-    const stuck = stuckAssignments(tickets, this.opts.store.listJobs(), now, this.opts.stuckMs)
+    const activity = this.opts.activity?.() ?? new Map<string, number>()
+    const stuck = stuckAssignments(tickets, this.opts.store.listJobs(), now, this.opts.stuckMs, activity)
     const drift = driftAssignments(tickets, this.rules)
       .filter(hit => !stuck.some(other => other.assignmentId === hit.assignmentId))
     const hits = [...stuck, ...drift]
@@ -139,7 +164,7 @@ export class Watchdog {
           || ticket.collab?.approvals?.some(approval => approval.status === 'pending'))
         .map(ticket => ticket.id),
     )
-    for (const session of stuckSessions(this.opts.store.listSessions(), now, this.opts.stuckMs)) {
+    for (const session of stuckSessions(this.opts.store.listSessions(), now, this.opts.stuckMs, activity)) {
       if (handled.has(session.id) || (session.ticketId != null && handled.has(session.ticketId))) continue
       if (session.ticketId && idleTickets.has(session.ticketId)) continue
       this.opts.journal.append(session.id, {

@@ -717,6 +717,9 @@ export class Harness {
 
   detachCliWorkers(): void { this.opts.agentCli?.detach() }
 
+  /** Last time each running Agent CLI session was seen working, by ticket id (for the watchdog). */
+  agentCliActivity(): ReadonlyMap<string, number> { return this.opts.agentCli?.livenessByTicket() ?? new Map() }
+
   /** Wait for attached Agent CLI turns. Not part of `jobsSettled`: shutdown must never wait for a CLI. */
   async agentCliSettled(): Promise<void> { await this.opts.agentCli?.settled() }
 

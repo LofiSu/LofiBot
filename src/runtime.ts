@@ -2443,6 +2443,8 @@ export class Runtime {
       log: line => log.info(line),
       intervalMs: opts.watchdogIntervalMs ?? 15_000,
       stuckMs: opts.stuckMs ?? 60_000,
+      // A CLI session writing output is alive even though it never touches the model-loop heartbeat.
+      activity: () => late.harness?.agentCliActivity() ?? new Map(),
       // A watchdog fail is a terminal path too: settle the speculative workdir.
       settle: (sessionId, verdict) => settleSpeculation(env, sessionId, verdict),
     })
