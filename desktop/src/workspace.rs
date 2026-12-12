@@ -107,6 +107,18 @@ fn state_avatar(chat: &Chat, state: BotState, size: f32) -> El {
     avatar(chat.avatars.as_ref().map(|images| &images.states[state.index()]), state.name(), size)
 }
 
+fn display_status(status: &str) -> String {
+    if status == "Checking model…" {
+        "正在检查模型…".into()
+    } else if status == "Ready" {
+        "就绪".into()
+    } else if status.starts_with("Needs approval") {
+        status.replacen("Needs approval", "需要审批", 1)
+    } else {
+        status.to_owned()
+    }
+}
+
 fn control(
     key: impl Into<String>,
     title: &'static str,
@@ -272,7 +284,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .child(text("正在加载更早消息…").font(type_::LABEL).color(theme.text_secondary))))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
-            .child(text(status)
+            .child(text(display_status(&status))
                 .key("status").font(type_::LABEL).color(theme.text_secondary))
             .children(chat.can_reconnect().then(||
                 control("reconnect-agent", "重新连接", theme, true, Chat::reconnect)))

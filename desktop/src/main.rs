@@ -257,7 +257,7 @@ impl Chat {
         self.checking_model = false;
         self.model = Some("Offline example".into());
         self.status = "Ready".into();
-        self.draft = TextEdit::new("Summarize the tasks");
+        self.draft = TextEdit::new("总结这些任务");
         self.turns.push(Turn {
             prompt: "你好！请展示一个代码例子。".into(),
             reply: "可以。这里是一个简单的 Rust 例子。\n\n```rust\nfn main() {\n    println!(\"Hello from Rune!\");\n}\n```".into(),
@@ -304,7 +304,7 @@ impl Chat {
         if let Some(drafts) = &self.drafts
             && !drafts.load(self.conversation.clone(), self.draft_revision)
         {
-            self.draft_error = Some("Could not restore the draft.");
+            self.draft_error = Some("无法恢复草稿。");
         }
     }
 
@@ -361,7 +361,7 @@ impl Chat {
                             self.draft.focused = focused;
                             self.clear_confirmed_interrupted_draft();
                         }
-                        Err(_) => self.draft_error = Some("Could not restore the draft."),
+                        Err(_) => self.draft_error = Some("无法恢复草稿。"),
                     }
                     changed = true;
                 }
@@ -493,14 +493,14 @@ impl Chat {
         self.status = "Sending…".into();
         if self.fixture {
             self.apply(Event::Reply(
-                "Offline example · 2 tasks completed, 1 pending.".into(),
+                "离线示例 · 2 个任务已完成，1 个待处理。".into(),
             ));
         } else if !self
             .requests
             .as_ref()
             .is_some_and(|sender| sender.send(Request::Chat { text: prompt, request_id }).is_ok())
         {
-            self.apply(Event::ConnectionError("Could not connect to the Agent.".into()));
+            self.apply(Event::ConnectionError("无法连接 Agent。".into()));
         }
         self.sync_timeline();
     }
@@ -522,7 +522,7 @@ impl Chat {
             self.approvals.notice = None;
             self.approvals.pending = Some(id);
         } else {
-            self.approvals.notice = Some("Could not load or update approvals.".into());
+            self.approvals.notice = Some("无法加载或更新审批。".into());
         }
     }
 
@@ -711,7 +711,7 @@ impl Chat {
             self.history_pager.pending = Some(request_id);
             self.history_pager.error = None;
         } else {
-            self.history_pager.error = Some("Could not load earlier messages.".into());
+            self.history_pager.error = Some("无法加载更早消息。".into());
         }
     }
 
@@ -744,7 +744,7 @@ impl Chat {
                 self.history_pager.supported = hello.supports("history.page");
                 self.approvals.unavailable = !hello.supports("approvals");
                 if self.approvals.unavailable {
-                    self.approvals.notice = Some("This Agent bridge does not support desktop approvals.".into());
+                    self.approvals.notice = Some("Agent 桥接不支持桌面审批。".into());
                 }
                 return;
             }
@@ -1144,7 +1144,7 @@ impl Chat {
                     ProjectOperation::OpenTaskChanges { task, conversation, project_root, home } => {
                         let project = catalog.project_for(&conversation)
                             .filter(|project| project.root == project_root)
-                            .ok_or_else(|| std::io::Error::other("The task is no longer bound to this desktop project."))?;
+                            .ok_or_else(|| std::io::Error::other("任务已不再绑定到此桌面项目。"))?;
                         let root = home.as_deref().and_then(|home| task_workspace(home, &task));
                         task_changes = Some((task, root));
                         (Some(Some(project.id)), Some(conversation))
