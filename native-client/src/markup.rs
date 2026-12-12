@@ -9,6 +9,17 @@ pub(crate) fn overlay(
     dragging: Signal<bool>,
 ) -> impl IntoElement {
     let image_bounds = signal((0.0_f32, 0.0_f32, 0.0_f32));
+    let extend_stroke = move |position| {
+        let Some(point) = image_point(position, image_bounds.get_untracked()) else {
+            dragging.set(false);
+            return;
+        };
+        drawing.update(|strokes| {
+            if let Some(stroke) = strokes.last_mut() {
+                append_point(stroke, point);
+            }
+        });
+    };
     nsh_core::element::canvas(move || {
         let (left, top, side) = image_bounds.get();
         drawing.with(|strokes| {
@@ -78,19 +89,22 @@ pub(crate) fn overlay(
             dragging.set(false);
             return;
         }
-        let Some(point) = image_point(event.position, image_bounds.get_untracked()) else {
-            dragging.set(false);
-            return;
-        };
-        drawing.update(|strokes| {
-            if let Some(stroke) = strokes.last_mut().filter(|stroke| stroke.len() < 2048) {
-                stroke.push(point);
-            }
-        });
+        extend_stroke(event.position);
     })
     .on_press_up(move |_: &nsh_core::PressEvent| dragging.set(false))
-    .on_mouse_up(move |_: &nsh_core::MouseEvent| dragging.set(false))
+    .on_mouse_up(move |event: &nsh_core::MouseEvent| {
+        if dragging.get_untracked() && event.button == Some(nsh_core::MouseButton::Left) {
+            extend_stroke(event.position);
+            dragging.set(false);
+        }
+    })
     .on_mouse_leave(move |_: &nsh_core::MouseEvent| dragging.set(false))
+}
+
+fn append_point(stroke: &mut Stroke, point: (f32, f32)) {
+    if stroke.len() < 2048 && stroke.last() != Some(&point) {
+        stroke.push(point);
+    }
 }
 
 fn image_point(
@@ -103,6 +117,19 @@ fn image_point(
     let x = (f32::from(position.x) - left) / side;
     let y = (f32::from(position.y) - top) / side;
     ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some((x, y))
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_move_and_release_coordinates_do_not_turn_a_dot_into_a_line() {
+    let origin = (0.25, 0.75);
+    let end = (0.5, 0.5);
+    let mut stroke = vec![origin];
+    append_point(&mut stroke, origin);
+    assert_eq!(stroke, [origin]);
+    append_point(&mut stroke, end);
+    append_point(&mut stroke, end);
+    assert_eq!(stroke, [origin, end]);
 }
 
 #[cfg(test)]
