@@ -162,8 +162,10 @@ export async function runAgentCommand(args: string[], io: AgentCommandIo): Promi
       const [key] = parse(rest, [], []).positional
       if (!key) throw new UserError(`usage:\n${AGENT_USAGE}`)
       const info = runner.cancel(key)
+      const settled = info.state === 'running' ? await runner.done(key) : info
+      await traceStandaloneTurn(io, runner, key, settled)
       runner.detach()
-      io.out(info.state === 'running' ? `cancelling ${key}` : describe(info))
+      io.out(info.state === 'running' ? `cancelled ${key}` : describe(info))
       return 0
     }
     case 'open': {

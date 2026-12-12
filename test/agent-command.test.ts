@@ -75,6 +75,18 @@ it('starts in the background and lets a later command read progress and continue
   expect(JSON.parse(t.lines[0]!)).toMatchObject({ type: 'system', subtype: 'init' }) // the CLI's own line, verbatim
 })
 
+it('writes a cancellation trace after cancelling a detached turn', async () => {
+  const traceDir = path.join(os.tmpdir(), `lofibot-agent-command-cancel-traces-${Date.now()}`)
+  const t = setup({ LOFIBOT_TRACE_ENABLED: '1', LOFIBOT_TRACE_RAW_DIR: traceDir })
+  expect(await t.run('start', 'cancel-traced', 'first')).toBe(0)
+  expect(await t.run('cancel', 'cancel-traced')).toBe(0)
+  const files = fs.readdirSync(traceDir).filter(name => name.endsWith('.jsonl'))
+  expect(files.length).toBeGreaterThan(0)
+  const records = files.flatMap(name => fs.readFileSync(path.join(traceDir, name), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)))
+  expect(records.some(record => record.name === 'agent.cli.turn')).toBe(true)
+  fs.rmSync(traceDir, { recursive: true, force: true })
+})
+
 it('writes a trace when a detached turn is observed after the owner process restarts', async () => {
   const traceDir = path.join(os.tmpdir(), `lofibot-agent-command-detached-traces-${Date.now()}`)
   const t = setup({ LOFIBOT_TRACE_ENABLED: '1', LOFIBOT_TRACE_RAW_DIR: traceDir })
