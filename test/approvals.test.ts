@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -15,8 +15,8 @@ import { ticketStage } from '../src/core/stage.ts'
 import { bindRolePorts } from '../src/core/role-ports.ts'
 import { LocalEnv } from '../src/env/local-env.ts'
 import { ToolRegistry } from '../src/harness/tools.ts'
-import type { SessionJournal } from '../src/harness/session.ts'
-import type { CompletionRequest } from '../src/harness/model.ts'
+import { SessionJournal, workerSessionId } from '../src/harness/session.ts'
+import { HttpAnthropic, HttpOpenAI, type CompletionRequest, type ModelMessage } from '../src/harness/model.ts'
 import { Metrics } from '../src/metrics/metrics.ts'
 import type { Ticket } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
@@ -540,7 +540,7 @@ describe('approval CLI', () => {
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
-        DS_AGENT_HOME: home,
+        LOFIBOT_HOME: home,
         NODE_NO_WARNINGS: '1',
       },
     })
@@ -548,7 +548,7 @@ describe('approval CLI', () => {
   }
 
   function databaseHash(home: string): string {
-    return createHash('sha256').update(fs.readFileSync(path.join(home, 'ds-agent.db'))).digest('hex')
+    return createHash('sha256').update(fs.readFileSync(path.join(home, 'lofibot.db'))).digest('hex')
   }
 
   function seed(home: string): string {
@@ -767,7 +767,7 @@ describe('approval hold end to end', () => {
     runtime.ingest(imTrigger({
       id: 'trg_approval',
       thread: 'topic/approval',
-      text: '@ds-agent please publish the release notes',
+      text: '@lofibot please publish the release notes',
     }))
     await runtime.jobsSettled()
 
@@ -803,7 +803,7 @@ describe('approval hold end to end', () => {
     runtime.ingest(imTrigger({
       id: 'trg_forge_one',
       thread: 'topic/forge',
-      text: '@ds-agent please publish the release notes',
+      text: '@lofibot please publish the release notes',
     }))
     await runtime.jobsSettled()
     const [ticket] = runtime.store.listDocs<Ticket>('ticket')
@@ -813,7 +813,7 @@ describe('approval hold end to end', () => {
     runtime.ingest(imTrigger({
       id: 'trg_forge_two',
       thread: 'topic/forge',
-      text: '@ds-agent approve appr_1 yes go ahead',
+      text: '@lofibot approve appr_1 yes go ahead',
     }))
     await runtime.jobsSettled()
 
@@ -857,7 +857,7 @@ describe('approval hold end to end', () => {
     runtime.ingest(imTrigger({
       id: 'trg_batch',
       thread: 'topic/batch',
-      text: '@ds-agent please publish the release notes',
+      text: '@lofibot please publish the release notes',
     }))
     await runtime.jobsSettled()
 
@@ -903,4 +903,289 @@ describe('approval hold end to end', () => {
       .join('\n')
     expect(userLines).toContain('approved: publish the release notes')
   })
+})
+
+it('commits a resident approval decision with its inbox resume event', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  runtime.start({ inbox: true })
+  runtime.store.putDoc('ticket', 'ticket_1', fabricate())
+  const { approval } = runtime.engine.requestApproval('ticket_1', { action: 'publish the release notes' })
+  const append = runtime.store.appendInboxEvent.bind(runtime.store)
+  runtime.store.appendInboxEvent = () => { throw new Error('injected inbox write failure') }
+  await expect(runtime.decideApproval('ticket_1', approval.id, 'approved')).rejects.toThrow('injected inbox write failure')
+  expect(runtime.collaboration('ticket_1').collaboration.approvals?.find(item => item.id === approval.id)?.status).toBe('pending')
+
+  runtime.store.appendInboxEvent = append
+  let resumed = 0
+  runtime.harness.resume = async () => { resumed += 1 }
+  await runtime.decideApproval('ticket_1', approval.id, 'approved')
+  await runtime.drainInbox()
+  expect(resumed).toBe(1)
+  await runtime.drainInbox()
+  expect(resumed).toBe(1)
+})
+
+it('resumes a one-shot approval without taking unrelated inbox work', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  runtime.store.putDoc('ticket', 'ticket_1', fabricate())
+  const { approval } = runtime.engine.requestApproval('ticket_1', { action: 'publish the release notes' })
+  runtime.store.appendInboxEvent({
+    inboxId: 'owner', source: 'unrelated', sourceEventId: 'one', payload: '{}', readyAt: 0,
+  })
+  let resumed = 0
+  runtime.harness.resume = async () => { resumed += 1 }
+  await runtime.decideApproval('ticket_1', approval.id, 'approved')
+  expect(resumed).toBe(1)
+  const pending = runtime.store.claimInboxRun('owner', Date.now(), 16)
+  expect(pending?.events.map(event => event.source)).toEqual(['unrelated'])
+})
+
+it('leaves a one-shot approval ready for the resident worker when the inbox is busy', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  runtime.store.putDoc('ticket', 'ticket_1', fabricate())
+  const { approval } = runtime.engine.requestApproval('ticket_1', { action: 'publish the release notes' })
+  runtime.store.appendInboxEvent({
+    inboxId: 'owner', source: 'unrelated', sourceEventId: 'one', payload: '{}', readyAt: 0,
+  })
+  const busy = runtime.store.claimInboxRun('owner', Date.now(), 1)!
+  let resumed = 0
+  runtime.harness.resume = async () => { resumed += 1 }
+  await runtime.decideApproval('ticket_1', approval.id, 'approved')
+  expect(resumed).toBe(0)
+  runtime.store.finishInboxRun(busy.id, Date.now())
+  runtime.start({ inbox: true })
+  await runtime.drainInbox()
+  expect(resumed).toBe(1)
+})
+
+it.each(['approved', 'denied'] as const)('resolves a bound deferred publish on %s', async decision => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  const ticketId = 'ticket_1'
+  const sessionId = workerSessionId(ticketId)
+  runtime.store.putDoc('ticket', ticketId, fabricate())
+  const publish = {
+    repo: 'LofiSu/LofiBot', head: 'a'.repeat(40), branch: 'peanut/release',
+    base: 'main' as const, title: 'Publish release', body: 'Release notes',
+  }
+  const { approval } = runtime.engine.requestApproval(ticketId, {
+    action: `publish_feature_pr ${JSON.stringify(publish)}`,
+    publish,
+    deferredPublish: { toolName: 'publish_feature_pr', requestCallId: 'call-1', sessionId },
+  })
+  const journal = new SessionJournal(path.join(home, 'sessions'), runtime.store, () => {})
+  journal.append(sessionId, {
+    role: 'tool', kind: 'tool', name: 'request_approval',
+    toolCallId: 'call-1', content: JSON.stringify({ approvalId: approval.id, status: 'pending' }),
+  })
+  const invoke = vi.spyOn(runtime['tools'], 'invoke').mockResolvedValue({ number: 42 })
+  runtime.harness.resume = async () => {}
+  await runtime.decideApproval(ticketId, approval.id, decision)
+
+  if (decision === 'approved') {
+    expect(invoke).toHaveBeenCalledExactlyOnceWith({
+      id: 'call-1', name: 'publish_feature_pr',
+      args: { approvalId: approval.id, title: publish.title, body: publish.body, branch: publish.branch },
+    }, { role: 'worker', sessionId, ticketId, deferredApprovalId: approval.id })
+  } else {
+    expect(invoke).not.toHaveBeenCalled()
+  }
+  expect(runtime.store.getDoc('deferred_tool_result', JSON.stringify([ticketId, approval.id])))
+    .toMatchObject({ outcome: decision === 'approved' ? 'completed' : 'denied', requestCallId: 'call-1' })
+  const resolution = journal.history(sessionId).find(entry => entry.toolCallId === 'call-1')
+  expect(JSON.parse(String(resolution?.content))).toMatchObject({
+    approvalId: approval.id,
+    deferredOutcome: decision === 'approved' ? 'completed' : 'denied',
+  })
+})
+
+it.each(['approved', 'denied', 'dismissed'] as const)('resolves a deferred owner question on %s', async decision => {
+  const home = tempHome()
+  dirs.push(home)
+  const runtime = freshRuntime({ home, model: new ScriptedModel(() => ({ text: 'Done' })), jobDelayMs: 0 })
+  runtimes.push(runtime)
+  const ticketId = 'ticket_1'
+  const sessionId = workerSessionId(ticketId)
+  runtime.store.putDoc('ticket', ticketId, fabricate())
+  const result = await runtime['tools'].invoke({
+    id: 'question-1', name: 'request_approval', args: { action: 'Which project should I summarize?', clarification: true },
+  }, { role: 'worker', sessionId, ticketId }) as { approvalId: string }
+  const journal = new SessionJournal(path.join(home, 'sessions'), runtime.store, () => {})
+  journal.append(sessionId, {
+    role: 'tool', kind: 'tool', name: 'request_approval',
+    toolCallId: 'question-1', content: JSON.stringify({ approvalId: result.approvalId, status: 'pending' }),
+  })
+  const invoke = vi.spyOn(runtime['tools'], 'invoke')
+  runtime.harness.resume = async () => {}
+  if (decision === 'approved') {
+    await expect(runtime.decideApproval(ticketId, result.approvalId, decision, '   ')).rejects.toThrow('requires an owner answer')
+    await expect(runtime.decideApproval(ticketId, result.approvalId, decision, 'a'.repeat(301))).rejects.toThrow('requires an owner answer')
+    expect(runtime.collaboration(ticketId).collaboration.approvals?.[0]?.status).toBe('pending')
+  }
+  await runtime.decideApproval(ticketId, result.approvalId, decision, decision === 'approved' ? '  LofiBot  ' : 'ignore')
+  const outcome = decision === 'approved' ? 'answered' : decision
+  const resolution = journal.history(sessionId).find(entry => entry.toolCallId === 'question-1')
+  const content = JSON.parse(String(resolution?.content))
+  expect(content).toMatchObject({ approvalId: result.approvalId, deferredOutcome: outcome })
+  expect(content.answer).toBe(decision === 'approved' ? 'LofiBot' : undefined)
+  expect(invoke).not.toHaveBeenCalled()
+})
+
+it('retains the exact clarification receipt when recovery retries the decision event', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const model = new ScriptedModel(() => ({ text: 'Done' }))
+  const runtime = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(runtime)
+  const ticketId = 'ticket_1'
+  const sessionId = workerSessionId(ticketId)
+  runtime.store.putDoc('ticket', ticketId, fabricate())
+  const { approval } = runtime.engine.requestApproval(ticketId, {
+    action: 'Which project should I summarize?',
+    deferredClarification: { toolName: 'request_approval', requestCallId: 'question-1', sessionId },
+  })
+  runtime.harness.resume = async () => { throw new Error('interrupted after writing the receipt') }
+  await runtime.decideApproval(ticketId, approval.id, 'approved', 'LofiBot')
+  const receiptId = JSON.stringify([ticketId, approval.id])
+  const receipt = runtime.store.getDoc('deferred_tool_result', receiptId)
+  expect(receipt).toMatchObject({ requestCallId: 'question-1', outcome: 'answered', answer: 'LofiBot' })
+  await runtime.finish()
+
+  const reopened = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(reopened)
+  const putDoc = vi.spyOn(reopened.store, 'putDoc')
+  const resume = vi.spyOn(reopened.harness, 'resume').mockResolvedValue(undefined)
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_000)
+  try {
+    reopened.start({ inbox: true })
+    await reopened.drainInbox()
+  } finally {
+    now.mockRestore()
+  }
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(putDoc.mock.calls.some(([kind]) => kind === 'deferred_tool_result')).toBe(false)
+  expect(reopened.store.getDoc('deferred_tool_result', receiptId)).toEqual(receipt)
+})
+
+it('replays a clarification whose approval committed before its tool result on both provider transports', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const model = new ScriptedModel(() => ({ text: 'Done' }))
+  const first = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(first)
+  const ticketId = 'ticket_1'
+  const sessionId = workerSessionId(ticketId)
+  first.store.putDoc('ticket', ticketId, fabricate())
+  const question = {
+    id: 'question-1', name: 'request_approval',
+    args: { action: 'Which\u200eproject should I summarize?', clarification: true },
+  }
+  const calls = [
+    { id: 'first', name: 'read_object', args: {} },
+    question,
+    { ...question, id: 'wrong-question' },
+    { id: 'other-tool', name: 'bash', args: {} },
+  ]
+  const dir = path.join(home, 'sessions')
+  const journal = new SessionJournal(dir, first.store, () => {})
+  journal.append(sessionId, { role: 'user', content: 'Summarize a project.' })
+  journal.append(sessionId, { role: 'assistant', content: '', toolCalls: calls })
+  journal.append(sessionId, { role: 'tool', name: 'read_object', toolCallId: 'first', content: 'prior result' })
+  const result = await first['tools'].invoke(question, { role: 'worker', sessionId, ticketId }) as { approvalId: string }
+  expect(first.collaboration(ticketId).collaboration.approvals?.[0]?.action).toBe('Which project should I summarize?')
+  // The worker stopped after committing the approval and before recording its result.
+  await first.finish()
+
+  const reopened = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(reopened)
+  reopened.harness.resume = async () => {}
+  await reopened.decideApproval(ticketId, result.approvalId, 'approved', 'LofiBot')
+  const resolution = { approvalId: result.approvalId, outcome: 'answered', answer: 'LofiBot' }
+  reopened.store.putDoc('deferred_tool_session', sessionId, {
+    'question-1': resolution, 'wrong-question': resolution, 'other-tool': resolution,
+  })
+  const history = new SessionJournal(dir, reopened.store, () => {}).history(sessionId)
+  const messages = history.filter(entry => entry.role) as ModelMessage[]
+  expect(messages.map(entry => [entry.role, entry.toolCallId])).toEqual([
+    ['user', undefined], ['assistant', undefined], ['tool', 'first'], ['tool', 'question-1'],
+    ['tool', 'wrong-question'], ['tool', 'other-tool'],
+  ])
+  for (const id of ['wrong-question', 'other-tool']) {
+    const unknown = JSON.parse(messages.find(entry => entry.toolCallId === id)!.content)
+    expect(unknown).toMatchObject({ error: true, interrupted: true, outcomeUnknown: true, requiresReconciliation: true })
+    expect(unknown).not.toHaveProperty('answer')
+    expect(unknown).not.toHaveProperty('deferredOutcome')
+    expect(unknown).not.toHaveProperty('approvalId')
+  }
+  const recovered = messages.find(entry => entry.toolCallId === 'question-1')!.content
+  expect(JSON.parse(recovered)).toMatchObject({
+    approvalId: result.approvalId, deferredOutcome: 'answered', answer: 'LofiBot',
+  })
+  expect(reopened.store.listMessages(sessionId).map(row => JSON.parse(row.body).toolCallId)).not.toContain('question-1')
+
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }))
+    .mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'ok' }] }))
+  vi.stubGlobal('fetch', fetch)
+  try {
+    const request: CompletionRequest = { role: 'worker', messages, tools: [] }
+    await new HttpOpenAI('https://example.test', 'fixture', 'fixture').complete(request)
+    await new HttpAnthropic('https://example.test', 'fixture', 'fixture').complete(request)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+  const openAI = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))
+  const anthropic = JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))
+  expect(openAI.messages[1].tool_calls.map((call: { id: string }) => call.id)).toEqual(['first', 'question-1', 'wrong-question', 'other-tool'])
+  expect(openAI.messages.slice(2)).toEqual([
+    { role: 'tool', tool_call_id: 'first', content: 'prior result' },
+    { role: 'tool', tool_call_id: 'question-1', content: recovered },
+    ...messages.filter(entry => ['wrong-question', 'other-tool'].includes(entry.toolCallId ?? '')).map(entry => ({ role: 'tool', tool_call_id: entry.toolCallId, content: entry.content })),
+  ])
+  expect(anthropic.messages[1].content.map((call: { id: string }) => call.id)).toEqual(['first', 'question-1', 'wrong-question', 'other-tool'])
+  expect(anthropic.messages[2].content).toEqual([
+    { type: 'tool_result', tool_use_id: 'first', content: 'prior result' },
+    { type: 'tool_result', tool_use_id: 'question-1', content: recovered },
+    ...messages.filter(entry => ['wrong-question', 'other-tool'].includes(entry.toolCallId ?? '')).map(entry => ({ type: 'tool_result', tool_use_id: entry.toolCallId, content: entry.content })),
+  ])
+})
+
+it('continues unrelated inbox work during an approval hold and resumes it once after reopen', async () => {
+  const home = tempHome()
+  dirs.push(home)
+  const model = new ScriptedModel(() => ({ text: 'Done' }))
+  const first = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(first)
+  first.store.putDoc('ticket', 'ticket_held', fabricate({ id: 'ticket_held' }))
+  const { approval } = first.engine.requestApproval('ticket_held', { action: 'Publish release notes' })
+  const unrelated = imTrigger({ id: 'unrelated-while-held', thread: 'other', text: 'Check another task', addressed: true })
+  first.start({ inbox: true })
+  first.acceptInboxTrigger(unrelated)
+  await first.drainInbox()
+  expect(first.store.getDoc('disposition', unrelated.id)).toBeDefined()
+  expect(first.collaboration('ticket_held').collaboration.approvals?.[0]?.status).toBe('pending')
+  await first.finish()
+
+  const reopened = freshRuntime({ home, model, jobDelayMs: 0 })
+  runtimes.push(reopened)
+  const resume = vi.spyOn(reopened.harness, 'resume').mockResolvedValue(undefined)
+  reopened.start({ inbox: true })
+  await reopened.drainInbox()
+  expect(resume).not.toHaveBeenCalled()
+  await reopened.decideApproval('ticket_held', approval.id, 'approved')
+  await reopened.drainInbox()
+  await expect(reopened.decideApproval('ticket_held', approval.id, 'approved')).rejects.toThrow('already decided')
+  await reopened.drainInbox()
+  expect(resume).toHaveBeenCalledTimes(1)
 })

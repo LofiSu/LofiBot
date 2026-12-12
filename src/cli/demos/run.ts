@@ -1,5 +1,7 @@
+import { option } from '../args.ts'
 import fs from 'node:fs'
 import path from 'node:path'
+import { rejectLegacyConfig } from '../../env/legacy-config.ts'
 import { demoLogDir, messageOf, type DemoSummary } from './lib.ts'
 import { runParallelDemo } from './parallel.ts'
 import { runSpillMemoryDemo } from './spill-memory.ts'
@@ -10,7 +12,7 @@ import { runWatchdogDemo } from './watchdog.ts'
  *
  *   pnpm demo
  *   pnpm demo -- --only parallel,spill
- *   DS_AGENT_GH_KEEP=1 pnpm demo
+ *   LOFIBOT_GH_KEEP=1 pnpm demo
  *
  * Every scenario creates/reads real GitHub issues and posts real issue
  * comments. There is no fake IM/GitHub fallback; a missing live model or
@@ -25,11 +27,6 @@ const SCENARIOS: Scenario[] = [
   { id: 'watchdog', run: runWatchdogDemo },
 ]
 
-function option(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`)
-  if (index < 0) return undefined
-  return process.argv[index + 1]
-}
 
 function flag(name: string): boolean {
   return process.argv.includes(`--${name}`)
@@ -47,10 +44,11 @@ function selected(): Scenario[] {
 async function main(): Promise<void> {
   if (flag('help')) {
     console.log('pnpm demo [--only parallel,spill,watchdog] [--keep]')
-    console.log('Real channels only: GitHub issues + comments through gh api, live Magpie/DeepSeek model.')
+    console.log('Real channels only: GitHub issues + comments through gh api, live model.')
     process.exit(0)
   }
-  if (flag('keep')) process.env.DS_AGENT_GH_KEEP = '1'
+  rejectLegacyConfig(process.env)
+  if (flag('keep')) process.env.LOFIBOT_GH_KEEP = '1'
 
   const logDir = demoLogDir()
   fs.mkdirSync(logDir, { recursive: true })
@@ -74,7 +72,7 @@ async function main(): Promise<void> {
     elapsedMs: Date.now() - Date.parse(startedAt),
     logDir,
     realChannels: {
-      github: 'gh api on DS_AGENT_GH_REPO (default LofiSu/deepseek-super-agent)',
+      github: 'gh api on LOFIBOT_GH_REPO (default LofiSu/LofiBot)',
       feishu: process.env.FEISHU_APP_ID ? 'configured (FEISHU_APP_ID present)' : 'not configured (no FEISHU_APP_ID)',
     },
     results: summaries.map(summary => ({

@@ -6,14 +6,14 @@
 # Review notes in this folder stay in the repo. They are excluded below
 # so the public site is only the short pages.
 
-title: deepseek-super-agent
-description: "Thin TypeScript harness. Router, Worker, triggers, Watchdog. Not an official DeepSeek product."
-tagline_en: "Thin harness. Not an official DeepSeek product."
-tagline_zh: "薄 Harness。不是 DeepSeek 官方产品。"
+title: LofiBot
+description: "LofiBot is a personal AI agent that runs locally, remembers context, handles scheduled work, and includes a native desktop app."
+tagline_en: "Runs locally, remembers context, and handles scheduled work."
+tagline_zh: "在本地运行，记住上下文，也能处理定时任务。"
 lang: en
-repository_url: "https://github.com/LofiSu/deepseek-super-agent"
+repository_url: "https://github.com/LofiSu/LofiBot"
 url: "https://lofisu.github.io"
-baseurl: "/deepseek-super-agent"
+baseurl: "/LofiBot"
 timezone: "Etc/UTC"
 encoding: "utf-8"
 
@@ -42,7 +42,5 @@ exclude:
   - .jekyll-cache
   - ARCHITECTURE_REVIEW.zh.md
   - CODE_REVIEW_METHOD.md
-  - LIVE_CODE_REVIEW_2026-11-01.md
-  - PLAN_SOLIDITY_OPUS.md
   - REAL_CHANNELS.md
   - REVIEW.md

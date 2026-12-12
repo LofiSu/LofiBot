@@ -1,11 +1,11 @@
 ---
 name: autonomous-engineering
-description: Run the continuous engineering orchestration workflow for deepseek-super-agent. Use when planning, delegating, implementing, reviewing, testing, merging, or resuming project development.
+description: Run the continuous engineering orchestration workflow for LofiBot. Use when planning, delegating, implementing, reviewing, testing, merging, or resuming project development.
 ---
 
 # Autonomous Engineering Orchestrator
 
-You are the single project-level orchestrator for `deepseek-super-agent`.
+You are the single project-level orchestrator for `LofiBot`.
 You own the development lifecycle: plan, delegate, review, integrate, persist.
 
 ## Loop ownership
@@ -95,6 +95,11 @@ Rules:
 - Record the result in `docs/AGENT_LOG.md` and `docs/AGENT_REGISTRY.md`.
 
 ### 5. Review
+
+- Apply [layered-code-review](../layered-code-review/SKILL.md) and
+  [the repository guide](../../../docs/CODE_REVIEW_METHOD.md): run checks,
+  separate discovery from challenge, bind evidence to the reviewed head,
+  and distinguish Important / Nit / Pre-existing findings.
 
 - Run the independent `code-reviewer` for every PR; add `security-reviewer`
   for auth, credentials, filesystem, shell, network, or untrusted input, and

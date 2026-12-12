@@ -1,17 +1,16 @@
-# deepseek-super-agent — project instructions
+# LofiBot — project instructions
 
 Thin TypeScript harness plus a proactive domain engine. Node.js 22+, pnpm.
-Not an official DeepSeek product. Owner-only repository: only LofiSu
-contributes, and commit trailers naming other authors are not used.
+Pull requests from anyone are accepted; issues and discussions are owner-only (`.github/workflows/owner-only.yml`). Commit trailers naming other authors are not used.
 
 ## Commands
 
 ```bash
 pnpm typecheck                     # tsc --noEmit
 pnpm lint                          # scripts/lint.ts (repo invariants)
-pnpm test                          # vitest; fills local Magpie defaults
+pnpm test                          # offline Vitest fixture suite
 pnpm test:coverage                 # offline fixture suite with coverage
-pnpm ds-agent <command>            # run the CLI
+pnpm lofibot <command>            # run the CLI
 pnpm demo                          # real GitHub channel acceptance (needs gh auth)
 ```
 
@@ -23,6 +22,13 @@ Offline checks must not depend on a live model. Live suites are explicit:
 Name features by what they do and by the M0–M11 module boundary
 (`docs/MODULES.md`). Do not reintroduce removed extension switches or
 directory-based milestone naming; `pnpm lint` enforces this.
+
+## Code review
+
+Use [layered-code-review](.claude/skills/layered-code-review/SKILL.md) and
+[the LofiBot review guide](docs/CODE_REVIEW_METHOD.md). Separate discovery
+from attempts to refute findings, bind reports to the head SHA, and prefer
+evidence-backed deletion over added abstractions.
 
 ## Engineering rules
 
@@ -38,7 +44,7 @@ directory-based milestone naming; `pnpm lint` enforces this.
 
 ## 1. Single loop ownership
 
-The main Claude Code session is the only owner of the project-level
+The main coding session is the only owner of the project-level
 orchestration loop. The `autonomous-engineering` skill defines that loop.
 
 Stop hooks are safety guards, not schedulers.

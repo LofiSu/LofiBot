@@ -68,15 +68,6 @@ export function writeJsonExclusive(filePath: string, value: unknown, existsMessa
   fs.closeSync(fd)
 }
 
-export function writeJsonInsideTrustedRoot(trustedRoot: string, relativeName: string, value: unknown): void {
-  const root = fs.realpathSync(trustedRoot)
-  const target = path.resolve(root, relativeName)
-  if (!target.startsWith(root + path.sep) && target !== root) {
-    throw new Error(`write path escapes trusted root: ${relativeName}`)
-  }
-  writeJsonAtomic(target, value)
-}
-
 export function readJsonFile<T>(filePath: string, trustedRoot?: string): T {
   const absolute = path.resolve(filePath)
   if (trustedRoot) {

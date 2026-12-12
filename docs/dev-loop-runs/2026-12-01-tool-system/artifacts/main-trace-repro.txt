@@ -1,0 +1,8 @@
+(node:53602) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+BUG model throws: model ERROR=2, agent.turn OK=1, root output/outcome: {"openinference.span.kind":"CHAIN","session.id":"model_failed","lofibot.role":"worker"}
+BUG shell code1: tool span OK=1, output: {"code":1,"stdout":"","stderr":"fixture failed"}
+GAP maxSteps reached: root OK with no explicit outcome: {"openinference.span.kind":"CHAIN","session.id":"limit","lofibot.role":"worker"}
+BUG trace capture tool names retained: {"messageChars":4,"retained":12,"total":20,"wholeObjectPreview":false}
+BUG trace capture tool names retained: {"messageChars":500,"retained":0,"total":20,"wholeObjectPreview":true}
+Real locked OpenTelemetry SDK + InMemorySpanExporter used. No external collector/model/shell required.

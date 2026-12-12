@@ -1,5 +1,5 @@
 import type { BudgetLedger, ExperimentState } from './types.ts'
-import { assertSearchAllowed, loadExperiment, mutateExperiment } from './experiment.ts'
+import { assertSearchAllowed, mutateExperiment } from './experiment.ts'
 import { EVAL_CALLS_BASELINE_SEARCH, EVAL_CALLS_FINALTEST } from './budget-constants.ts'
 
 export { EVAL_CALLS_BASELINE_SEARCH, EVAL_CALLS_FINALTEST }
@@ -56,11 +56,6 @@ export function reserveSearchEvalUnits(
     pushReservation(state, units, reason)
     patch?.(state)
   })
-}
-
-/** @deprecated use reserveSearchEvalUnits */
-export function reserveEvalUnits(home: string, units: number, reason: string): ExperimentState {
-  return reserveSearchEvalUnits(home, units, reason)
 }
 
 export function reserveBaselineSearchUnits(home: string): ExperimentState {
@@ -141,12 +136,4 @@ export function persistExperimentCounters(
     if (input.seenDirections !== undefined) state.seenDirections = input.seenDirections
     if (input.baselineSearchCache !== undefined) state.baselineSearchCache = input.baselineSearchCache
   })
-}
-
-export function assertMaxCandidatesNotExceeded(home: string): void {
-  const state = loadExperiment(home)
-  if (!state) throw new Error('missing experiment')
-  if (state.totalCandidatesGenerated >= state.budget.maxCandidates) {
-    throw new Error('maxCandidates exhausted')
-  }
 }

@@ -114,10 +114,6 @@ export class TeamRegistry {
     return team
   }
 
-  listMembers(teamId: string): TeamMember[] {
-    return this.cached(teamId)?.members.map(m => ({ ...m })) ?? []
-  }
-
   getTeam(teamId: string): TeamRecord | undefined {
     const team = this.cached(teamId)
     return team ? { ...team, members: team.members.map(m => ({ ...m })) } : undefined

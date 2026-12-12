@@ -1,4 +1,5 @@
 import { finishOutboxSendOperation, recordOutboxSendStart } from '../core/external-effects.ts'
+import { storedRestrictedToolPermissions } from '../harness/tool-permissions.ts'
 import type { OutboxRow } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
 
@@ -7,6 +8,8 @@ export type OutboxProgress = (target: Record<string, string>, externalId?: strin
 
 export interface OutboundAdapter {
   readonly channel: string
+  /** Leave rows outside this adapter's target scope for another dispatcher. */
+  accepts?(row: OutboxRow): boolean
   send(row: OutboxRow): Promise<{ externalId: string }>
   sendWithProgress?(row: OutboxRow, onProgress: OutboxProgress): Promise<{ externalId: string }>
 }
@@ -20,6 +23,14 @@ export class PermanentDeliveryError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'PermanentDeliveryError'
+  }
+}
+
+/** The provider may have accepted the send without returning a definitive receipt. */
+export class IndeterminateDeliveryError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'IndeterminateDeliveryError'
   }
 }
 
@@ -46,6 +57,7 @@ function retryBaseMs(row: OutboxRow): number {
 }
 
 export interface OutboxOptions {
+  channels?: readonly string[]
   log?: (line: string) => void
 }
 
@@ -60,6 +72,7 @@ export class Outbox {
   private timer?: ReturnType<typeof setInterval>
   private chain: Promise<unknown> = Promise.resolve()
   private readonly log: (line: string) => void
+  private readonly channels?: ReadonlySet<string>
 
   constructor(
     private readonly store: Store,
@@ -67,6 +80,7 @@ export class Outbox {
     options: OutboxOptions = {},
   ) {
     this.log = options.log ?? (() => undefined)
+    this.channels = options.channels ? new Set(options.channels) : undefined
   }
 
   start(intervalMs = 500): void {
@@ -90,21 +104,44 @@ export class Outbox {
     return next
   }
 
+  private completeSend(row: OutboxRow, now: string, externalId: string): void {
+    this.store.atomic(() => {
+      this.store.markOutboxSent(row.id, externalId)
+      this.store.markReplySent(row.replyId)
+      finishOutboxSendOperation(this.store, row, 'completed', now, externalId)
+    })
+  }
+
+  private preserveUncertainSend(row: OutboxRow, now: string, externalId?: string): void {
+    try {
+      this.store.atomic(() => {
+        this.store.markOwnedOutboxUnknownOutcome(row.id, externalId)
+        finishOutboxSendOperation(this.store, row, 'unknown_outcome', now)
+      })
+    } catch {
+      // The durable live claim is retained if SQLite cannot record uncertainty.
+    }
+  }
+
   private async flushOnce(): Promise<OutboxResult> {
     if (!this.store.isOpen) return { sent: 0, failed: 0, pending: 0 }
     let sent = 0
     let failed = 0
     const now = new Date().toISOString()
     for (const row of this.store.listDueOutbox(now)) {
-      // Claim first: two flushers (or two processes) must not send the same row.
-      if (!this.store.claimOutbox(row.id)) continue
-      const adapter = this.adapters.find(item => item.channel === row.channel)
+      if (this.channels && !this.channels.has(row.channel)) continue
+      const candidates = this.adapters.filter(item => item.channel === row.channel)
+      const adapter = candidates.find(item => !item.accepts || item.accepts(row))
+      if (candidates.length && !adapter) continue
+      // Check the current state policy and claim in the same transaction. A
+      // dispatcher that predates the opt-in cannot claim a new remote send.
+      const claimed = this.store.atomic(() =>
+        (row.channel === 'cli' || !storedRestrictedToolPermissions(this.store)) && this.store.claimOutbox(row.id))
+      if (!claimed) continue
       if (!adapter) {
         // Local CLI output has no remote hop; keep it non-blocking but explicit.
         if (row.channel === 'cli') {
-          this.store.markOutboxSent(row.id, `cli_${row.id}`)
-          this.store.markReplySent(row.replyId)
-          finishOutboxSendOperation(this.store, row, 'completed', now, `cli_${row.id}`)
+          this.completeSend(row, now, `cli_${row.id}`)
           sent += 1
           this.log(`[outbox] sent outboxId=${row.id} channel=cli externalId=cli_${row.id}`)
           continue
@@ -116,19 +153,27 @@ export class Outbox {
         this.log(`[outbox] failed outboxId=${row.id} channel=${row.channel} error=${error}`)
         continue
       }
+      recordOutboxSendStart(this.store, row, now)
+      let result: { externalId: string }
+      let acceptedProgressId: string | undefined
       try {
-        recordOutboxSendStart(this.store, row, now)
-        const result = adapter.sendWithProgress
+        result = adapter.sendWithProgress
           ? await adapter.sendWithProgress(row, (target, externalId) => {
+            acceptedProgressId = externalId
             this.store.updateSendingOutboxProgress(row.id, target, externalId)
+            acceptedProgressId = undefined
           })
           : await adapter.send(row)
-        this.store.markOutboxSent(row.id, result.externalId)
-        this.store.markReplySent(row.replyId)
-        finishOutboxSendOperation(this.store, row, 'completed', now, result.externalId)
-        sent += 1
-        this.log(`[outbox] sent outboxId=${row.id} channel=${row.channel} externalId=${result.externalId}`)
       } catch (error) {
+        if (acceptedProgressId) {
+          this.preserveUncertainSend(row, now, acceptedProgressId)
+          throw error
+        }
+        if (error instanceof IndeterminateDeliveryError) {
+          this.preserveUncertainSend(row, now)
+          this.log(`[outbox] unknown_outcome outboxId=${row.id} channel=${row.channel}`)
+          continue
+        }
         const message = error instanceof Error ? error.message : String(error)
         if (error instanceof PermanentDeliveryError) {
           this.store.markOutboxFailed(row.id, message)
@@ -162,7 +207,18 @@ export class Outbox {
             `[outbox] retry outboxId=${row.id} channel=${row.channel} attempts=${attempts} next=${nextAttemptAt} error=${message}`,
           )
         }
+        continue
       }
+      // Once the provider accepted the send, local write failures must leave
+      // the row for uncertain-outcome recovery rather than resend it.
+      try {
+        this.completeSend(row, now, result.externalId)
+      } catch (error) {
+        this.preserveUncertainSend(row, now, result.externalId)
+        throw error
+      }
+      sent += 1
+      this.log(`[outbox] sent outboxId=${row.id} channel=${row.channel} externalId=${result.externalId}`)
     }
     const pending = this.store.listOutbox('pending').length
     return { sent, failed, pending }

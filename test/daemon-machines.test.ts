@@ -1,23 +1,23 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Daemon } from '../src/harness/daemon.ts'
 import { MachineRegistry } from '../src/harness/machines.ts'
 import { freshRuntime, shutdown } from './fixtures.ts'
 
 describe('T40 machines + watchdog idle', () => {
   it('uses the configured stale interval while leaving the default unbounded', () => {
-    const previous = process.env.DS_AGENT_MACHINE_STALE_MS
+    const previous = process.env.LOFIBOT_MACHINE_STALE_MS
     try {
-      delete process.env.DS_AGENT_MACHINE_STALE_MS
+      delete process.env.LOFIBOT_MACHINE_STALE_MS
       const defaultRegistry = new MachineRegistry()
       defaultRegistry.register('default')
       expect(defaultRegistry.markStaleOffline(Date.now() + 1_000_000)).toHaveLength(0)
-      process.env.DS_AGENT_MACHINE_STALE_MS = '1000'
+      process.env.LOFIBOT_MACHINE_STALE_MS = '1000'
       const configured = new MachineRegistry()
       configured.register('configured')
       expect(configured.markStaleOffline(Date.now() + 1001)).toHaveLength(1)
     } finally {
-      if (previous === undefined) delete process.env.DS_AGENT_MACHINE_STALE_MS
-      else process.env.DS_AGENT_MACHINE_STALE_MS = previous
+      if (previous === undefined) delete process.env.LOFIBOT_MACHINE_STALE_MS
+      else process.env.LOFIBOT_MACHINE_STALE_MS = previous
     }
   })
   it('runs connector polling on the same daemon pulse and honors the start gate', () => {
@@ -48,6 +48,43 @@ describe('T40 machines + watchdog idle', () => {
     gated.start({ routines: false, proactive: false, connectors: false })
     expect(ticks).toBe(1)
     gated.stop()
+  })
+
+  it('honors disabled background work on every automatic pulse', () => {
+    vi.useFakeTimers()
+    const watchdog = vi.fn()
+    const background = { tick: vi.fn() }
+    const daemon = new Daemon(
+      { tick: watchdog, intervalMs: 1000 }, () => {}, undefined, undefined,
+      background, background, background,
+    )
+    try {
+      daemon.start({ routines: false, proactive: false, connectors: false })
+      vi.advanceTimersByTime(2000)
+      expect(watchdog).toHaveBeenCalledTimes(3)
+      expect(background.tick).not.toHaveBeenCalled()
+    } finally {
+      daemon.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps one automatic pulse when started twice', () => {
+    vi.useFakeTimers()
+    const watchdog = vi.fn()
+    const daemon = new Daemon({ tick: watchdog, intervalMs: 1000 }, () => {})
+    try {
+      daemon.start()
+      daemon.start()
+      vi.advanceTimersByTime(1000)
+      expect(watchdog).toHaveBeenCalledTimes(2)
+      daemon.stop()
+      vi.advanceTimersByTime(1000)
+      expect(watchdog).toHaveBeenCalledTimes(2)
+    } finally {
+      daemon.stop()
+      vi.useRealTimers()
+    }
   })
 
   it('registers heartbeats and resumes hands without session in daemon', () => {

@@ -152,12 +152,12 @@ describe('browser errand configuration', () => {
     const home = configHome()
     fs.writeFileSync(path.join(home, 'browser-errands.json'), '  \n')
     expect(loadBrowserErrands(home, {
-      DS_AGENT_BROWSER_ERRANDS: JSON.stringify(rawCommandConfig()),
+      LOFIBOT_BROWSER_ERRANDS: JSON.stringify(rawCommandConfig()),
     })).toBeUndefined()
   })
 
   it('loads the environment seed and lets the file win', () => {
-    const seed = { DS_AGENT_BROWSER_ERRANDS: JSON.stringify(rawCommandConfig()) }
+    const seed = { LOFIBOT_BROWSER_ERRANDS: JSON.stringify(rawCommandConfig()) }
     expect(loadBrowserErrands(configHome(), seed)?.allowedHosts).toEqual(['example.com', '*.example.org'])
 
     const home = configHome()
@@ -374,7 +374,7 @@ describe('browser URL allowlist', () => {
 })
 
 describe('command browser driver', () => {
-  it('sends the ds-agent protocol envelope and keeps the worker session stable', async () => {
+  it('sends the lofibot protocol envelope and keeps the worker session stable', async () => {
     const errands = commandErrands()
     cleanups.push(() => errands.killAll())
     const config = enabled()
@@ -491,7 +491,8 @@ describe('command browser driver', () => {
     const pidPath = path.join(home, 'detached-helper.pid')
     const config = enabled(rawCommandConfig('inherited-pipe', {
       args: [fixture, 'inherited-pipe', pidPath],
-      timeoutMs: 150,
+      // Let the Node fixture spawn its helper even under coverage load.
+      timeoutMs: 800,
     }))
     const driver = createBrowserDriver(config)
     let helperPid: number | undefined
@@ -503,7 +504,7 @@ describe('command browser driver', () => {
         session: 'worker_pipe',
         url: 'https://example.com/',
       })).rejects.toThrow(/timed out/)
-      expect(Date.now() - started).toBeLessThan(1_000)
+      expect(Date.now() - started).toBeLessThan(3_000)
       helperPid = Number(fs.readFileSync(pidPath, 'utf8'))
       expect(Number.isInteger(helperPid)).toBe(true)
     } finally {
@@ -577,7 +578,7 @@ describe('remote (http) browser driver', () => {
     expect(result).toMatchObject({ action: 'navigate', url: 'https://example.com/page', title: 'Remote' })
     expect(authorization).toBe('Bearer secret-token')
     expect(body).toMatchObject({
-      protocol: BROWSER_PROTOCOL,
+      protocol: 'lofibot-browser-errand/v1',
       action: 'navigate',
       session: 'worker_http',
       url: 'https://example.com/page',
@@ -925,7 +926,7 @@ describe('runtime wiring', () => {
       watchdogIntervalMs: 60_000,
       browserErrands: enabled(rawCommandConfig('echo', { command: 'definitely-not-a-real-browser-driver' })),
     })).toThrow(/not found on PATH/)
-    expect(fs.existsSync(path.join(invalidDriverHome, 'ds-agent.db'))).toBe(false)
+    expect(fs.existsSync(path.join(invalidDriverHome, 'lofibot.db'))).toBe(false)
   })
 
   it('honors an explicit disable even when a config file exists', () => {

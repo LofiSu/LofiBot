@@ -14,7 +14,7 @@
 | Provider | Local Magpie OpenAI-compatible gateway, `http://127.0.0.1:3425/v1` |
 | Model | `workbuddy/deepseek-v4.1-flash` |
 | Command | `pnpm bench:bakeoff` from a clean worktree at `origin/main` |
-| Scenario | One IM trigger: `@ds-agent please fix the login timeout on checkout` |
+| Scenario | One IM trigger asking to fix the login timeout on checkout (historical baseline input) |
 | Harness settings | `jobDelayMs=20`, `watchdogIntervalMs=60_000`, deadline 60 s |
 | Credentials | Local gateway token only; no value is recorded in this document |
 
@@ -68,12 +68,12 @@ one Eval" does not mean the work reached a terminal state before the snapshot.
 ## Reproduce
 
 ```bash
-git worktree add /tmp/ds-agent-bakeoff --detach origin/main
-cd /tmp/ds-agent-bakeoff
+git worktree add /tmp/lofibot-bakeoff --detach origin/main
+cd /tmp/lofibot-bakeoff
 pnpm install --frozen-lockfile
-DS_AGENT_API_BASE=http://127.0.0.1:3425/v1 \
-DS_AGENT_API_KEY=magpie \
-DS_AGENT_API_MODEL=workbuddy/deepseek-v4.1-flash \
+LOFIBOT_API_BASE=http://127.0.0.1:3425/v1 \
+LOFIBOT_API_KEY=magpie \
+LOFIBOT_API_MODEL=workbuddy/deepseek-v4.1-flash \
 NODE_NO_WARNINGS=1 pnpm bench:bakeoff
 ```
 

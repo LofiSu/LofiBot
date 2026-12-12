@@ -1,0 +1,117 @@
+{
+  "queuedStop": {
+    "before": {
+      "job": {
+        "id": "job_1",
+        "sessionId": "worker_audit-ticket",
+        "ticketId": "audit-ticket",
+        "name": "queued",
+        "status": "succeeded",
+        "createdAt": "2026-11-30T23:01:10.392Z",
+        "finishedAt": "2026-11-30T23:01:10.393Z"
+      },
+      "pending": true
+    },
+    "toolResult": {
+      "status": "stopped",
+      "jobId": "job_1"
+    },
+    "after": {
+      "id": "job_1",
+      "sessionId": "worker_audit-ticket",
+      "ticketId": "audit-ticket",
+      "name": "queued",
+      "status": "succeeded",
+      "createdAt": "2026-11-30T23:01:10.392Z",
+      "finishedAt": "2026-11-30T23:01:10.393Z"
+    },
+    "callbackExecuted": true
+  },
+  "persistedStoppedPending": {
+    "rowStatus": "stopped",
+    "callbackExecuted": true
+  },
+  "teamStopMismatch": {
+    "before": {
+      "job": "stopped",
+      "member": "running"
+    },
+    "after": {
+      "job": "stopped",
+      "member": "succeeded"
+    }
+  },
+  "followup": {
+    "nan": {
+      "rejected": "follow-up must be scheduled between one minute and 30 days ahead"
+    },
+    "past": {
+      "rejected": "follow-up must be scheduled between one minute and 30 days ahead"
+    },
+    "tooSoon": {
+      "rejected": "follow-up must be scheduled between one minute and 30 days ahead"
+    },
+    "valid": {
+      "id": "b80f754f0c8121c11550ff353b436a5ad71d9888f751f7f514215b92a69e274a",
+      "scheduled": true
+    }
+  },
+  "openai": {
+    "null": [
+      {
+        "id": "same",
+        "name": "bash",
+        "args": null
+      }
+    ],
+    "array": [
+      {
+        "id": "same",
+        "name": "bash",
+        "args": []
+      }
+    ],
+    "string": [
+      {
+        "id": "same",
+        "name": "bash",
+        "args": "x"
+      }
+    ],
+    "duplicate": [
+      {
+        "id": "same",
+        "name": "bash",
+        "args": {}
+      },
+      {
+        "id": "same",
+        "name": "bash",
+        "args": {}
+      }
+    ]
+  },
+  "duplicateLoop": {
+    "sideEffectCount": 2,
+    "resultEntries": [
+      "same",
+      "same"
+    ]
+  },
+  "queuedCompleteTeam": {
+    "pendingBeforeComplete": true,
+    "callbackExecuted": true
+  },
+  "anthropic": {
+    "null": [],
+    "array": [],
+    "string": [],
+    "duplicate": [
+      {
+        "id": "same",
+        "name": "bash",
+        "args": {}
+      }
+    ]
+  }
+}

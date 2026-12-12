@@ -252,16 +252,16 @@ function linuxStrictArgv(policy: SandboxPolicy, exists: (path: string) => boolea
 }
 
 /**
- * Parse `DS_AGENT_SANDBOX_READ_ISOLATION`. Unset/empty/`0`/`false` keep today's
+ * Parse `LOFIBOT_SANDBOX_READ_ISOLATION`. Unset/empty/`0`/`false` keep today's
  * host-wide reads; `1`/`true`/`strict` opt in. Any other value fails closed.
  */
 export function readIsolationFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.DS_AGENT_SANDBOX_READ_ISOLATION
+  const raw = env.LOFIBOT_SANDBOX_READ_ISOLATION
   if (raw === undefined) return false
   const value = raw.trim()
   if (value === '' || value === '0' || value === 'false') return false
   if (value === '1' || value === 'true' || value === 'strict') return true
-  throw new UserError(`invalid DS_AGENT_SANDBOX_READ_ISOLATION: "${raw}" (expected 0, 1, false, true, or strict)`)
+  throw new UserError(`invalid LOFIBOT_SANDBOX_READ_ISOLATION: "${raw}" (expected 0, 1, false, true, or strict)`)
 }
 
 /**
@@ -272,19 +272,31 @@ export function readIsolationFromEnv(env: NodeJS.ProcessEnv = process.env): bool
 export function wrapBashCommand(
   command: string,
   policy: SandboxPolicy,
+  system?: SandboxSystem,
+): { argv: string[]; wrapped: boolean } {
+  const argv = policy.enabled
+    ? ['bash', '--noprofile', '--norc', '-c', command]
+    : ['bash', '-c', command]
+  return wrapSandboxCommand(argv, policy, system)
+}
+
+/** Wrap an argument vector with the same OS policy used for worker bash. */
+export function wrapSandboxCommand(
+  command: readonly string[],
+  policy: SandboxPolicy,
   system: SandboxSystem = {
     platform: platform(),
     available: bin => spawnSync('which', [bin], { stdio: 'ignore' }).status === 0,
   },
 ): { argv: string[]; wrapped: boolean } {
-  if (!policy.enabled) return { argv: ['bash', '-c', command], wrapped: false }
+  if (!policy.enabled) return { argv: [...command], wrapped: false }
   if (system.platform === 'darwin') {
     if (!system.available('sandbox-exec')) {
       throw new UserError('worker bash requires sandbox-exec on Darwin')
     }
     const execPath = system.execPath ?? process.execPath
     return {
-      argv: ['sandbox-exec', '-p', darwinProfile(policy, execPath), 'bash', '--noprofile', '--norc', '-c', command],
+      argv: ['sandbox-exec', '-p', darwinProfile(policy, execPath), ...command],
       wrapped: true,
     }
   }
@@ -318,7 +330,7 @@ export function wrapBashCommand(
         '--',
       ]
     return {
-      argv: [...argv, 'bash', '--noprofile', '--norc', '-c', command],
+      argv: [...argv, ...command],
       wrapped: true,
     }
   }
@@ -342,7 +354,7 @@ export interface SandboxAvailabilityDiagnostic {
   workerSandboxWrapper: SandboxWrapperAvailability
   /**
    * Env/policy signal: strict read argv or profile would be selected when wrapping.
-   * `unknown` when `DS_AGENT_SANDBOX_READ_ISOLATION` is invalid.
+   * `unknown` when `LOFIBOT_SANDBOX_READ_ISOLATION` is invalid.
    */
   strictReadIsolationPolicy: 'on' | 'off' | 'unknown'
 }

@@ -1,23 +1,26 @@
 {
-  "name": "ds-agent",
+  "name": "lofibot",
   "version": "0.1.0",
-  "description": "Independent MIT super-agent: thin harness plus a proactive engine. Not an official DeepSeek product.",
+  "description": "Local-first personal AI agent with persistent memory, scheduled tasks, background Workers, and a native desktop client.",
   "license": "MIT",
   "author": "LofiSu <163713803+LofiSu@users.noreply.github.com>",
   "type": "module",
   "bin": {
-    "ds-agent": "./dist/cli/main.js"
+    "lofibot": "./dist/cli/main.js"
   },
   "files": [
     "dist",
     "README.md",
     "README.zh-CN.md",
+    "docs/assets/lofibot-banner.png",
     "LICENSE",
     "docs/MODULES.md",
-    "docs/REAL_CHANNELS.md"
+    "docs/ANTHROPIC_AGENT_MEMORY.md",
+    "docs/REAL_CHANNELS.md",
+    "docs/PHOENIX.md"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts",
@@ -25,17 +28,18 @@
     "demo": "NODE_NO_WARNINGS=1 tsx src/cli/demos/run.ts",
     "demo:local": "NODE_NO_WARNINGS=1 tsx src/cli/demo.ts",
     "demo:feishu": "NODE_NO_WARNINGS=1 tsx src/cli/demos/feishu-smoke.ts",
-    "test": "NODE_NO_WARNINGS=1 DS_AGENT_API_BASE=${DS_AGENT_API_BASE:-http://127.0.0.1:3425/v1} DS_AGENT_API_KEY=${DS_AGENT_API_KEY:-magpie} DS_AGENT_API_MODEL=${DS_AGENT_API_MODEL:-workbuddy/deepseek-v4.1-flash} vitest run",
-    "test:live": "NODE_NO_WARNINGS=1 DS_AGENT_API_BASE=${DS_AGENT_API_BASE:-http://127.0.0.1:3425/v1} DS_AGENT_API_KEY=${DS_AGENT_API_KEY:-magpie} DS_AGENT_API_MODEL=${DS_AGENT_API_MODEL:-workbuddy/deepseek-v4.1-flash} vitest run test/live-demo.test.ts test/live-e2e.test.ts test/live-modules.test.ts",
-    "test:demo:real": "NODE_NO_WARNINGS=1 DS_AGENT_REAL_CHANNELS=1 DS_AGENT_API_BASE=${DS_AGENT_API_BASE:-http://127.0.0.1:3425/v1} DS_AGENT_API_KEY=${DS_AGENT_API_KEY:-magpie} DS_AGENT_API_MODEL=${DS_AGENT_API_MODEL:-workbuddy/deepseek-v4.1-flash} vitest run test/demos-real-channels.test.ts",
-    "test:coverage": "CI=true DS_AGENT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run --coverage --coverage.reporter=text-summary --coverage.reporter=json-summary --exclude 'test/{live-demo,live-e2e,team-live,demos-real-channels}.test.ts'",
+    "test": "LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run",
+    "test:live": "node --import tsx test/require-live-config.ts && CI=false GITHUB_ACTIONS=false LOFIBOT_ALLOW_MOCK_FIXTURE=0 NODE_NO_WARNINGS=1 vitest run test/live-demo.test.ts test/live-e2e.test.ts test/live-modules.test.ts",
+    "test:desktop-memory:live": "LOFIBOT_DESKTOP_MEMORY_LIVE=1 LOFIBOT_ALLOW_MOCK_FIXTURE=0 NODE_NO_WARNINGS=1 vitest run test/live-desktop-memory.test.ts",
+    "test:demo:real": "LOFIBOT_ALLOW_MOCK_FIXTURE=0 NODE_NO_WARNINGS=1 LOFIBOT_REAL_CHANNELS=1 vitest run test/demos-real-channels.test.ts",
+    "test:coverage": "CI=true LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run --coverage --coverage.reporter=text-summary --coverage.reporter=json-summary --exclude 'test/{live-demo,live-e2e,team-live,demos-real-channels}.test.ts'",
     "lint": "NODE_NO_WARNINGS=1 tsx scripts/lint.ts",
-    "format:check": "if [ \"${DS_AGENT_FORMAT_BASE:-HEAD}\" = HEAD ]; then git diff --check HEAD; else git diff --check \"$DS_AGENT_FORMAT_BASE\" HEAD && git diff --check HEAD; fi",
-    "ds-agent": "NODE_NO_WARNINGS=1 tsx src/cli/main.ts",
+    "format:check": "if [ \"${LOFIBOT_FORMAT_BASE:-HEAD}\" = HEAD ]; then git diff --check HEAD; else git diff --check \"$LOFIBOT_FORMAT_BASE\" HEAD && git diff --check HEAD; fi",
+    "lofibot": "NODE_NO_WARNINGS=1 tsx src/cli/main.ts",
     "bench:bakeoff": "NODE_NO_WARNINGS=1 tsx src/cli/bakeoff.ts",
     "t48:smoke": "NODE_NO_WARNINGS=1 tsx scripts/t48-month-scale-protocol.ts",
-    "t48:long": "CI=true DS_AGENT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 tsx scripts/t48-longitudinal-harness.ts",
-    "t48:observe": "CI=true DS_AGENT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 tsx scripts/t48-wall-clock-observe.ts",
+    "t48:long": "CI=true LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 tsx scripts/t48-longitudinal-harness.ts",
+    "t48:observe": "CI=true LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 tsx scripts/t48-wall-clock-observe.ts",
     "typecheck": "tsc --noEmit"
   },
   "pnpm": {
@@ -51,6 +55,10 @@
     "vitest": "^3.2.4"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.301.2",
+    "@opentelemetry/resources": "^3.1.1",
+    "@opentelemetry/sdk-trace": "3.1.1"
   }
 }

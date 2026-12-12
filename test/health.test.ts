@@ -8,7 +8,7 @@ import { LATEST_SCHEMA_VERSION } from '../src/store/schema.ts'
 import { Store } from '../src/store/sqlite.ts'
 import { tempHome } from './fixtures.ts'
 
-const READ_ISOLATION = 'DS_AGENT_SANDBOX_READ_ISOLATION'
+const READ_ISOLATION = 'LOFIBOT_SANDBOX_READ_ISOLATION'
 let previousReadIsolation: string | undefined
 
 describe('health probe', () => {
@@ -40,7 +40,7 @@ describe('health probe', () => {
         watchdogIdle: true,
       })
       expect(result.capabilities.schemaVersion).toBe(LATEST_SCHEMA_VERSION)
-      expect(LATEST_SCHEMA_VERSION).toBe(7)
+      expect(LATEST_SCHEMA_VERSION).toBe(14)
       expect(result.capabilities.readIsolation).toEqual({ requested: 'off', enforced: 'unknown' })
       expect(result.capabilities.workerSandbox).toEqual({ requested: 'on', enforced: 'unknown' })
       expect(result.capabilities.sandboxAvailability).toEqual(probeSandboxAvailability(process.env))
@@ -99,18 +99,18 @@ describe('health probe', () => {
   it('never serializes secret values from env or vault', () => {
     const home = tempHome()
     const store = new Store(home)
-    const previousKey = process.env.DS_AGENT_API_KEY
+    const previousKey = process.env.LOFIBOT_API_KEY
     const envSecret = 'health-env-sentinel-2f6b'
     const vaultSecret = 'health-vault-sentinel-9c1d'
     try {
-      process.env.DS_AGENT_API_KEY = envSecret
+      process.env.LOFIBOT_API_KEY = envSecret
       fs.writeFileSync(path.join(home, 'vault.json'), JSON.stringify({ TOKEN: vaultSecret }), { mode: 0o600 })
       const serialized = JSON.stringify(healthProbe(store, home))
       expect(serialized).not.toContain(envSecret)
       expect(serialized).not.toContain(vaultSecret)
     } finally {
-      if (previousKey === undefined) delete process.env.DS_AGENT_API_KEY
-      else process.env.DS_AGENT_API_KEY = previousKey
+      if (previousKey === undefined) delete process.env.LOFIBOT_API_KEY
+      else process.env.LOFIBOT_API_KEY = previousKey
       store.close()
     }
   })
@@ -134,4 +134,33 @@ describe('health probe', () => {
       store.close()
     }
   })
+})
+
+it('reports durable queue and timer state without returning payloads or changing claims', () => {
+  const home = tempHome()
+  const writer = new Store(home)
+  try {
+    writer.appendInboxEvent({
+      inboxId: 'owner', source: 'cli', sourceEventId: 'hidden-event-id', payload: 'hidden-event-body', readyAt: 100,
+    })
+    writer.scheduleFollowUp({ id: 'hidden-timer', ticketId: 'hidden-ticket', dueAt: 300, instruction: 'hidden instruction' })
+    writer.saveRoutineTimer('removed-routine', 1, 200, '{}')
+    writer.reconcileRoutineTimers([])
+    writer.setInboxClaimsPaused(true)
+    const reader = Store.openReadOnly(home)
+    try {
+      const health = healthProbe(reader, home)
+      expect(health.alwaysOn).toMatchObject({
+        claimsPaused: true, queued: 1, activeRuns: 0, failed: 0,
+        oldestQueuedReadyAt: 100, pendingFollowUps: 1, nextTimerDueAt: 300, waitingApprovals: 0,
+      })
+      expect(JSON.stringify(health)).not.toContain('hidden')
+    } finally {
+      reader.close()
+    }
+    expect(writer.claimInboxRun('owner', 100, 1)).toBeUndefined()
+  } finally {
+    writer.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
 })
