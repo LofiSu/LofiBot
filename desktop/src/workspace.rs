@@ -34,7 +34,7 @@ impl BotState {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Idle => "Idle",
+            Self::Idle => "空闲",
             Self::Working => "工作中",
             Self::Waiting => "需要审批",
             Self::Done => "已完成",
@@ -216,7 +216,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         .child(col().w_full().center_y().gap(8.0).py(14.0)
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text)))
-        .children(chat.search_open.then(|| text_input(&chat.search, type_::BODY).key("session-search").label("Search conversations")
+        .children(chat.search_open.then(|| text_input(&chat.search, type_::BODY).key("session-search").label("搜索会话")
             .placeholder("搜索会话", theme.text_secondary).color(theme.text).h(36.0).px(12.0)
             .radius(18.0).fill(tone("#ffffff")).on_edit(|chat: &mut Chat| &mut chat.search)))
         .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
@@ -245,7 +245,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     };
     let input = text_input(&chat.draft, type_::BODY)
         .key("composer")
-        .label("Message")
+        .label("消息")
         .placeholder("给 LofiBot 发消息", theme.text_secondary)
         .color(theme.text)
         .grow(1.0).shrink().min_w(0.0)
@@ -446,7 +446,7 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
         panel = panel.child(caption("正在加载文件…".into()));
     }
     if let Some(error) = &files.error {
-        panel = panel.child(caption(error.clone())).child(control("reload-project-folder", "Reload folder", theme, false, move |chat| {
+        panel = panel.child(caption(error.clone())).child(control("reload-project-folder", "重新加载文件夹", theme, false, move |chat| {
             if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
                 files.open(files.path.clone());
             }
@@ -475,7 +475,7 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
                 preview = preview.child(caption("二进制文件，无法预览文本。".into()));
             }
             Ok(InspectionPreview::Raw(Preview::TooLarge)) => {
-                preview = preview.child(caption("File exceeds the 512 KiB preview limit.".into()));
+                preview = preview.child(caption("文件超过 512 KiB 预览限制。".into()));
             }
             Ok(InspectionPreview::Diff(_)) => unreachable!("file previews do not produce diffs"),
             Err(error) => preview = preview.child(caption(error.to_string())),
@@ -546,7 +546,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
         panel = panel.child(caption(error.clone()));
     }
     if let Some(preview) = &git.preview {
-        panel = panel.child(control("close-git-preview", "Back to changes", theme, false, move |chat| {
+        panel = panel.child(control("close-git-preview", "返回更改", theme, false, move |chat| {
             if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                 git.preview = None;
             }
@@ -573,8 +573,8 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
             }
         }
         match preview.side {
-            ChangeView::Untracked => panel = panel.child(caption("Untracked file".into())),
-            ChangeView::Conflict => panel = panel.child(caption("Merge conflict · working-tree file".into())),
+            ChangeView::Untracked => panel = panel.child(caption("未跟踪文件".into())),
+            ChangeView::Conflict => panel = panel.child(caption("合并冲突 · 工作区文件".into())),
             _ => {}
         }
         return panel.child(match &preview.contents {
@@ -594,18 +594,18 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                     .child(text(contents[start..end].to_owned()).key("git-preview-text")
                         .font(type_::MONO_CAPTION.mono()).color(theme.text).w_full().wrap().selectable(true));
                 if end < contents.len() || start > 0 {
-                    page = page.child(caption(format!("Bytes {}–{} of {}.", start + 1, end, contents.len())));
+                    page = page.child(caption(format!("字节 {}–{}，共 {}。", start + 1, end, contents.len())));
                 }
                 if start > 0 {
                     let previous = contents.ceil_char_boundary(start.saturating_sub(DISPLAY_LIMIT));
-                    page = page.child(control("previous-git-patch-page", "Previous patch section", theme, false, move |chat| {
+                    page = page.child(control("previous-git-patch-page", "上一段补丁", theme, false, move |chat| {
                         if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                             git.raw_offset = previous;
                         }
                     }));
                 }
                 if end < contents.len() {
-                    page = page.child(control("next-git-patch-page", "Next patch section", theme, false, move |chat| {
+                    page = page.child(control("next-git-patch-page", "下一段补丁", theme, false, move |chat| {
                         if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                             git.raw_offset = end;
                         }
@@ -614,11 +614,11 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                 page
             }
             Ok(InspectionPreview::Raw(Preview::Binary)) => caption("二进制或非 UTF-8 内容。".into()),
-            Ok(InspectionPreview::Raw(Preview::TooLarge)) => caption("File exceeds the 512 KiB preview limit.".into()),
+            Ok(InspectionPreview::Raw(Preview::TooLarge)) => caption("文件超过 512 KiB 预览限制。".into()),
             Err(error) => caption(error.to_string()),
         });
     }
-    panel = panel.child(control("refresh-project-changes", "Refresh", theme, false, move |chat| {
+    panel = panel.child(control("refresh-project-changes", "刷新", theme, false, move |chat| {
         if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
             git.refresh();
         }
@@ -634,16 +634,16 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
             else { ChangeView::Staged };
         let mut flags = Vec::new();
         if let Some(code) = change.staged {
-            flags.push(format!("Staged {}", char::from(code)));
+            flags.push(format!("已暂存 {}", char::from(code)));
         }
         if let Some(code) = change.unstaged {
-            flags.push(format!("Unstaged {}", char::from(code)));
+            flags.push(format!("未暂存 {}", char::from(code)));
         }
         if change.untracked {
-            flags.push("Untracked".into());
+            flags.push("未跟踪".into());
         }
         if change.conflicted {
-            flags.push("Conflict".into());
+            flags.push("冲突".into());
         }
         let label = format!("{name} · {}", flags.join(" · "));
         let path = change.path.clone();
@@ -784,8 +784,8 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
 fn resize_divider(chat: &Chat, pane: crate::settings::Pane) -> El {
     use crate::settings::Pane;
     let (key, title, direction) = match pane {
-        Pane::Sidebar => ("resize-sidebar", "Resize project sidebar", 1.0),
-        Pane::Inspector => ("resize-inspector", "Resize workspace details", -1.0),
+        Pane::Sidebar => ("resize-sidebar", "调整项目侧栏大小", 1.0),
+        Pane::Inspector => ("resize-inspector", "调整工作区详情大小", -1.0),
     };
     let project = chat.selected_project.unwrap_or_default();
     el().key(key).label(title).w(6.0).h_full().fill(tone("#e9e9e9")).hover(tone("#dcdcdc"))
