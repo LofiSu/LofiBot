@@ -1695,8 +1695,12 @@ fn library(
                             let commands = commands.clone();
                             move |group, _| {
                                 let commands = commands.clone();
-                                let files =
-                                    computed(move || group.with(|(_, files)| files.clone()));
+                                const COLLAPSED_ROWS: usize = 5;
+                                let expanded = signal(false);
+                                let files = computed(move || group.with(|(_, files)| {
+                                    let count = if expanded.get() { files.len() } else { COLLAPSED_ROWS };
+                                    files.iter().take(count).cloned().collect::<Vec<_>>()
+                                }));
                                 nsh_core::element::view()
                                     .gap_2()
                                     .child(
@@ -1817,6 +1821,18 @@ fn library(
                                                             .text_size(px(16.0))),
                                                 ))
                                         },
+                                    )).child(when(
+                                        move || group.with(|(_, files)| files.len() > COLLAPSED_ROWS),
+                                        move || button()
+                                            .w_full()
+                                            .h(px(36.0))
+                                            .items_center()
+                                            .justify_center()
+                                            .hover(|style| style.bg(ui::muted()))
+                                            .on_press(move || expanded.update(|value| *value = !*value))
+                                            .child(text(move || if expanded.get() { "收起" } else { "展开" })
+                                                .text_color(ui::secondary())
+                                                .text_size(px(13.0))),
                                     )))
                             }
                         },
