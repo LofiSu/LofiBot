@@ -77,7 +77,10 @@ test.each(['explicit', 'restored'])('native library browses and previews a %s pr
       if (url.searchParams.get('cursor') === 'next-page') return Response.json({ files: [{ name: 'second.txt', path: 'second.txt', type: 'file' }] })
       return Response.json({ files: [{ name: 'notes.txt', path: 'notes.txt', type: 'file' }], nextCursor: 'next-page' })
     }
-    if (url.pathname.endsWith('/preview')) return Response.json({ text: 'file contents' })
+    if (url.pathname.endsWith('/preview')) {
+      const { path } = await request.json() as { path: string }
+      return path === 'missing.png' ? Response.json({}, { status: 404 }) : Response.json({ text: 'file contents' })
+    }
     return Response.json({ error: 'unknown' }, { status: 404 })
   } })
   const input = new PassThrough(); const out = output()
@@ -91,10 +94,13 @@ test.each(['explicit', 'restored'])('native library browses and previews a %s pr
     input.write('{"type":"workspace.files","path":"","cursor":"next-page"}\n')
     await until(() => out.frames().some(frame => frame.type === 'workspace.files' && frame.cursor === 'next-page'))
     expect(out.frames().find(frame => frame.cursor === 'next-page')?.text).toEqual({ files: [{ name: 'second.txt', path: 'second.txt', type: 'file' }] })
-    input.write('{"type":"workspace.preview","path":"notes.txt"}\n')
+    input.write('{"type":"workspace.preview","path":"notes.txt","previewRequest":11}\n')
     await until(() => out.frames().some(frame => frame.type === 'workspace.preview'))
     expect(out.frames().find(frame => frame.type === 'workspace.files')?.text).toEqual({ files: [{ name: 'notes.txt', path: 'notes.txt', type: 'file' }], nextCursor: 'next-page' })
-    expect(out.frames().find(frame => frame.type === 'workspace.preview')?.text).toEqual({ text: 'file contents' })
+    expect(out.frames()).toContainEqual({ type: 'workspace.preview', path: 'notes.txt', previewRequest: 11, text: { text: 'file contents' } })
+    input.write('{"type":"workspace.preview","path":"missing.png","previewRequest":12}\n')
+    await until(() => out.frames().some(frame => frame.type === 'workspace.preview.error'))
+    expect(out.frames()).toContainEqual({ type: 'workspace.preview.error', previewRequest: 12, text: '无法读取项目文件。' })
   } finally { input.end('{"shutdown":true}\n'); await work; await server.close() }
 })
 

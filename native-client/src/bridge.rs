@@ -61,6 +61,8 @@ pub(crate) struct ClientState {
     pub library_path: String,
     pub library_cursor: Option<String>,
     pub file_preview: Option<String>,
+    preview_generation: u32,
+    pending_preview: Option<u32>,
     pub image_preview_path: String,
     pub media_status: String,
     pub image_preview: Option<nsh_core::element::ImageSrc>,
@@ -86,6 +88,8 @@ impl Default for ClientState {
             library_path: String::new(),
             library_cursor: None,
             file_preview: None,
+            preview_generation: 0,
+            pending_preview: None,
             image_preview_path: String::new(),
             media_status: String::new(),
             image_preview: None,
@@ -103,6 +107,29 @@ pub(crate) enum Event {
 }
 
 impl ClientState {
+    pub(crate) fn request_preview(&mut self, path: String) -> Request {
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        self.pending_preview = Some(self.preview_generation);
+        Request::PreviewFile(path, self.preview_generation)
+    }
+
+    pub(crate) fn dismiss_preview(&mut self) {
+        self.pending_preview = None;
+        self.image_preview = None;
+        self.file_preview = None;
+    }
+
+    fn finish_preview(&mut self, frame: &Value) -> bool {
+        let Some(id) = self.pending_preview else {
+            return false;
+        };
+        if frame["previewRequest"].as_u64() != Some(u64::from(id)) {
+            return false;
+        }
+        self.pending_preview = None;
+        true
+    }
+
     pub fn apply(&mut self, event: Event) {
         match event {
             Event::Opened(id) => {
@@ -110,8 +137,7 @@ impl ClientState {
                 self.messages.clear();
                 self.preview = None;
                 self.files.clear();
-                self.file_preview = None;
-                self.image_preview = None;
+                self.dismiss_preview();
                 self.library_path.clear();
                 self.library_cursor = None;
                 self.project = None;
@@ -129,8 +155,7 @@ impl ClientState {
                 self.files.clear();
                 self.library_path.clear();
                 self.library_cursor = None;
-                self.file_preview = None;
-                self.image_preview = None;
+                self.dismiss_preview();
             }
             Event::Frame {
                 conversation,
@@ -210,8 +235,7 @@ impl ClientState {
                             } else {
                                 self.files = items;
                                 self.library_path = path.into();
-                                self.file_preview = None;
-                                self.image_preview = None;
+                                self.dismiss_preview();
                             }
                             self.library_cursor =
                                 value["text"]["nextCursor"].as_str().map(str::to_owned);
@@ -235,7 +259,7 @@ impl ClientState {
                         self.pane_widths = self.saved_pane_widths;
                         self.layout_status = "无法读取或保存布局设置。"
                     }
-                    Some("workspace.preview") => {
+                    Some("workspace.preview") if self.finish_preview(&value) => {
                         use crate::media_preview::SIDE;
                         use base64::Engine as _;
                         const RGBA_BYTES: usize = SIDE * SIDE * 4;
@@ -261,6 +285,10 @@ impl ClientState {
                     Some("workspace.media.status") => {
                         self.media_status = value["text"].as_str().unwrap_or_default().to_owned();
                     }
+                    Some("workspace.preview.error") if self.finish_preview(&value) => {
+                        self.image_preview = None;
+                        self.file_preview = value["text"].as_str().map(str::to_owned);
+                    }
                     Some("workspace.error") => {
                         self.image_preview = None;
                         self.file_preview = value["text"].as_str().map(str::to_owned)
@@ -270,8 +298,7 @@ impl ClientState {
                         self.files.clear();
                         self.library_path.clear();
                         self.library_cursor = None;
-                        self.file_preview = None;
-                        self.image_preview = None;
+                        self.dismiss_preview();
                     }
                     Some("model") => self.model = value["text"].as_str().unwrap_or_default().into(),
                     Some("status") => {
@@ -306,7 +333,7 @@ pub(crate) enum Request {
     ResizeInspector(u16),
     Browse(String),
     BrowseMore(String, String),
-    PreviewFile(String),
+    PreviewFile(String, u32),
     SaveMedia(String, PathBuf),
     SetFileStar(String, bool),
     Reconnect,
@@ -487,9 +514,12 @@ pub(crate) fn start() -> (Sender<Request>, Receiver<Event>) {
                         );
                     }
                 }
-                Request::PreviewFile(path) => {
+                Request::PreviewFile(path, preview_request) => {
                     if let Some((_, input)) = &mut session {
-                        let _ = write(input, json!({"type":"workspace.preview","path":path}));
+                        let _ = write(
+                            input,
+                            json!({"type":"workspace.preview","path":path,"previewRequest":preview_request}),
+                        );
                     }
                 }
             }
@@ -537,6 +567,28 @@ mod tests {
             ["first", "second"]
         );
         assert_eq!(state.library_cursor, None);
+    }
+
+    #[test]
+    fn ignores_preview_responses_after_a_new_selection_or_dismissal() {
+        let mut state = ClientState::default();
+        let response = |id, kind| Event::Frame {
+            conversation: "local".into(),
+            value: json!({"type": kind, "previewRequest": id, "text": {"text": "second"}}),
+        };
+        state.request_preview("first.png".into());
+        state.request_preview("second.txt".into());
+        state.apply(response(1, "workspace.preview.error"));
+        state.apply(response(2, "workspace.preview"));
+        assert_eq!(state.file_preview.as_deref(), Some("second"));
+        state.apply(response(1, "workspace.preview"));
+        assert_eq!(state.file_preview.as_deref(), Some("second"));
+        state.request_preview("third.png".into());
+        state.dismiss_preview();
+        state.apply(response(3, "workspace.preview"));
+        assert!(state.file_preview.is_none());
+        state.apply(response(3, "workspace.preview.error"));
+        assert!(state.file_preview.is_none());
     }
 
     #[test]

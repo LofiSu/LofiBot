@@ -170,7 +170,7 @@ pub(crate) fn view(
                     .bg(ui::canvas())
                     .on_key_down(move |event: &nsh_core::keyboard::KeyEvent| {
                         if event.key.as_str() == "Escape" {
-                            state.update(|s| s.image_preview = None);
+                            state.update(|s| s.dismiss_preview());
                         }
                     })
                     .child(
@@ -254,7 +254,7 @@ pub(crate) fn view(
                             }))
                             .child(
                                 ui::pill("返回聊天", move || {
-                                    state.update(|s| s.image_preview = None)
+                                    state.update(|s| s.dismiss_preview())
                                 })
                                 .element_ref(&back),
                             ),
@@ -1627,6 +1627,7 @@ fn library(
                                 .to_owned()
                         });
                         query.set(String::new());
+                        state.update(|s| s.dismiss_preview());
                         let _ = parent.send(Request::Browse(path));
                     }
                 })
@@ -1712,12 +1713,18 @@ fn library(
                                                     let request = entry.with_untracked(|file| {
                                                         if file.kind == "directory" {
                                                             query.set(String::new());
-                                                            Request::Browse(file.path.clone())
+                                                            state.update(|s| s.dismiss_preview());
+                                                            Some(Request::Browse(file.path.clone()))
                                                         } else {
-                                                            Request::PreviewFile(file.path.clone())
+                                                            state.update(|s| {
+                                                                let _ = commands.send(s.request_preview(file.path.clone()));
+                                                            });
+                                                            return None;
                                                         }
                                                     });
-                                                    let _ = commands.send(request);
+                                                    if let Some(request) = request {
+                                                        let _ = commands.send(request);
+                                                    }
                                                 })
                                                 .child(when(
                                                     move || {
