@@ -245,7 +245,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .radius(18.0).fill(tone("#ffffff")).on_edit(|chat: &mut Chat| &mut chat.search)))
         .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
         .child(row().w_full().center_y().gap(10.0)
-            .child(main_avatar(chat, 42.0))
+            .child(main_avatar(chat, 36.0))
             .child(row().grow(1.0).h(48.0).center_y().px(14.0)
                 .radius(24.0).fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
                 .child(el().key("sidebar-projects").role("button").label("连接应用").focusable(true)
