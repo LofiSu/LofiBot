@@ -309,20 +309,20 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let terminal: Option<El> = None;
     let header = row().w_full().h(48.0).center()
+        .child(el().w(100.0))
         .child(row().key("conversation-profile").role("button").label("查看对话详情")
             .focusable(true).center_y().gap(7.0).px(12.0).h(38.0)
             .radius(19.0).fill(tone("#ffffff"))
             .child(main_avatar(chat, 22.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text))
             .on_press(Chat::toggle_inspector))
-        .child(el().absolute(0.0, 0.0).w_full().h_full().center_y()
-            .child(row().w_full().center_y().justify_end().gap(8.0)
-                .children(terminal_toggle)
-                .child(el().key("conversation-share").role("button").label("分享").focusable(true)
-                    .w(64.0).h(36.0).center().radius(18.0)
-                    .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
-                    .hover(tone("#f5f5f5"))
-                    .child(text("分享").font(type_::BODY).color(theme.text)))));
+        .child(row().w(100.0).center_y().justify_end().gap(8.0)
+            .children(terminal_toggle)
+            .child(el().key("conversation-share").role("button").label("分享").focusable(true)
+                .w(64.0).h(36.0).center().radius(18.0)
+                .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
+                .hover(tone("#f5f5f5"))
+                .child(text("分享").font(type_::BODY).color(theme.text))));
     col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
         .child(header)
         .children(chat.can_load_older_history().then(|| row().w_full().center()
