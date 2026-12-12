@@ -201,7 +201,7 @@ impl Panel {
         if (restore && panel.reopen == 0)
             || (!restore && running + panel.reopen >= MAX_TABS)
             || panel.tabs.len() + panel.closing.len() >= MAX_TABS {
-            panel.notice = Some("Close a terminal before opening another.".into());
+            panel.notice = Some("请先关闭一个终端，再打开新的终端。".into());
             return;
         }
         match LocalTerminal::open(root.clone(), dimensions(640.0, 170.0), TerminalTheme::default(), wake) {
@@ -218,7 +218,7 @@ impl Panel {
                     Self::persist(chat, TerminalChange::Shells(1));
                 }
             }
-            Err(error) => panel.notice = Some(format!("Could not open terminal: {error}")),
+            Err(error) => panel.notice = Some(format!("无法打开终端：{error}")),
         }
     }
 
@@ -319,7 +319,7 @@ impl Panel {
 
     fn paste(&mut self, value: &str) {
         if value.chars().any(char::is_control) {
-            self.notice = Some("Terminal paste accepts a single line of text.".into());
+            self.notice = Some("终端粘贴只接受单行文本。".into());
             return;
         }
         if let Some(tab) = self.active()
@@ -387,7 +387,7 @@ fn project_button(project: Option<u64>, id: impl Into<String>, title: impl Into<
 
 pub(crate) fn toggle(chat: &Chat, theme: Theme) -> Option<El> {
     (!chat.fixture && chat.selected_project.is_some())
-        .then(|| project_button(chat.terminal.project, "toggle-project-terminal", "Terminal", theme, Panel::toggle))
+        .then(|| project_button(chat.terminal.project, "toggle-project-terminal", "终端", theme, Panel::toggle))
 }
 
 pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
@@ -398,8 +398,8 @@ pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
     }
     if panel.layout_unavailable {
         return Some(col().key("project-terminal-panel").w_full().h(54.0).padding(8.0)
-            .child(text("Terminal layout is unavailable. If another LofiBot window owns it, close that window and retry.").font(type_::LABEL))
-            .child(project_button(project, "retry-project-terminal", "Retry", theme, |chat, _| {
+            .child(text("终端布局不可用。如果另一个 LofiBot 窗口正在使用，请关闭该窗口后重试。").font(type_::LABEL))
+            .child(project_button(project, "retry-project-terminal", "重试", theme, |chat, _| {
                 chat.terminal.claim_layout();
                 if !chat.terminal.layout_unavailable {
                     Panel::persist(chat, TerminalChange::Open(true));
@@ -421,20 +421,20 @@ pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
     }
     if root.is_some() && panel.reopen > 0 {
         toolbar = toolbar
-            .child(project_button(project, "reopen-project-terminal", format!("Reopen shell ({})", panel.reopen), theme, Panel::reopen))
-            .child(project_button(project, "dismiss-previous-terminals", "Dismiss old shells", theme, |chat, _| {
+            .child(project_button(project, "reopen-project-terminal", format!("重新打开终端 ({})", panel.reopen), theme, Panel::reopen))
+            .child(project_button(project, "dismiss-previous-terminals", "关闭旧终端", theme, |chat, _| {
                 let dismissed = std::mem::take(&mut chat.terminal.reopen);
                 Panel::persist(chat, TerminalChange::Shells(-(dismissed as i32)));
             }));
     }
     if root.is_some() {
-        toolbar = toolbar.child(project_button(project, "new-project-terminal", "New shell", theme, Panel::create));
+        toolbar = toolbar.child(project_button(project, "new-project-terminal", "新建终端", theme, Panel::create));
     }
     if Panel::visible_tab(chat).is_some() {
-        toolbar = toolbar.child(project_button(project, "close-project-terminal", "Close shell", theme, Panel::close));
+        toolbar = toolbar.child(project_button(project, "close-project-terminal", "关闭终端", theme, Panel::close));
     }
     toolbar = toolbar
-        .child(project_button(project, "resize-terminal-panel", if panel.height.unwrap_or(DEFAULT_HEIGHT) > DEFAULT_HEIGHT { "Smaller" } else { "Larger" }, theme,
+        .child(project_button(project, "resize-terminal-panel", if panel.height.unwrap_or(DEFAULT_HEIGHT) > DEFAULT_HEIGHT { "缩小" } else { "放大" }, theme,
             |chat, _| {
                 chat.terminal.height = if chat.terminal.height.unwrap_or(DEFAULT_HEIGHT) > DEFAULT_HEIGHT {
                     None
@@ -443,14 +443,14 @@ pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
                 };
                 Panel::persist(chat, TerminalChange::Height(chat.terminal.height));
             }))
-        .child(project_button(project, "hide-terminal-panel", "Hide", theme, Panel::toggle));
+        .child(project_button(project, "hide-terminal-panel", "隐藏", theme, Panel::toggle));
     let screen = match Panel::visible_tab(chat) {
         Some(tab) => {
             let snapshot = tab.terminal.snapshot();
             let id = tab.id;
             let mut screen = grid(snapshot.cols, WIDTH, HEIGHT, tab.rows.iter().map(|(_, _, row)| row.clone()).collect())
                 .key(screen_key(id)).w(snapshot.cols as f32 * WIDTH).h(snapshot.rows as f32 * HEIGHT)
-                .label("Terminal output").focusable(true).on_key(move |chat, event, tx| Panel::key(chat, id, event, tx))
+                .label("终端输出").focusable(true).on_key(move |chat, event, tx| Panel::key(chat, id, event, tx))
                 .on_focus_change(move |chat: &mut Chat, focused, _| {
                     if chat.terminal.active == Some(id) {
                         chat.terminal.focused = focused;
@@ -496,7 +496,7 @@ pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
                     true
                 })
         }
-        None => text(if root.is_some() { "Open a shell in this project." } else { "Open a project to use its terminal." })
+        None => text(if root.is_some() { "在此项目中打开终端。" } else { "打开项目以使用终端。" })
             .font(type_::LABEL).color(theme.text_secondary),
     };
     let status = panel.notice.clone().or_else(|| match panel.active()?.terminal.status() {
@@ -504,7 +504,7 @@ pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
         TerminalStatus::Exited(code) => Some(format!("Shell exited with code {code}.")),
         TerminalStatus::Failed(error) => Some(error.clone()),
     });
-    let resize = el().key("terminal-resize-handle").label("Resize terminal panel")
+    let resize = el().key("terminal-resize-handle").label("调整终端面板大小")
         .w_full().h(6.0).fill(theme.hover)
         .on_drag(move |chat: &mut Chat, drag, _| {
             if chat.terminal.project != project {
@@ -720,7 +720,7 @@ mod tests {
     fn terminal_panel_can_be_opened_resized_and_hidden_in_rune() {
         fn view(chat: &Chat, _: &mut rune::Cx<Chat>) -> El {
             let theme = rune::tok::theme(true);
-            col().child(button("toggle", "Terminal", theme, Panel::toggle))
+            col().child(button("toggle", "终端", theme, Panel::toggle))
                 .children(super::view(chat, theme))
         }
 

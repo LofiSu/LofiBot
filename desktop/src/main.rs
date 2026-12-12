@@ -154,7 +154,10 @@ struct Chat {
     waker: Option<Waker>,
     conversation: String,
     conversations: Vec<bridge::Conversation>,
+    search: TextEdit,
+    search_open: bool,
     projects: Option<projects::ProjectCatalog>,
+    projects_open: bool,
     project_events: Option<Receiver<std::io::Result<ProjectUpdate>>>,
     project_error: Option<String>,
     selected_project: Option<u64>,
@@ -218,7 +221,10 @@ impl Default for Chat {
             waker: None,
             conversation: std::env::var("LOFIBOT_DESKTOP_CONVERSATION").unwrap_or_else(|_| "local".into()),
             conversations: Vec::new(),
+            search: TextEdit::new(""),
+            search_open: false,
             projects: None,
+            projects_open: false,
             project_events: None,
             project_error: None,
             selected_project: None,
@@ -251,7 +257,7 @@ impl Chat {
         self.checking_model = false;
         self.model = Some("Offline example".into());
         self.status = "Ready".into();
-        self.draft = TextEdit::new("Summarize the tasks");
+        self.draft = TextEdit::new("总结这些任务");
         self.turns.push(Turn {
             prompt: "你好！请展示一个代码例子。".into(),
             reply: "可以。这里是一个简单的 Rust 例子。\n\n```rust\nfn main() {\n    println!(\"Hello from Rune!\");\n}\n```".into(),
@@ -298,7 +304,7 @@ impl Chat {
         if let Some(drafts) = &self.drafts
             && !drafts.load(self.conversation.clone(), self.draft_revision)
         {
-            self.draft_error = Some("Could not restore the draft.");
+            self.draft_error = Some("无法恢复草稿。");
         }
     }
 
@@ -355,7 +361,7 @@ impl Chat {
                             self.draft.focused = focused;
                             self.clear_confirmed_interrupted_draft();
                         }
-                        Err(_) => self.draft_error = Some("Could not restore the draft."),
+                        Err(_) => self.draft_error = Some("无法恢复草稿。"),
                     }
                     changed = true;
                 }
@@ -408,11 +414,11 @@ impl Chat {
     fn interrupted_send_notice(&self) -> Option<&'static str> {
         let send = self.interrupted_send()?;
         Some(if send.failed {
-            "The earlier request failed. Edit the draft to send a new request."
+            "之前的请求失败了。请编辑草稿后重新发送。"
         } else if !self.can_retry_interrupted_draft() && self.connection_error.is_none() {
-            "The last send was interrupted. Check the conversation. This Agent cannot safely retry the unchanged draft."
+            "上次发送被中断。请检查会话，当前 Agent 无法安全重试未修改的草稿。"
         } else {
-            "The last send was interrupted. Check the conversation before sending the draft again."
+            "上次发送被中断。请检查会话后再发送草稿。"
         })
     }
 
@@ -487,14 +493,14 @@ impl Chat {
         self.status = "Sending…".into();
         if self.fixture {
             self.apply(Event::Reply(
-                "Offline example · 2 tasks completed, 1 pending.".into(),
+                "离线示例 · 2 个任务已完成，1 个待处理。".into(),
             ));
         } else if !self
             .requests
             .as_ref()
             .is_some_and(|sender| sender.send(Request::Chat { text: prompt, request_id }).is_ok())
         {
-            self.apply(Event::ConnectionError("Could not connect to the Agent.".into()));
+            self.apply(Event::ConnectionError("无法连接 Agent。".into()));
         }
         self.sync_timeline();
     }
@@ -516,7 +522,7 @@ impl Chat {
             self.approvals.notice = None;
             self.approvals.pending = Some(id);
         } else {
-            self.approvals.notice = Some("Could not load or update approvals.".into());
+            self.approvals.notice = Some("无法加载或更新审批。".into());
         }
     }
 
@@ -595,9 +601,9 @@ impl Chat {
                 self.timeline.observe_continuations(self.turns.len(), self.busy, &continuations);
                 self.approvals.continuations = continuations;
                 self.approvals.notice = Some(if resume_failed {
-                    "Decision saved. The Agent could not resume the task.".into()
+                    "决定已保存，但 Agent 无法恢复任务。".into()
                 } else {
-                    "Decision saved.".into()
+                    "决定已保存。".into()
                 });
             }
             ApprovalResponse::Error { message, .. } => {
@@ -650,7 +656,7 @@ impl Chat {
         let id = format!("cancel-{}", self.cancellation.next_id);
         match self.shutdown.cancel_task(sender, id.clone(), task_id) {
             Ok(()) => {
-                self.cancellation.notice = Some("Stopping task…".into());
+                self.cancellation.notice = Some("正在停止任务…".into());
                 self.cancellation.pending = Some(id);
             }
             Err(error) => self.cancellation.notice = Some(error.to_string()),
@@ -673,12 +679,12 @@ impl Chat {
                 if let Some(turn) = self.turns.last_mut() {
                     turn.preview.clear();
                 }
-                self.status = "Task stopped".into();
-                "Task stopped.".into()
+                self.status = "任务已停止".into();
+                "任务已停止。".into()
             }
             TaskCancelResponse::Cancelled { state: TaskCancelState::AlreadyFinished, .. } => {
                 self.cancellation.active_task = None;
-                "This task has already ended.".into()
+                "此任务已经结束。".into()
             }
             TaskCancelResponse::Error { message, .. } => message,
         });
@@ -705,7 +711,7 @@ impl Chat {
             self.history_pager.pending = Some(request_id);
             self.history_pager.error = None;
         } else {
-            self.history_pager.error = Some("Could not load earlier messages.".into());
+            self.history_pager.error = Some("无法加载更早消息。".into());
         }
     }
 
@@ -738,7 +744,7 @@ impl Chat {
                 self.history_pager.supported = hello.supports("history.page");
                 self.approvals.unavailable = !hello.supports("approvals");
                 if self.approvals.unavailable {
-                    self.approvals.notice = Some("This Agent bridge does not support desktop approvals.".into());
+                    self.approvals.notice = Some("Agent 桥接不支持桌面审批。".into());
                 }
                 return;
             }
@@ -805,7 +811,7 @@ impl Chat {
                 self.reconnecting = false;
                 self.tasks.disconnect();
                 if self.cancellation.pending.take().is_some() {
-                    self.cancellation.notice = Some("Connection lost. Check the task before retrying.".into());
+                    self.cancellation.notice = Some("连接已断开。请检查任务后再重试。".into());
                 }
                 self.history_pager.pending = None;
                 self.history_pager.supported = false;
@@ -813,7 +819,7 @@ impl Chat {
                 self.model = None;
                 self.connection_error = Some(message.clone());
                 if self.approvals.pending.take().is_some() {
-                    self.approvals.notice = Some("Connection lost. Refresh approvals before retrying.".into());
+                    self.approvals.notice = Some("连接已断开。请刷新审批后再重试。".into());
                 }
                 self.approvals.entries.clear();
                 self.approvals.loaded = false;
@@ -892,7 +898,7 @@ impl Chat {
                 let awaiting_approval = status.starts_with("Needs approval");
                 let new_approval = awaiting_approval && !self.status.starts_with("Needs approval");
                 self.status = status;
-                self.notify_while_unfocused("approval", "An Agent task needs approval.", new_approval);
+                self.notify_while_unfocused("approval", "Agent 任务需要审批。", new_approval);
             }
             Event::Reply(body) => {
                 let completed_reply = self.busy && !body.is_empty() && turn.reply == body;
@@ -913,7 +919,7 @@ impl Chat {
                 if self.audio && !self.fixture && !awaiting_approval {
                     sound::play();
                 }
-                self.notify_while_unfocused("reply", "The Agent reply is ready.", completed_reply && !awaiting_approval);
+                self.notify_while_unfocused("reply", "Agent 回复已准备好。", completed_reply && !awaiting_approval);
                 self.refresh_approvals();
                 self.refresh_visible_tasks();
             }
@@ -923,9 +929,9 @@ impl Chat {
                 self.cancellation.stopped = true;
                 turn.preview.clear();
                 turn.reply = body;
-                turn.progress.push("Task stopped".into());
+                turn.progress.push("任务已停止".into());
                 self.state = workspace::BotState::Idle;
-                self.status = "Task stopped".into();
+                self.status = "任务已停止".into();
                 self.busy = false;
                 self.refresh_approvals();
                 self.refresh_visible_tasks();
@@ -937,7 +943,7 @@ impl Chat {
                 turn.error = Some(body);
                 turn.preview.clear();
                 turn.active_preview = None;
-                self.status = if self.cancellation.stopped { "Task stopped" } else { "Request failed" }.into();
+                self.status = if self.cancellation.stopped { "任务已停止" } else { "请求失败" }.into();
                 self.busy = false;
                 if self.audio && !self.fixture {
                     sound::attention();
@@ -952,9 +958,9 @@ impl Chat {
             return;
         };
         let (accepted, message) = match receipt.state {
-            Queued | Running => (true, "This message was already queued or running."),
-            Finished => (true, "This message was already accepted. Check the conversation and tasks."),
-            Failed => (false, "The earlier request failed. Edit the draft to send a new request."),
+            Queued | Running => (true, "此消息已经排队或正在运行。"),
+            Finished => (true, "此消息已经接受。请检查会话和任务。"),
+            Failed => (false, "之前的请求失败了。请编辑草稿后重新发送。"),
         };
         turn.error = None;
         turn.progress.push(message.into());
@@ -1082,7 +1088,7 @@ impl Chat {
         self.model = None;
         self.retry_supported = false;
         self.checking_model = true;
-        self.status = "Opening conversation…".into();
+                self.status = "正在打开会话…".into();
         self.state = workspace::BotState::Idle;
         self.sync_timeline();
         self.connect_active_conversation(waker);
@@ -1138,7 +1144,7 @@ impl Chat {
                     ProjectOperation::OpenTaskChanges { task, conversation, project_root, home } => {
                         let project = catalog.project_for(&conversation)
                             .filter(|project| project.root == project_root)
-                            .ok_or_else(|| std::io::Error::other("The task is no longer bound to this desktop project."))?;
+                            .ok_or_else(|| std::io::Error::other("任务已不再绑定到此桌面项目。"))?;
                         let root = home.as_deref().and_then(|home| task_workspace(home, &task));
                         task_changes = Some((task, root));
                         (Some(Some(project.id)), Some(conversation))
@@ -1892,7 +1898,7 @@ mod tests {
             state: bridge::TaskCancelState::Stopped,
         }));
         assert!(chat.cancellation.stopped);
-        assert_eq!(chat.cancellation.notice.as_deref(), Some("Task stopped."));
+        assert_eq!(chat.cancellation.notice.as_deref(), Some("任务已停止。"));
         assert!(!chat.can_cancel_active_task());
     }
 
@@ -1916,7 +1922,7 @@ mod tests {
                 chat.apply(event);
             }
             assert_eq!(chat.state, workspace::BotState::Idle);
-            assert_eq!(chat.status, "Task stopped");
+            assert_eq!(chat.status, "任务已停止");
             assert_eq!(chat.turns[0].reply, "Partial result");
             assert_eq!(chat.draft.text, "Try again later");
             assert_eq!(chat.submitted_draft_revision, None);
