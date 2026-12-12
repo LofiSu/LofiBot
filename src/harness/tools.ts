@@ -804,6 +804,7 @@ function mainAgentTools(
           }
           const prior = current ? new Set(store.listReplies().map(reply => reply.id)) : undefined
           ports.reply(ticketId, final?.text ?? text, purpose, thread, final?.previewId, delivery ? { preserveContent: true } : undefined)
+          if (!delivery && purpose === 'answer') ports.stop(ticketId, 'Router answered directly')
           if (current) {
             const replyIds = store.listReplies().filter(reply => reply.ticketId === ticketId && !prior!.has(reply.id)).map(reply => reply.id)
             const ticket = store.getDoc<Ticket>('ticket', ticketId)
