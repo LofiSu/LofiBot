@@ -188,9 +188,12 @@ fn icon_control(
 
 fn sidebar(chat: &Chat, theme: Theme) -> El {
     let mut roster = col().w_full().gap(5.0);
+    let pinned_avatar = el().w(72.0).h(72.0).child(main_avatar(chat, 72.0))
+        .child(el().absolute(48.0, 48.0).w(24.0).h(24.0).center().radius(12.0)
+            .fill(tone("#f5a623")).child(text("★").font(type_::LABEL).color(tone("#ffffff"))));
     let pinned_bot = el().key("sidebar-pinned-bot").role("button").label("LofiBot").focusable(true)
         .w(190.0).padding(12.0).center().gap(5.0).radius(14.0).fill(tone("#e5e5e5"))
-        .child(main_avatar(chat, 72.0))
+        .child(pinned_avatar)
         .child(text("LofiBot").font(type_::BODY).color(theme.text))
         .on_press(Chat::toggle_inspector);
     roster = roster.child(row().w_full().center().child(pinned_bot));
