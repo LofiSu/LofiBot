@@ -201,7 +201,7 @@ impl Panel {
         if (restore && panel.reopen == 0)
             || (!restore && running + panel.reopen >= MAX_TABS)
             || panel.tabs.len() + panel.closing.len() >= MAX_TABS {
-            panel.notice = Some("Close a terminal before opening another.".into());
+            panel.notice = Some("请先关闭一个终端，再打开新的终端。".into());
             return;
         }
         match LocalTerminal::open(root.clone(), dimensions(640.0, 170.0), TerminalTheme::default(), wake) {
@@ -218,7 +218,7 @@ impl Panel {
                     Self::persist(chat, TerminalChange::Shells(1));
                 }
             }
-            Err(error) => panel.notice = Some(format!("Could not open terminal: {error}")),
+            Err(error) => panel.notice = Some(format!("无法打开终端：{error}")),
         }
     }
 
@@ -319,7 +319,7 @@ impl Panel {
 
     fn paste(&mut self, value: &str) {
         if value.chars().any(char::is_control) {
-            self.notice = Some("Terminal paste accepts a single line of text.".into());
+            self.notice = Some("终端粘贴只接受单行文本。".into());
             return;
         }
         if let Some(tab) = self.active()
