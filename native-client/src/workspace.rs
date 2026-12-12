@@ -1822,15 +1822,15 @@ fn library(
                                                 ))
                                         },
                                     )).child(when(
-                                        move || group.with(|(_, files)| files.len() > COLLAPSED_ROWS),
+                                        move || !expanded.get() && group.with(|(_, files)| files.len() > COLLAPSED_ROWS),
                                         move || button()
                                             .w_full()
                                             .h(px(36.0))
                                             .items_center()
                                             .justify_center()
                                             .hover(|style| style.bg(ui::muted()))
-                                            .on_press(move || expanded.update(|value| *value = !*value))
-                                            .child(text(move || if expanded.get() { "收起" } else { "展开" })
+                                            .on_press(move || expanded.set(true))
+                                            .child(text("展开")
                                                 .text_color(ui::secondary())
                                                 .text_size(px(13.0))),
                                     )))
