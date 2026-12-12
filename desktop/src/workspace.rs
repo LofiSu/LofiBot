@@ -277,7 +277,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     let waiting = chat.busy || chat.approvals.pending.is_some();
     let transcript = session_view::read_only(
         chat,
-        session_view::palette::pal(true),
+        session_view::palette::pal(false),
         &chat.timeline.transcript.session,
         Some(&chat.timeline.transcript),
     );
