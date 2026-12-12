@@ -394,35 +394,35 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
     let caption = |message: String| text(message).font(type_::LABEL).color(theme.text_secondary).w_full().wrap();
     let mut panel = col().key("project-files").w_full().gap(8.0);
     let Some(project_id) = chat.selected_project else {
-        return panel.child(caption("Select a project to browse its files.".into()));
+        return panel.child(caption("请选择项目以浏览文件。".into()));
     };
     if let Some(error) = &chat.file_error {
         return panel.child(caption(error.clone()))
-            .child(control("retry-project-files", "Retry", theme, false, Chat::open_project_files));
+            .child(control("retry-project-files", "重试", theme, false, Chat::open_project_files));
     }
     let Some(files) = &chat.files else {
         return panel;
     };
     let directory = if files.path.as_os_str().is_empty() {
-        "Project root".into()
+        "项目根目录".into()
     } else {
         files.path.to_string_lossy().into_owned()
     };
     panel = panel.child(caption(directory));
     if let Some(parent) = files.path.parent().map(std::path::Path::to_path_buf) {
-        panel = panel.child(control("file-parent", "Parent folder", theme, false, move |chat| {
+        panel = panel.child(control("file-parent", "上级文件夹", theme, false, move |chat| {
             if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
                 files.open(parent.clone());
             }
         }));
     } else if files.error.is_some() {
-        panel = panel.child(control("reload-project-files", "Retry", theme, false, |chat| {
+        panel = panel.child(control("reload-project-files", "重试", theme, false, |chat| {
             chat.files = None;
             chat.open_project_files();
         }));
     }
     if files.loading {
-        panel = panel.child(caption("Loading files…".into()));
+        panel = panel.child(caption("正在加载文件…".into()));
     }
     if let Some(error) = &files.error {
         panel = panel.child(caption(error.clone())).child(control("reload-project-folder", "Reload folder", theme, false, move |chat| {
@@ -433,7 +433,7 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
     }
     if let Some((path, result)) = &files.preview {
         let mut preview = col().key("file-preview").w_full().gap(6.0)
-            .child(control("close-file-preview", "Close preview", theme, false, move |chat| {
+            .child(control("close-file-preview", "关闭预览", theme, false, move |chat| {
                 if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
                     files.preview = None;
                 }
@@ -448,10 +448,10 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
                 );
             }
             Ok(InspectionPreview::Raw(Preview::Text(_))) => {
-                preview = preview.child(caption("Empty file".into()));
+                preview = preview.child(caption("空文件".into()));
             }
             Ok(InspectionPreview::Raw(Preview::Binary)) => {
-                preview = preview.child(caption("Binary file. Text preview unavailable.".into()));
+                preview = preview.child(caption("二进制文件，无法预览文本。".into()));
             }
             Ok(InspectionPreview::Raw(Preview::TooLarge)) => {
                 preview = preview.child(caption("File exceeds the 512 KiB preview limit.".into()));
@@ -462,14 +462,14 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
         return panel.child(preview);
     }
     if files.entries.is_empty() && !files.loading && files.error.is_none() {
-        panel = panel.child(caption("Empty folder".into()));
+        panel = panel.child(caption("空文件夹".into()));
     }
     for (index, entry) in files.entries.iter().enumerate() {
         let name = entry.name.to_string_lossy().into_owned();
         let path = files.path.join(&entry.name);
         let key = format!("project-file-{project_id}-{index}-{path:?}");
         if entry.kind == EntryKind::Unsupported {
-            panel = panel.child(caption(format!("{name} · Unavailable")).key(key));
+            panel = panel.child(caption(format!("{name} · 不可用")).key(key));
             continue;
         }
         let folder = entry.kind == EntryKind::Directory;
@@ -488,7 +488,7 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
             }));
     }
     if files.has_more && !files.loading {
-        panel = panel.child(control("more-project-files", "Load more", theme, false, move |chat| {
+        panel = panel.child(control("more-project-files", "加载更多", theme, false, move |chat| {
             if chat.selected_project == Some(project_id) && let Some(files) = &mut chat.files {
                 files.more();
             }
@@ -501,7 +501,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     let caption = |label: String| text(label).font(type_::LABEL).color(theme.text_secondary).w_full().wrap();
     let mut panel = col().key("project-changes").w_full().gap(8.0);
     let Some(project_id) = chat.selected_project else {
-        return panel.child(caption("Select a project to view changes.".into()));
+        return panel.child(caption("请选择项目以查看更改。".into()));
     };
     let revision = chat.changes_revision;
     if let Some(task) = &chat.task_changes {
@@ -511,15 +511,15 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
         let message = if chat.task_changes.is_some() {
             "This task’s local Worker checkout is unavailable."
         } else {
-            "Project changes are unavailable."
+            "项目更改不可用。"
         };
         return panel.child(caption(message.into()));
     };
     if git.loading() {
-        return panel.child(caption("Reading Git changes…".into()));
+        return panel.child(caption("正在读取 Git 更改…".into()));
     }
     if git.clean_filters_disabled && git.preview.as_ref().is_none_or(|preview| preview.side == ChangeView::Unstaged) {
-        panel = panel.child(caption("Git clean filters are disabled. Working-tree comparisons may differ from Git.".into()));
+        panel = panel.child(caption("Git 清理过滤器已禁用，工作区比较结果可能与 Git 不同。".into()));
     }
     if let Some(error) = &git.error {
         panel = panel.child(caption(error.clone()));
@@ -563,7 +563,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                 ).grow(1.0).min_h(0.0)
             }
             Ok(InspectionPreview::Raw(Preview::Text(contents))) if contents.is_empty() => {
-                caption("No changes to display.".into())
+                caption("没有可显示的更改。".into())
             }
             Ok(InspectionPreview::Raw(Preview::Text(contents))) => {
                 const DISPLAY_LIMIT: usize = 64 * 1024;
@@ -592,7 +592,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                 }
                 page
             }
-            Ok(InspectionPreview::Raw(Preview::Binary)) => caption("Binary or non-UTF-8 content.".into()),
+            Ok(InspectionPreview::Raw(Preview::Binary)) => caption("二进制或非 UTF-8 内容。".into()),
             Ok(InspectionPreview::Raw(Preview::TooLarge)) => caption("File exceeds the 512 KiB preview limit.".into()),
             Err(error) => caption(error.to_string()),
         });
@@ -603,7 +603,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
         }
     }));
     if git.changes.is_empty() && git.error.is_none() {
-        panel = panel.child(caption("No Git changes.".into()));
+        panel = panel.child(caption("没有 Git 更改。".into()));
     }
     for change in git.changes.iter().take(git.shown) {
         let name = change.path.to_string_lossy();
@@ -636,7 +636,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
             }));
     }
     if git.shown < git.changes.len() {
-        panel = panel.child(control("more-git-changes", "Load more", theme, false, move |chat| {
+        panel = panel.child(control("more-git-changes", "加载更多", theme, false, move |chat| {
             if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                 git.more();
             }
@@ -680,7 +680,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 .child(col().gap(3.0)
                     .child(text("Bot 的电脑").font(type_::BODY).color(theme.text))
                     .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary))))
-            .child(text(chat.model.as_deref().unwrap_or("No active model"))
+            .child(text(chat.model.as_deref().unwrap_or("没有活动模型"))
                 .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full())
             .children((!chat.fixture).then(|| approval_panel(chat, theme))),
         InspectorTab::Activity => {
@@ -689,7 +689,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 body = body.child(text(status.clone()).font(type_::LABEL).color(theme.text_secondary).w_full());
             }
             if chat.turns.iter().all(|turn| turn.progress.is_empty()) {
-                body = body.child(text("No task events yet").font(type_::LABEL).color(theme.text_secondary));
+                body = body.child(text("还没有任务事件").font(type_::LABEL).color(theme.text_secondary));
             }
             body
         }
@@ -700,14 +700,14 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         ),
         InspectorTab::Settings => {
             let panel = col().w_full().gap(9.0)
-                .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" },
+                .child(control("audio", if chat.audio { "声音已开启" } else { "声音已关闭" },
                     theme, chat.audio, Chat::toggle_audio));
             #[cfg(target_os = "macos")]
             let panel = panel.child(control("system-notifications",
-                if chat.notifications { "Notifications on" } else { "Notifications off" },
+                if chat.notifications { "通知已开启" } else { "通知已关闭" },
                 theme, chat.notifications, Chat::toggle_notifications));
             if chat.settings_error {
-                panel.child(text("Could not save desktop settings.").font(type_::LABEL).color(theme.text_secondary))
+                panel.child(text("桌面设置保存失败。").font(type_::LABEL).color(theme.text_secondary))
             } else {
                 panel
             }
