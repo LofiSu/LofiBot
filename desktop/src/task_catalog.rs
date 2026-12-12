@@ -76,7 +76,7 @@ pub(crate) fn view<S: 'static>(
     let mut panel = col().key("task-catalog").w_full().gap(8.0);
     if ready && catalog.supported && catalog.pending.is_none() {
         panel = panel.child(
-            el().key("refresh-tasks").role("button").label("Refresh tasks").focusable(true)
+            el().key("refresh-tasks").role("button").label("刷新任务").focusable(true)
                 .padding(8.0).radius(8.0).fill(theme.card).hover(theme.hover)
             .child(text("刷新任务").font(type_::LABEL).color(theme.text))
                 .on_press(refresh),
