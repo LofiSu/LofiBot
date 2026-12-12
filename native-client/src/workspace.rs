@@ -1156,17 +1156,7 @@ fn inspector(
     });
     let refresh = commands.clone();
     let library_options = signal(ui::LibraryOptions::default());
-    let library_toolbar = computed(move || {
-        state.with(|s| {
-            let files = s.files.iter().filter(|entry| entry.kind == "file");
-            let mut kinds = files.clone().filter_map(LibraryFilter::media_label);
-            let first = kinds.next();
-            let varied = kinds.any(|kind| Some(kind) != first);
-            let media = first.is_some();
-            let documents = files.clone().any(|entry| !LibraryFilter::is_media(entry));
-            (media || documents, varied || (media && documents))
-        })
-    });
+    let library_tabs = computed(move || state.with(|s| LibraryFilter::tabs(&s.files)));
     nsh_core::element::view()
         .h_full()
         .bg(ui::panel())
@@ -1221,7 +1211,7 @@ fn inspector(
                 .child(inspector_tab("资料库", PanelTab::Library, tab, || {}))
                 .child(when(
                     move || {
-                        tab.get() == PanelTab::Library && library_toolbar.get() == (true, false)
+                        tab.get() == PanelTab::Library && library_tabs.with(|tabs| tabs.len() == 1)
                     },
                     move || {
                         nsh_core::element::view()
@@ -1409,7 +1399,7 @@ fn inspector(
                 )
                 .into_element(),
             PanelTab::Library => library(state, refresh.clone(), library_options, move || {
-                library_toolbar.get().1
+                library_tabs.get()
             })
             .into_element(),
         }))
@@ -1420,19 +1410,52 @@ enum LibraryFilter {
     #[default]
     All,
     Media,
-    Kind(&'static str),
+    Pinned,
     Files,
 }
 
 impl LibraryFilter {
+    fn tabs(entries: &[crate::bridge::FileEntry]) -> Vec<Self> {
+        let mut pinned = false;
+        let mut media = false;
+        let mut files = false;
+        for entry in entries.iter().filter(|entry| entry.kind == "file") {
+            pinned |= entry.starred;
+            if Self::is_media(entry) {
+                media = true
+            } else {
+                files = true
+            }
+        }
+        let mut tabs = Vec::new();
+        if pinned {
+            tabs.push(Self::Pinned);
+        }
+        if media || files {
+            tabs.push(Self::All);
+        }
+        if media && files {
+            tabs.extend([Self::Media, Self::Files]);
+        }
+        tabs
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pinned => "已加星标",
+            Self::All => "全部",
+            Self::Media => "媒体",
+            Self::Files => "文件",
+        }
+    }
+
     fn matches(self, entry: &crate::bridge::FileEntry) -> bool {
-        if self == Self::All || entry.kind == "directory" {
-            return true;
+        match self {
+            Self::Pinned => entry.starred,
+            Self::All => true,
+            Self::Media => Self::is_media(entry),
+            Self::Files => !Self::is_media(entry),
         }
-        if let Self::Kind(label) = self {
-            return Self::media_label(entry) == Some(label);
-        }
-        Self::is_media(entry) == (self == Self::Media)
     }
 
     fn is_media(entry: &crate::bridge::FileEntry) -> bool {
@@ -1517,8 +1540,10 @@ fn library_groups(
         } else if single_category.is_none() && options.by_type {
             if file.kind == "directory" {
                 "文件夹"
+            } else if LibraryFilter::is_media(&file) {
+                "媒体"
             } else {
-                LibraryFilter::media_label(&file).unwrap_or("文件")
+                "文件"
             }
         } else {
             match period {
@@ -1539,10 +1564,9 @@ fn library_groups(
         "已加星标" => 0,
         "今天" if oldest_first => 3,
         "更早" if oldest_first => 1,
-        "今天" | "图片" => 1,
-        "本周" | "视频" => 2,
-        "更早" | "音频" => 3,
-        "文件" => 4,
+        "今天" | "媒体" => 1,
+        "本周" | "文件" => 2,
+        "更早" => 3,
         _ => 5,
     });
     groups
@@ -1566,10 +1590,20 @@ fn library(
     state: Signal<ClientState>,
     commands: Sender<Request>,
     library_options: Signal<ui::LibraryOptions>,
-    mixed_types: impl Fn() -> bool + Copy + 'static,
+    tabs: impl Fn() -> Vec<LibraryFilter> + Copy + 'static,
 ) -> impl IntoElement {
     let query = signal(String::new());
-    let category = signal(LibraryFilter::All);
+    let selected_tab = signal(None::<LibraryFilter>);
+    let category = computed(move || {
+        let available = tabs();
+        selected_tab
+            .get()
+            .filter(|tab| available.contains(tab))
+            .or_else(|| available.first().copied())
+            .unwrap_or_default()
+    });
+    let show_tabs = move || tabs().len() > 1;
+    let subtype = signal(None::<&'static str>);
     let preview_trigger = signal(None::<ElementRef>);
     let preview_open = computed(move || state.with(|s| s.image_preview.is_some()));
     effect(move || {
@@ -1613,43 +1647,43 @@ fn library(
             kinds
         })
     });
+    let show_types = move || {
+        media_kinds.with(|k| k.len() >= 2)
+            && (category.get() == LibraryFilter::Media || !show_tabs())
+    };
     effect(move || {
-        let kinds = media_kinds.get();
-        let reset = match category.get_untracked() {
-            LibraryFilter::Kind(label) => !kinds.contains(&label) || kinds.len() < 2,
-            LibraryFilter::Media => kinds.len() != 1,
-            LibraryFilter::Files => !entries.with(|files| {
-                files
-                    .iter()
-                    .any(|entry| entry.kind == "file" && !LibraryFilter::is_media(entry))
-            }),
-            LibraryFilter::All => false,
-        };
-        if reset {
-            category.set(LibraryFilter::All);
+        let available = tabs();
+        if !available.is_empty() && selected_tab.get_untracked() != Some(category.get()) {
+            selected_tab.set(Some(category.get()));
+        }
+        if !show_types()
+            || subtype
+                .get_untracked()
+                .is_some_and(|kind| !media_kinds.with(|k| k.contains(&kind)))
+        {
+            subtype.set(None);
         }
     });
     let matching_files = computed(move || {
         let filter = query.with(|value| value.trim().to_lowercase());
-        let category = if mixed_types() {
-            category.get()
-        } else {
-            LibraryFilter::All
-        };
+        let category = category.get();
+        let kind = subtype.get();
         let options = library_options.get();
         entries.with(|entries| {
             let files = entries
                 .iter()
                 .filter(|entry| {
-                    category.matches(entry) && entry.name.to_lowercase().contains(&filter)
+                    category.matches(entry)
+                        && kind.is_none_or(|k| LibraryFilter::media_label(entry) == Some(k))
+                        && entry.name.to_lowercase().contains(&filter)
                 })
                 .cloned()
                 .collect();
             let single_category = match category {
-                LibraryFilter::All if mixed_types() => None,
+                LibraryFilter::All if show_tabs() => None,
                 LibraryFilter::All if !media_kinds.get().is_empty() => Some("媒体"),
                 LibraryFilter::Media => Some("媒体"),
-                LibraryFilter::Kind(label) => Some(label),
+                LibraryFilter::Pinned => Some("已加星标"),
                 _ => Some("文件"),
             };
             library_groups(files, options, Local::now().date_naive(), single_category)
@@ -1711,74 +1745,39 @@ fn library(
         .flex_1()
         .min_h(px(0.0))
         .gap_3()
-        .child(when(has_entries, move || search.clone()))
-        .child(when(mixed_types, move || {
-            nsh_core::element::view()
-                .flex_row()
-                .flex_shrink_0()
-                .gap(px(6.0))
-                .px_2()
-                .pt(px(8.0))
-                .child(when(move || media_kinds.with(|k| k.len() < 2), move || {
-                    nsh_core::element::view().flex_row().gap(px(6.0)).children(
-                    [
-                        (LibraryFilter::All, "全部"),
-                        (LibraryFilter::Media, "媒体"),
-                        (LibraryFilter::Files, "文件"),
-                    ]
-                    .map(|(value, label)| {
-                        let selected = move || category.get() == value;
-                        button()
-                            .h(px(26.0))
-                            .px(px(10.0))
-                            .rounded(px(13.0))
-                            .items_center()
-                            .justify_center()
-                            .on_press(move || category.set(value))
-                            .bg(move || {
-                                if selected() {
-                                    ui::accent()
-                                } else {
-                                    ui::muted()
-                                }
-                            })
-                            .child(text(label).text_size(px(13.0)).text_color(move || {
-                                if selected() {
-                                    ui::surface()
-                                } else {
-                                    ui::foreground()
-                                }
-                            }))
-                    }),
-                )
-                }))
-                .child(when(move || media_kinds.with(|k| k.len() >= 2), move || {
-                    let label = move || match category.get() {
-                        LibraryFilter::Kind(kind) => kind,
-                        LibraryFilter::Files => "文档",
-                        _ => "全部",
-                    };
-                    menu_button()
-                        .accessibility_label("按类型筛选")
+        .child(when(has_entries, move || {
+            nsh_core::element::view().flex_row().items_center().gap_2().flex_shrink_0()
+                .child(search.clone().flex_1().min_w(px(0.0)))
+                .child(when(show_types, move || {
+                    menu_button().accessibility_label("按类型筛选")
                         .items(move || {
-                            let mut items = vec![MenuButtonItem::new("all","全部").checked(category.get() == LibraryFilter::All)];
+                            let mut items = vec![MenuButtonItem::new("all","全部").checked(subtype.get().is_none())];
                             for kind in media_kinds.get() {
-                                items.push(MenuButtonItem::new(kind,kind).checked(label() == kind));
-                            }
-                            if entries.with(|files| files.iter().any(|entry| entry.kind == "file" && !LibraryFilter::is_media(entry))) {
-                                items.push(MenuButtonItem::new("files","文档").checked(category.get() == LibraryFilter::Files));
+                                items.push(MenuButtonItem::new(kind,kind).checked(subtype.get() == Some(kind)));
                             }
                             items
                         })
-                        .on_select(move |id: &SharedString| category.set(match id.as_str() {
-                            "files" => LibraryFilter::Files,
-                            id => media_kinds.get().into_iter().find(|kind| *kind == id).map(LibraryFilter::Kind).unwrap_or_default(),
-                        }))
-                        .h(px(26.0)).px(px(10.0)).rounded(px(13.0)).flex_row().gap_1().items_center().bg(ui::muted())
-                        .child(ui::icon_color(ui::Icon::Sort, 15.0, "#686868"))
-                        .child(text(label).text_size(px(13.0)))
+                        .on_select(move |id: &SharedString| subtype.set(media_kinds.get().into_iter().find(|kind| *kind == id.as_str())))
+                        .w(px(36.0)).h(px(36.0)).rounded(px(18.0)).items_center().justify_center()
+                        .hover(|style| style.bg(ui::muted()))
+                        .child(dynamic(move || ui::icon_color(ui::Icon::Sort, 19.0, if subtype.get().is_some() { "#1680f3" } else { "#686868" })))
                 }))
-                .child(nsh_core::element::view().flex_1())
+        }))
+        .child(when(show_tabs, move || {
+            nsh_core::element::view().flex_row().flex_shrink_0().gap(px(6.0)).px_2().pt(px(8.0))
+                .child(scroll().horizontal().flex_1().min_w(px(0.0)).h(px(26.0))
+                    .child(dynamic(move || {
+                        nsh_core::element::view().flex_row().gap(px(6.0)).children(tabs().into_iter().map(move |value| {
+                            let selected = move || category.get() == value;
+                            button().h(px(26.0)).px(px(10.0)).flex_shrink_0().rounded(px(13.0))
+                                .items_center().justify_center()
+                                .on_press(move || selected_tab.set(Some(value)))
+                                .bg(move || if selected() { ui::accent() } else { ui::muted() })
+                                .child(text(value.label()).text_size(px(13.0)).text_color(move || {
+                                    if selected() { ui::surface() } else { ui::foreground() }
+                                }))
+                        }))
+                    })))
                 .child(ui::library_sort(library_options, move || category.get() == LibraryFilter::All))
         }))
         .child(when(empty, || nsh_core::element::view().flex_1()))
@@ -1813,7 +1812,7 @@ fn library(
                         text(move || {
                             if project.with(|project| project.is_none()) {
                                 "连接项目后，文件会显示在这里"
-                            } else if !library_options.get().dates.active() && (!mixed_types() || category.get() == LibraryFilter::All)
+                            } else if !library_options.get().dates.active() && subtype.get().is_none() && category.get() == LibraryFilter::All
                                 && query.with(|query| query.trim().is_empty())
                             {
                                 "此目录暂无文件"
@@ -2027,6 +2026,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_tabs_combine_media_and_remove_the_last_star() {
+        let file = |name: &str| crate::bridge::FileEntry {
+            name: name.into(),
+            path: name.into(),
+            kind: "file".into(),
+            modified_at: None,
+            thumbnail: None,
+            starred: false,
+        };
+        let media = [file("c.PNG"), file("d.mp4")];
+        assert_eq!(LibraryFilter::tabs(&media).len(), 1);
+        assert!(media.iter().all(|item| LibraryFilter::Media.matches(item)));
+        let mut mixed = media.to_vec();
+        mixed.push(file("note.txt"));
+        assert_eq!(
+            LibraryFilter::tabs(&mixed)
+                .into_iter()
+                .map(LibraryFilter::label)
+                .collect::<Vec<_>>(),
+            ["全部", "媒体", "文件"]
+        );
+        mixed[2].starred = true;
+        assert_eq!(
+            LibraryFilter::tabs(&mixed)
+                .into_iter()
+                .map(LibraryFilter::label)
+                .collect::<Vec<_>>(),
+            ["已加星标", "全部", "媒体", "文件"]
+        );
+        assert_eq!(
+            mixed
+                .iter()
+                .filter(|item| LibraryFilter::Pinned.matches(item))
+                .count(),
+            1
+        );
+        assert_eq!(LibraryFilter::tabs(&mixed[2..]).len(), 2);
+        mixed[2].starred = false;
+        assert_eq!(LibraryFilter::tabs(&mixed[2..]).len(), 1);
+        assert!(!LibraryFilter::tabs(&mixed).contains(&LibraryFilter::Pinned));
+        assert!(LibraryFilter::tabs(&[]).is_empty());
+    }
+
+    #[test]
     fn library_sort_preserves_unique_groups_and_local_date_boundaries() {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
         let file = |name: &str, days: i64| crate::bridge::FileEntry {
@@ -2044,9 +2087,6 @@ mod tests {
             thumbnail: None,
             starred: false,
         };
-        assert!(LibraryFilter::Kind("图片").matches(&file("c.PNG", 0)));
-        assert!(!LibraryFilter::Kind("图片").matches(&file("d.mp4", 0)));
-        assert!(LibraryFilter::Kind("视频").matches(&file("d.mp4", 0)));
         assert!(LibraryFilter::Files.matches(&file("b.txt", 0)));
         let files = vec![
             file("c.PNG", 0),
@@ -2091,7 +2131,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (*k, v.len()))
                 .collect::<Vec<_>>(),
-            [("图片", 2), ("视频", 1)]
+            [("媒体", 3)]
         );
         options.dates.earlier = true;
         let count = |options| {
