@@ -1491,29 +1491,35 @@ fn library_groups(
             .modified_at
             .and_then(|t| DateTime::from_timestamp(t, 0))
             .map(|d| d.with_timezone(&Local).date_naive());
-        if let Some(period) = options.period {
-            let Some(date) = date else { continue };
-            let days = (today - date).num_days();
-            if !match period {
-                ui::Period::Today => days == 0,
-                ui::Period::Week => (0..7).contains(&days),
-                ui::Period::Earlier => days >= 7,
-            } {
+        // Calendar days keep the rolling week stable across DST and Monday boundaries.
+        let days = date.map(|date| (today - date).num_days());
+        let period = match days {
+            Some(..=0) => ui::Period::Today,
+            Some(1..=6) => ui::Period::Week,
+            _ => ui::Period::Earlier,
+        };
+        if let Some(filter) = options.period {
+            let included = match filter {
+                ui::Period::Week => period != ui::Period::Earlier,
+                _ => period == filter,
+            };
+            if !included {
                 continue;
             }
         }
-        let label = if options.by_type {
+        let label = if file.starred {
+            "已加星标"
+        } else if options.by_type {
             if file.kind == "directory" {
                 "文件夹"
             } else {
                 LibraryFilter::media_label(&file).unwrap_or("文件")
             }
         } else {
-            match date {
-                Some(d) if d >= today => "今天",
-                Some(d) if d.iso_week() == today.iso_week() => "本周",
-                Some(_) => "更早",
-                None => "文件",
+            match period {
+                ui::Period::Today => "今天",
+                ui::Period::Week => "本周",
+                ui::Period::Earlier => "更早",
             }
         };
         if let Some((_, rows)) = groups.iter_mut().find(|(key, _)| *key == label) {
@@ -1522,6 +1528,18 @@ fn library_groups(
             groups.push((label, vec![file]));
         }
     }
+    // Name sorting affects rows within each group, never the order of date headings.
+    let oldest_first = !options.by_name && options.ascending;
+    groups.sort_by_key(|(label, _)| match *label {
+        "已加星标" => 0,
+        "今天" if oldest_first => 3,
+        "更早" if oldest_first => 1,
+        "今天" | "图片" => 1,
+        "本周" | "视频" => 2,
+        "更早" | "音频" => 3,
+        "文件" => 4,
+        _ => 5,
+    });
     groups
 }
 
@@ -1918,7 +1936,7 @@ fn library(
                                                 .items_center()
                                                 .child(preview)
                                                 .child(when(
-                                                    move || entry.with(|file| file.kind == "file" && !LibraryFilter::is_media(file)),
+                                                    move || entry.with(|file| file.kind == "file" && (file.starred || !LibraryFilter::is_media(file))),
                                                     move || button()
                                                         .w(px(36.0))
                                                         .h(px(36.0))
@@ -2030,8 +2048,10 @@ mod tests {
             ..Default::default()
         };
         let groups = library_groups(files.clone(), options, today);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].0, "今天");
+        assert_eq!(
+            groups.iter().map(|g| g.0).collect::<Vec<_>>(),
+            ["今天", "本周", "更早"]
+        );
         assert_eq!(
             groups[0]
                 .1
@@ -2054,6 +2074,58 @@ mod tests {
         let groups = library_groups(files, options, today);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].1[0].name, "b.txt");
+    }
+
+    #[test]
+    fn stars_move_between_groups_without_duplicate_rows() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let entry = |name: &str, age: i64, starred| crate::bridge::FileEntry {
+            name: name.into(),
+            path: name.into(),
+            kind: "file".into(),
+            modified_at: Some(
+                (today - chrono::Duration::days(age))
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap()
+                    .and_local_timezone(Local)
+                    .unwrap()
+                    .timestamp(),
+            ),
+            thumbnail: None,
+            starred,
+        };
+        let mut files = vec![
+            entry("a.txt", 7, false),
+            entry("b.txt", 1, false),
+            entry("c.txt", 0, false),
+            entry("z.txt", 1, true),
+        ];
+        let mut options = ui::LibraryOptions {
+            ascending: true,
+            ..Default::default()
+        };
+        let labels = |files: Vec<_>, options| {
+            library_groups(files, options, today)
+                .into_iter()
+                .map(|(label, rows)| (label, rows.len()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(files.clone(), options),
+            [("已加星标", 1), ("更早", 1), ("本周", 1), ("今天", 1)]
+        );
+        options.by_name = true;
+        assert_eq!(
+            labels(files.clone(), options),
+            [("已加星标", 1), ("今天", 1), ("本周", 1), ("更早", 1)]
+        );
+        options.by_type = true;
+        assert_eq!(
+            labels(files.clone(), options),
+            [("已加星标", 1), ("文件", 3)]
+        );
+        files[3].starred = false;
+        assert_eq!(labels(files, options), [("文件", 4)]);
     }
 
     #[test]
