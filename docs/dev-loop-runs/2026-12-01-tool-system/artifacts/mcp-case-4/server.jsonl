@@ -1,0 +1,6 @@
+{"at":1796079615876,"event":"received","message":{"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"lofibot-fixture","version":"0.1.0"}},"jsonrpc":"2.0","id":0}}
+{"at":1796079615876,"event":"received","message":{"method":"notifications/initialized","jsonrpc":"2.0"}}
+{"at":1796079615877,"event":"received","message":{"method":"tools/list","jsonrpc":"2.0","id":1}}
+{"at":1796079615877,"event":"list","version":1}
+{"at":1796079615877,"event":"received","message":{"method":"tools/call","params":{"name":"change","arguments":{}},"jsonrpc":"2.0","id":2}}
+{"at":1796079615980,"event":"received","message":{"method":"tools/call","params":{"name":"echo","arguments":{"value":"old-string"}},"jsonrpc":"2.0","id":3}}

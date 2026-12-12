@@ -40,7 +40,7 @@ describe('package manifest', () => {
     expect(pkg.license).toBe('MIT')
     expect(pkg.author).toBe('LofiSu <163713803+LofiSu@users.noreply.github.com>')
     expect(pkg.type).toBe('module')
-    expect(pkg.engines?.node).toBe('>=22')
+    expect(pkg.engines?.node).toBe('>=22.15.0')
   })
 
   it('exposes the built CLI as the lofibot bin', () => {
@@ -90,6 +90,7 @@ describe('package manifest', () => {
       'docs/MODULES.md',
       'docs/ANTHROPIC_AGENT_MEMORY.md',
       'docs/REAL_CHANNELS.md',
+      'docs/PHOENIX.md',
     ])
     // dist is build output and must stay untracked; the unit suite runs
     // without a build, so only the checked-in files are required to exist.

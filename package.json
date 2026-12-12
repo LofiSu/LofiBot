@@ -1,7 +1,7 @@
 {
   "name": "lofibot",
   "version": "0.1.0",
-  "description": "LofiBot is a local TypeScript agent with an async runtime and a proactive task engine.",
+  "description": "Local-first personal AI agent with persistent memory, scheduled tasks, background Workers, and a native desktop client.",
   "license": "MIT",
   "author": "LofiSu <163713803+LofiSu@users.noreply.github.com>",
   "type": "module",
@@ -16,10 +16,11 @@
     "LICENSE",
     "docs/MODULES.md",
     "docs/ANTHROPIC_AGENT_MEMORY.md",
-    "docs/REAL_CHANNELS.md"
+    "docs/REAL_CHANNELS.md",
+    "docs/PHOENIX.md"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts",
@@ -29,6 +30,7 @@
     "demo:feishu": "NODE_NO_WARNINGS=1 tsx src/cli/demos/feishu-smoke.ts",
     "test": "LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run",
     "test:live": "node --import tsx test/require-live-config.ts && CI=false GITHUB_ACTIONS=false LOFIBOT_ALLOW_MOCK_FIXTURE=0 NODE_NO_WARNINGS=1 vitest run test/live-demo.test.ts test/live-e2e.test.ts test/live-modules.test.ts",
+    "test:desktop-memory:live": "LOFIBOT_DESKTOP_MEMORY_LIVE=1 LOFIBOT_ALLOW_MOCK_FIXTURE=0 NODE_NO_WARNINGS=1 vitest run test/live-desktop-memory.test.ts",
     "test:demo:real": "LOFIBOT_ALLOW_MOCK_FIXTURE=0 NODE_NO_WARNINGS=1 LOFIBOT_REAL_CHANNELS=1 vitest run test/demos-real-channels.test.ts",
     "test:coverage": "CI=true LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run --coverage --coverage.reporter=text-summary --coverage.reporter=json-summary --exclude 'test/{live-demo,live-e2e,team-live,demos-real-channels}.test.ts'",
     "lint": "NODE_NO_WARNINGS=1 tsx scripts/lint.ts",
@@ -53,6 +55,10 @@
     "vitest": "^3.2.4"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.301.2",
+    "@opentelemetry/resources": "^3.1.1",
+    "@opentelemetry/sdk-trace": "3.1.1"
   }
 }

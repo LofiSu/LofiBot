@@ -138,7 +138,7 @@ impl ProjectCatalog {
     }
 }
 
-fn valid_conversation(id: &str) -> bool {
+pub(crate) fn valid_conversation(id: &str) -> bool {
     matches!(id.as_bytes().first(), Some(first) if first.is_ascii_alphanumeric())
         && id.len() <= 64
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))

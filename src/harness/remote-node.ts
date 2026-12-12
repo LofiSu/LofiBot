@@ -521,20 +521,7 @@ export class RemoteMeshRegistry {
       return failedDelivery(envelope)
     }
 
-    let delivery: unknown
-    try {
-      delivery = await transport.send(envelope)
-    } catch {
-      // A remote transport may throw arbitrary text; never surface it.
-      // The send settled: keep the sticky reservation so the caller can tell
-      // a genuine failure from a late result for a replaced Assignment.
-      return failedDelivery(envelope)
-    }
-    if (!isDelivery(delivery)) {
-      return failedDelivery(envelope)
-    }
-
-    return safeDelivery(delivery)
+    return sendRemoteEnvelope(transport, envelope)
   }
 
   hasTicketAssignment(ticketId: string): boolean {
@@ -610,20 +597,7 @@ export class RemoteMeshRegistry {
       return failedDelivery(envelope)
     }
 
-    let delivery: unknown
-    try {
-      delivery = await transport.send(envelope)
-    } catch {
-      // A remote transport may throw arbitrary text; never surface it.
-      // The send settled: keep the sticky reservation so the caller can tell
-      // a genuine failure from a late cancel for a replaced Assignment.
-      return failedDelivery(envelope)
-    }
-    if (!isDelivery(delivery)) {
-      return failedDelivery(envelope)
-    }
-
-    return safeDelivery(delivery)
+    return sendRemoteEnvelope(transport, envelope)
   }
 
   private transportFor(node: RemoteNodeRecord): A2ATransport {
@@ -744,6 +718,31 @@ export interface RemoteMeshHandlerOptions {
 export type RemoteMeshHandler = A2AHttpHandler & {
   readonly registry: RemoteMeshRegistry
   readonly router: A2ARouter
+}
+
+async function sendRemoteEnvelope(transport: A2ATransport, envelope: A2AEnvelope): Promise<A2ADelivery> {
+  let delivery: unknown
+  try {
+    delivery = await transport.send(envelope)
+  } catch {
+    // Peer exceptions must never leak; sticky-reservation policy belongs to the caller.
+    return failedDelivery(envelope)
+  }
+  return isDelivery(delivery) ? safeDelivery(delivery) : failedDelivery(envelope)
+}
+
+function invokeSynchronous<T>(callback: (event: T) => void, event: T, kind: string): void {
+  // Reject known async functions before their bodies can start.
+  if ((callback as unknown as { constructor?: { name?: string } }).constructor?.name === 'AsyncFunction') {
+    throw new Error(`mesh ${kind} callback must be synchronous`)
+  }
+  const result: unknown = callback(event)
+  if (result !== undefined) {
+    if (result !== null && typeof (result as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(result).catch(() => {})
+    }
+    throw new Error(`mesh ${kind} callback must be synchronous`)
+  }
 }
 
 function normalizedAddresses(address: string | readonly string[] | undefined): string[] {
@@ -962,21 +961,7 @@ export class MeshInbox {
     }
     // Exactly once per accepted request. The A2A router calls this handler once.
     const callback = this.options.onAssignment
-    // The HTTP router seam is synchronous. Reject a known async function before
-    // invoking it so its body cannot keep running after we report failure.
-    if ((callback as unknown as { constructor?: { name?: string } })
-      .constructor?.name === 'AsyncFunction') {
-      throw new Error('mesh assignment callback must be synchronous')
-    }
-    const result: unknown = callback(event)
-    if (result !== undefined) {
-      if (result !== null && typeof (result as PromiseLike<unknown>).then === 'function') {
-        // Defensive for JS/cast callers: the callback escaped the typed
-        // synchronous contract. Swallow the rejection and fail the delivery.
-        void Promise.resolve(result).catch(() => {})
-      }
-      throw new Error('mesh assignment callback must be synchronous')
-    }
+    invokeSynchronous(callback, event, 'assignment')
   }
 
   private handleAssignmentCancel(
@@ -994,17 +979,7 @@ export class MeshInbox {
       assignmentId: body.assignmentId,
       envelope,
     }
-    if ((callback as unknown as { constructor?: { name?: string } })
-      .constructor?.name === 'AsyncFunction') {
-      throw new Error('mesh assignment_cancel callback must be synchronous')
-    }
-    const result: unknown = callback(event)
-    if (result !== undefined) {
-      if (result !== null && typeof (result as PromiseLike<unknown>).then === 'function') {
-        void Promise.resolve(result).catch(() => {})
-      }
-      throw new Error('mesh assignment_cancel callback must be synchronous')
-    }
+    invokeSynchronous(callback, event, 'assignment_cancel')
   }
 
   private handleAssignmentResult(
@@ -1033,17 +1008,7 @@ export class MeshInbox {
       deliveryKey,
       envelope,
     }
-    if ((callback as unknown as { constructor?: { name?: string } })
-      .constructor?.name === 'AsyncFunction') {
-      throw new Error('mesh assignment_result callback must be synchronous')
-    }
-    const result: unknown = callback(event)
-    if (result !== undefined) {
-      if (result !== null && typeof (result as PromiseLike<unknown>).then === 'function') {
-        void Promise.resolve(result).catch(() => {})
-      }
-      throw new Error('mesh assignment_result callback must be synchronous')
-    }
+    invokeSynchronous(callback, event, 'assignment_result')
   }
 
   private nodeIdForPeer(peerId: string, requestedId: string | undefined): string {

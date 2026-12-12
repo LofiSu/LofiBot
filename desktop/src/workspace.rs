@@ -44,13 +44,15 @@ impl BotState {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum InspectorTab {
     #[default]
     Details,
     Activity,
     Files,
     Changes,
+    Tasks,
     Settings,
 }
 
@@ -187,7 +189,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         );
     }
     col().key("desktop-sidebar")
-        .w(288.0)
+        .w(chat.pane_width(crate::settings::Pane::Sidebar))
         .h_full()
         .padding(14.0)
         .gap(14.0)
@@ -196,9 +198,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text)))
         .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
-        .child(control("sidebar-inspector", "Workspace details", theme, false, |chat| {
-            chat.inspector = !chat.inspector;
-        }))
+        .child(control("sidebar-inspector", "Workspace details", theme, false, Chat::toggle_inspector))
 }
 
 fn conversation(chat: &Chat, theme: Theme) -> El {
@@ -211,7 +211,9 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     );
 
     let viewing_active_project = chat.selected_project_contains_active_conversation();
-    let status = if viewing_active_project {
+    let status = if chat.reconnecting && viewing_active_project {
+        chat.status.clone()
+    } else if viewing_active_project {
         chat.connection_error.as_ref().unwrap_or(&chat.status).clone()
     } else {
         "Select a conversation in this project or start a new one.".into()
@@ -224,7 +226,16 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
         .grow(1.0).shrink().min_w(0.0)
         .h(40.0).px(9.0)
         .on_edit(|state: &mut Chat| &mut state.draft)
+        .on_input_change(|state: &mut Chat, _| state.save_draft())
         .on_submit(|state: &mut Chat, _| state.send());
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let terminal_toggle = crate::terminal_panel::toggle(chat, theme);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let terminal_toggle: Option<El> = None;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let terminal = crate::terminal_panel::view(chat, theme);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let terminal: Option<El> = None;
     col().key("desktop-conversation").grow(1.0).shrink().min_w(0.0).h_full().gap(12.0)
         .child(row().w_full().h(48.0).center()
             .child(row().key("conversation-profile").role("button").label("LofiBot details")
@@ -232,27 +243,71 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .radius(19.0).fill(tone("#202020"))
                 .child(main_avatar(chat, 22.0))
                 .child(text("LofiBot").font(type_::BODY).color(theme.text))
-                .on_press(|state: &mut Chat| state.inspector = !state.inspector))
-            .children(chat.can_load_older_history().then(||
-                control("load-older-history", "Load older messages", theme, false, Chat::load_older_history)))
-            .children(chat.history_pager.pending.is_some().then(||
-                text("Loading older messages…").font(type_::LABEL).color(theme.text_secondary))))
+                .on_press(Chat::toggle_inspector))
+            .children(terminal_toggle))
+        .children(chat.can_load_older_history().then(|| row().w_full().center()
+            .child(control("load-older-history", "Load older messages", theme, false, Chat::load_older_history))))
+        .children(chat.history_pager.pending.is_some().then(|| row().w_full().center()
+            .child(text("Loading older messages…").font(type_::LABEL).color(theme.text_secondary))))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
             .child(text(status)
                 .key("status").font(type_::LABEL).color(theme.text_secondary))
+            .children(chat.can_reconnect().then(||
+                control("reconnect-agent", "Reconnect", theme, true, Chat::reconnect)))
+            .children(chat.interrupted_send_notice().filter(|_| viewing_active_project)
+                .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
+            .children(chat.cancellation.notice.as_ref()
+                .map(|message| text(message.clone()).font(type_::LABEL).color(theme.text_secondary)))
             .children(chat.history_pager.error.as_ref().map(|message| {
                 text(message.clone()).font(type_::LABEL).color(theme.text_secondary)
             }))
+            .children(chat.draft_error.or(chat.draft_save_failed.then_some("Could not save the draft."))
+                .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
+            .children(recovered_drafts(chat, theme))
             .child(row().w_full().h(46.0).center_y().gap(5.0).px(5.0)
                 .radius(19.0).fill(tone("#202020")).border(1.0, tone("#343434"))
                 .child(input)
-                .child(control("send", if waiting { "Working…" } else { "Send" },
-                    theme, !waiting && !chat.checking_model, Chat::send))))
+                .children(chat.can_cancel_active_task().then(||
+                    control("stop-task", "Stop task", theme, false, Chat::cancel_active_task)))
+                .child(control("send", if waiting {
+                    "Working…"
+                } else if chat.requires_resend_confirmation() {
+                    "Send again"
+                } else {
+                    "Send"
+                }, theme, chat.can_send(), Chat::submit_draft)
+                    .disabled(!chat.can_send()).focusable(chat.can_send()))))
+        .children(terminal)
+}
+
+fn recovered_drafts(chat: &Chat, theme: Theme) -> Option<El> {
+    if chat.draft_recovery.entries.is_empty() {
+        return None;
+    }
+    let mut items = col().w_full().gap(4.0);
+    for draft in &chat.draft_recovery.entries {
+        let generation = draft.generation.clone();
+        let preview: String = draft.text.trim().chars().take(48).map(|character| if character.is_whitespace() { ' ' } else { character }).collect();
+        let label = if preview.is_empty() { "Copy recovered draft" } else { &preview };
+        items = items.child(el().key(format!("copy-recovered-draft-{generation}"))
+            .role("button").label(format!("Copy recovered draft: {label}")).focusable(true)
+            .w_full().h(28.0).px(6.0).radius(7.0).fill(tone("#282828"))
+            .child(text(label.to_owned()).font(type_::LABEL).color(theme.text))
+            .on_press_tx(move |chat: &mut Chat, tx| {
+                if let Some(draft) = chat.draft_recovery.entries.iter().find(|draft| draft.generation == generation) {
+                    tx.copy(draft.text.clone());
+                }
+            }));
+    }
+    Some(col().w_full().gap(4.0)
+        .child(text("Recovered drafts · Select to copy").font(type_::LABEL).color(theme.text_secondary))
+        .child(items.max_h(100.0).scroll(ScrollSpec::default())))
 }
 
 fn approval_panel(chat: &Chat, theme: Theme) -> El {
-    let available = !chat.approvals.unavailable && !chat.busy && !chat.checking_model && chat.approvals.pending.is_none();
+    let available = !chat.approvals.unavailable && !chat.busy && !chat.checking_model
+        && chat.approvals.pending.is_none() && chat.project_events.is_none();
     let mut panel = col().key("approval-panel").w_full().gap(8.0)
         .child(text("Approvals").font(type_::LABEL).color(theme.text_secondary));
     if let Some(notice) = &chat.approvals.notice {
@@ -441,8 +496,17 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     let Some(project_id) = chat.selected_project else {
         return panel.child(caption("Select a project to view changes.".into()));
     };
+    let revision = chat.changes_revision;
+    if let Some(task) = &chat.task_changes {
+        panel = panel.child(caption(format!("Task {task} · Worker changes")));
+    }
     let Some(git) = &chat.git else {
-        return panel.child(caption("Project changes are unavailable.".into()));
+        let message = if chat.task_changes.is_some() {
+            "This task’s local Worker checkout is unavailable."
+        } else {
+            "Project changes are unavailable."
+        };
+        return panel.child(caption(message.into()));
     };
     if git.loading() {
         return panel.child(caption("Reading Git changes…".into()));
@@ -455,7 +519,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     }
     if let Some(preview) = &git.preview {
         panel = panel.child(control("close-git-preview", "Back to changes", theme, false, move |chat| {
-            if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+            if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                 git.preview = None;
             }
         }));
@@ -470,7 +534,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                 if available {
                     let path = path.clone();
                     sides = sides.child(control(side.title(), side.title(), theme, preview.side == side, move |chat| {
-                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                        if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                             git.show(path.clone(), side);
                         }
                     }));
@@ -507,14 +571,14 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
                 if start > 0 {
                     let previous = contents.ceil_char_boundary(start.saturating_sub(DISPLAY_LIMIT));
                     page = page.child(control("previous-git-patch-page", "Previous patch section", theme, false, move |chat| {
-                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                        if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                             git.raw_offset = previous;
                         }
                     }));
                 }
                 if end < contents.len() {
                     page = page.child(control("next-git-patch-page", "Next patch section", theme, false, move |chat| {
-                        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                        if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                             git.raw_offset = end;
                         }
                     }));
@@ -527,7 +591,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
         });
     }
     panel = panel.child(control("refresh-project-changes", "Refresh", theme, false, move |chat| {
-        if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+        if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
             git.refresh();
         }
     }));
@@ -559,14 +623,14 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
             .role("button").label(label.clone()).focusable(true).w_full().padding(6.0).radius(6.0)
             .hover(tone("#343434")).child(text(label).font(type_::LABEL).color(theme.text).w_full().wrap())
             .on_press(move |chat: &mut Chat| {
-                if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+                if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                     git.show(path.clone(), side);
                 }
             }));
     }
     if git.shown < git.changes.len() {
         panel = panel.child(control("more-git-changes", "Load more", theme, false, move |chat| {
-            if chat.selected_project == Some(project_id) && let Some(git) = &mut chat.git {
+            if chat.selected_project == Some(project_id) && chat.changes_revision == revision && let Some(git) = &mut chat.git {
                 git.more();
             }
         }));
@@ -582,13 +646,15 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         (InspectorTab::Activity, "activity-tab", "Activity"),
         (InspectorTab::Files, "files-tab", "Files"),
         (InspectorTab::Changes, "changes-tab", "Changes"),
+        (InspectorTab::Tasks, "tasks-tab", "Tasks"),
         (InspectorTab::Settings, "settings-tab", "Settings"),
     ] {
         let button = control(key, label, theme, chat.inspector_tab == tab, move |chat| {
-            chat.inspector_tab = tab;
+            chat.set_inspector_tab(tab);
             match tab {
                 InspectorTab::Files => chat.open_project_files(),
-                InspectorTab::Changes => chat.open_project_changes(),
+                InspectorTab::Changes => chat.select_project_changes(),
+                InspectorTab::Tasks => chat.refresh_tasks(),
                 _ => {}
             }
         });
@@ -619,9 +685,23 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         }
         InspectorTab::Files => project_files_panel(chat, theme),
         InspectorTab::Changes => project_changes_panel(chat, theme),
-        InspectorTab::Settings => col().w_full().gap(9.0)
-            .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" }, theme, chat.audio,
-                |state| state.audio = !state.audio)),
+        InspectorTab::Tasks => crate::task_catalog::view(
+            &chat.tasks, theme, chat.task_panel_ready(), Chat::refresh_tasks, Chat::open_task_conversation, Chat::open_task_changes,
+        ),
+        InspectorTab::Settings => {
+            let panel = col().w_full().gap(9.0)
+                .child(control("audio", if chat.audio { "Sound on" } else { "Sound off" },
+                    theme, chat.audio, Chat::toggle_audio));
+            #[cfg(target_os = "macos")]
+            let panel = panel.child(control("system-notifications",
+                if chat.notifications { "Notifications on" } else { "Notifications off" },
+                theme, chat.notifications, Chat::toggle_notifications));
+            if chat.settings_error {
+                panel.child(text("Could not save desktop settings.").font(type_::LABEL).color(theme.text_secondary))
+            } else {
+                panel
+            }
+        }
     };
     let scroll_key = if chat.inspector_tab == InspectorTab::Files
         && chat.files.as_ref().is_some_and(|files| files.preview.is_some())
@@ -651,9 +731,9 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     } else {
         body.key(scroll_key).scroll(ScrollSpec::default())
     };
-    col().key("desktop-inspector").w(320.0).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
+    col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone("#111111"))
         .child(row().w_full().child(el().grow(1.0))
-            .child(control("close-details", "Close", theme, false, |chat| chat.inspector = false)))
+            .child(control("close-details", "Close", theme, false, |chat| chat.set_inspector(false))))
         .child(col().w_full().center_y().gap(10.0)
             .child(main_avatar(chat, 56.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
@@ -662,19 +742,107 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         .child(body)
 }
 
+fn resize_divider(chat: &Chat, pane: crate::settings::Pane) -> El {
+    use crate::settings::Pane;
+    let (key, title, direction) = match pane {
+        Pane::Sidebar => ("resize-sidebar", "Resize project sidebar", 1.0),
+        Pane::Inspector => ("resize-inspector", "Resize workspace details", -1.0),
+    };
+    let project = chat.selected_project.unwrap_or_default();
+    el().key(key).label(title).w(6.0).h_full().fill(tone("#222222")).hover(tone("#343434"))
+        .on_drag(move |chat: &mut Chat, drag, _| {
+            if chat.selected_project.unwrap_or_default() != project {
+                return;
+            }
+            match drag.phase {
+                rune::Phase::Down => {
+                    drag.data = chat.pane_width(pane);
+                    chat.pane_drag = Some((project, pane, drag.data));
+                }
+                rune::Phase::Move if chat.pane_drag.is_some_and(|(id, side, _)| id == project && side == pane) => {
+                    chat.pane_drag = Some((project, pane, pane.width(drag.data + direction * drag.dx)));
+                }
+                rune::Phase::Up => {
+                    if let Some((id, side, width)) = chat.pane_drag.take()
+                        && id == project && side == pane && !drag.cancelled()
+                    {
+                        chat.persist_pane_width(project, pane, width);
+                    }
+                }
+                _ => {}
+            }
+        })
+}
+
 pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     let theme = tok::theme(true);
-    let divider = || el().w(1.0).h_full().fill(tone("#222222"));
     let workspace = row().w_full().h_full()
         .pt(cx.titlebar_inset())
         .fill(tone("#131313"))
         .child(sidebar(chat, theme))
-        .child(divider())
+        .child(resize_divider(chat, crate::settings::Pane::Sidebar))
         .child(conversation(chat, theme));
     let workspace = if chat.inspector {
-        workspace.child(divider()).child(inspector(chat, theme))
+        workspace.child(resize_divider(chat, crate::settings::Pane::Inspector)).child(inspector(chat, theme))
     } else {
         workspace
     };
     workspace.children(session_view::overlays(chat, session_view::palette::pal(true), cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Pane;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn maximized_panes_keep_header_controls_inside_the_conversation() {
+        let mut chat = Chat::default();
+        chat.inspector = true;
+        chat.apply_project_selection(Some(4));
+        chat.persist_pane_width(4, Pane::Sidebar, 328.0);
+        chat.persist_pane_width(4, Pane::Inspector, 356.0);
+        chat.history_pager.supported = true;
+        chat.history_pager.before = Some("older".into());
+        let mut ui = rune::Runtime::new(chat, view, (920.0, 600.0), rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        let ([left, top, width, height], _) = ui.presented("desktop-conversation").unwrap();
+        assert!(width >= 224.0);
+        for key in ["conversation-profile", "toggle-project-terminal", "load-older-history"] {
+            let ([x, y, w, h], _) = ui.presented(key).unwrap();
+            assert!(x >= left && x + w <= left + width, "{key} does not fit horizontally");
+            assert!(y >= top && y + h <= top + height, "{key} does not fit vertically");
+        }
+    }
+
+    #[test]
+    fn resizing_panes_preserves_project_scope_during_a_switch() {
+        let mut chat = Chat::default();
+        chat.inspector = true;
+        chat.apply_project_selection(Some(4));
+        let mut ui = rune::Runtime::new(chat, view, (920.0, 600.0), rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        let (x, y) = ui.find("resize-sidebar").unwrap();
+        ui.pointer_down(x, y);
+        ui.pointer_move(x + 30.0, y);
+        ui.pointer_up(x + 30.0, y);
+        ui.frame(0.016);
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 318.0);
+
+        let (x, y) = ui.find("resize-inspector").unwrap();
+        ui.pointer_down(x, y);
+        ui.pointer_move(x - 15.0, y);
+        ui.frame(0.032);
+        assert_eq!(ui.state.pane_width(Pane::Inspector), 335.0);
+        ui.state.apply_project_selection(Some(7));
+        ui.frame(0.048);
+        ui.pointer_up(x - 15.0, y);
+        ui.frame(0.064);
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 288.0);
+        assert_eq!(ui.state.pane_width(Pane::Inspector), 320.0);
+        ui.state.apply_project_selection(Some(4));
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 318.0);
+        assert_eq!(ui.state.pane_width(Pane::Inspector), 320.0);
+    }
 }
