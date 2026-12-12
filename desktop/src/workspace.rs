@@ -219,7 +219,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             roster = roster.child(text(error.clone()).font(type_::LABEL).color(theme.text_secondary));
         }
     }
-    roster = roster.child(text("会话").font(type_::LABEL).color(theme.text_secondary));
+    roster = roster.child(text("Bot 列表").font(type_::LABEL).color(theme.text_secondary));
     for session in &chat.conversations {
         let project = chat.projects.as_ref().and_then(|catalog| catalog.project_for(&session.id));
         if chat.selected_project.is_some() && project.map(|project| project.id) != chat.selected_project {
