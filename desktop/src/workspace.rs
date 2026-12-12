@@ -526,11 +526,11 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
     };
     let revision = chat.changes_revision;
     if let Some(task) = &chat.task_changes {
-        panel = panel.child(caption(format!("Task {task} · Worker changes")));
+        panel = panel.child(caption(format!("任务 {task} · 工作进程更改")));
     }
     let Some(git) = &chat.git else {
         let message = if chat.task_changes.is_some() {
-            "This task’s local Worker checkout is unavailable."
+            "此任务的本地工作进程检出不可用。"
         } else {
             "项目更改不可用。"
         };
