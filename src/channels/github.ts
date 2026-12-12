@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Trigger } from '../shared/types.ts'
 
 export function githubTrigger(input: {
@@ -10,7 +11,7 @@ export function githubTrigger(input: {
 }): Trigger {
   const thread = `pr/${input.pr}`
   return {
-    id: input.id ?? `trg_gh_${input.pr}_${Date.now().toString(36)}`,
+    id: input.id ?? `trg_gh_${input.pr}_${randomUUID()}`,
     source: 'github',
     threads: [{ source: 'github', id: thread }],
     actor: { source: 'github', id: input.actor ?? 'ci-bot' },

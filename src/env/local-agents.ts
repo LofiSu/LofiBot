@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
-import { ENV_ALLOWLIST } from './sanitize.ts'
+import { ownerAllowedEnv } from './sanitize.ts'
 
 /**
  * Owner-configured local specialist agents (Claude Code, Codex, OpenCode,
@@ -273,7 +273,7 @@ export class LocalAgentRegistry {
         spec,
         args,
         cwd,
-        env: agentEnv(this.env, spec.env ?? []),
+        env: ownerAllowedEnv(this.env, spec.env ?? []),
         timeoutMs,
         maxOutputBytes,
         onSpawn: child => {
@@ -323,16 +323,6 @@ export class LocalAgentRegistry {
       this.running -= 1
     }
   }
-}
-
-/** Explicitly listed secret-named vars are allowed; unrelated secrets are not copied. */
-function agentEnv(parent: NodeJS.ProcessEnv, extra: readonly string[]): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {}
-  for (const name of [...ENV_ALLOWLIST, ...extra]) {
-    const value = parent[name]
-    if (typeof value === 'string') env[name] = value
-  }
-  return env
 }
 
 function spawnAgent(input: {

@@ -1,5 +1,13 @@
 import type { MachineRegistry } from './machines.ts'
 
+interface BackgroundWork {
+  routines?: boolean
+  proactive?: boolean
+  connectors?: boolean
+  inbox?: boolean
+  memory?: boolean
+}
+
 /** Process-local daemon: wakes the watchdog on a timer. Holds no session state (T38/T40). */
 export class Daemon {
   private timer?: NodeJS.Timeout
@@ -25,6 +33,8 @@ export class Daemon {
      */
     private readonly connectors?: { tick: (now: number) => unknown },
     private readonly autoDream?: { tick: (now: number, thread?: string) => unknown },
+    private readonly inbox?: { tick: () => void },
+    private readonly watchdogAllowed: () => boolean = () => true,
   ) {}
 
   /**
@@ -32,15 +42,13 @@ export class Daemon {
    * One-shot CLI commands must leave them false: firing owner-level work from a
    * short-lived process starts messages whose channel loop is not running.
    */
-  start(options: { routines?: boolean; proactive?: boolean; connectors?: boolean; memory?: boolean } = {}): void {
+  start(options: BackgroundWork = {}): void {
+    if (this.timer) return
+    const background = { ...options }
     this.log('[daemon] start')
-    this.autoDreamOnPulse = options.memory !== false
-    this.safeTick(() => this.watchdog.tick())
-    if (options.routines !== false) this.safeTick(() => this.routines?.tick(Date.now()))
-    if (options.proactive !== false) this.safeTick(() => this.proactive?.tick(Date.now()))
-    if (options.connectors !== false) this.safeTick(() => this.connectors?.tick(Date.now()))
-    if (this.autoDreamOnPulse) this.safeTick(() => this.autoDream?.tick(Date.now()))
-    this.timer = setInterval(() => this.tick(), this.watchdog.intervalMs)
+    this.autoDreamOnPulse = background.memory !== false
+    this.timer = setInterval(() => this.tick(Date.now(), background), this.watchdog.intervalMs)
+    this.runBackground(Date.now(), background)
   }
 
   /** Maintain only the foreground conversation while the owner may also be serving. */
@@ -51,7 +59,7 @@ export class Daemon {
   }
 
   /** One scheduling pulse: skip Env hands when all machines offline; never touch Session. */
-  tick(now = Date.now()): void {
+  tick(now = Date.now(), background: BackgroundWork = {}): void {
     if (this.machines) {
       this.machines.markStaleOffline(now)
       const machineList = this.machines.list()
@@ -64,10 +72,15 @@ export class Daemon {
         this.log(`[daemon] hands offline machine=${m.id}; Store resume when heartbeat returns`)
       }
     }
-    this.safeTick(() => this.watchdog.tick())
-    this.safeTick(() => this.routines?.tick(now))
-    this.safeTick(() => this.proactive?.tick(now))
-    this.safeTick(() => this.connectors?.tick(now))
+    this.runBackground(now, background)
+  }
+
+  private runBackground(now: number, background: BackgroundWork): void {
+    this.safeTick(() => { if (this.watchdogAllowed()) this.watchdog.tick() })
+    if (background.inbox === true) this.safeTick(() => this.inbox?.tick())
+    if (background.routines !== false) this.safeTick(() => this.routines?.tick(now))
+    if (background.proactive !== false) this.safeTick(() => this.proactive?.tick(now))
+    if (background.connectors !== false) this.safeTick(() => this.connectors?.tick(now))
     if (this.autoDreamOnPulse) this.safeTick(() => this.autoDream?.tick(now))
   }
 

@@ -95,6 +95,11 @@ export async function ingestResidentTrigger(
   const log = options.log ?? (() => undefined)
   abortOrThrow(options.signal, options.channel)
 
+  if (runtime.usesDurableInbox) {
+    runtime.acceptInboxTrigger(trigger, options.channel)
+    return
+  }
+
   if (limit === 0) {
     await runtime.ingestAsync(trigger)
     return

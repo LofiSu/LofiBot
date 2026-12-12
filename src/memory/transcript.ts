@@ -2,9 +2,10 @@ import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
 import { verificationText } from './verification.ts'
 
-const MAX_ENTRIES = 12
+export const MAX_ENTRIES = 12
 const DEFAULT_ENTRIES = 6
 const MAX_CANDIDATES = 96
+const MAX_SEARCH_WINDOWS = 16
 const MAX_ENTRY_CHARS = 1_200
 const MAX_PAGE_CHARS = 8_000
 const MAX_QUERY_CHARS = 240
@@ -35,12 +36,14 @@ interface TranscriptPage {
 const SYNTHETIC_PREFIX = /^(?:[A-Z][A-Z_]+)\r?\n(?=[a-z]\w*=)/
 const RESERVED_EVIDENCE_PREFIX = /^(?:PROACTIVE_IDLE|CONNECTOR_EVENT)\r?\n/
 
-function evidenceText(body: string | null, role: TranscriptEvidence['role'], authoredOnly = false): string | undefined {
+export function evidenceText(body: string | null, role: TranscriptEvidence['role'], authoredOnly = false): string | undefined {
   if (body === null) return undefined
   try {
     const message = JSON.parse(body) as Record<string, unknown> | null
     if (role === 'verification') return verificationText(message)
-    if (message?.kind !== 'message' || message.role !== role) return undefined
+    if (message?.role !== role || (message.kind !== 'message' && !(role === 'user' && message.kind === 'evidence'))) {
+      return undefined
+    }
     if (role === 'user' && Object.hasOwn(message, 'evidenceText')) {
       return typeof message.evidenceText === 'string' && (!authoredOnly || !RESERVED_EVIDENCE_PREFIX.test(message.evidenceText))
         ? message.evidenceText
@@ -166,12 +169,21 @@ export function readScopedMemoryTranscript(
     : integer(args.before, Number.MAX_SAFE_INTEGER, 'before')
   const limit = args.limit === undefined ? DEFAULT_ENTRIES : integer(args.limit, MAX_ENTRIES, 'limit')
   if (!scopeAllowed) return { entries: [] }
-  const rows = sharedThreads
-    ? store.listSharedTranscriptPage(sessionId, sharedThreads, before, MAX_CANDIDATES + 1)
-    : store.listTranscriptPage(sessionId, before, MAX_CANDIDATES + 1).map(row => ({ ...row, sessionId }))
-  return evidencePage(
-    rows.map(row => ({ ...row, ref: { id: row.id, sessionId: row.sessionId } })), limit, redact, query, true,
-  )
+  let cursor = before
+  // Spend a bounded read budget on sparse matches rather than spending a
+  // model tool call on every empty window. Browse and exact references keep
+  // their existing limits.
+  for (let window = 0; window < MAX_SEARCH_WINDOWS; window++) {
+    const rows = sharedThreads
+      ? store.listSharedTranscriptPage(sessionId, sharedThreads, cursor, MAX_CANDIDATES + 1)
+      : store.listTranscriptPage(sessionId, cursor, MAX_CANDIDATES + 1).map(row => ({ ...row, sessionId }))
+    const page = evidencePage(
+      rows.map(row => ({ ...row, ref: { id: row.id, sessionId: row.sessionId } })), limit, redact, query, true,
+    )
+    if (!query || page.entries.length || page.before === undefined) return page
+    cursor = page.before
+  }
+  return { entries: [], before: cursor }
 }
 
 export interface PendingMemoryEvidence {

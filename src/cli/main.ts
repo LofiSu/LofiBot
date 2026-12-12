@@ -1,8 +1,15 @@
+import { option } from './args.ts'
+import { compactSession } from '../context/compaction.ts'
+import { resolveContextBudget } from '../context/budget.ts'
+import { SessionJournal } from '../harness/session.ts'
+import { randomUUID } from 'node:crypto'
 import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import { runPersonalContextCommand } from './personal-context.ts'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
+import { createGithubWebhookOutboxAdapter, resolveGithubWebhookConfig, startGithubWebhook } from '../channels/github-webhook.ts'
+import { Outbox } from '../channels/outbox-adapter.ts'
 import { cliTrigger } from '../channels/cli.ts'
 import { imTrigger } from '../channels/im.ts'
 import { formatApprovalCard } from '../core/approval-card.ts'
@@ -37,15 +44,17 @@ import type { A2AEnvelope } from '../channels/a2a.ts'
 import { dreamMemory } from '../memory/dream.ts'
 import { SessionMemory, supportsSessionMemory } from '../memory/tools.ts'
 import type { LongTermMemoryEntry } from '../memory/long-term.ts'
-import { Runtime } from '../runtime.ts'
+import { Runtime, type RuntimeOptions } from '../runtime.ts'
+import { createLocalBugFixProfile } from '../env/native-workflow-config.ts'
 import { visibleTickets } from '../speculate/index.ts'
-import type { JobRow, Role, SessionRow, Ticket } from '../shared/types.ts'
+import { threadKey, type JobRow, type Role, type SessionRow, type Ticket, type Trigger } from '../shared/types.ts'
 import { readPublishAdmissionsReadOnly, Store, type ReceiptTicket } from '../store/sqlite.ts'
 import { healthProbe } from '../watchdog/health.ts'
 import { startEmbeddedGateway } from '../gateway/embedded.ts'
 import { defaultHome, runDemo } from './demo.ts'
 import { runGatewayCommand } from './gateway.ts'
 import { runImessageCommand } from './imessage.ts'
+import { preflightToolPermissions } from '../harness/tool-permissions.ts'
 import { resolveServeChannelConfigs, runChannelsCheck, startServeChannels } from './channels.ts'
 import { backupUsage, runBackupCli } from './backup.ts'
 import { runUi } from './ui.ts'
@@ -56,11 +65,6 @@ import { readPackageVersion } from './version.ts'
 import { runEvolutionCommand } from './evolution.ts'
 import { parseApprovalActionId } from './approval-args.ts'
 
-function option(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`)
-  if (index < 0) return undefined
-  return process.argv[index + 1]
-}
 
 /** Positional arguments after `start`, skipping flags (and the value of a value-flag). */
 function bare(start: number, valueFlags: readonly string[] = []): string[] {
@@ -135,6 +139,16 @@ function resolveTicket(store: Store, raw: string | undefined): Ticket {
   throw new Error(`unknown ticket ${raw}; live tickets: ${hint}`)
 }
 
+function inspectTicket(home: string, ticketRef: string | undefined): { resolved: Ticket; native: boolean } {
+  const store = openInspectStore(home)
+  try {
+    const resolved = resolveTicket(store, ticketRef)
+    return { resolved, native: Boolean(store.workflows.ticketProgress(resolved.id)) }
+  } finally {
+    store.close()
+  }
+}
+
 /**
  * Offline engine for pause/intervene/collab. These commands only touch SQLite,
  * so they never construct a model (and never fall back to MockModel).
@@ -197,10 +211,12 @@ function help(): void {
   pnpm lofibot init
   pnpm lofibot tasks
   pnpm lofibot panel            # Panel · Execution (tickets, mandate, executor, outbox)
+  pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
   pnpm lofibot receipt <ticketId> [--json] # read-only execution evidence from local state
   pnpm lofibot retry <ticketId> # new Assignment on the same Ticket
   pnpm lofibot status
   pnpm lofibot health
+  pnpm lofibot always-on <pause|resume>
   pnpm lofibot serve [--imessage] [--feishu] [--handle <id>] [--chat <id>]
                             [--allow-any] [--allow-groups] [--interval <ms>]
                             [--since <epoch-ms>] [--once]
@@ -230,6 +246,7 @@ function help(): void {
   pnpm lofibot metrics
   pnpm lofibot memory [--session <id>] [--limit 10]   # current memory scopes and index
   pnpm lofibot memory archive [--limit 10]  # old Ticket and Decision snapshots
+  pnpm lofibot compact --session <id> [--focus <text>]  # compact an idle session
   pnpm lofibot memory dream --session <id> [--draft] [--focus <text>]  # consolidate or prepare a reviewable draft
   pnpm lofibot memory import-image --session <id> --file <local-file> --path <memory-path>
   pnpm lofibot memory drafts --session <id>  # list Dreaming drafts
@@ -371,14 +388,18 @@ Incomplete explicit model configuration fails instead of falling back.`)
 async function withRuntime(
   work: (runtime: Runtime) => Promise<void> | void,
   model?: Model,
+  foregroundThread?: string,
+  nativeBugFix?: RuntimeOptions['nativeBugFix'],
 ): Promise<void> {
   const runtime = Runtime.create({
     home: defaultHome(),
+    nativeBugFix,
     model: model ?? createModelFromEnv(),
     jobDelayMs: 20,
     watchdogIntervalMs: 60_000,
   })
-  runtime.start({ memoryOnExit: true })
+  if (foregroundThread === undefined) runtime.start({ memoryOnExit: true })
+  else runtime.startForegroundChat(foregroundThread)
   try {
     await work(runtime)
     await runtime.finish()
@@ -388,6 +409,14 @@ async function withRuntime(
       runtime.store.close()
     }
   }
+}
+
+async function submitForeground(trigger: Trigger): Promise<void> {
+  await withRuntime(async runtime => {
+    const result = await runtime.submitInboxTrigger(trigger)
+    if (result === 'queued') console.log('Message queued in the owner inbox.')
+    if (result === 'failed') throw new Error('The Agent could not process this message.')
+  }, undefined, threadKey(trigger.threads[0]!))
 }
 
 /**
@@ -439,10 +468,16 @@ async function serve(home: string): Promise<void> {
   // opens SQLite (and long before ChatDbImessageApi opens chat.db or a Feishu
   // client makes a network call). A missing allowlist or app credential must
   // leave every permissioned resource untouched.
-  const configs = resolveServeChannelConfigs()
+  const restricted = preflightToolPermissions(home, process.env)
+  if (restricted && process.env.LOFIBOT_GITHUB_WEBHOOK_PORT?.trim()) {
+    throw new Error('restricted tool permissions do not support resident channel delivery')
+  }
+  const configs = resolveServeChannelConfigs(process.argv, process.env, restricted)
+  const githubConfig = resolveGithubWebhookConfig()
 
   const runtime = Runtime.create({
     home,
+    nativeBugFix: createLocalBugFixProfile(home),
     jobDelayMs: 20,
     watchdogIntervalMs: 60_000,
   })
@@ -450,6 +485,9 @@ async function serve(home: string): Promise<void> {
   // Independent loops: each channel owns its AbortController and Outbox, but
   // both run over this one Runtime and SQLite store.
   let channels: ReturnType<typeof startServeChannels> | undefined
+  let githubAdapter: Awaited<ReturnType<typeof createGithubWebhookOutboxAdapter>> | undefined
+  let github: ReturnType<typeof startGithubWebhook> | undefined
+  let githubOutbox: Outbox | undefined
   let stopping = false
   const shutdown = (signal: NodeJS.Signals): void => {
     if (stopping) {
@@ -463,6 +501,9 @@ async function serve(home: string): Promise<void> {
     void (async () => {
       // The loops own their outbox and cursor writes; let both finish before
       // the iMessage API closes and Runtime.finish() closes SQLite.
+      await github?.close()
+      githubOutbox?.stop()
+      await githubOutbox?.flush()
       if (channels) {
         await channels.wait()
         channels.close()
@@ -480,6 +521,7 @@ async function serve(home: string): Promise<void> {
         // Runtime.finish() releases both on its own, but keep shutdown safe if
         // a future finish() path rejects before it reaches that block.
         channels?.close()
+        githubOutbox?.stop()
         runtime.daemon.stop()
         if (runtime.store.isOpen) {
           try {
@@ -495,10 +537,12 @@ async function serve(home: string): Promise<void> {
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
   try {
+    if (githubConfig) githubAdapter = await createGithubWebhookOutboxAdapter(githubConfig)
+    if (stopping) return
     // Only the long-lived serving process ticks owner routines, the
     // owner-gated idle wake, and connector polling. One-shot commands
     // (approve, retry, chat, resume, emit) must not fire them.
-    runtime.start({ assessPending: canAssess, routines: true, proactive: true, connectors: true })
+    runtime.start({ assessPending: canAssess, routines: true, proactive: true, connectors: true, inbox: true })
   } catch (error) {
     channels?.abort()
     channels?.close()
@@ -525,13 +569,30 @@ async function serve(home: string): Promise<void> {
   if (!stopping) {
     try {
       channels = startServeChannels({ runtime, ...configs })
+      if (githubConfig && githubAdapter) {
+        github = startGithubWebhook(githubConfig, (trigger, namespace) => runtime.acceptInboxTrigger(trigger, namespace))
+        const port = await github.ready
+        if (!stopping) {
+          githubOutbox = new Outbox(runtime.store, [githubAdapter], {
+            channels: ['github'],
+            log: line => runtime.log.info(line),
+          })
+          githubOutbox.start()
+          runtime.log.info(`[github] Webhook listening on 127.0.0.1:${port}`)
+        }
+      }
     } catch (error) {
+      if (stopping) return
       channels?.abort()
+      await github?.close()
+      githubOutbox?.stop()
+      await channels?.wait()
       channels?.close()
       await runtime.finish().catch(() => undefined)
       throw error
     }
   }
+  if (stopping) return
   runtime.log.info(`lofibot serve ready home=${home} pid=${process.pid} model=${runtime.model.name}`)
   // Keep the CLI promise pending; the daemon timer keeps the process alive and a
   // signal handler exits after the drain.
@@ -614,22 +675,31 @@ async function main(): Promise<void> {
   }
   if (cmd === 'retry') {
     const ticketRef = bare(3)[0]
-    const resolved = (() => {
-      const store = openInspectStore(home)
-      try {
-        return resolveTicket(store, ticketRef)
-      } finally {
-        store.close()
-      }
-    })()
+    const { resolved, native } = inspectTicket(home, ticketRef)
     await withRuntime(async runtime => {
-      const ticket = await runtime.retry(resolved.id, option('reason') ?? 'manual retry')
+      const ticket = await runtime.withOwnerInboxClaim(() => runtime.retry(resolved.id, option('reason') ?? 'manual retry'))
       if (!ticket) {
         console.log(`unknown ticket ${resolved.id}`)
         return
       }
+      if (native) {
+        console.log(`native workflow retry requested for ${ticket.id}`)
+        return
+      }
       console.log(`retry queued ${ticket.id} "${ticket.title}" (new Assignment, stage ${ticketStage(ticket)})`)
-    }, requireLiveModelFromEnv())
+    }, native ? undefined : requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`,
+    native ? createLocalBugFixProfile(home) : undefined)
+    return
+  }
+  if (cmd === 'always-on') {
+    if (sub !== 'pause' && sub !== 'resume') throw new Error('usage: lofibot always-on <pause|resume>')
+    const store = new Store(home)
+    try {
+      store.setInboxClaimsPaused(sub === 'pause')
+      console.log(JSON.stringify(store.alwaysOnStatus()))
+    } finally {
+      store.close()
+    }
     return
   }
   if (cmd === 'health') {
@@ -659,6 +729,26 @@ async function main(): Promise<void> {
   }
   if (cmd === 'metrics') {
     console.log(formatMetricsJson(home))
+    return
+  }
+  if (cmd === 'compact' || cmd === '/compact') {
+    const sessionId = option('session')
+    if (!sessionId || sessionId.startsWith('--')) throw new Error('compact requires --session <id>')
+    // A minimal journal operation must not initialize MCP or execution adapters.
+    const store = new Store(home)
+    try {
+      const session = store.listSessions().find(row => row.id === sessionId)
+      if (!session) throw new Error('Unknown context session')
+      if (session.status === 'running') throw new Error('Session is busy; request compaction through its active Runtime')
+      const model = requireLiveModelFromEnv()
+      model.contextBudget = resolveContextBudget(process.env.LOFIBOT_CONTEXT_BUDGET ? JSON.parse(process.env.LOFIBOT_CONTEXT_BUDGET) : undefined)
+      const journal = new SessionJournal(path.join(home, 'sessions'), store, () => {})
+      const checkpoint = await compactSession({
+        sessionId, role: session.role, journal, model, redact: promptRedactor(process.env),
+        instructions: option('focus') ?? bare(3, ['session', 'focus']).join(' '),
+      })
+      console.log(JSON.stringify({ sessionId, compacted: Boolean(checkpoint) }))
+    } finally { store.close() }
     return
   }
   if (cmd === 'memory' && (sub === 'dream' || sub === 'draft' || sub === 'drafts' || sub === 'import-image')) {
@@ -975,14 +1065,7 @@ async function main(): Promise<void> {
     }
     const note = option('note')
     const expectedActionId = parseApprovalActionId(process.argv.slice(3))
-    const resolved = (() => {
-      const store = openInspectStore(home)
-      try {
-        return resolveTicket(store, ticketRef)
-      } finally {
-        store.close()
-      }
-    })()
+    const { resolved, native } = inspectTicket(home, ticketRef)
     await withRuntime(async runtime => {
       const decision = cmd === 'approve' ? 'approved' : cmd === 'deny' ? 'denied' : 'dismissed'
       const outcome = await runtime.decideApproval(
@@ -996,7 +1079,8 @@ async function main(): Promise<void> {
       console.log(formatApprovalCard(outcome.approval, '  '))
       if (note) console.log(`  note: ${note}`)
       console.log(`  stage: ${ticketStage(outcome.ticket)}`)
-    }, requireLiveModelFromEnv())
+    }, native ? undefined : requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`,
+    native ? createLocalBugFixProfile(home) : undefined)
     return
   }
   if (cmd === 'pause') {
@@ -1039,16 +1123,9 @@ async function main(): Promise<void> {
   if (cmd === 'resume') {
     const ticketRef = bare(3, ['reason'])[0]
     const reason = option('reason')
-    const resolved = (() => {
-      const store = openInspectStore(home)
-      try {
-        return resolveTicket(store, ticketRef)
-      } finally {
-        store.close()
-      }
-    })()
+    const { resolved, native } = inspectTicket(home, ticketRef)
     await withRuntime(async runtime => {
-      const outcome = await runtime.resume(resolved.id, { reason })
+      const outcome = await runtime.withOwnerInboxClaim(() => runtime.resume(resolved.id, { reason }))
       if (!outcome.resumed) {
         console.log(`ticket ${resolved.id} is not paused; nothing to resume.`)
         console.log(`  stage: ${ticketStage(outcome.ticket)}`)
@@ -1058,7 +1135,8 @@ async function main(): Promise<void> {
       console.log(`  stage: ${ticketStage(outcome.ticket)}`)
       const pending = outcome.ticket.collab?.guidance.filter(item => !item.seenByWorker).length ?? 0
       if (pending > 0) console.log(`  guidance delivered in this turn: ${pending}`)
-    }, requireLiveModelFromEnv())
+    }, native ? undefined : requireLiveModelFromEnv(), resolved.threadKeys[0] ?? `ticket:${resolved.id}`,
+    native ? createLocalBugFixProfile(home) : undefined)
     return
   }
   if (cmd === 'collab') {
@@ -1107,13 +1185,49 @@ async function main(): Promise<void> {
     await runWithEmbeddedGateway(home, () => runDesktopChat(home))
     return
   }
+  if (cmd === 'workflow') {
+    const project = process.argv[4]
+    const task = process.argv.slice(5).join(' ').trim()
+    if (sub !== 'bug-fix' || !project || !task) {
+      throw new Error('usage: lofibot workflow bug-fix <project> <task>')
+    }
+    const profile = createLocalBugFixProfile(home)
+    if (!profile || profile.projectId !== project) throw new Error('no native bug-fix workflow configured for that project')
+    const origin = cliTrigger({ id: `trg_workflow_${randomUUID()}`, text: `workflow bug-fix ${project} ${task}` })
+    origin.threads = [{ source: 'cli', id: origin.id }]
+    origin.channel = { source: 'cli', thread: origin.id }
+    let admission: Awaited<ReturnType<Runtime['submitInboxTrigger']>> | undefined
+    await runWithEmbeddedGateway(home, () => withRuntime(async runtime => {
+      admission = await runtime.submitInboxTrigger(origin, 0, { requireNativeWorkflow: true })
+    }, undefined, threadKey(origin.threads[0]!), profile))
+    if (admission === 'queued') {
+      console.log('Workflow request queued in the owner inbox.')
+      return
+    }
+    if (admission !== 'stored') throw new Error('the native workflow request could not be processed')
+    const store = Store.openReadOnly(home)
+    try {
+      const ticket = store.listDocs<Ticket>('ticket').find(item => item.originTriggerId === origin.id)
+      const receiptTicket = ticket && store.getReceiptTicket(ticket.id)
+      if (!receiptTicket || !store.workflows.ticketProgress(receiptTicket.id)) {
+        throw new Error('the workflow request did not create a Ticket with a native run')
+      }
+      console.log(formatExecutionReceipt(executionReceipt(store, receiptTicket)))
+    } finally {
+      store.close()
+    }
+    return
+  }
   if (cmd === 'chat') {
     const text = process.argv.slice(3).filter(part => !part.startsWith('--')).join(' ').trim()
     if (!text) throw new Error('chat needs text')
-    await runWithEmbeddedGateway(home, () => withRuntime(runtime => { runtime.ingest(cliTrigger({ text })) }))
+    await runWithEmbeddedGateway(home, () => submitForeground(cliTrigger({ text })))
     return
   }
   if (cmd === 'imessage') {
+    if (preflightToolPermissions(home, process.env)) {
+      throw new Error('restricted tool permissions do not support resident channel delivery')
+    }
     await runWithEmbeddedGateway(home, () => runImessageCommand(home))
     return
   }
@@ -1180,18 +1294,14 @@ async function main(): Promise<void> {
     const thread = option('thread') ?? 'topic/general'
     const text = option('text')
     if (!text) throw new Error('emit im needs --text')
-    await withRuntime(runtime => {
-      runtime.ingest(imTrigger({ thread, text, addressed: option('mention') !== 'false' }))
-    })
+    await submitForeground(imTrigger({ thread, text, addressed: option('mention') !== 'false' }))
     return
   }
   if (cmd === 'emit' && sub === 'github') {
     const pr = Number(option('pr') ?? '0')
     const text = option('text')
     if (!text || !Number.isFinite(pr) || pr <= 0) throw new Error('emit github needs --pr and --text')
-    await withRuntime(runtime => {
-      runtime.ingest(githubTrigger({ pr, text, speculate: option('speculate') === 'true' }))
-    })
+    await submitForeground(githubTrigger({ pr, text, speculate: option('speculate') === 'true' }))
     return
   }
   if (cmd === 'prompt') {

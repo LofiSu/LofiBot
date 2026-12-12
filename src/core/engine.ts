@@ -57,14 +57,14 @@ export class Engine {
     return this.host.repo.atomic(() => this.evals.decide(triggerId, outcome))
   }
 
-  /** End a live ticket on the Router's instruction. Workers and the watchdog cannot call this. */
-  stop(ticketId: string, reason: string): void {
+  /** End a live ticket at the Router's or local owner's direction. */
+  stop(ticketId: string, reason: string, by: 'human' | 'router' = 'router', suppressReplies = false): void {
     assertSessionMay('stop')
-    this.host.repo.atomic(() => this.tickets.stop(ticketId, reason, 'router'))
+    this.host.repo.atomic(() => this.tickets.stop(ticketId, reason, by, suppressReplies))
   }
 
-  evaluateDue(threadKey?: string): Decision[] {
-    return this.host.repo.atomic(() => this.evals.evaluateDue(threadKey))
+  evaluateDue(threadKey?: string, claimedIds?: ReadonlySet<string>): Decision[] {
+    return this.host.repo.atomic(() => this.evals.evaluateDue(threadKey, claimedIds))
   }
 
   /** Commit a Router assessment against precisely the queued trigger snapshot. */
@@ -136,12 +136,20 @@ export class Engine {
 
   /** Freeze a live ticket. Router turns, Worker turns, reports, and replies stop. */
   pause(ticketId: string, input: PauseInput = {}): PauseOutcome {
-    return this.host.repo.atomic(() => this.collaborations.pause(ticketId, input))
+    return this.host.repo.atomic(() => {
+      const outcome = this.collaborations.pause(ticketId, input)
+      this.host.repo.workflows.pauseForTicket(ticketId)
+      return outcome
+    }, 'immediate')
   }
 
   /** Record human guidance. By default the ticket pauses so the note lands before more work. */
   intervene(ticketId: string, text: string, input: InterveneInput = {}): InterveneOutcome {
-    return this.host.repo.atomic(() => this.collaborations.intervene(ticketId, text, input))
+    return this.host.repo.atomic(() => {
+      const outcome = this.collaborations.intervene(ticketId, text, input)
+      if (outcome.paused) this.host.repo.workflows.pauseForTicket(ticketId)
+      return outcome
+    }, 'immediate')
   }
 
   /** Clear the pause. The Harness resumes the Router/Worker turns after this commit. */
@@ -192,7 +200,7 @@ export class Engine {
    * DeliverGate clears `speculative` only when a report may surface.
    * Until that commit, maySurface keeps the reply off the outbox.
    */
-  reply(ticketId: string, text: string, purpose: string, threadKey?: string): void {
+  reply(ticketId: string, text: string, purpose: string, threadKey?: string, previewId?: string): void {
     assertSessionMay('reply')
     this.host.repo.atomic(() => {
       const ticket = this.host.repo.getDoc<Ticket>('ticket', ticketId)
@@ -208,14 +216,13 @@ export class Engine {
       }
       // A ticket that was speculative when it stopped never passed the delivery
       // gate. Stopping clears `speculative` for visibility, so the end record
-      // carries `silent` and only that blocks a reply; a normal stopped ticket
-      // may still report partial findings.
-      if (ticket.ended?.silent === true) {
+      // carries `silent`. Desktop Stop can also explicitly suppress late replies.
+      if (ticket.ended?.silent === true || ticket.ended?.suppressReplies === true) {
         this.host.log(`[engine] reply held ticketId=${ticket.id} purpose=${purpose} ended=${ticket.ended.outcome}`)
         this.host.repo.addEvent('collab.reply_held', {
           ticketId: ticket.id,
           purpose,
-          reason: 'ended-speculative',
+          reason: ticket.ended.suppressReplies ? 'owner-stopped' : 'ended-speculative',
           outcome: ticket.ended.outcome,
         })
         return
@@ -225,7 +232,7 @@ export class Engine {
         this.host.log(`[speculate] reply held ticketId=${ticket.id} purpose=${purpose}`)
         return
       }
-      this.replies.send(ticket, text, purpose, threadKey)
+      this.replies.send(ticket, text, purpose, threadKey, previewId)
     })
   }
 

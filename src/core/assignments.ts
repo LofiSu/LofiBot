@@ -95,6 +95,9 @@ export class Assignments {
       }
       throw new UserError(`ticket ${ticketId} has already ended (${ticket.ended.outcome})`)
     }
+    if (report.kind === 'ready' && this.host.repo.workflows.blocksTicketDelivery(ticket.id)) {
+      throw new UserError('ready report requires completed workflow verification')
+    }
     if (ticket.collab?.paused) {
       assignment.report = {
         kind: report.kind,
@@ -258,13 +261,7 @@ export class Assignments {
     // so notify observers here as well: a live Runtime must clear its remote
     // result wait and release mesh capacity. Startup recovery has no armed
     // timers and an empty in-memory placement, so this is a no-op there.
-    try {
-      this.host.onAssignmentEnded?.(ticket.id)
-    } catch (error) {
-      this.host.log(
-        `[hook] hook=assignment-ended ticketId=${ticket.id} error=${error instanceof Error ? error.message : String(error)}`,
-      )
-    }
+    this.notifyEnded(ticket, true, false)
     this.host.log(
       `[engine] Assignments.recover ticketId=${ticket.id} interrupted=${interruptedAssignmentIds.join(',')} replacementId=${replacement.id}`,
     )
@@ -318,6 +315,7 @@ export class Assignments {
       outcome,
       by: 'executor',
     }
+    this.host.repo.workflows.cancelForTicket(ticket.id, Date.parse(ticket.ended.at))
     this.host.repo.addEvent('ticket.ended', { ticketId: ticket.id, outcome })
   }
 

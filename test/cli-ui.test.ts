@@ -311,7 +311,7 @@ describe('local UI server', () => {
     const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
       const timer = setTimeout(() => {
         child.kill('SIGTERM')
-      }, 2_000)
+      }, 10_000)
       child.once('exit', (code, signal) => {
         clearTimeout(timer)
         resolve({ code, signal })

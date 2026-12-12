@@ -84,6 +84,8 @@ export function threadKey(ref: ThreadRef): string {
  * which is untrusted and may be set by any channel adapter or caller.
  */
 export interface TriggerTrust {
+  /** Inbox owns post-commit delivery for this ingress. */
+  deferDelivery?: boolean
   /** Spill the ingress layer itself created for this trigger. The only grant source. */
   spillId?: string
   /** Engine-owned Chain-of-Recall refs, including adjacent Thread triggers. */
@@ -240,6 +242,19 @@ export interface PublishApprovalBinding {
   body?: string
 }
 
+interface DeferredCallIdentity {
+  requestCallId: string
+  sessionId: string
+}
+
+export interface DeferredPublishCall extends DeferredCallIdentity {
+  toolName: 'publish_feature_pr'
+}
+
+export interface DeferredClarificationCall extends DeferredCallIdentity {
+  toolName: 'request_approval'
+}
+
 export interface ApprovalRequest {
   id: string
   at: string
@@ -249,6 +264,8 @@ export interface ApprovalRequest {
   actionId: string
   /** Structured, immutable publish intent when this approval covers a PR publish. */
   publish?: PublishApprovalBinding
+  deferredPublish?: DeferredPublishCall & { argsDigest: string }
+  deferredClarification?: DeferredClarificationCall
   reason?: string
   /** Session id that asked. */
   requestedBy: string
@@ -291,6 +308,8 @@ export interface TicketEnd {
   by: 'executor' | 'human' | 'watchdog' | 'router'
   /** The ticket was speculative at stop time and never passed the delivery gate. */
   silent?: boolean
+  /** An explicit stop also blocks late user-facing replies. */
+  suppressReplies?: boolean
 }
 
 export interface Ticket {
@@ -335,6 +354,7 @@ export interface Decision {
 
 export interface ReplyRow {
   id: string
+  previewId?: string
   ticketId: string
   channel: string
   purpose: string

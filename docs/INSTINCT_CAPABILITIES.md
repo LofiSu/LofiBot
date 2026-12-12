@@ -106,13 +106,13 @@
 
 ## 8. 仍未进入 `main` 的 open 项
 
-以下是基线 `840386e` 合入时仍待完成的项目。
+以下保留基线 `840386e` 的历史项目记录。2026-12-01 主人决定优先轻量，删除未接入运行路径的 dispatch/RSI 实现；#177/#187 不再是当前接入方向。
 
 | # | 项 | PR | 状态 | 验收边界 |
 |---|---|---|---|---|
-| N1 | GitHub issue poll、可选 @ 派发、holdout implementer | [#187](https://github.com/LofiSu/LofiBot/pull/187) | 待合入 | @ 派发默认关闭，真实 GitHub 轮询待验收 |
-| N2 | Instinct / competitive-gap RSI **提案摄入** + 有界 scheduler tick | [#183](https://github.com/LofiSu/LofiBot/pull/183) | 待合入 | 调度器仍需接入 CLI 的运行路径 |
-| N3 | GitHub issue poll queue + 更完整 bounded RSI | [#177](https://github.com/LofiSu/LofiBot/pull/177) | `PR-only`（OPEN，**CONFLICTING**） | 底分支过旧，**不宜**当可合并目标 |
+| N1 | GitHub issue poll、可选 @ 派发、holdout implementer | [#187](https://github.com/LofiSu/LofiBot/pull/187) | 不再接入 | 主人选择轻量，保留历史 PR 记录 |
+| N2 | Instinct / competitive-gap RSI 提案摄入 + scheduler tick | [#183](https://github.com/LofiSu/LofiBot/pull/183) | 已决定移除 | 未接入生产入口；不再维护独立 dispatch 子系统 |
+| N3 | GitHub issue poll queue + 更完整 bounded RSI | [#177](https://github.com/LofiSu/LofiBot/pull/177) | 不再接入 | 主人选择移除未接入实现；开放 PR 仅作历史记录 |
 
 **未闭环：** 完整 RSI 自迭代（维护缺口 → 评对话 → 落地改进）；可对话的独立桌面 UI（现有 UI 只读）；默认 GitHub @ issue 派发（`github-source` 识别 `@lofibot` ≠ 默认派发已上线）；真实通道验收（飞书/Google/iMessage/表单 fill）。
 
