@@ -872,5 +872,8 @@ mod tests {
         assert!(ui.find("sidebar-search-toggle").is_some());
         assert!(ui.find("sidebar-new").is_some());
         assert!(ui.find("sidebar-projects").is_some());
+        assert!(ui.find("inspector-share").is_some());
+        assert!(ui.find("inspector-settings").is_some());
+        assert!(ui.find("send").is_some());
     }
 }
