@@ -172,6 +172,20 @@ fn round_control(key: &'static str, label: &'static str, action: impl Fn(&mut Ch
         .on_press(action)
 }
 
+fn icon_control(
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static str,
+    action: impl Fn(&mut Chat) + 'static,
+) -> El {
+    el().key(key).role("button").label(label).focusable(true)
+        .w(34.0).h(34.0).center().radius(17.0)
+        .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
+        .hover(tone("#f5f5f5"))
+        .child(text(glyph).font(type_::TITLE).color(tone("#252525")))
+        .on_press(action)
+}
+
 fn sidebar(chat: &Chat, theme: Theme) -> El {
     let mut roster = col().w_full().gap(5.0);
     if !chat.fixture && chat.projects_open {
@@ -221,11 +235,11 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         .fill(tone("#f7f7f7"))
         .child(row().w_full().center_y().gap(7.0)
             .child(el().grow(1.0))
-            .child(round_control("sidebar-search-toggle", "⌕", |chat| {
+            .child(icon_control("sidebar-search-toggle", "搜索", "⌕", |chat| {
                 chat.search_open = !chat.search_open;
                 if !chat.search_open { chat.search = rune::TextEdit::new(""); }
             }))
-            .child(round_control("sidebar-new", "+", Chat::new_conversation)))
+            .child(icon_control("sidebar-new", "新建会话", "+", Chat::new_conversation)))
         .children(chat.search_open.then(|| text_input(&chat.search, type_::BODY).key("session-search").label("搜索会话")
             .placeholder("搜索会话", theme.text_secondary).color(theme.text).h(36.0).px(12.0)
             .radius(18.0).fill(tone("#ffffff")).on_edit(|chat: &mut Chat| &mut chat.search)))
