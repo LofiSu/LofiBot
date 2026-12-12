@@ -679,12 +679,12 @@ impl Chat {
                 if let Some(turn) = self.turns.last_mut() {
                     turn.preview.clear();
                 }
-                self.status = "Task stopped".into();
-                "Task stopped.".into()
+                self.status = "任务已停止".into();
+                "任务已停止。".into()
             }
             TaskCancelResponse::Cancelled { state: TaskCancelState::AlreadyFinished, .. } => {
                 self.cancellation.active_task = None;
-                "This task has already ended.".into()
+                "此任务已经结束。".into()
             }
             TaskCancelResponse::Error { message, .. } => message,
         });
@@ -811,7 +811,7 @@ impl Chat {
                 self.reconnecting = false;
                 self.tasks.disconnect();
                 if self.cancellation.pending.take().is_some() {
-                    self.cancellation.notice = Some("Connection lost. Check the task before retrying.".into());
+                    self.cancellation.notice = Some("连接已断开。请检查任务后再重试。".into());
                 }
                 self.history_pager.pending = None;
                 self.history_pager.supported = false;
@@ -819,7 +819,7 @@ impl Chat {
                 self.model = None;
                 self.connection_error = Some(message.clone());
                 if self.approvals.pending.take().is_some() {
-                    self.approvals.notice = Some("Connection lost. Refresh approvals before retrying.".into());
+                    self.approvals.notice = Some("连接已断开。请刷新审批后再重试。".into());
                 }
                 self.approvals.entries.clear();
                 self.approvals.loaded = false;
@@ -929,9 +929,9 @@ impl Chat {
                 self.cancellation.stopped = true;
                 turn.preview.clear();
                 turn.reply = body;
-                turn.progress.push("Task stopped".into());
+                turn.progress.push("任务已停止".into());
                 self.state = workspace::BotState::Idle;
-                self.status = "Task stopped".into();
+                self.status = "任务已停止".into();
                 self.busy = false;
                 self.refresh_approvals();
                 self.refresh_visible_tasks();
@@ -943,7 +943,7 @@ impl Chat {
                 turn.error = Some(body);
                 turn.preview.clear();
                 turn.active_preview = None;
-                self.status = if self.cancellation.stopped { "Task stopped" } else { "Request failed" }.into();
+                self.status = if self.cancellation.stopped { "任务已停止" } else { "请求失败" }.into();
                 self.busy = false;
                 if self.audio && !self.fixture {
                     sound::attention();
@@ -1898,7 +1898,7 @@ mod tests {
             state: bridge::TaskCancelState::Stopped,
         }));
         assert!(chat.cancellation.stopped);
-        assert_eq!(chat.cancellation.notice.as_deref(), Some("Task stopped."));
+        assert_eq!(chat.cancellation.notice.as_deref(), Some("任务已停止。"));
         assert!(!chat.can_cancel_active_task());
     }
 
@@ -1922,7 +1922,7 @@ mod tests {
                 chat.apply(event);
             }
             assert_eq!(chat.state, workspace::BotState::Idle);
-            assert_eq!(chat.status, "Task stopped");
+            assert_eq!(chat.status, "任务已停止");
             assert_eq!(chat.turns[0].reply, "Partial result");
             assert_eq!(chat.draft.text, "Try again later");
             assert_eq!(chat.submitted_draft_revision, None);
