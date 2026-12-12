@@ -128,6 +128,27 @@ fn control(
         .on_press(action)
 }
 
+fn tab_control(
+    key: &'static str,
+    title: &'static str,
+    theme: Theme,
+    active: bool,
+    action: impl Fn(&mut Chat) + 'static,
+) -> El {
+    el().key(key)
+        .role("tab")
+        .label(title)
+        .focusable(true)
+        .h(34.0)
+        .px(11.0)
+        .center()
+        .radius(17.0)
+        .fill(if active { tone("#e9e9e9") } else { tone("#fdfdfd") })
+        .hover(tone("#f0f0f0"))
+        .child(text(title).font(type_::LABEL).color(theme.text))
+        .on_press(action)
+}
+
 fn round_control(key: &'static str, label: &'static str, action: impl Fn(&mut Chat) + 'static) -> El {
     el().key(key).role("button").label(label).focusable(true)
         .w(if label.chars().count() > 1 { 58.0 } else { 34.0 }).h(34.0).center().radius(17.0)
@@ -656,7 +677,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         (InspectorTab::Tasks, "tasks-tab", "任务"),
         (InspectorTab::Settings, "settings-tab", "设置"),
     ] {
-        let button = control(key, label, theme, chat.inspector_tab == tab, move |chat| {
+        let button = tab_control(key, label, theme, chat.inspector_tab == tab, move |chat| {
             chat.set_inspector_tab(tab);
             match tab {
                 InspectorTab::Files => chat.open_project_files(),
