@@ -88,8 +88,8 @@ fn avatar(image: Option<&Image>, label: &str, size: f32) -> El {
     let frame = el()
         .w(size)
         .h(size)
-        .radius(size * 0.22)
-        .clip_rounded(size * 0.22)
+        .radius(size * 0.5)
+        .clip_rounded(size * 0.5)
         .fill(tone("#272735"))
         .role("img")
         .label(label);
@@ -268,7 +268,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .children(recovered_drafts(chat, theme))
             .child(row().w_full().h(56.0).center_y().gap(8.0).px(12.0)
                 .radius(28.0).fill(tone("#ffffff")).border(1.0, tone("#e5e5e5"))
-                .child(el().w(28.0).h(28.0).center().radius(14.0).fill(tone("#f3f3f3"))
+                .child(el().w(40.0).h(40.0).center().radius(20.0).fill(tone("#f3f3f3"))
                     .child(text("+").font(type_::TITLE).color(theme.text_secondary)))
                 .child(input)
                 .children(chat.can_cancel_active_task().then(||
@@ -739,7 +739,10 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         body.key(scroll_key).scroll(ScrollSpec::default())
     };
     col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone("#fdfdfd"))
-        .child(row().w_full().child(el().grow(1.0))
+        .child(row().w_full().center_y().gap(8.0)
+            .child(el().grow(1.0))
+            .child(round_control("inspector-share", "分享", |_| {}))
+            .child(round_control("inspector-settings", "⚙", |chat| chat.set_inspector_tab(InspectorTab::Settings)))
             .child(el().key("close-details").role("button").label("关闭").focusable(true)
                 .w(38.0).h(38.0).center().radius(19.0)
                 .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
