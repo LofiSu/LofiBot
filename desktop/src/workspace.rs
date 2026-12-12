@@ -259,7 +259,10 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .child(row().grow(1.0).h(48.0).center_y().px(14.0)
                 .radius(24.0).fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
                 .child(el().key("sidebar-projects").role("button").label("连接应用").focusable(true)
-                    .w_full().h_full().center_y().child(text("连接应用").font(type_::BODY).color(theme.text))
+                    .w_full().h_full().center_y()
+                    .child(row().w_full().center_y().gap(8.0)
+                        .child(text("连接应用").font(type_::BODY).color(theme.text))
+                        .child(text("◈ 31 N").font(type_::LABEL).color(theme.text_secondary)))
                     .on_press(|chat: &mut Chat| chat.projects_open = !chat.projects_open))))
 }
 
