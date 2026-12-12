@@ -156,6 +156,15 @@ pub(crate) fn view(
                 let marking = signal(false);
                 let drawing = signal(Vec::<Vec<(f32, f32)>>::new());
                 let dragging = signal(false);
+                let file_name = move || {
+                    state.with(|s| {
+                        s.image_preview_path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned()
+                    })
+                };
                 let back = element_ref();
                 spawn({
                     let back = back.clone();
@@ -182,20 +191,12 @@ pub(crate) fn view(
                             .items_center()
                             .gap_3()
                             .child(
-                                text(move || {
-                                    state.with(|s| {
-                                        s.image_preview_path
-                                            .rsplit('/')
-                                            .next()
-                                            .unwrap_or_default()
-                                            .to_owned()
-                                    })
-                                })
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .text_color(ui::foreground())
-                                .text_size(px(14.0)),
+                                text(file_name)
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_color(ui::foreground())
+                                    .text_size(px(14.0)),
                             )
                             .child(
                                 text(move || state.with(|s| s.media_status.clone()))
@@ -270,6 +271,7 @@ pub(crate) fn view(
                                         s.image_preview.clone().unwrap_or_else(|| "".into())
                                     })
                                 })
+                                .label(move || SharedString::from(file_name()))
                                 .w_full()
                                 .h_full()
                                 .object_fit(nsh_core::ResizeMode::Contain),
