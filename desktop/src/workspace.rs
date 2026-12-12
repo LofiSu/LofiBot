@@ -250,7 +250,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .on_press(Chat::toggle_inspector))
             .children(terminal_toggle))
         .children(chat.can_load_older_history().then(|| row().w_full().center()
-            .child(control("load-older-history", "Load older messages", theme, false, Chat::load_older_history))))
+            .child(control("load-older-history", "加载更早消息", theme, false, Chat::load_older_history))))
         .children(chat.history_pager.pending.is_some().then(|| row().w_full().center()
             .child(text("Loading older messages…").font(type_::LABEL).color(theme.text_secondary))))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
@@ -258,7 +258,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .child(text(status)
                 .key("status").font(type_::LABEL).color(theme.text_secondary))
             .children(chat.can_reconnect().then(||
-                control("reconnect-agent", "Reconnect", theme, true, Chat::reconnect)))
+                control("reconnect-agent", "重新连接", theme, true, Chat::reconnect)))
             .children(chat.interrupted_send_notice().filter(|_| viewing_active_project)
                 .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
             .children(chat.cancellation.notice.as_ref()
@@ -275,7 +275,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                     .child(text("+").font(type_::TITLE).color(theme.text_secondary)))
                 .child(input)
                 .children(chat.can_cancel_active_task().then(||
-                    control("stop-task", "Stop task", theme, false, Chat::cancel_active_task)))
+                    control("stop-task", "停止任务", theme, false, Chat::cancel_active_task)))
                 .child(el().key("composer-voice").role("button").label("开始语音输入")
                     .focusable(true).w(36.0).h(36.0).center().radius(18.0)
                     .fill(tone("#f3f3f3"))
