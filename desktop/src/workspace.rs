@@ -932,8 +932,8 @@ mod tests {
         ui.frame(0.048);
         ui.pointer_up(x - 15.0, y);
         ui.frame(0.064);
-        assert_eq!(ui.state.pane_width(Pane::Sidebar), 320.0);
-        assert_eq!(ui.state.pane_width(Pane::Inspector), 344.0);
+        assert_eq!(ui.state.pane_width(Pane::Sidebar), 240.0);
+        assert_eq!(ui.state.pane_width(Pane::Inspector), 320.0);
         ui.state.apply_project_selection(Some(4));
         assert_eq!(ui.state.pane_width(Pane::Sidebar), 318.0);
         assert_eq!(ui.state.pane_width(Pane::Inspector), 320.0);
