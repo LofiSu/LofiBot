@@ -188,11 +188,11 @@ fn icon_control(
 
 fn sidebar(chat: &Chat, theme: Theme) -> El {
     let mut roster = col().w_full().gap(5.0);
-    let pinned_avatar = el().w(72.0).h(72.0).child(main_avatar(chat, 72.0))
-        .child(el().absolute(48.0, 48.0).w(24.0).h(24.0).center().radius(12.0)
+    let pinned_avatar = el().w(56.0).h(56.0).child(main_avatar(chat, 56.0))
+        .child(el().absolute(38.0, 38.0).w(20.0).h(20.0).center().radius(10.0)
             .fill(tone("#f5a623")).child(text("★").font(type_::LABEL).color(tone("#ffffff"))));
     let pinned_bot = el().key("sidebar-pinned-bot").role("button").label("LofiBot").focusable(true)
-        .w(190.0).padding(12.0).center().gap(5.0).radius(14.0).fill(tone("#e5e5e5"))
+        .w(120.0).padding(10.0).center().gap(5.0).radius(14.0).fill(tone("#e5e5e5"))
         .child(pinned_avatar)
         .child(text("LofiBot").font(type_::BODY).color(theme.text))
         .on_press(Chat::toggle_inspector);
@@ -327,8 +327,8 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .children(chat.draft_error.or(chat.draft_save_failed.then_some("草稿保存失败。"))
                 .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
             .children(recovered_drafts(chat, theme))
-            .child(row().w_full().h(68.0).center_y().gap(10.0).px(14.0)
-                .radius(34.0).fill(tone("#ffffff")).border(1.0, tone("#e5e5e5"))
+            .child(row().w_full().h(54.0).center_y().gap(10.0).px(14.0)
+                .radius(27.0).fill(tone("#ffffff")).border(1.0, tone("#e5e5e5"))
                 .child(el().key("composer-attach").role("button").label("添加附件").focusable(true)
                     .w(40.0).h(40.0).center().radius(20.0).fill(tone("#f3f3f3"))
                     .child(text("+").font(type_::TITLE).color(theme.text_secondary)))
@@ -828,7 +828,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 .child(text("×").font(type_::TITLE).color(theme.text))
                 .on_press(|chat: &mut Chat| chat.set_inspector(false))))
         .child(col().w_full().center_y().gap(10.0).pt(36.0)
-            .child(main_avatar(chat, 112.0))
+            .child(main_avatar(chat, 64.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
         .child(tabs)
         .child(project_tabs)
