@@ -3,7 +3,9 @@ use crate::{
     ui,
 };
 use chrono::{DateTime, Datelike, Local};
-use nsh_base::{button, h_resizable, input, resizable_panel, text_view, title_bar};
+use nsh_base::{
+    MenuButtonItem, button, h_resizable, input, menu_button, resizable_panel, text_view, title_bar,
+};
 use nsh_core::element::{ClipboardWrite, ElementRef, ScrollEvent, SubmitBehavior};
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
@@ -1157,9 +1159,12 @@ fn inspector(
     let library_toolbar = computed(move || {
         state.with(|s| {
             let files = s.files.iter().filter(|entry| entry.kind == "file");
-            let media = files.clone().any(LibraryFilter::is_media);
+            let mut kinds = files.clone().filter_map(LibraryFilter::media_label);
+            let first = kinds.next();
+            let varied = kinds.any(|kind| Some(kind) != first);
+            let media = first.is_some();
             let documents = files.clone().any(|entry| !LibraryFilter::is_media(entry));
-            (media || documents, media && documents)
+            (media || documents, varied || (media && documents))
         })
     });
     nsh_core::element::view()
@@ -1415,6 +1420,7 @@ enum LibraryFilter {
     #[default]
     All,
     Media,
+    Kind(&'static str),
     Files,
 }
 
@@ -1422,6 +1428,9 @@ impl LibraryFilter {
     fn matches(self, entry: &crate::bridge::FileEntry) -> bool {
         if self == Self::All || entry.kind == "directory" {
             return true;
+        }
+        if let Self::Kind(label) = self {
+            return Self::media_label(entry) == Some(label);
         }
         Self::is_media(entry) == (self == Self::Media)
     }
@@ -1569,6 +1578,34 @@ fn library(
             }
         }
     });
+    let media_kinds = computed(move || {
+        entries.with(|files| {
+            let mut kinds = Vec::new();
+            for kind in files.iter().filter_map(LibraryFilter::media_label) {
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            kinds.sort();
+            kinds
+        })
+    });
+    effect(move || {
+        let kinds = media_kinds.get();
+        let reset = match category.get_untracked() {
+            LibraryFilter::Kind(label) => !kinds.contains(&label) || kinds.len() < 2,
+            LibraryFilter::Media => kinds.len() != 1,
+            LibraryFilter::Files => !entries.with(|files| {
+                files
+                    .iter()
+                    .any(|entry| entry.kind == "file" && !LibraryFilter::is_media(entry))
+            }),
+            LibraryFilter::All => false,
+        };
+        if reset {
+            category.set(LibraryFilter::All);
+        }
+    });
     let matching_files = computed(move || {
         let filter = query.with(|value| value.trim().to_lowercase());
         let category = if mixed_types() {
@@ -1595,6 +1632,7 @@ fn library(
     let choose_project = commands.clone();
     let parent = commands.clone();
     let more = commands.clone();
+    let search_ref = element_ref();
     let search = ui::card()
         .h(px(36.0))
         .flex_shrink_0()
@@ -1609,12 +1647,36 @@ fn library(
                 .flex_1()
                 .min_w(px(0.0))
                 .h(px(34.0))
+                .element_ref(&search_ref)
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" {
+                        query.set(String::new());
+                    }
+                })
                 .placeholder("搜索")
                 .placeholder_color(nsh_core::color::rgb(0x808080))
                 .text_size(px(13.0))
                 .value(move || query.get())
                 .on_change(move |value: &str| query.set(value.to_owned())),
-        );
+        )
+        .child(when(
+            move || query.with(|q| !q.is_empty()),
+            move || {
+                button()
+                    .accessibility_label("清除搜索")
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(11.0))
+                    .hover(|style| style.bg(ui::muted()))
+                    .on_press(move || {
+                        query.set(String::new());
+                        search_ref.focus();
+                    })
+                    .child(ui::icon_color(ui::Icon::Close, 14.0, "#808080"))
+            },
+        ));
     nsh_core::element::view()
         .flex_1()
         .min_h(px(0.0))
@@ -1627,7 +1689,8 @@ fn library(
                 .gap(px(6.0))
                 .px_2()
                 .pt(px(8.0))
-                .children(
+                .child(when(move || media_kinds.with(|k| k.len() < 2), move || {
+                    nsh_core::element::view().flex_row().gap(px(6.0)).children(
                     [
                         (LibraryFilter::All, "全部"),
                         (LibraryFilter::Media, "媒体"),
@@ -1658,6 +1721,33 @@ fn library(
                             }))
                     }),
                 )
+                }))
+                .child(when(move || media_kinds.with(|k| k.len() >= 2), move || {
+                    let label = move || match category.get() {
+                        LibraryFilter::Kind(kind) => kind,
+                        LibraryFilter::Files => "文档",
+                        _ => "全部",
+                    };
+                    menu_button()
+                        .accessibility_label("按类型筛选")
+                        .items(move || {
+                            let mut items = vec![MenuButtonItem::new("all","全部").checked(category.get() == LibraryFilter::All)];
+                            for kind in media_kinds.get() {
+                                items.push(MenuButtonItem::new(kind,kind).checked(label() == kind));
+                            }
+                            if entries.with(|files| files.iter().any(|entry| entry.kind == "file" && !LibraryFilter::is_media(entry))) {
+                                items.push(MenuButtonItem::new("files","文档").checked(category.get() == LibraryFilter::Files));
+                            }
+                            items
+                        })
+                        .on_select(move |id: &SharedString| category.set(match id.as_str() {
+                            "files" => LibraryFilter::Files,
+                            id => media_kinds.get().into_iter().find(|kind| *kind == id).map(LibraryFilter::Kind).unwrap_or_default(),
+                        }))
+                        .h(px(26.0)).px(px(10.0)).rounded(px(13.0)).flex_row().gap_1().items_center().bg(ui::muted())
+                        .child(ui::icon_color(ui::Icon::Sort, 15.0, "#686868"))
+                        .child(text(label).text_size(px(13.0)))
+                }))
                 .child(nsh_core::element::view().flex_1())
                 .child(ui::library_sort(library_options))
         }))
@@ -1924,6 +2014,10 @@ mod tests {
             thumbnail: None,
             starred: false,
         };
+        assert!(LibraryFilter::Kind("图片").matches(&file("c.PNG", 0)));
+        assert!(!LibraryFilter::Kind("图片").matches(&file("d.mp4", 0)));
+        assert!(LibraryFilter::Kind("视频").matches(&file("d.mp4", 0)));
+        assert!(LibraryFilter::Files.matches(&file("b.txt", 0)));
         let files = vec![
             file("c.PNG", 0),
             file("b.txt", 7),
