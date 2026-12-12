@@ -113,7 +113,7 @@ fn display_status(status: &str) -> String {
     } else if status == "Ready" {
         "就绪".into()
     } else if status.starts_with("Needs approval") {
-        status.replacen("Needs approval", "需要审批", 1)
+        status.replacen("Needs approval", "需要审批", 1).replace(": ", "：")
     } else if status == "Working on task" {
         "任务处理中".into()
     } else {
@@ -944,7 +944,7 @@ mod tests {
     fn status_labels_follow_the_localized_workspace_language() {
         assert_eq!(display_status("Checking model…"), "正在检查模型…");
         assert_eq!(display_status("Ready"), "就绪");
-        assert_eq!(display_status("Needs approval: review"), "需要审批: review");
+        assert_eq!(display_status("Needs approval: review"), "需要审批：review");
         assert_eq!(display_status("Working on task"), "任务处理中");
     }
 }
