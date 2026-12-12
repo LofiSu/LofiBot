@@ -118,14 +118,14 @@ pub(crate) fn view<S: 'static>(
         if ready {
             let open = conversation.clone();
             item = item.child(el().key(format!("open-task-{}", task.id)).role("button")
-                .label(format!("Open conversation for {}. {status}", task.title))
+                .label(format!("打开 {} 的会话。{status}", task.title))
                 .focusable(true).hover(theme.hover)
                 .child(text("打开会话").font(type_::LABEL).color(theme.text))
                 .on_press(move |state| open_conversation(state, &open)));
             if let Some(project) = task.workspace_project.clone() {
                 let task_id = task.id.clone();
                 item = item.child(el().key(format!("changes-task-{task_id}")).role("button")
-                    .label("View task changes").focusable(true).hover(theme.hover)
+                    .label("查看任务更改").focusable(true).hover(theme.hover)
                     .child(text("查看任务更改").font(type_::LABEL).color(theme.text))
                     .on_press(move |state| open_changes(state, &task_id, &conversation, &project)));
             }

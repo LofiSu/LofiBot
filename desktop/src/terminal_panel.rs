@@ -387,7 +387,7 @@ fn project_button(project: Option<u64>, id: impl Into<String>, title: impl Into<
 
 pub(crate) fn toggle(chat: &Chat, theme: Theme) -> Option<El> {
     (!chat.fixture && chat.selected_project.is_some())
-        .then(|| project_button(chat.terminal.project, "toggle-project-terminal", "Terminal", theme, Panel::toggle))
+        .then(|| project_button(chat.terminal.project, "toggle-project-terminal", "终端", theme, Panel::toggle))
 }
 
 pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
