@@ -107,11 +107,12 @@ export function normalize(row: SpanRow): TraceSpan {
   const spanCategory = category(row.name, kind, row.parent_id)
   const role = text(field(attributes, 'lofibot.role'))
   const cli = text(field(attributes, 'lofibot.agent_cli'))
+  const cliTurn = num(field(attributes, 'lofibot.agent_cli_turn'))
   const label = spanCategory === 'model' ? `模型 · ${model ?? row.name}`
     // A tool the external Agent ran, not one of LofiBot's own.
     : row.name === 'tool.invoke' ? `工具 · ${toolName ?? row.name}${cli && !attributes['lofibot.agent_cli_report'] ? `（${cli}）` : ''}`
       : row.name === 'agent.turn' && role ? `${ROLE_LABELS[role] ?? role} 执行回合`
-        : row.name === 'agent.cli.turn' ? `Agent CLI · ${cli ?? 'agent'} · 第 ${num(field(attributes, 'lofibot.agent_cli_turn')) ?? 1} 轮`
+        : row.name === 'agent.cli.turn' ? `Agent CLI · ${cli || '缺失'} · ${cliTurn !== undefined && Number.isSafeInteger(cliTurn) && cliTurn > 0 ? '第 ' + cliTurn + ' 轮' : '轮次缺失'}`
           : LABELS[row.name] ?? row.name
   return { id: row.span_id, parentId: row.parent_id, name: row.name, label, category: spanCategory, kind, startTime, endTime,
     durationMs: duration(startTime, endTime), status: row.status_code === 'ERROR' ? 'ERROR' : row.status_code === 'OK' ? 'OK' : 'UNSET',

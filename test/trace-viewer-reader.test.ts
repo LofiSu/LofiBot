@@ -113,3 +113,13 @@ it('orders same-millisecond steps by journal order, spans the full execution and
     expect(reader.list().traces.map(trace => [trace.id, !!trace.background])).toEqual([[claim, true], [id, false]])
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
+
+it('labels an Agent CLI turn with missing historical fields without inventing a round', () => {
+  const f = fixture()
+  f.put('old-cli', 'root', 'agent.cli.turn', {})
+  f.put('known-cli', 'root', 'agent.cli.turn', { 'lofibot.agent_cli': 'codex', 'lofibot.agent_cli_turn': 2 })
+  f.db.close()
+  const spans = new TraceReader(f.file).detail('a'.repeat(32))!.spans
+  expect(spans.find(span => span.id === 'old-cli')?.label).toBe('Agent CLI · 缺失 · 轮次缺失')
+  expect(spans.find(span => span.id === 'known-cli')?.label).toBe('Agent CLI · codex · 第 2 轮')
+})
