@@ -60,7 +60,7 @@ describe('independent durable Intake recovery',()=>{
   const result=runtime.ingest(legacy)
   expect({result,delivered:runtime.store.getDoc<Ticket>('ticket',ticketId)?.inputs.some(i=>i.triggerId===legacy.id),hasDisposition:Boolean(runtime.store.getDoc('disposition',legacy.id))}).toEqual({result:'incomplete',delivered:false,hasDisposition:false})
  })
- it('restores a persisted original plan after real Store close/reopen without rerouting to new subscription',async()=>{
+ it.each([false, true])('restores a persisted original plan after Store restart without rerouting (recovery marker: %s)',async(recoveryMarker)=>{
   let runtime=start();const home=runtime.home
   const {ticketId}=shardedTicket(runtime,'original-seed',['default'],'persist/plan')
   const follow=imTrigger({id:'persisted-follow',thread:'persist/plan',text:'follow-up'})
@@ -68,7 +68,7 @@ describe('independent durable Intake recovery',()=>{
   const plan=runtime.store.getDoc<{fanout:string[]}>('intake_route_plan',follow.id)
   expect(plan?.fanout).toContain(ticketId)
   runtime.store.deleteDoc('disposition',follow.id)
-  runtime.store.putDoc('intake_recovery',follow.id,{triggerId:follow.id,reason:'legacy-routing-plan-unavailable'})
+  if (recoveryMarker) runtime.store.putDoc('intake_recovery',follow.id,{triggerId:follow.id,reason:'legacy-routing-plan-unavailable'})
   const original=runtime.store.getDoc<Ticket>('ticket',ticketId)!;original.inputs=original.inputs.filter(i=>i.triggerId!==follow.id);runtime.store.putDoc('ticket',ticketId,original)
   await shutdown(runtime)
   runtime=freshRuntime({home,model:silentModel(),env:isolatedEnv()});runtimes.push(runtime)

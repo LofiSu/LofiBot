@@ -1,3 +1,4 @@
+import { prepareCompletion } from '../context/invocation.ts'
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createVisiblePreview } from '../env/visible-preview.ts'
@@ -76,8 +77,10 @@ export async function streamDesktopReply(input: VisibleReplyInput): Promise<stri
     }
   }, 100)
   try {
+    const prepared = prepareCompletion(input.model, { role: 'router', messages: input.messages, tools: [] })
     await input.model.streamVisible({
       messages: input.messages,
+      maxOutputTokens: prepared.maxOutputTokens,
       signal,
       onText(chunk) {
         if (!permitted() || received + chunk.length > 512 * 1024

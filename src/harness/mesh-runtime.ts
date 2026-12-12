@@ -222,10 +222,3 @@ export class WorkerPlacement {
     }
   }
 }
-
-export function registerRemoteNodes(
-  registry: RemoteMeshRegistry,
-  nodes: readonly RemoteNodeRegistration[],
-): void {
-  for (const node of nodes) registry.register(node)
-}

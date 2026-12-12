@@ -44,7 +44,7 @@ describe('tool-free visible model streaming', () => {
     await sending
     expect(seen).toEqual(['你好', '!'])
     const init = stream.fetch.mock.calls[0]?.[1]
-    expect(JSON.parse(String(init?.body))).toEqual({ model: 'demo', stream: true, messages })
+    expect(JSON.parse(String(init?.body))).toEqual({ model: 'demo', stream: true, max_tokens: 16000, messages })
     expect(init?.redirect).toBe('error')
   })
 
