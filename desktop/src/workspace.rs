@@ -812,7 +812,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 .child(text("×").font(type_::TITLE).color(theme.text))
                 .on_press(|chat: &mut Chat| chat.set_inspector(false))))
         .child(col().w_full().center_y().gap(10.0)
-            .child(main_avatar(chat, 56.0))
+            .child(main_avatar(chat, 64.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
         .child(tabs)
         .child(project_tabs)
@@ -826,7 +826,7 @@ fn resize_divider(chat: &Chat, pane: crate::settings::Pane) -> El {
         Pane::Inspector => ("resize-inspector", "调整工作区详情大小", -1.0),
     };
     let project = chat.selected_project.unwrap_or_default();
-    el().key(key).label(title).w(6.0).h_full().fill(tone("#e9e9e9")).hover(tone("#dcdcdc"))
+    el().key(key).label(title).w(1.0).h_full().fill(tone("#e9e9e9")).hover(tone("#dcdcdc"))
         .on_drag(move |chat: &mut Chat, drag, _| {
             if chat.selected_project.unwrap_or_default() != project {
                 return;
