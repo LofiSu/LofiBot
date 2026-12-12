@@ -510,7 +510,7 @@ fn project_files_panel(chat: &Chat, theme: Theme) -> El {
             .child(caption(path.to_string_lossy().into_owned()));
         match result {
             Ok(InspectionPreview::Code(_)) => {
-                let palette = session_view::palette::pal(true);
+                let palette = session_view::palette::pal(false);
                 preview = preview.grow(1.0).min_h(0.0).child(
                     inspection_preview::view(chat, palette, project_id, path, None)
                         .grow(1.0).min_h(0.0),
@@ -628,7 +628,7 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
         return panel.child(match &preview.contents {
             Ok(InspectionPreview::Code(_) | InspectionPreview::Diff(_)) => {
                 inspection_preview::view(
-                    chat, session_view::palette::pal(true), project_id, path, Some(preview.side),
+                    chat, session_view::palette::pal(false), project_id, path, Some(preview.side),
                 ).grow(1.0).min_h(0.0)
             }
             Ok(InspectionPreview::Raw(Preview::Text(contents))) if contents.is_empty() => {
@@ -890,7 +890,7 @@ pub(crate) fn view(chat: &Chat, cx: &mut Cx<Chat>) -> El {
     } else {
         workspace
     };
-    workspace.children(session_view::overlays(chat, session_view::palette::pal(true), cx))
+    workspace.children(session_view::overlays(chat, session_view::palette::pal(false), cx))
 }
 
 #[cfg(test)]
