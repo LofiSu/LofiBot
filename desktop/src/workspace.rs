@@ -711,6 +711,12 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                     .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary))))
             .child(text(chat.model.as_deref().unwrap_or("没有活动模型"))
                 .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full())
+            .child(text("语音聊天").font(type_::LABEL).color(theme.text_secondary))
+            .child(row().w_full().center_y().gap(10.0).padding(12.0).fill(tone("#ffffff"))
+                .border(1.0, tone("#e9e9e9")).radius(12.0)
+                .child(text("语音").font(type_::BODY).color(theme.text))
+                .child(el().grow(1.0))
+                .child(text("可用").font(type_::LABEL).color(theme.text_secondary)))
             .children((!chat.fixture).then(|| approval_panel(chat, theme))),
         InspectorTab::Activity => {
             let mut body = col().w_full().gap(7.0);
