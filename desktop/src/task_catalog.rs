@@ -60,6 +60,31 @@ impl TaskCatalog {
         }
         true
     }
+
+    pub(crate) fn details(&self, theme: Theme) -> El {
+        let mut list = col().w_full().gap(6.0);
+        if let Some(tasks) = &self.tasks {
+            for task in tasks.iter().take(3) {
+                let status = match task.state {
+                    TaskState::Queued => "排队中",
+                    TaskState::Running => "运行中",
+                    TaskState::Paused => "已暂停",
+                    TaskState::Approval => "需要审批",
+                    TaskState::Finished => "已完成",
+                };
+                list = list.child(row().w_full().center_y().gap(8.0).padding(10.0)
+                    .radius(10.0).fill(theme.card)
+                    .child(col().grow(1.0).gap(3.0)
+                        .child(text(task.title.clone()).font(type_::BODY).color(theme.text))
+                        .child(text(status).font(type_::LABEL).color(theme.text_secondary)))
+                    .child(text("›").font(type_::TITLE).color(theme.text_secondary)));
+            }
+        }
+        if self.tasks.as_ref().is_none_or(Vec::is_empty) {
+            list = list.child(text("暂无例行任务").font(type_::LABEL).color(theme.text_secondary));
+        }
+        col().key("recurring-tasks-card").w_full().gap(6.0).child(list)
+    }
 }
 
 pub(crate) fn view<S: 'static>(

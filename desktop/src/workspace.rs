@@ -722,6 +722,8 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     }
     let body = match chat.inspector_tab {
         InspectorTab::Details => col().w_full().gap(12.0)
+            .child(text("例行任务").font(type_::LABEL).color(theme.text_secondary))
+            .child(crate::task_catalog::TaskCatalog::details(&chat.tasks, theme))
             .child(text("电脑").font(type_::LABEL).color(theme.text_secondary))
             .child(row().key("computer-status-card").w_full().center_y().gap(10.0).padding(12.0).fill(tone("#ffffff"))
                 .border(1.0, tone("#e9e9e9")).radius(12.0)
