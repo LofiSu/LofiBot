@@ -35,9 +35,9 @@ impl BotState {
     fn label(self) -> &'static str {
         match self {
             Self::Idle => "Idle",
-            Self::Working => "Working",
-            Self::Waiting => "Needs approval",
-            Self::Done => "Completed",
+            Self::Working => "工作中",
+            Self::Waiting => "需要审批",
+            Self::Done => "已完成",
         }
     }
 }
@@ -220,7 +220,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     } else if viewing_active_project {
         chat.connection_error.as_ref().unwrap_or(&chat.status).clone()
     } else {
-        "Select a conversation in this project or start a new one.".into()
+        "请选择此项目中的会话，或新建一个会话。".into()
     };
     let input = text_input(&chat.draft, type_::BODY)
         .key("composer")
@@ -251,8 +251,8 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .children(terminal_toggle))
         .children(chat.can_load_older_history().then(|| row().w_full().center()
             .child(control("load-older-history", "加载更早消息", theme, false, Chat::load_older_history))))
-        .children(chat.history_pager.pending.is_some().then(|| row().w_full().center()
-            .child(text("Loading older messages…").font(type_::LABEL).color(theme.text_secondary))))
+            .children(chat.history_pager.pending.is_some().then(|| row().w_full().center()
+            .child(text("正在加载更早消息…").font(type_::LABEL).color(theme.text_secondary))))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
             .child(text(status)
@@ -266,7 +266,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .children(chat.history_pager.error.as_ref().map(|message| {
                 text(message.clone()).font(type_::LABEL).color(theme.text_secondary)
             }))
-            .children(chat.draft_error.or(chat.draft_save_failed.then_some("Could not save the draft."))
+            .children(chat.draft_error.or(chat.draft_save_failed.then_some("草稿保存失败。"))
                 .map(|message| text(message).font(type_::LABEL).color(theme.text_secondary)))
             .children(recovered_drafts(chat, theme))
             .child(row().w_full().h(56.0).center_y().gap(8.0).px(12.0)
@@ -280,7 +280,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                     .focusable(true).w(36.0).h(36.0).center().radius(18.0)
                     .fill(tone("#f3f3f3"))
                     .child(text("🎙").font(type_::BODY).color(theme.text_secondary)))
-                .child(el().key("send").role("button").label(if waiting { "Working…" } else if chat.requires_resend_confirmation() { "Send again" } else { "Send" })
+                .child(el().key("send").role("button").label(if waiting { "工作中…" } else if chat.requires_resend_confirmation() { "再次发送" } else { "发送" })
                     .focusable(chat.can_send()).w(42.0).h(42.0).center().radius(21.0)
                     .fill(if chat.can_send() { tone("#1fb9a6") } else { tone("#e5e5e5") })
                     .child(text(if waiting { "…" } else { "▮▮▮" }).font(type_::TITLE).color(tone("#ffffff")))
