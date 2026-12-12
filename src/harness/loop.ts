@@ -1397,6 +1397,8 @@ async function runTurnBody(input: {
       input.journal.append(input.session.id, { role: 'user', kind: 'nudge', content: recovery })
       continue
     }
+    let terminalReplySent = false
+    const batchHasDispatch = calls.some(call => call.name === 'dispatch_work')
     for (let index = 0; index < calls.length; index += 1) {
       const toolCall = calls[index]!
       const pausedBeforeTool = input.pause?.()
@@ -1458,7 +1460,10 @@ async function runTurnBody(input: {
             && 'ticketId' in result && typeof result.ticketId === 'string' && result.ticketId.length > 0
           failedDispatch = dispatched ? undefined : 'dispatch_work returned without accepting a work Ticket'
         }
-        if (toolCall.name === 'reply_user' && dispatchRecoveryPrompted && result && typeof result === 'object' && 'sent' in result && result.sent === true) failedDispatch = undefined
+        if (toolCall.name === 'reply_user' && result && typeof result === 'object' && 'sent' in result && result.sent === true) {
+          terminalReplySent = true
+          if (dispatchRecoveryPrompted) failedDispatch = undefined
+        }
       } catch (error) {
         readImage = undefined
         content = redact(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
@@ -1476,6 +1481,7 @@ async function runTurnBody(input: {
       })
       if (verification) input.journal.append(input.session.id, { ...verification })
     }
+    if (terminalReplySent && !batchHasDispatch) return
   }
   const exhausted = `Agent step limit reached (${maxSteps}) for session ${input.session.id}; task remains unfinished. Resume from the retained journal.`
   input.metrics.increment('agent.step_limit')

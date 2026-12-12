@@ -51,6 +51,24 @@ test('allows a delivered failure explanation after recovery without replaying a 
   } finally { vi.restoreAllMocks(); await runtime.finish(); fs.rmSync(home, { recursive: true, force: true }) }
 })
 
+test('stops the Router turn after a successful standalone reply_user', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-reply-terminal-'))
+  const runtime = Runtime.create({ home, model: new ScriptedModel(() => ({ text: 'Done' })) })
+  const tools = runtime['tools']
+  let calls = 0
+  const model = new ScriptedModel(() => {
+    calls++
+    if (calls === 1) return { toolCalls: [{ id: 'reply', name: 'reply_user', args: { text: '4' } }] }
+    throw new Error('the Router must not call the model after reply_user')
+  })
+  const invoke = vi.spyOn(tools, 'invoke').mockResolvedValue({ sent: true })
+  try {
+    await runTurn({ model, tools, journal: new SessionJournal(path.join(home, 'sessions'), runtime.store, () => {}), metrics: runtime.metrics, redact: String, log: () => {}, session: { id: 'router', role: 'router' }, prompt: 'Answer 2+2' })
+    expect(calls).toBe(1)
+    expect(invoke).toHaveBeenCalledOnce()
+  } finally { vi.restoreAllMocks(); await runtime.finish(); fs.rmSync(home, { recursive: true, force: true }) }
+})
+
 
 test('a resolved non-dispatch decision cannot clear an unfinished dispatch', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-dispatch-recovery-'))
