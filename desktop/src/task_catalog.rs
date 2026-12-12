@@ -72,12 +72,25 @@ impl TaskCatalog {
                     TaskState::Approval => "需要审批",
                     TaskState::Finished => "已完成",
                 };
-                list = list.child(row().w_full().center_y().gap(8.0).padding(10.0)
-                    .radius(10.0).fill(theme.card)
+                let enabled = !matches!(task.state, TaskState::Paused | TaskState::Finished);
+                list = list.child(row().w_full().center_y().gap(10.0).padding(10.0)
+                    .radius(12.0).fill(theme.card)
+                    .child(el().w(24.0).h(24.0).center().radius(12.0)
+                        .fill(theme.control_off)
+                        .child(text("◷").font(type_::BODY).color(theme.text_secondary)))
                     .child(col().grow(1.0).gap(3.0)
                         .child(text(task.title.clone()).font(type_::BODY).color(theme.text))
                         .child(text(status).font(type_::LABEL).color(theme.text_secondary)))
-                    .child(text("›").font(type_::TITLE).color(theme.text_secondary)));
+                    .child(el().key(format!("task-enabled-{}", task.id)).role("switch")
+                        .label(format!("{} {}", task.title, if enabled { "已启用" } else { "已暂停" }))
+                        .focusable(false).w(36.0).h(22.0).padding(2.0).radius(11.0)
+                        .fill(if enabled {
+                            rune::color::hex("#2f80ed").expect("task switch uses a valid color")
+                        } else {
+                            theme.control_off
+                        })
+                        .child(el().w(18.0).h(18.0).radius(9.0)
+                            .fill(rune::color::hex("#ffffff").expect("task switch knob uses a valid color")))));
             }
         }
         if self.tasks.as_ref().is_none_or(Vec::is_empty) {
