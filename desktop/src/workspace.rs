@@ -371,16 +371,16 @@ fn approval_panel(chat: &Chat, theme: Theme) -> El {
     }
     for item in &chat.approvals.continuations {
         let decision = match item.decision {
-            ContinuationDecision::Approved => "Approved",
-            ContinuationDecision::Denied => "Denied",
-            ContinuationDecision::Dismissed => "Dismissed",
+            ContinuationDecision::Approved => "已批准",
+            ContinuationDecision::Denied => "已拒绝",
+            ContinuationDecision::Dismissed => "已忽略",
         };
         let status = match item.state {
-            ContinuationState::Queued => "Continuation queued",
-            ContinuationState::Retrying => "Continuation awaiting retry",
-            ContinuationState::Running => "Continuation running",
-            ContinuationState::Completed => "Approval processing finished",
-            ContinuationState::Failed => "Approval processing failed",
+            ContinuationState::Queued => "续跑已排队",
+            ContinuationState::Retrying => "续跑等待重试",
+            ContinuationState::Running => "续跑进行中",
+            ContinuationState::Completed => "审批处理完成",
+            ContinuationState::Failed => "审批处理失败",
         };
         panel = panel.child(col().key(format!("continued-{}-{}", item.task_id, item.approval_id))
             .w_full().gap(6.0).padding(9.0).radius(9.0).fill(tone("#f1f1f1"))
