@@ -316,17 +316,17 @@ fn approval_panel(chat: &Chat, theme: Theme) -> El {
     let available = !chat.approvals.unavailable && !chat.busy && !chat.checking_model
         && chat.approvals.pending.is_none() && chat.project_events.is_none();
     let mut panel = col().key("approval-panel").w_full().gap(8.0)
-        .child(text("Approvals").font(type_::LABEL).color(theme.text_secondary));
+        .child(text("审批").font(type_::LABEL).color(theme.text_secondary));
     if let Some(notice) = &chat.approvals.notice {
         panel = panel.child(text(notice.clone()).font(type_::LABEL).color(theme.text).w_full());
     }
     if chat.approvals.pending.is_some() {
-        panel = panel.child(text("Updating approvals…").font(type_::LABEL).color(theme.text_secondary));
+        panel = panel.child(text("正在更新审批…").font(type_::LABEL).color(theme.text_secondary));
     } else if chat.approvals.loaded && chat.approvals.entries.is_empty() {
-        panel = panel.child(text("No pending approvals").font(type_::LABEL).color(theme.text_secondary));
+        panel = panel.child(text("没有待处理审批").font(type_::LABEL).color(theme.text_secondary));
     }
     if available {
-        panel = panel.child(control("refresh-approvals", "Refresh", theme, false, Chat::refresh_approvals));
+        panel = panel.child(control("refresh-approvals", "刷新", theme, false, Chat::refresh_approvals));
     }
     for approval in &chat.approvals.entries {
         let mut card = col().key(format!("approval-{}", approval.approval_id))
