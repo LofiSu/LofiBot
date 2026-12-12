@@ -252,6 +252,23 @@ it('classifies a Router update before Worker completion as progress, leaving one
   } finally { await shutdown(runtime); fs.rmSync(runtime.home, { recursive: true, force: true }) }
 })
 
+it('keeps an explicitly requested Worker update as progress when the CLI text ends with a full stop', async () => {
+  const runtime = freshRuntime({ model: new ScriptedModel(() => ({ text: 'done' })), env: {}, jobDelayMs: 0 })
+  const trigger = cliTrigger({ id: 'cli-worker-punctuation', text: 'modify the repository and run tests.' })
+  runtime.engine.receive(trigger)
+  const ticketId = runtime.engine.decide(trigger.id, { kind: 'accept', title: 'worker task', scope: trigger.text, strength: 'explicit', reason: 'test' }).ticketId!
+  const ticket = runtime.store.getDoc<Ticket>('ticket', ticketId)!
+  runtime.engine.assignmentStarted(ticketId, ticket.assignments[0]!.id, `worker_${ticketId}`)
+  try {
+    await withSessionRole('router', () => runtime['tools'].invoke({ id: 'worker-update', name: 'reply_user', args: {
+      ticketId, text: 'I will modify the repository and run tests.', purpose: 'progress',
+    } }, { sessionId: 'router', role: 'router' }))
+    const reply = runtime.store.listReplies().find(item => item.ticketId === ticketId && item.text === 'I will modify the repository and run tests.')
+    expect(reply).toMatchObject({ purpose: 'progress', text: 'I will modify the repository and run tests.' })
+    expect(runtime.store.getDoc<Ticket>('ticket', ticketId)?.ended).toBeUndefined()
+  } finally { await shutdown(runtime); fs.rmSync(runtime.home, { recursive: true, force: true }) }
+})
+
 it('keeps a gate-held report internal even if the Router model would otherwise call reply_user', async () => {
   const { runtime, ticketId, report, modelCalls } = await fixture()
   try {

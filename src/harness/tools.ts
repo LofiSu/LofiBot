@@ -766,8 +766,11 @@ function mainAgentTools(
             return owner ? store.getDoc<Trigger>('trigger', owner.originTriggerId) : undefined
           })()
           : undefined
+        // The Router's explicit purpose is authoritative. Punctuation is not
+        // sufficient evidence that a CLI-origin ticket is a direct answer,
+        // since Worker requests commonly end with a full stop.
         const directQuestion = !delivery && origin?.source === 'cli'
-          && /[?？。.!！]$/.test(origin.text.trim())
+          && requestedPurpose === 'answer'
         const activeAssignment = !delivery && (() => {
           const ticket = store.getDoc<Ticket>('ticket', ticketId)
           return Boolean(ticket && !ticket.ended && (ticket.assignments?.length ?? 0) > 0)
