@@ -225,8 +225,8 @@ fn compact_find_bar(palette: &Pal, key: &str, input: &TextEdit, count: usize, in
     let toolbar = key.to_owned();
     let style = TextStyle::new(12.0, 450.0);
     let field = text_input(input, style).key("inspection-find-input")
-        .single_line().spellcheck(false).label("Find in preview")
-        .placeholder("Find", palette.faint).color(palette.text)
+        .single_line().spellcheck(false).label("在预览中查找")
+        .placeholder("查找", palette.faint).color(palette.text)
         .grow(1.0).shrink().min_w(0.0).h(28.0).px(5.0)
         .on_edit(move |chat: &mut Chat| find_edit(chat, &edit))
         .on_input_change(move |chat: &mut Chat, tx| find_changed(chat, &changed, tx))
@@ -276,9 +276,9 @@ fn compact_find_bar(palette: &Pal, key: &str, input: &TextEdit, count: usize, in
         .child(field)
         .child(row().w_full().center_y().gap(4.0)
             .child(text(matches).key("inspection-find-count").font(style).color(palette.faint).grow(1.0))
-            .child(button("inspection-find-prev", "Previous match", "↑", Some(false)))
-            .child(button("inspection-find-next", "Next match", "↓", Some(true)))
-            .child(button("inspection-find-close", "Close find", "×", None)))
+        .child(button("inspection-find-prev", "上一个匹配项", "↑", Some(false)))
+        .child(button("inspection-find-next", "下一个匹配项", "↓", Some(true)))
+        .child(button("inspection-find-close", "关闭查找", "×", None)))
 }
 
 fn keyboard_scope(chat: &Chat, palette: &Pal, target: Target, content: El) -> El {
@@ -292,7 +292,7 @@ fn keyboard_scope(chat: &Chat, palette: &Pal, target: Target, content: El) -> El
     };
     let bar = find.map(|(input, count, index)| compact_find_bar(palette, &key, input, count, index));
     col().key(format!("{key}-keyboard")).w_full().grow(1.0).min_h(0.0)
-        .label("Code preview").focusable(true)
+        .label("代码预览").focusable(true)
         .on_key(move |chat: &mut Chat, event, tx| {
             if tx.focused() == Some("inspection-find-input") && DefaultKeys.is_find(event, tx) {
                 return false;
