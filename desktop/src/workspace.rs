@@ -705,7 +705,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     let body = match chat.inspector_tab {
         InspectorTab::Details => col().w_full().gap(16.0)
             .child(text("电脑").font(type_::LABEL).color(theme.text_secondary))
-            .child(row().w_full().center_y().gap(10.0).padding(12.0).fill(tone("#ffffff"))
+            .child(row().key("computer-status-card").w_full().center_y().gap(10.0).padding(12.0).fill(tone("#ffffff"))
                 .border(1.0, tone("#e9e9e9")).radius(12.0)
                 .child(el().w(48.0).h(48.0).center().radius(10.0).fill(tone("#eeeeee"))
                     .child(text("•••").font(type_::TITLE).color(tone("#9a9a9a"))))
@@ -715,7 +715,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(text(chat.model.as_deref().unwrap_or("没有活动模型"))
                 .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full())
             .child(text("语音聊天").font(type_::LABEL).color(theme.text_secondary))
-            .child(row().w_full().center_y().gap(10.0).padding(12.0).fill(tone("#ffffff"))
+            .child(row().key("voice-status-card").w_full().center_y().gap(10.0).padding(12.0).fill(tone("#ffffff"))
                 .border(1.0, tone("#e9e9e9")).radius(12.0)
                 .child(text("语音").font(type_::BODY).color(theme.text))
                 .child(el().grow(1.0))
@@ -913,6 +913,8 @@ mod tests {
         assert!(ui.find("inspector-share").is_some());
         assert!(ui.find("inspector-settings").is_some());
         assert!(ui.find("active-model").is_some());
+        assert!(ui.find("computer-status-card").is_some());
+        assert!(ui.find("voice-status-card").is_some());
         assert!(ui.find("send").is_some());
     }
 }
