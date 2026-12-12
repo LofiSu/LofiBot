@@ -732,7 +732,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                     .child(text("Bot 的电脑").font(type_::BODY).color(theme.text))
                     .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary)))
                 .child(el().grow(1.0))
-                .child(el().w(48.0).h(48.0).center().radius(10.0).fill(tone("#eeeeee"))
+                .child(el().w(96.0).h(64.0).center().radius(10.0).fill(tone("#eeeeee"))
                     .child(text("•••").font(type_::TITLE).color(tone("#9a9a9a"))))
             .child(text(chat.model.as_deref().unwrap_or("没有活动模型"))
                 .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full())
@@ -741,7 +741,8 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 .border(1.0, tone("#e9e9e9")).radius(12.0)
                 .child(text("语音").font(type_::BODY).color(theme.text))
                 .child(el().grow(1.0))
-                .child(text("可用").font(type_::LABEL).color(theme.text_secondary)))
+                .child(el().h(32.0).center_y().px(10.0).radius(8.0).fill(tone("#f6f6f6"))
+                    .child(text("声音⌄").font(type_::LABEL).color(theme.text_secondary))))
             .children((!chat.fixture).then(|| approval_panel(chat, theme))),
         InspectorTab::Activity => {
             let mut body = col().w_full().gap(7.0);
@@ -805,10 +806,10 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         .child(row().w_full().center_y().gap(8.0)
             .child(el().grow(1.0))
             .child(el().key("inspector-share").role("button").label("分享").focusable(true)
-                .w(38.0).h(38.0).center().radius(19.0)
+                .w(86.0).h(40.0).center().radius(20.0)
                 .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
                 .hover(tone("#f5f5f5"))
-                .child(text("↗").font(type_::TITLE).color(theme.text)))
+                .child(text("分享").font(type_::BODY).color(theme.text)))
             .child(round_control("inspector-settings", "⚙", |chat| chat.set_inspector_tab(InspectorTab::Settings)))
             .child(el().key("close-details").role("button").label("关闭").focusable(true)
                 .w(38.0).h(38.0).center().radius(19.0)
