@@ -40,7 +40,7 @@ impl TaskCatalog {
             self.pending = Some(request_id);
             self.error = None;
         } else {
-            self.error = Some("Could not request desktop tasks.".into());
+            self.error = Some("无法请求桌面任务。".into());
         }
         true
     }
