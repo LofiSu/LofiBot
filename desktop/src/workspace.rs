@@ -247,7 +247,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         .child(row().w_full().center_y().gap(8.0).padding(6.0)
             .radius(24.0).fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
             .child(main_avatar(chat, 32.0))
-            .child(control("sidebar-projects", "连接项目", theme, chat.projects_open,
+            .child(control("sidebar-projects", "连接应用", theme, chat.projects_open,
                 |chat| chat.projects_open = !chat.projects_open).grow(1.0)))
 }
 
