@@ -262,8 +262,14 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
                     .w_full().h_full().center_y()
                     .child(row().w_full().center_y().gap(8.0)
                         .child(text("连接应用").font(type_::BODY).color(theme.text))
-                        .child(text("◈ 31 N").font(type_::LABEL).color(theme.text_secondary)))
-                    .on_press(|chat: &mut Chat| chat.projects_open = !chat.projects_open))))
+                        .child(row().gap(3.0)
+                            .child(el().w(18.0).h(18.0).center().radius(4.0).fill(tone("#f0f4ff"))
+                                .child(text("◈").font(type_::LABEL).color(tone("#4285f4"))))
+                            .child(el().w(18.0).h(18.0).center().radius(4.0).fill(tone("#e8f5e9"))
+                                .child(text("31").font(type_::LABEL).color(tone("#34a853"))))
+                            .child(el().w(18.0).h(18.0).center().radius(4.0).fill(tone("#f3f0ff"))
+                                .child(text("N").font(type_::LABEL).color(tone("#5e35b1")))))
+                    .on_press(|chat: &mut Chat| chat.projects_open = !chat.projects_open)))))
 }
 
 fn conversation(chat: &Chat, theme: Theme) -> El {
