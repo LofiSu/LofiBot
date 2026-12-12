@@ -244,11 +244,13 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .placeholder("搜索会话", theme.text_secondary).color(theme.text).h(36.0).px(12.0)
             .radius(18.0).fill(tone("#ffffff")).on_edit(|chat: &mut Chat| &mut chat.search)))
         .child(roster.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
-        .child(row().w_full().center_y().gap(8.0).padding(6.0)
-            .radius(24.0).fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
-            .child(main_avatar(chat, 32.0))
-            .child(control("sidebar-projects", "连接应用", theme, chat.projects_open,
-                |chat| chat.projects_open = !chat.projects_open).grow(1.0)))
+        .child(row().w_full().center_y().gap(10.0)
+            .child(main_avatar(chat, 42.0))
+            .child(row().grow(1.0).h(48.0).center_y().px(14.0)
+                .radius(24.0).fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
+                .child(el().key("sidebar-projects").role("button").label("连接应用").focusable(true)
+                    .w_full().h_full().center_y().child(text("连接应用").font(type_::BODY).color(theme.text))
+                    .on_press(|chat: &mut Chat| chat.projects_open = !chat.projects_open))))
 }
 
 fn conversation(chat: &Chat, theme: Theme) -> El {
