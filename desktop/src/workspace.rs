@@ -743,7 +743,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                     .child(text(chat.state.label()).font(type_::LABEL).color(theme.text_secondary)))
                 .child(el().grow(1.0))
                 .child(el().w(96.0).h(64.0).center().radius(10.0).fill(tone("#eeeeee"))
-                    .child(text("•••").font(type_::TITLE).color(tone("#9a9a9a"))))
+                    .child(text("•••").font(type_::TITLE).color(tone("#9a9a9a")))))
             .child(text(chat.model.as_deref().unwrap_or("没有活动模型"))
                 .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full())
             .child(text("语音聊天").font(type_::LABEL).color(theme.text_secondary))
