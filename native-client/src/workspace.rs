@@ -1480,6 +1480,19 @@ fn library(
 ) -> impl IntoElement {
     let query = signal(String::new());
     let category = signal(LibraryFilter::All);
+    let preview_trigger = signal(None::<ElementRef>);
+    let preview_open = computed(move || state.with(|s| s.image_preview.is_some()));
+    effect(move || {
+        if !preview_open.get() {
+            if let Some(trigger) = preview_trigger.get_untracked() {
+                preview_trigger.set(None);
+                spawn(async move {
+                    next_frame().await;
+                    trigger.focus();
+                });
+            }
+        }
+    });
     let entries = computed(move || {
         state.with(|s| {
             s.files
@@ -1699,7 +1712,9 @@ fn library(
                                             let commands = commands.clone();
                                             let star_commands = commands.clone();
                                             let starred = move || entry.with(|file| file.starred);
+                                            let trigger = element_ref();
                                             let preview = button()
+                                                .element_ref(&trigger)
                                                 .accessibility_label(move || entry.with(|file| {
                                                     Some(SharedString::from(library_file_label(file, Local::now().timestamp())))
                                                 }))
@@ -1718,6 +1733,7 @@ fn library(
                                                             state.update(|s| s.dismiss_preview());
                                                             Some(Request::Browse(file.path.clone()))
                                                         } else {
+                                                            preview_trigger.set(Some(trigger.clone()));
                                                             state.update(|s| {
                                                                 let _ = commands.send(s.request_preview(file.path.clone()));
                                                             });
