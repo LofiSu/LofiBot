@@ -1227,7 +1227,7 @@ fn inspector(
                         nsh_core::element::view()
                             .absolute()
                             .right(px(8.0))
-                            .child(ui::library_sort(library_options))
+                            .child(ui::library_sort(library_options, || false))
                     },
                 )),
         )
@@ -1463,6 +1463,7 @@ fn library_groups(
     mut files: Vec<crate::bridge::FileEntry>,
     options: ui::LibraryOptions,
     today: chrono::NaiveDate,
+    single_category: Option<&'static str>,
 ) -> Vec<(&'static str, Vec<crate::bridge::FileEntry>)> {
     let names = options.by_name.then(|| {
         use icu_collator::{
@@ -1511,7 +1512,9 @@ fn library_groups(
         }
         let label = if file.starred {
             "已加星标"
-        } else if options.by_type {
+        } else if let Some(label) = single_category.filter(|_| options.by_name) {
+            label
+        } else if single_category.is_none() && options.by_type {
             if file.kind == "directory" {
                 "文件夹"
             } else {
@@ -1642,7 +1645,14 @@ fn library(
                 })
                 .cloned()
                 .collect();
-            library_groups(files, options, Local::now().date_naive())
+            let single_category = match category {
+                LibraryFilter::All if mixed_types() => None,
+                LibraryFilter::All if !media_kinds.get().is_empty() => Some("媒体"),
+                LibraryFilter::Media => Some("媒体"),
+                LibraryFilter::Kind(label) => Some(label),
+                _ => Some("文件"),
+            };
+            library_groups(files, options, Local::now().date_naive(), single_category)
         })
     });
     let empty = computed(move || {
@@ -1769,7 +1779,7 @@ fn library(
                         .child(text(label).text_size(px(13.0)))
                 }))
                 .child(nsh_core::element::view().flex_1())
-                .child(ui::library_sort(library_options))
+                .child(ui::library_sort(library_options, move || category.get() == LibraryFilter::All))
         }))
         .child(when(empty, || nsh_core::element::view().flex_1()))
         .child(when(
@@ -2049,7 +2059,7 @@ mod tests {
             ascending: true,
             ..Default::default()
         };
-        let groups = library_groups(files.clone(), options, today);
+        let groups = library_groups(files.clone(), options, today, None);
         assert_eq!(
             groups.iter().map(|g| g.0).collect::<Vec<_>>(),
             ["今天", "本周", "更早"]
@@ -2062,9 +2072,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["A.png", "c.PNG"]
         );
+        let single = library_groups(files.clone(), options, today, Some("文件"));
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].0, "文件");
+        assert_eq!(
+            single[0]
+                .1
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["A.png", "b.txt", "c.PNG", "d.mp4"]
+        );
         options.by_type = true;
         options.dates.week = true;
-        let groups = library_groups(files.clone(), options, today);
+        let groups = library_groups(files.clone(), options, today, None);
         assert_eq!(
             groups
                 .iter()
@@ -2074,7 +2095,7 @@ mod tests {
         );
         options.dates.earlier = true;
         let count = |options| {
-            library_groups(files.clone(), options, today)
+            library_groups(files.clone(), options, today, None)
                 .iter()
                 .map(|(_, rows)| rows.len())
                 .sum::<usize>()
@@ -2085,7 +2106,7 @@ mod tests {
         options.dates.week = false;
         assert_eq!(count(options), 3);
         options.dates.today = false;
-        let groups = library_groups(files, options, today);
+        let groups = library_groups(files, options, today, None);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].1[0].name, "b.txt");
     }
@@ -2114,7 +2135,7 @@ mod tests {
                 ascending,
                 ..Default::default()
             };
-            library_groups(files.to_vec(), options, today)
+            library_groups(files.to_vec(), options, today, None)
                 .into_iter()
                 .flat_map(|(_, rows)| rows.into_iter().map(|file| file.name))
                 .collect::<Vec<_>>()
@@ -2152,7 +2173,7 @@ mod tests {
             ..Default::default()
         };
         let labels = |files: Vec<_>, options| {
-            library_groups(files, options, today)
+            library_groups(files, options, today, None)
                 .into_iter()
                 .map(|(label, rows)| (label, rows.len()))
                 .collect::<Vec<_>>()
