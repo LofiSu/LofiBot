@@ -1,3 +1,4 @@
+import { isLoopbackHostname } from '../shared/network.ts'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -44,11 +45,7 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 }
 
 export function isLoopbackHost(host: string): boolean {
-  const normalized = host.trim().toLowerCase()
-  return normalized === '127.0.0.1'
-    || normalized === 'localhost'
-    || normalized === '::1'
-    || normalized === '[::1]'
+  return isLoopbackHostname(host.trim())
 }
 
 export interface SnapshotTicket {

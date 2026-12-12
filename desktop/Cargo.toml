@@ -15,6 +15,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "b1878e630d1f57b466084dc7af9e9fd0c2774f8b" }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]

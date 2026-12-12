@@ -55,6 +55,28 @@ describe('router prompt', () => {
     expect(prompt).not.toContain('message=')
   })
 
+  it('explains that the Worker can read a spilled instruction without asking the user to resend it', () => {
+    const guidance = 'Do not ask the user to resend it just because the title is abbreviated.'
+    expect(routerPromptFor(ticket({ spillId: 'spill_2' }))).toContain(guidance)
+    expect(routerPromptFor(ticket())).not.toContain(guidance)
+  })
+
+  it('tells the Router to deliver only reports authorized by the harness', () => {
+    const prompt = systemPrompt('router')
+    expect(prompt).toContain('For a REPORT marked deliver=true by the harness, call reply_user once')
+    expect(prompt).toContain('For a REPORT marked deliver=false, keep it internal.')
+    expect(prompt).toContain('Handle separately issued owner clarification requests through the existing approval flow.')
+    expect(systemPrompt('worker')).toContain('call request_approval with clarification=true and the exact question before ending the task')
+    expect(systemPrompt('worker')).toContain('If a normal (non-speculative) ticket is blocked')
+    expect(systemPrompt('worker')).toContain('For a speculative ticket, report what you tried and what is blocked without requesting owner clarification.')
+  })
+
+  it('does not treat a progress report as a reason to stop a Worker', () => {
+    const prompt = systemPrompt('router')
+    expect(prompt).toContain('A progress report or a successful tool call does not complete the assignment.')
+    expect(prompt).toContain('Wait for a verified report or a genuine blocker.')
+  })
+
   it('does not mark a group chat as a direct conversation', () => {
     const group = ticket({
       threadKeys: ['imessage:group:g1'],

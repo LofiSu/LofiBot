@@ -30,15 +30,15 @@ export class Replies {
     this.send(ticket, text, 'result')
   }
 
-  send(ticket: Ticket, text: string, purpose: string, threadKey?: string): void {
+  send(ticket: Ticket, text: string, purpose: string, threadKey?: string, previewId?: string): void {
     if (!maySurface(ticket.speculative, ticket.speculative ? false : undefined)) {
       this.host.log(`[speculate] reply held ticketId=${ticket.id} purpose=${purpose}`)
       return
     }
-    this.host.repo.atomic(() => this.enqueue(ticket, text, purpose, threadKey))
+    this.host.repo.atomic(() => this.enqueue(ticket, text, purpose, threadKey, previewId))
   }
 
-  private enqueue(ticket: Ticket, text: string, purpose: string, threadKey?: string): void {
+  private enqueue(ticket: Ticket, text: string, purpose: string, threadKey?: string, previewId?: string): void {
     const marker = wakeMarker(ticket)
     if (marker && !text.trim()) return
     const ref = channelFor(ticket, threadKey)
@@ -115,7 +115,8 @@ export class Replies {
       this.host.repo.addReply(row)
       // The CLI channel is local stdout; there is no remote hop to wait for.
       if (channel === 'cli') {
-        this.host.repo.markReplySent(row.id)
+        if (desktop) this.host.repo.markDesktopReplySent(row.id, thread, previewId)
+        else this.host.repo.markReplySent(row.id)
         this.host.log(`[channel] norm=${channel} ticketId=${ticket.id} purpose=${label} local-sent`)
         this.host.log(`[reply] purpose=${label} ticketId=${ticket.id} channel=${channel} thread=${thread} text=${part.replace(/\s+/g, ' ')}`)
         continue

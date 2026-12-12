@@ -1119,8 +1119,16 @@ it('replays a clarification whose approval committed before its tool result on b
   const messages = history.filter(entry => entry.role) as ModelMessage[]
   expect(messages.map(entry => [entry.role, entry.toolCallId])).toEqual([
     ['user', undefined], ['assistant', undefined], ['tool', 'first'], ['tool', 'question-1'],
+    ['tool', 'wrong-question'], ['tool', 'other-tool'],
   ])
-  const recovered = messages.at(-1)!.content
+  for (const id of ['wrong-question', 'other-tool']) {
+    const unknown = JSON.parse(messages.find(entry => entry.toolCallId === id)!.content)
+    expect(unknown).toMatchObject({ error: true, interrupted: true, outcomeUnknown: true, requiresReconciliation: true })
+    expect(unknown).not.toHaveProperty('answer')
+    expect(unknown).not.toHaveProperty('deferredOutcome')
+    expect(unknown).not.toHaveProperty('approvalId')
+  }
+  const recovered = messages.find(entry => entry.toolCallId === 'question-1')!.content
   expect(JSON.parse(recovered)).toMatchObject({
     approvalId: result.approvalId, deferredOutcome: 'answered', answer: 'LofiBot',
   })
@@ -1139,15 +1147,17 @@ it('replays a clarification whose approval committed before its tool result on b
   }
   const openAI = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))
   const anthropic = JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))
-  expect(openAI.messages[1].tool_calls.map((call: { id: string }) => call.id)).toEqual(['first', 'question-1'])
+  expect(openAI.messages[1].tool_calls.map((call: { id: string }) => call.id)).toEqual(['first', 'question-1', 'wrong-question', 'other-tool'])
   expect(openAI.messages.slice(2)).toEqual([
     { role: 'tool', tool_call_id: 'first', content: 'prior result' },
     { role: 'tool', tool_call_id: 'question-1', content: recovered },
+    ...messages.filter(entry => ['wrong-question', 'other-tool'].includes(entry.toolCallId ?? '')).map(entry => ({ role: 'tool', tool_call_id: entry.toolCallId, content: entry.content })),
   ])
-  expect(anthropic.messages[1].content.map((call: { id: string }) => call.id)).toEqual(['first', 'question-1'])
+  expect(anthropic.messages[1].content.map((call: { id: string }) => call.id)).toEqual(['first', 'question-1', 'wrong-question', 'other-tool'])
   expect(anthropic.messages[2].content).toEqual([
     { type: 'tool_result', tool_use_id: 'first', content: 'prior result' },
     { type: 'tool_result', tool_use_id: 'question-1', content: recovered },
+    ...messages.filter(entry => ['wrong-question', 'other-tool'].includes(entry.toolCallId ?? '')).map(entry => ({ type: 'tool_result', tool_use_id: entry.toolCallId, content: entry.content })),
   ])
 })
 

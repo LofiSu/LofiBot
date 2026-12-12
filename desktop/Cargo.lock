@@ -119,6 +119,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -1829,13 +1830,14 @@ dependencies = [
 name = "lofibot-desktop"
 version = "0.1.0"
 dependencies = [
- "opencode-code-view",
  "filedescriptor",
+ "opencode-code-view",
  "opencode-kit",
  "portable-pty",
  "rune",
  "rune-kit",
  "rune-knobs",
+ "rune-notify",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -3383,6 +3385,22 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=b1878e630d1f57b466084dc7af9e9fd0c2774f8b#b1878e630d1f57b466084dc7af9e9fd0c2774f8b"
 
 [[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=b1878e630d1f57b466084dc7af9e9fd0c2774f8b#b1878e630d1f57b466084dc7af9e9fd0c2774f8b"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "block2 0.6.2",
+ "futures-lite",
+ "objc2 0.6.5",
+ "windows",
+ "windows-core",
+ "windows-registry",
+ "zbus",
+]
+
+[[package]]
 name = "rune-parts"
 version = "0.0.0"
 source = "git+https://github.com/anomalyco/opencode-rune?rev=b56739b1f6bdcf69701a4201cd0cedfbd108fa09#b56739b1f6bdcf69701a4201cd0cedfbd108fa09"
@@ -4168,7 +4186,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",

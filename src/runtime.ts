@@ -1,4 +1,7 @@
-import { createHash } from 'node:crypto'
+import { resolveContextBudget } from './context/budget.ts'
+import type { ContextBudgetConfig } from './context/types.ts'
+import { createAgentTracing, type AgentTracing } from './harness/tracing.ts'
+import { randomUUID, createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
 import path from 'node:path'
@@ -53,6 +56,8 @@ import {
   loadBrowserErrands,
   type BrowserErrandConfig,
 } from './env/browser-errands.ts'
+import { desktopPreviewScope, streamDesktopReply } from './harness/desktop-reply-preview.ts'
+import { sendResidentPreview, type DesktopPreviewLease } from './harness/resident-desktop-preview.ts'
 import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
@@ -73,7 +78,7 @@ import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
 import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
 import { SkillRegistry } from './env/skills.ts'
 import { persistToolPermissions, preflightToolPermissions, storedRestrictedToolPermissions } from './harness/tool-permissions.ts'
-import { ToolRegistry } from './harness/tools.ts'
+import { ToolRegistry, type ToolSession } from './harness/tools.ts'
 import {
   loadConnectorConfig,
   normalizeConnectorConfig,
@@ -95,11 +100,12 @@ import {
 } from './ingress/policy.ts'
 import { RouterShardRegistry, type RouterShard } from './ingress/shards.ts'
 import { INLINE_LIMIT, inlineOrSpill } from './memory/recall.ts'
-import { DEFAULT_EMBEDDING_FLOOR, HashedEmbedding, type EmbeddingPort } from './memory/embedding.ts'
+import { DEFAULT_EMBEDDING_FLOOR, type EmbeddingPort } from './memory/embedding.ts'
+import { embeddingFromEnv } from './memory/http-embedding.ts'
 import { refsForTrigger, triggerRef } from './memory/graph.ts'
 import { AutoDream } from './memory/auto-dream.ts'
 import { SessionMemory } from './memory/tools.ts'
-import { SpillBackedLongTermMemory } from './memory/long-term.ts'
+import { SpillBackedLongTermMemory, type LongTermMemoryEntry } from './memory/long-term.ts'
 import { Metrics } from './metrics/metrics.ts'
 import { A2ARouter, type A2ADelivery, type A2AEnvelope } from './channels/a2a.ts'
 import { LifecycleBus } from './core/lifecycle.ts'
@@ -129,6 +135,7 @@ export type { NativeBugFixOptions, NativeBugFixSelection } from './core/workflow
 
 export interface RuntimeOptions {
   home: string
+  contextBudget?: Partial<ContextBudgetConfig>
   model?: Model
   /** Per-role overrides (T07/T10). Live mode also reads LOFIBOT_ROUTER_MODEL etc. */
   models?: Partial<Record<'router' | 'worker' | 'watchdog', Model>>
@@ -500,6 +507,69 @@ export function loadRuntimeFillVault(
   return loadFillVault(filePath)
 }
 
+/** Resolve legacy hybrid memory only from live, fully authorized source Tickets.
+ * Compaction never writes to this index. Summaries remain unverified reference data. */
+export function recallScopedContextMemory(
+  store: Store, memory: SpillBackedLongTermMemory, session: ToolSession, query: string,
+): string[] {
+  if (session.role !== 'worker' || !session.ticketId
+    || session.sessionId !== workerSessionId(session.ticketId) || !query.trim()) return []
+  return store.atomic(() => {
+    const current = store.getDoc<Ticket>('ticket', session.ticketId!)
+    if (!current || current.id !== session.ticketId || current.speculative || current.ended?.silent) return []
+    const threads = new Set(current.threadKeys ?? [])
+    const exposed = current.memoryThreadKeys
+    // Changed or legacy provenance stays Ticket-local, matching SessionMemory scope.
+    const shared = threads.size > 0 && Array.isArray(exposed) && exposed.length > 0
+      && new Set(exposed).size === threads.size && exposed.every(key => threads.has(key))
+    const allowedTicketIds = store.listDocs<Ticket>('ticket').filter(source => {
+      if (source.speculative || source.ended?.silent) return false
+      if (source.id === current.id) return true
+      return shared && Array.isArray(source.threadKeys) && source.threadKeys.length > 0
+        && source.threadKeys.every(key => threads.has(key))
+        && Array.isArray(source.memoryThreadKeys) && source.memoryThreadKeys.length > 0
+        && new Set(source.memoryThreadKeys).size === new Set(source.threadKeys).size
+        && source.memoryThreadKeys.every(key => source.threadKeys.includes(key) && threads.has(key))
+    }).map(source => source.id)
+    const allowedSources = new Set(allowedTicketIds)
+    const allowedEntryIds = store.listDocs<LongTermMemoryEntry>('ltm').filter(entry =>
+      shared && entry.kind === 'digest' && entry.tier === 'cold' && entry.provenanceComplete === true
+      && entry.ticketId.startsWith('thread:') && threads.has(entry.ticketId.slice('thread:'.length))
+      && Array.isArray(entry.archivedTicketIds) && entry.archivedTicketIds.length > 0
+      && entry.archivedTicketIds.every(id => allowedSources.has(id))).map(entry => entry.id)
+    return memory.query({ ticketId: current.id, text: query.slice(0, 8_000), limit: 5, allowedTicketIds, allowedEntryIds })
+      .map(entry => JSON.stringify({
+        type: 'unverified-memory-reference', id: entry.id, sourceTicketId: entry.ticketId,
+        spillId: entry.spillId, text: entry.text,
+        evidenceRefs: (entry.refs ?? []).slice(0, 12).map(ref => ref.id),
+      }))
+  })
+}
+
+/** Resolve stable citations without widening the harness-owned Session scope. */
+export function readContextJournalEntry(
+  journal: SessionJournal, session: ToolSession, entryId: string, offset: number,
+  redact: (text: string) => string,
+) {
+  if ((session.role !== 'worker' && session.role !== 'router') || !session.sessionId
+    || !Number.isSafeInteger(offset) || offset < 0) throw new UserError('Journal entry is not available')
+  const entry = journal.history(session.sessionId, { raw: true }).find(candidate => candidate.id === entryId)
+  if (!entry || entry.kind === 'compaction' || entry.kind === 'context.interrupted' || entry.compaction !== undefined) {
+    throw new UserError('Journal entry is not available in this session')
+  }
+  const body = entry.toolCalls?.length ? JSON.stringify({ content: entry.content, toolCalls: entry.toolCalls })
+    : entry.content ?? JSON.stringify(entry)
+  const text = redact(body)
+  const page = text.slice(offset, offset + 2_000)
+  const truncated = offset + page.length < text.length
+  return {
+    entryId: entry.id, role: entry.role ?? 'event', kind: entry.kind ?? 'message',
+    derived: false, verification: entry.role === 'assistant' ? 'unverified' : 'source-record',
+    offset, total: text.length, text: page, truncated,
+    ...(truncated ? { nextOffset: offset + page.length } : {}),
+  }
+}
+
 export class Runtime {
   readonly log: Logger
   readonly store: Store
@@ -544,6 +614,7 @@ export class Runtime {
   /** Classifier used by `ingestAsync`; absent in rules mode. */
   readonly slowPathPolicy?: PolicyClassifier
 
+  private readonly tracing?: AgentTracing
   private readonly redact: (text: string) => string
   private readonly batchWindowMs: number
   private readonly admission: AdmissionRules
@@ -619,6 +690,7 @@ export class Runtime {
     slowPathMode: SlowPathMode
     slowPathPolicy?: PolicyClassifier
     redact: (text: string) => string
+    tracing?: AgentTracing
     batchWindowMs: number
     admission: AdmissionRules
     tools: ToolRegistry
@@ -658,6 +730,7 @@ export class Runtime {
     this.a2aRouter = parts.a2aRouter
     this.slowPathMode = parts.slowPathMode
     this.slowPathPolicy = parts.slowPathPolicy
+    this.tracing = parts.tracing
     this.redact = parts.redact
     this.batchWindowMs = parts.batchWindowMs
     this.admission = parts.admission
@@ -737,14 +810,17 @@ export class Runtime {
       ...secretValues(baseEnv),
       ...mcpConfig.configs.flatMap(config => secretValues(config.env)),
     ])].sort((a, b) => b.length - a.length)
-    const redact = runtimeRedactor({
-      discovered: secrets,
-      explicit: [...browserSecrets, ...connectorSecrets, ...vaultSecrets],
-    })
+    const explicitSecrets = [...browserSecrets, ...connectorSecrets, ...vaultSecrets]
+    const redact = runtimeRedactor({ discovered: secrets, explicit: explicitSecrets })
     const log = new RedactingLogger(redact)
     if (mcpConfig.error) log.info(`[mcp] LOFIBOT_MCP_SERVERS ignored: ${mcpConfig.error}`)
     const model = opts.model ?? createModelFromEnv(baseEnv)
     const models = { ...roleModelsFromEnv(baseEnv, model), ...(opts.models ?? {}) }
+    const rawContextBudget = baseEnv.LOFIBOT_CONTEXT_BUDGET
+    const configuredContextBudget = opts.contextBudget ?? (rawContextBudget ? JSON.parse(rawContextBudget) as Partial<ContextBudgetConfig> : undefined)
+    for (const client of new Set([model, ...Object.values(models)])) {
+      client.contextBudget = resolveContextBudget(configuredContextBudget ?? client.contextBudget)
+    }
     // Validate and build the owner-gated adapter before opening SQLite so a
     // malformed endpoint or unusable executable cannot leak a Store handle.
     const browserErrands = browserConfig
@@ -935,11 +1011,14 @@ export class Runtime {
       : WorkerPlacement.fromEnv(baseEnv, instanceId, workerMesh, line => log.info(line))
     // Retention keeps the durable index bounded: 1000 entries / 90 days by
     // default, with 0 disabling either dimension.
-    const memory = new SessionMemory(store, redact)
     const retention = memoryRetentionFromEnv(baseEnv, opts.memoryRetention)
     const embeddings = semanticRecallEnabled(baseEnv, opts.embeddings)
-      ? opts.embeddings || new HashedEmbedding()
+      ? opts.embeddings || embeddingFromEnv(baseEnv)
       : undefined
+    const memory = new SessionMemory(store, redact, {
+      embedding: embeddings ?? false,
+      embeddingFloor: embeddingFloorFromEnv(baseEnv, opts.embeddingFloor),
+    })
     const longTermMemory = new SpillBackedLongTermMemory(store, redact, {
       ...retention,
       ...(embeddings ? {
@@ -1031,6 +1110,12 @@ export class Runtime {
     // Bound late because the host and the tool ports both reach the Harness.
     const late: { harness?: Harness; runtime?: Runtime; remoteResultWait?: RemoteMeshResultWait } = {}
     const remoteResultTimeoutMs = remoteResultTimeoutMsFromEnv(baseEnv, opts.remoteResultTimeoutMs)
+    const armRemoteResultWait = (ticketId: string, assignmentId: string): void => {
+      if (remoteResultTimeoutMs > 0) {
+        log.info(`[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${assignmentId}`)
+      }
+      late.remoteResultWait?.arm(ticketId, assignmentId)
+    }
     late.remoteResultWait = new RemoteMeshResultWait(remoteResultTimeoutMs, (ticketId, assignmentId) => {
       log.info(
         `[mesh] remote result timeout ticketId=${ticketId} assignmentId=${assignmentId} timeoutMs=${remoteResultTimeoutMs}`,
@@ -1088,12 +1173,7 @@ export class Runtime {
           // wait would otherwise hold the sticky slot forever with no recovery.
           // Transfer the wait to the replacement.
           if (latest) {
-            if (remoteResultTimeoutMs > 0) {
-              log.info(
-                `[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${latest.id}`,
-              )
-            }
-            late.remoteResultWait?.arm(ticketId, latest.id)
+            armRemoteResultWait(ticketId, latest.id)
           }
           return
         }
@@ -1309,17 +1389,11 @@ export class Runtime {
      * the worker that still holds that historical Assignment must be told to
      * stop even though the Ticket no longer reserves any remote slot.
      */
-    const endedRemoteAssignments = (snapshot: Ticket | undefined): Assignment[] => {
-      const latest = snapshot?.assignments.at(-1)
-      const superseded = supersededRemoteAssignments(snapshot)
-      const latestEndedRemote = latest !== undefined
-        && latest.state === 'ended'
-        && latest.node !== undefined
-        && placement.isRemote(latest.node)
-        ? [latest]
-        : []
-      return [...superseded, ...latestEndedRemote]
-    }
+    const endedRemoteAssignments = (snapshot: Ticket | undefined): Assignment[] =>
+      snapshot?.assignments.filter(item =>
+        item.state === 'ended'
+        && item.node !== undefined
+        && placement.isRemote(item.node)) ?? []
     /**
      * Fail-soft, voided cancel for one ended remote Assignment. Targets the
      * node recorded on that Assignment and leaves keep-vs-release untouched;
@@ -1644,12 +1718,7 @@ export class Runtime {
             // Transfer the wait to the replacement, matching the stale-timeout
             // and late dispatch keep-slot paths.
             if (latest) {
-              if (remoteResultTimeoutMs > 0) {
-                log.info(
-                  `[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${latest.id}`,
-                )
-              }
-              late.remoteResultWait?.arm(ticketId, latest.id)
+              armRemoteResultWait(ticketId, latest.id)
             }
             // Still tell every ended remote worker Assignment to stop, but keep
             // the sticky reservation so the live replacement does not lose its
@@ -1764,12 +1833,7 @@ export class Runtime {
               // The replacement's own wait may already be armed; arming is
               // keyed per ticketId and resetting it to the live replacement
               // is the same transfer the other late keep-slot paths make.
-              if (remoteResultTimeoutMs > 0) {
-                log.info(
-                  `[mesh] remote result wait armed ticketId=${ticketId} assignmentId=${currentLatest.id}`,
-                )
-              }
-              late.remoteResultWait?.arm(ticketId, currentLatest.id)
+              armRemoteResultWait(ticketId, currentLatest.id)
               // Keep the sticky with the live replacement, but do not drop the
               // record merely because the sticky was kept: a lost predecessor
               // cancel must stay resendable by a later same-node dispatch.
@@ -2005,6 +2069,8 @@ export class Runtime {
       assertCurrentToolPermissions,
       store,
       memory,
+      recallContext: (session, query) => recallScopedContextMemory(store, longTermMemory, session, query),
+      readContextEntry: (session, entryId, offset) => readContextJournalEntry(journal, session, entryId, offset, redact),
       scheduleFollowUp: (ticketId, dueAt, instruction) => runtime.scheduleFollowUp(ticketId, dueAt, instruction),
       ports: bindRolePorts(engine),
       env,
@@ -2014,6 +2080,33 @@ export class Runtime {
       scheduleJob: job => {
         if (!late.harness) throw new Error('harness is not ready')
         late.harness.scheduleJob(job)
+      },
+      finalizeDesktopReply: async (ticketId, draft, thread) => {
+        const scope = desktopPreviewScope.getStore()
+        const finalModel = models.router ?? model
+        if (!scope || !store.isOpen || !finalModel.streamVisible || !draft.trim()
+          || (thread && thread !== scope.session && thread !== 'cli:' + scope.session)
+          || !scope.ownsTicket(ticketId)) return
+        const eligible = (): boolean => {
+          if (!store.isOpen) return false
+          const ticket = store.getDoc<Ticket>('ticket', ticketId)
+          return Boolean(ticket?.channels.length && ticket.channels.every(channel =>
+            channel.source === 'cli' && channel.thread === scope.session && channel.address?.desktop === '1')
+            && !ticket.speculative && !ticket.ended?.silent && ticket.ended?.outcome !== 'stopped'
+            && !ticket.collab?.paused && !pendingApproval(ticket))
+        }
+        if (!eligible()) return { held: true }
+        const previewId = randomUUID()
+        const expectedText = redact(draft)
+        const text = await streamDesktopReply({
+          session: scope.session, ticketId, previewId, model: finalModel, eligible, explicitSecrets,
+          discoveredSecrets: secrets, expectedText,
+          messages: [
+            { role: 'system', content: 'Return the provided user-facing draft verbatim. Do not add preamble, planning text, commentary, or revisions.' },
+            { role: 'user', content: expectedText },
+          ],
+        })
+        return { text: text ?? expectedText, previewId, eligible: () => eligible() && scope.ownsTicket(ticketId) }
       },
       routerTurn: prompt => {
         if (!late.harness) throw new Error('harness is not ready')
@@ -2042,7 +2135,24 @@ export class Runtime {
       publishFeaturePr,
       ...(browserErrands ? { browserErrands } : {}),
     })
+    const remoteDispatchState = (ticketId: string, assignmentId: string) => {
+      const current = store.getDoc<Ticket>('ticket', ticketId)
+      const armed = current?.assignments.find(item => item.id === assignmentId)
+      const latest = current?.assignments.at(-1)
+      const skipReason = !current
+        ? 'missing-ticket'
+        : current.ended
+          ? 'ticket-ended'
+          : latest?.id !== assignmentId
+            ? 'assignment-replaced'
+            : armed?.state === 'ended'
+              ? 'assignment-ended'
+              : undefined
+      return { current, latest, skipReason }
+    }
+    const tracing = createAgentTracing(baseEnv, redact)
     const harness = new Harness({
+      tracing,
       model,
       models,
       tools,
@@ -2182,18 +2292,7 @@ export class Runtime {
           // was awaiting, or recovery may have replaced the Assignment.
           // `Assignments.report` always mutates the *latest* Assignment, so a
           // late failure for a replaced Assignment must not report at all.
-          const current = store.getDoc<Ticket>('ticket', ticket.id)
-          const armed = current?.assignments.find(item => item.id === assignment.id)
-          const latest = current?.assignments.at(-1)
-          const skipReason = !current
-            ? 'missing-ticket'
-            : current.ended
-              ? 'ticket-ended'
-              : latest?.id !== assignment.id
-                ? 'assignment-replaced'
-                : armed?.state === 'ended'
-                  ? 'assignment-ended'
-                  : undefined
+          const { current, latest, skipReason } = remoteDispatchState(ticket.id, assignment.id)
           if (skipReason) {
             // A newer Assignment may already own this ticket's remote
             // reservation: sticky placement keeps the slot, so a replacement
@@ -2217,12 +2316,7 @@ export class Runtime {
               // forever with no recovery timer. Transfer the wait onto the
               // replacement, like the stale-timeout keep-slot path.
               if (latest) {
-                if (remoteResultTimeoutMs > 0) {
-                  log.info(
-                    `[mesh] remote result wait armed ticketId=${ticket.id} assignmentId=${latest.id}`,
-                  )
-                }
-                late.remoteResultWait?.arm(ticket.id, latest.id)
+                armRemoteResultWait(ticket.id, latest.id)
               }
               return
             }
@@ -2254,18 +2348,7 @@ export class Runtime {
         // send was awaiting, or recovery may have replaced the Assignment.
         // Arming now would later time out work that already finished (or a
         // different, later Assignment), so re-read the committed state first.
-        const current = store.getDoc<Ticket>('ticket', ticket.id)
-        const armed = current?.assignments.find(item => item.id === assignment.id)
-        const latest = current?.assignments.at(-1)
-        const skipReason = !current
-          ? 'missing-ticket'
-          : current.ended
-            ? 'ticket-ended'
-            : latest?.id !== assignment.id
-              ? 'assignment-replaced'
-              : armed?.state === 'ended'
-                ? 'assignment-ended'
-                : undefined
+        const { current, latest, skipReason } = remoteDispatchState(ticket.id, assignment.id)
         if (skipReason) {
           log.info(
             `[mesh] remote result wait skipped ticketId=${ticket.id} assignmentId=${assignment.id} reason=${skipReason}`,
@@ -2290,24 +2373,14 @@ export class Runtime {
             // the wait, matching the stale-timeout and late-failed-dispatch
             // keep-slot paths.
             if (latest) {
-              if (remoteResultTimeoutMs > 0) {
-                log.info(
-                  `[mesh] remote result wait armed ticketId=${ticket.id} assignmentId=${latest.id}`,
-                )
-              }
-              late.remoteResultWait?.arm(ticket.id, latest.id)
+              armRemoteResultWait(ticket.id, latest.id)
             }
             return
           }
           placement.release(ticket.id)
           return
         }
-        if (remoteResultTimeoutMs > 0) {
-          log.info(
-            `[mesh] remote result wait armed ticketId=${ticket.id} assignmentId=${assignment.id}`,
-          )
-        }
-        late.remoteResultWait?.arm(ticket.id, assignment.id)
+        armRemoteResultWait(ticket.id, assignment.id)
       },
       queueLimit: meshQueue,
       releaseNode: ticketId => releaseSlot(ticketId),
@@ -2379,6 +2452,7 @@ export class Runtime {
       slowPathMode: slowPath.mode,
       ...(slowPath.classifier ? { slowPathPolicy: slowPath.classifier } : {}),
       redact,
+      tracing,
       batchWindowMs: opts.batchWindowMs ?? 0,
       admission,
       tools,
@@ -2899,70 +2973,18 @@ export class Runtime {
     this.persistRecoveryBoundary(boundary)
   }
 
-  /**
-   * The ended remote Assignment a still-open later Assignment superseded, if
-   * any. `releaseSlot` targets this same predecessor, so it is what a leftover
-   * restart cancel must authenticate.
-   */
-  private leftoverRemotePredecessor(ticket: Ticket): Assignment | undefined {
-    const latest = ticket.assignments.at(-1)
-    if (!latest || latest.state === 'ended') return undefined
-    return ticket.assignments
-      .slice(0, -1)
-      .reverse()
-      .find(item => item.state === 'ended' && item.node !== undefined && this.placement.isRemote(item.node))
-  }
-
-  /**
-   * The older ended remote Assignment a Ticket carries when `latest` itself is
-   * already ended. This is the crash window after an in-process report/timeout
-   * (or a successful report ending the Ticket) queued the 30903c9 cancel for
-   * every older ended remote and died before the HTTP send: `latest` was the
-   * ended row, so once the process is gone neither recovery nor
-   * `leftoverRemotePredecessor` sees a later open Assignment to justify a
-   * cancel. The persisted older ended remote row is the recoverable signal.
-   *
-   * The Ticket may still be open (failed/timeout report) or already terminal
-   * (successful report); paused and approval-held Tickets are filtered by the
-   * caller like the rest of recovery.
-   */
-  private endedLatestRemotePredecessor(ticket: Ticket): Assignment | undefined {
-    const latest = ticket.assignments.at(-1)
-    if (!latest || latest.state !== 'ended') return undefined
-    return ticket.assignments
-      .slice(0, -1)
-      .reverse()
-      .find(item => item.state === 'ended' && item.node !== undefined && this.placement.isRemote(item.node))
-  }
-
-  /**
-   * The ended remote `latest` row itself, when it is the only remote row a
-   * Ticket carries. A Ticket whose sole Assignment is the ended remote latest
-   * (a failed/timeout report that ended A1 while the Ticket stayed open, or a
-   * successful report that ended A1 and the Ticket) has no superseded
-   * predecessor, so `leftoverRemotePredecessor` and
-   * `endedLatestRemotePredecessor` both return undefined and the crash window
-   * before the queued `releaseSlot` sent A1's cancel would be lost. The ended
-   * latest is itself a sufficient restore/authenticate signal: `releaseSlot`
-   * already sends the cancel for an ended `latest` when it superseded nothing.
-   */
-  private endedLatestRemoteAssignment(ticket: Ticket): Assignment | undefined {
-    const latest = ticket.assignments.at(-1)
-    if (!latest || latest.state !== 'ended') return undefined
-    if (latest.node === undefined || !this.placement.isRemote(latest.node)) return undefined
-    return latest
-  }
-
-  /**
-   * The remote Assignment a leftover restart cancel must authenticate: the
-   * older superseded ended predecessor when one exists, otherwise the ended
-   * remote `latest` itself. A non-undefined value is the signal to queue
-   * `releaseSlot`, which sends `latest` plus every superseded ended remote row.
-   */
+  /** Prefer the superseded remote predecessor; otherwise recover the ended latest. */
   private leftoverRemoteCancelTarget(ticket: Ticket): Assignment | undefined {
-    return this.leftoverRemotePredecessor(ticket)
-      ?? this.endedLatestRemotePredecessor(ticket)
-      ?? this.endedLatestRemoteAssignment(ticket)
+    const latest = ticket.assignments.at(-1)
+    if (!latest) return undefined
+    const predecessor = ticket.assignments
+      .slice(0, -1)
+      .reverse()
+      .find(item => item.state === 'ended' && item.node !== undefined && this.placement.isRemote(item.node))
+    if (predecessor) return predecessor
+    return latest.state === 'ended' && latest.node !== undefined && this.placement.isRemote(latest.node)
+      ? latest
+      : undefined
   }
 
   /**
@@ -3209,7 +3231,7 @@ export class Runtime {
   }
 
   /** Persist a trigger before acknowledging its delivery. This database is one owner boundary. */
-  acceptInboxTrigger(trigger: Trigger, namespace = trigger.source, rulesOnly = false, nativeWorkflowAdmission?: string): 'accepted' | 'duplicate' | 'conflict' {
+  acceptInboxTrigger(trigger: Trigger, namespace = trigger.source, rulesOnly = false, nativeWorkflowAdmission?: string, desktopPreview?: DesktopPreviewLease): 'accepted' | 'duplicate' | 'conflict' {
     const threads = trigger.threads
     if (!trigger.id || !namespace || threads.length === 0) throw new UserError('invalid inbox trigger identity or route')
     const safe = { ...trigger, text: this.redact(trigger.text), meta: {}, refs: undefined }
@@ -3218,7 +3240,7 @@ export class Runtime {
       source: namespace,
       sourceEventId: trigger.id,
       route: JSON.stringify(threads.map(threadKey)),
-      payload: JSON.stringify({ version: 1, trigger: safe, rulesOnly, nativeWorkflowAdmission }),
+      payload: JSON.stringify({ version: 1, trigger: safe, rulesOnly, nativeWorkflowAdmission, desktopPreview }),
       spool: safe.text.length > INLINE_LIMIT,
       readyAt: Date.now(),
     })
@@ -3245,12 +3267,16 @@ export class Runtime {
   }
 
   /** Persist foreground input and claim only its event when the owner inbox is idle. */
-  async submitInboxTrigger(trigger: Trigger, waitForClaimMs = 0, options: { requireNativeWorkflow?: boolean } = {}): Promise<'stored' | 'filtered' | 'queued' | 'failed'> {
+  async submitInboxTrigger(trigger: Trigger, waitForClaimMs = 0, options: {
+    requireNativeWorkflow?: boolean
+    desktopPreview?: DesktopPreviewLease
+    desktopPreviewWaitUntil?: () => number | undefined
+  } = {}): Promise<'stored' | 'filtered' | 'queued' | 'failed'> {
     const key = { source: trigger.source, sourceEventId: trigger.id }
     const admission = options.requireNativeWorkflow ? this.workflowDispatch?.admissionFingerprint : undefined
     if (options.requireNativeWorkflow && (!admission || trigger.source !== 'cli' || trigger.actor.source !== 'cli'
       || trigger.actor.id !== 'you' || !trigger.human)) return 'failed'
-    if (this.acceptInboxTrigger(trigger, key.source, true, admission) === 'conflict') return 'failed'
+    if (this.acceptInboxTrigger(trigger, key.source, true, admission, options.desktopPreview) === 'conflict') return 'failed'
     const deadline = Date.now() + waitForClaimMs
     do {
       await this.processInbox(key)
@@ -3262,7 +3288,7 @@ export class Runtime {
         const disposition = this.store.getDoc<Disposition>('disposition', id)
         return disposition?.filtered ? 'filtered' : disposition ? 'stored' : 'failed'
       }
-      const remaining = deadline - Date.now()
+      const remaining = Math.max(deadline, options.desktopPreviewWaitUntil?.() ?? deadline) - Date.now()
       if (remaining <= 0) return 'queued'
       await wait(Math.min(remaining, 250))
     } while (this.store.isOpen)
@@ -3344,7 +3370,55 @@ export class Runtime {
     while (this.inboxEnabled || target) {
       const run = this.store.claimInboxRun(OWNER_INBOX_ID, Date.now(), target ? 1 : 16, process.pid, target)
       if (!run) return
-      await this.store.withInboxRun(run.id, () => this.processInboxRun(run))
+      await this.store.withInboxRun(run.id, async () => {
+        const resident = await this.connectResidentPreview(run)
+        try {
+          if (resident) await desktopPreviewScope.run(resident, () => this.processInboxRun(run))
+          else await this.processInboxRun(run)
+        } finally {
+          resident?.close()
+        }
+      })
+    }
+  }
+
+  private async connectResidentPreview(run: InboxRun) {
+    // A batched run can merge multiple events into one evaluation. In that
+    // case the committed reply path remains the only unambiguous recipient.
+    if (desktopPreviewScope.getStore() || run.events.length !== 1) return
+    const [event] = run.events
+    if (!event || event.source !== 'cli') return
+    let payload: { version?: number; trigger?: Trigger; desktopPreview?: unknown }
+    try {
+      payload = JSON.parse(event.payload)
+    } catch {
+      return
+    }
+    const trigger = payload?.trigger
+    const channel = trigger?.channel
+    const session = channel?.thread
+    const workspaceRoot = channel?.address?.workspaceRoot
+    if (payload?.version !== 1 || !payload.desktopPreview || trigger?.source !== 'cli'
+      || trigger.id !== event.sourceEventId || trigger.actor?.source !== 'cli' || trigger.actor.id !== 'you'
+      || !trigger.human || channel?.source !== 'cli' || channel.address?.desktop !== '1'
+      || typeof session !== 'string' || !session.startsWith('desktop-')
+      || (workspaceRoot !== undefined && typeof workspaceRoot !== 'string') || trigger.threads?.length !== 1
+      || trigger.threads[0]?.source !== 'cli' || trigger.threads[0].id !== session) return
+
+    const sender = await sendResidentPreview(payload.desktopPreview, { session, triggerId: trigger.id, workspaceRoot })
+    if (!sender) return
+    return {
+      ...sender,
+      write: (text: string, previewId: string) => sender.write(JSON.stringify({ previewId, text }) + '\n'),
+      session,
+      ownsTicket: (id: string): boolean => {
+        if (!this.store.isOpen) return false
+        const identity = this.store.getDoc<{ id: string }>('inbox_trigger_identity', JSON.stringify(['cli', trigger.id]))
+        if (!identity) return false
+        const ticket = this.store.getDoc<Ticket>('ticket', id)
+        return ticket?.originTriggerId === identity.id
+          || ticket?.inputs.some(input => input.kind === 'trigger' && input.triggerId === identity.id) === true
+      },
     }
   }
 
@@ -3550,10 +3624,6 @@ export class Runtime {
     if (this.residentIngressInFlight >= limit) return false
     this.residentIngressInFlight += 1
     return true
-  }
-
-  residentIngressBegin(): void {
-    this.residentIngressInFlight += 1
   }
 
   residentIngressEnd(): void {
@@ -3978,6 +4048,7 @@ export class Runtime {
       this.daemon.stop()
       this.autoDream?.stop()
       this.remoteResultWait?.clearAll()
+      await this.tracing?.shutdown()
       try {
         await this.tools.close()
       } catch (error) {

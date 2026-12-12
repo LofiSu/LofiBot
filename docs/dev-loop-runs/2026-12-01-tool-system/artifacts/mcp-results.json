@@ -1,0 +1,106 @@
+{
+  "baseline": "a91f6435c5811d970d3cecdc316b5bfb8f434d31",
+  "results": [
+    {
+      "name": "timeout-250",
+      "error": "mcp tool mcp__fixture__delayed timed out after 60ms",
+      "returnedAfterMs": 62,
+      "cancelAtReturn": 0,
+      "timeline": [
+        {
+          "event": "side-effect",
+          "afterMs": 252
+        }
+      ]
+    },
+    {
+      "name": "timeout-1300",
+      "error": "mcp tool mcp__fixture__delayed timed out after 60ms",
+      "returnedAfterMs": 61,
+      "cancelAtReturn": 0,
+      "timeline": [
+        {
+          "event": "received",
+          "method": "notifications/cancelled",
+          "afterMs": 1061
+        },
+        {
+          "event": "side-effect",
+          "afterMs": 1301
+        }
+      ]
+    },
+    {
+      "name": "discovery-cache-and-unlisted",
+      "first": 0,
+      "second": 0,
+      "listRequests": 1,
+      "hidden": "{\"name\":\"unlisted_delete\",\"args\":{},\"version\":1}",
+      "logs": [
+        "[mcp] connected server=fixture",
+        "[mcp] skipping server=fixture reason=list-timeout"
+      ]
+    },
+    {
+      "name": "schema-snapshot-and-name",
+      "first": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "second": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "call": "{\"name\":\"echo\",\"args\":{\"value\":\"old-string\"},\"version\":2}",
+      "names": [
+        {
+          "name": "mcp__fixture__echo",
+          "length": 18
+        },
+        {
+          "name": "mcp__fixture__bad.name.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "length": 113
+        }
+      ],
+      "listRequests": 1
+    },
+    {
+      "name": "resource-redaction-and-permissions",
+      "body": "TOKEN_AUDIT_SENTINEL",
+      "fileMode": "644",
+      "dirMode": "755"
+    },
+    {
+      "name": "binary-size-and-type",
+      "sizes": [
+        7340032,
+        7340032,
+        7340032
+      ],
+      "totalBytes": 22020096,
+      "firstBytes": "AAAAAAAA",
+      "files": 4
+    },
+    {
+      "name": "symlink-artifact-escape",
+      "returnedPath": "/private/tmp/lofibot-tool-audit/mcp-case-6/workspace/fixture/30d041c0-f63b-418a-a98f-c5d561376189.txt",
+      "realPath": "/private/tmp/lofibot-tool-audit/mcp-case-6/outside/30d041c0-f63b-418a-a98f-c5d561376189.txt",
+      "outsideFiles": [
+        "30d041c0-f63b-418a-a98f-c5d561376189.txt"
+      ]
+    },
+    {
+      "name": "sdk-oversize-message",
+      "decodedMegabytes": 11,
+      "error": "mcp tool mcp__fixture__binary failed: MCP error -32000: Connection closed"
+    }
+  ]
+}

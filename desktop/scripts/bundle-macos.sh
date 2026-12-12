@@ -7,12 +7,36 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 desktop_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# Match the deployment floor of the bundled Ghostty terminal library.
+macos_minimum=13.0
 node_bin=$(node -p "process.execPath")
+node_arches=$(xcrun lipo -archs "$node_bin")
+for arch in $node_arches; do
+    node_build=$(xcrun vtool -arch "$arch" -show-build "$node_bin")
+    if ! printf '%s\n' "$node_build" | awk -v floor="$macos_minimum" '
+        $1 == "cmd" { command = $2; macos = 0 }
+        $1 == "platform" && $2 == "MACOS" { macos = 1 }
+        (macos && $1 == "minos") || (command == "LC_VERSION_MIN_MACOSX" && $1 == "version") {
+            if ($2 !~ /^[0-9]+[.][0-9]+([.][0-9]+)?$/) exit 1
+            split($2, version, ".")
+            split(floor, minimum, ".")
+            for (i = 1; i <= 3; i++) {
+                if (version[i] + 0 > minimum[i] + 0) exit 1
+                if (version[i] + 0 < minimum[i] + 0) break
+            }
+            found = 1
+        }
+        END { if (!found) exit 1 }
+    '; then
+        echo "Bundled Node ($arch) must support macOS $macos_minimum. Use a compatible official Node 22+ distribution." >&2
+        exit 1
+    fi
+done
 node_dir=$(dirname "$node_bin")
 cd "$desktop_dir/.."
 pnpm build
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$desktop_dir/target}"
-cargo build --locked --manifest-path "$desktop_dir/Cargo.toml"
+MACOSX_DEPLOYMENT_TARGET="$macos_minimum" cargo build --locked --manifest-path "$desktop_dir/Cargo.toml"
 if [ ! -x "$CARGO_TARGET_DIR/debug/lofibot-desktop" ]; then
     echo "The native build did not produce a runnable executable." >&2
     exit 1
@@ -43,6 +67,7 @@ mkdir -p "$backend/bin"
 cp -c "$node_bin" "$backend/bin/node"
 cp "$node_dir/../LICENSE" "$backend/NODE-LICENSE"
 cp "$desktop_dir/../LICENSE" "$backend/LOFIBOT-LICENSE"
+cp "$desktop_dir/THIRD_PARTY_NOTICES.md" "$bundle/Resources/THIRD_PARTY_NOTICES.md"
 cp "$desktop_dir/../package.json" "$desktop_dir/../pnpm-lock.yaml" "$backend/"
 cp -R "$desktop_dir/../dist" "$backend/"
 pnpm --dir "$backend" install --prod --frozen-lockfile --ignore-scripts \
@@ -87,7 +112,7 @@ export LOFIBOT_DESKTOP_CLI LOFIBOT_HOME
 exec "$here/lofibot-desktop" "$@"
 LAUNCH
 chmod +x "$bundle/MacOS/launch"
-cat > "$bundle/Info.plist" <<'PLIST'
+cat > "$bundle/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -99,6 +124,7 @@ cat > "$bundle/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>LSMinimumSystemVersion</key><string>$macos_minimum</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

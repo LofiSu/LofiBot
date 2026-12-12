@@ -240,6 +240,7 @@ export class Store {
   private closed = false
   private schemaVersionValue = 0
   private readonly activeInboxRun = new AsyncLocalStorage<number>()
+  private readonly desktopReplyListeners = new Map<string, Set<() => void>>()
   private readonly activeApprovalContinuation = new AsyncLocalStorage<{ ticketId: string; approvalId: string } | undefined>()
   private readonly ownedRecoveryRuns = new Set<number>()
 
@@ -958,7 +959,7 @@ export class Store {
     })
   }
 
-  listApprovalContinuationReplies(ticketId: string, approvalId: string): Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[] {
+  listApprovalContinuationReplies(ticketId: string, approvalId: string, desktopThread?: string): Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[] {
     return this.db.prepare(`
       SELECT r.id, r.text, r.created_at AS createdAt
       FROM replies r
@@ -966,8 +967,13 @@ export class Store {
       WHERE r.ticket_id = ? AND r.channel = 'cli' AND r.status = 'sent'
         AND r.purpose <> 'acknowledgement' AND r.purpose NOT LIKE 'acknowledgement %'
         AND json_extract(d.payload, '$.approvalId') = ?
+        AND (? IS NULL OR NOT EXISTS (
+          SELECT 1 FROM documents destination
+          WHERE destination.kind = 'desktop_reply_destination' AND destination.id = r.id
+            AND json_extract(destination.payload, '$.thread') IS NOT ?
+        ))
       ORDER BY r.rowid
-    `).all(ticketId, approvalId) as Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[]
+    `).all(ticketId, approvalId, desktopThread ?? null, desktopThread ?? null) as Pick<ReplyRow, 'id' | 'text' | 'createdAt'>[]
   }
 
   markReplySent(id: string): void {
@@ -975,18 +981,48 @@ export class Store {
     this.db.prepare(`UPDATE replies SET status = 'sent' WHERE id = ?`).run(id)
   }
 
-  listReplies(options?: { excludeApprovalContinuations?: boolean }): ReplyRow[] {
+  /** Records the resolved destination with the send and wakes local desktop readers after commit. */
+  markDesktopReplySent(id: string, thread: string, previewId?: string): void {
+    this.atomic(() => {
+      this.markReplySent(id)
+      this.putDoc('desktop_reply_destination', id, { thread, previewId })
+      this.afterCommit(() => {
+        queueMicrotask(() => {
+          for (const listener of this.desktopReplyListeners.get(thread) ?? []) listener()
+        })
+      })
+    })
+  }
+
+  subscribeDesktopReplies(thread: string, listener: () => void): () => void {
+    const listeners = this.desktopReplyListeners.get(thread) ?? new Set<() => void>()
+    listeners.add(listener)
+    this.desktopReplyListeners.set(thread, listeners)
+    return () => {
+      listeners.delete(listener)
+      if (!listeners.size) this.desktopReplyListeners.delete(thread)
+    }
+  }
+
+  listReplies(options?: { excludeApprovalContinuations?: boolean; desktopThread?: string }): ReplyRow[] {
+    const thread = options?.desktopThread ?? null
     const rows = this.db.prepare(`
-      SELECT r.id, r.ticket_id, r.channel, r.purpose, r.text, r.status, r.created_at FROM replies r
+      SELECT r.id, r.ticket_id, r.channel, r.purpose, r.text, r.status, r.created_at,
+        json_extract(destination.payload, '$.previewId') AS preview_id
+      FROM replies r
+      LEFT JOIN documents destination ON destination.kind = 'desktop_reply_destination' AND destination.id = r.id
+      WHERE (? IS NULL OR (r.channel = 'cli' AND
+        (destination.id IS NULL OR json_extract(destination.payload, '$.thread') IS ?)))
       ${options?.excludeApprovalContinuations ? `
-      WHERE r.purpose = 'acknowledgement' OR r.purpose GLOB 'acknowledgement *'
+      AND (r.purpose = 'acknowledgement' OR r.purpose GLOB 'acknowledgement *'
         OR NOT EXISTS (
           SELECT 1 FROM documents d WHERE d.kind = 'approval_continuation_reply' AND d.id = r.id
-        )` : ''}
+        ))` : ''}
       ORDER BY r.rowid
-    `).all() as Record<string, string>[]
+    `).all(thread, thread) as Record<string, string>[]
     return rows.map(row => ({
       id: row.id,
+      ...(row.preview_id ? { previewId: row.preview_id } : {}),
       ticketId: row.ticket_id,
       channel: row.channel,
       purpose: row.purpose,
@@ -1149,15 +1185,6 @@ export class Store {
     return changed
   }
 
-  /** After UNKNOWN-OUTCOME approval: return rows to pending for idempotent drain. */
-  requeueUnknownOutcomeOutbox(ticketId: string): number {
-    this.assertWritable()
-    const result = this.db.prepare(
-      `UPDATE outbox SET status = 'pending', next_attempt_at = NULL WHERE status = 'unknown_outcome' AND ticket_id = ?`,
-    ).run(ticketId)
-    return Number(result.changes ?? 0)
-  }
-
   /** Release only the named uncertain rows after an effect-scoped decision. */
   requeueUnknownOutcomeOutboxIds(ticketId: string, ids: readonly string[]): number {
     this.assertWritable()
@@ -1182,14 +1209,6 @@ export class Store {
        WHERE status = 'unknown_outcome' AND ticket_id = ? AND id IN (${placeholders})`,
     ).run(ticketId, ...ids)
     return Number(result.changes ?? 0)
-  }
-
-  /**
-   * @deprecated Uncertain sends use `unknown_outcome`; operator must approve before requeue.
-   */
-  requeueSending(): number {
-    this.assertWritable()
-    return this.markSendingOutboxUnknownOutcome()
   }
 
   addSubscription(threadKey: string, ticketId: string, at: string): void {
@@ -1357,30 +1376,14 @@ export class Store {
       'SELECT id, session_id, ticket_id, name, status, created_at, finished_at FROM jobs WHERE id = ?',
     ).get(id) as Record<string, string | null> | undefined
     if (!row) return undefined
-    return {
-      id: String(row.id),
-      sessionId: String(row.session_id),
-      ticketId: String(row.ticket_id),
-      name: String(row.name),
-      status: row.status as JobRow['status'],
-      createdAt: String(row.created_at),
-      finishedAt: row.finished_at ? String(row.finished_at) : undefined,
-    }
+    return jobFromRow(row)
   }
 
   listJobs(): JobRow[] {
     const rows = this.db.prepare(
       'SELECT id, session_id, ticket_id, name, status, created_at, finished_at FROM jobs ORDER BY rowid',
     ).all() as Record<string, string | null>[]
-    return rows.map(row => ({
-      id: String(row.id),
-      sessionId: String(row.session_id),
-      ticketId: String(row.ticket_id),
-      name: String(row.name),
-      status: row.status as JobRow['status'],
-      createdAt: String(row.created_at),
-      finishedAt: row.finished_at ? String(row.finished_at) : undefined,
-    }))
+    return rows.map(jobFromRow)
   }
 
   upsertSession(row: SessionRow): void {
@@ -1394,6 +1397,10 @@ export class Store {
          status = excluded.status,
          heartbeat = excluded.heartbeat`,
     ).run(row.id, row.role, row.ticketId ?? null, row.status, row.heartbeat, row.createdAt)
+  }
+
+  updateSessionHeartbeat(sessionId: string, heartbeat: string): void {
+    this.db.prepare('UPDATE sessions SET heartbeat = ? WHERE id = ?').run(heartbeat, sessionId)
   }
 
   listSessions(): SessionRow[] {
@@ -1448,6 +1455,12 @@ export class Store {
     this.db.prepare(
       'INSERT INTO messages(session_id, role, body, created_at) VALUES(?, ?, ?, ?)',
     ).run(sessionId, role, body, new Date().toISOString())
+  }
+
+  /** Bounded physical tail lookup; callers can hold the writer transaction. */
+  lastMessage(sessionId: string): { body: string } | undefined {
+    return this.db.prepare('SELECT body FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 1')
+      .get(sessionId) as { body: string } | undefined
   }
 
   listMessages(sessionId?: string): { sessionId: string; role: string; body: string }[] {
@@ -1569,6 +1582,18 @@ export class Store {
       'INSERT INTO artifacts(id, ticket_id, path, created_at) VALUES(?, ?, ?, ?)',
     ).run(id, ticketId, filePath, new Date().toISOString())
     return id
+  }
+}
+
+function jobFromRow(row: Record<string, string | null>): JobRow {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    ticketId: String(row.ticket_id),
+    name: String(row.name),
+    status: row.status as JobRow['status'],
+    createdAt: String(row.created_at),
+    finishedAt: row.finished_at ? String(row.finished_at) : undefined,
   }
 }
 

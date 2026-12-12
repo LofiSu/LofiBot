@@ -82,6 +82,8 @@ export function listDesktopConversations(store: Store, currentId: string): Deskt
 export interface DesktopHistoryEntry {
   id: string
   role: 'user' | 'assistant'
+  requestId?: string
+  previewId?: string
   text: string
   at: string
 }
@@ -98,6 +100,8 @@ interface HistoryRow extends DesktopHistoryEntry {
 
 function resolveHistoryText(store: Store, row: HistoryRow): DesktopHistoryEntry {
   const { trigger, ...entry } = row
+  const requestId = trigger?.channel?.address?.desktopRequestId
+  if (typeof requestId === 'string') entry.requestId = requestId
   const spillId = trigger?.meta.spillId
   if (!trigger || typeof spillId !== 'string') return entry
 
@@ -121,8 +125,8 @@ function readScopedHistory<T>(store: Store, session: string, select: (entries: H
       }
     }
 
-    // CLI reply rows omit the destination. A ticket with multiple CLI
-    // destinations cannot establish which conversation received any given reply.
+    // Legacy reply rows omit the destination. Require unambiguous ownership
+    // for history and also honor any resolved destination saved with a reply.
     const ticketIds = new Set<string>()
     for (const ticket of store.listDocs<Ticket>('ticket')) {
       const cliChannels = ticket.channels?.filter(channel => channel.source === 'cli') ?? []
@@ -130,10 +134,10 @@ function readScopedHistory<T>(store: Store, session: string, select: (entries: H
     }
 
     if (ticketIds.size) {
-      for (const reply of store.listReplies()) {
+      for (const reply of store.listReplies({ desktopThread: session })) {
         if (ticketIds.has(reply.ticketId) && reply.channel === 'cli' && reply.status === 'sent'
           && !/^acknowledgement(?: |$)/.test(reply.purpose)) {
-          entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt })
+          entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt, ...(reply.previewId ? { previewId: reply.previewId } : {}) })
         }
       }
     }

@@ -1,5 +1,7 @@
 # Third-party notices
 
+LofiBot links [Rune](https://github.com/anomalyco/rune) at `b1878e630d1f57b466084dc7af9e9fd0c2774f8b` and [OpenCode Rune](https://github.com/anomalyco/opencode-rune) at `b56739b1f6bdcf69701a4201cd0cedfbd108fa09`. Both upstream projects include the Anomaly MIT license reproduced below.
+
 Parts of `src/sound.rs` are adapted from the OpenCode (Rune) project's MIT-licensed synthesized Easter egg audio. In particular, the pentatonic pitch, band-pass filter, and exponential gain envelope are adapted from the following files at commit `b56739b1f6bdcf69701a4201cd0cedfbd108fa09`.
 
 - [`features/egg/src/sound/dsp.rs`](https://github.com/anomalyco/opencode-rune/blob/b56739b1f6bdcf69701a4201cd0cedfbd108fa09/features/egg/src/sound/dsp.rs)

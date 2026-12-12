@@ -13,6 +13,11 @@ export interface LongTermMemoryQuery {
   tags?: string[]
   /** Optional tier filter. Absent means hot and cold entries are both eligible. */
   tier?: LongTermMemoryTier
+  /** Server-owned context scope. Applied before scoring, embedding backfill or grants.
+   * Omitted preserves the existing owner CLI retrieval contract; [] returns no hits. */
+  allowedTicketIds?: readonly string[]
+  /** Specific derived entries authorized by complete server-validated provenance. */
+  allowedEntryIds?: readonly string[]
 }
 
 export type LongTermMemoryKind = 'note' | 'ticket' | 'decision' | 'digest'
@@ -66,6 +71,8 @@ export interface LongTermMemoryEntry {
   embedding?: number[]
   /** Port id and dimensions that produced `embedding`. */
   embeddingId?: string
+  archivedTicketIds?: string[]
+  provenanceComplete?: boolean
 }
 
 interface QueryCandidate {
@@ -361,6 +368,9 @@ export class SpillBackedLongTermMemory {
    */
   query(query: LongTermMemoryQuery): LongTermMemoryEntry[] {
     if (!query.ticketId?.trim()) throw new Error('ticketId is required to query memory')
+    const allowed = query.allowedTicketIds === undefined ? undefined : new Set(query.allowedTicketIds)
+    const allowedEntries = new Set(query.allowedEntryIds ?? [])
+    if (allowed?.size === 0 && allowedEntries.size === 0) return []
     const words = queryTokens(query.text)
     if (words.length === 0) return []
     const wanted = normalizeTags(query.tags)
@@ -389,6 +399,7 @@ export class SpillBackedLongTermMemory {
       const candidates: QueryCandidate[] = []
       const tagIndex = new Map<string, number[]>()
       for (const entry of this.store.listDocs<LongTermMemoryEntry>('ltm')) {
+        if (allowed && !allowed.has(entry.ticketId) && !allowedEntries.has(entry.id)) continue
         if (query.tier && (entry.tier ?? 'hot') !== query.tier) continue
         if (wanted.length && !wanted.every(tag => entry.tags?.includes(tag))) continue
         const body = this.store.getSpill(entry.spillId)
@@ -562,7 +573,14 @@ export class SpillBackedLongTermMemory {
         ...ordered.map(entry => `${entry.createdAt} ${entry.text}`),
       ].join('\n')
       const text = capDigest(existing ? `${block}\n${this.store.getSpill(existing.spillId) ?? existing.text}` : block)
-      const refs = mergeRefs(existing?.refs ?? [], [threadRef(key)])
+      const sourceIds = [...new Set([...(existing?.archivedTicketIds ?? []), ...ordered.map(entry => entry.ticketId)])]
+      const provenanceComplete = (!existing || existing.provenanceComplete === true)
+        && ordered.every(entry => entry.kind !== 'digest' && !entry.ticketId.startsWith('thread:'))
+      const refs = mergeRefs(existing?.refs ?? [], [threadRef(key)],
+        ...ordered.map(entry => entry.refs ?? []))
+      // A new source changes the digest's authorization scope. Discard old
+      // capabilities before replacing its body, within the pruning transaction.
+      if (existing) this.store.deleteSpill(spillId)
       this.store.replaceSpill(spillId, text, refs)
       // The digest's first line is a generic "archived N entries" header.
       const vector = this.vectorOf(ordered[0]?.text ?? text)
@@ -576,6 +594,8 @@ export class SpillBackedLongTermMemory {
         tier: 'cold',
         tags: normalizeTags([key, 'digest']),
         refs,
+        archivedTicketIds: sourceIds,
+        provenanceComplete,
         ...(vector ? { embedding: vector.vector, embeddingId: vector.id } : {}),
       }
       this.store.putDoc('ltm', id, digest)

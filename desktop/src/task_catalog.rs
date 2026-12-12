@@ -68,6 +68,7 @@ pub(crate) fn view<S: 'static>(
     ready: bool,
     refresh: impl Fn(&mut S) + 'static,
     open_conversation: impl Fn(&mut S, &str) + Copy + 'static,
+    open_changes: impl Fn(&mut S, &str, &str, &std::path::Path) + Copy + 'static,
 ) -> El {
     let caption = |label: String| text(label).font(type_::LABEL).color(theme.text_secondary).w_full();
     let badge = |label: String| el().padding(4.0).radius(4.0).fill(theme.control_off)
@@ -114,12 +115,22 @@ pub(crate) fn view<S: 'static>(
             item = item.child(caption(outcome.clone()));
         }
         item = item.child(caption(task.created_at.clone()));
-        panel = panel.child(if ready {
-            item.role("button").label(format!("Open conversation for {}. {status}", task.title))
-                .focusable(true).hover(theme.hover).on_press(move |state| open_conversation(state, &conversation))
-        } else {
-            item
-        });
+        if ready {
+            let open = conversation.clone();
+            item = item.child(el().key(format!("open-task-{}", task.id)).role("button")
+                .label(format!("Open conversation for {}. {status}", task.title))
+                .focusable(true).hover(theme.hover)
+                .child(text("Open conversation").font(type_::LABEL).color(theme.text))
+                .on_press(move |state| open_conversation(state, &open)));
+            if let Some(project) = task.workspace_project.clone() {
+                let task_id = task.id.clone();
+                item = item.child(el().key(format!("changes-task-{task_id}")).role("button")
+                    .label("View task changes").focusable(true).hover(theme.hover)
+                    .child(text("View task changes").font(type_::LABEL).color(theme.text))
+                    .on_press(move |state| open_changes(state, &task_id, &conversation, &project)));
+            }
+        }
+        panel = panel.child(item);
     }
     if catalog.has_more {
         panel = panel.child(caption("Showing up to 100 tasks.".into()));
@@ -130,6 +141,40 @@ pub(crate) fn view<S: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicking_task_changes_dispatches_the_catalogued_task_conversation_and_project() {
+        #[derive(Default)]
+        struct Fixture {
+            catalog: TaskCatalog,
+            opened: Option<(String, String, std::path::PathBuf)>,
+        }
+        let mut state = Fixture::default();
+        state.catalog.tasks = Some(vec![TaskSummary {
+            id: "ticket_7".into(),
+            conversation_id: "work".into(),
+            title: "Fixture task".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            state: TaskState::Finished,
+            pending_approvals: 0,
+            outcome: None,
+            workspace_project: Some("/fixture/project".into()),
+        }]);
+        let mut view = rune::Runtime::new(state, |state, _| {
+            super::view(
+                &state.catalog, rune::tok::theme(true), true, |_| {}, |_, _| {},
+                |state: &mut Fixture, task, conversation, project| {
+                    state.opened = Some((task.into(), conversation.into(), project.to_owned()));
+                },
+            )
+        }, (480.0, 320.0), rune::Env::new(true, 1.0));
+        view.frame(0.0);
+        let (x, y) = view.find("changes-task-ticket_7").expect("task changes button");
+        view.pointer_down(x, y);
+        view.pointer_up(x, y);
+        view.frame(0.016);
+        assert_eq!(view.state.opened, Some(("ticket_7".into(), "work".into(), "/fixture/project".into())));
+    }
 
     #[test]
     fn refresh_is_capability_gated_and_stale_responses_are_ignored() {
