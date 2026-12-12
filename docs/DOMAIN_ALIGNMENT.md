@@ -79,7 +79,7 @@
 现在：
 - `outbox` 增加 `idempotency_key`、`attempts`、`next_attempt_at`。
 - 发送前 `claimOutbox()` 原子地把 `pending → sending`，避免两个 flusher 重复发送。
-- 失败按指数退避重试（最多 5 次）；进程重启时 `requeueSending()` 把中断的 `sending` 放回 `pending`。
+- 失败按指数退避重试（最多 5 次）；进程重启时 `markSendingOutboxUnknownOutcome()` 将中断且所属进程已退出的 `sending` 标记为 `unknown_outcome`，经主人按 effect 审批后才可重试。
 - `idempotencyKey` 默认等于 `replyId`，供 Channel 适配器去重。
 
 ### 2.6 回复必须回到产生输入的那个 Thread

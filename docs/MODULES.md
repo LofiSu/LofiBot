@@ -135,6 +135,8 @@ them. Turn facts (principal, channel, recalled memory, clock, task) stay in the
 turn prompt so the system prefix remains cacheable. `lofibot prompt --layers`
 shows the sections and each one's source; see `docs/PROMPTS.md`.
 
+Context construction remains an M1 service in `src/context/`: every model invocation is budgeted, ReAct history rebuilds from persistent journal compaction, and M6 owns scoped knowledge retrieval and Dreaming. Original journal records remain the source of evidence.
+
 ## M2 — store
 
 `sqlite.ts` provides atomic document/spill operations, `replaceSpill` upsert,
@@ -442,7 +444,7 @@ reads over SQLite.
 The read-only local UI is a self-contained module: `src/ui/server.ts`
 (`buildSnapshot`, `startUiServer`, required token auth, loopback bind,
 Host/method guards, SSE), `src/ui/render.ts` (server-rendered HTML and escaping),
-and `src/cli/ui.ts` (`runUi`, `registerUi`). It reads visible tickets, threads,
+and `src/cli/ui.ts` (`runUi`). It reads visible tickets, threads,
 outbox metadata for visible tickets (never message bodies), health, metrics, and
 whitelisted lifecycle-event fields without a Session, model, or daemon.
 `lofibot ui` is wired through `main.ts` and stays fail-closed: it needs
