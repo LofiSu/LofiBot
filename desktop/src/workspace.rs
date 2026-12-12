@@ -197,7 +197,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         .child(pinned_avatar)
         .child(text("LofiBot").font(type_::BODY).color(theme.text))
         .on_press(Chat::toggle_inspector);
-    roster = roster.child(text("已置顶的 Bot").font(type_::LABEL).color(theme.text_secondary));
+    roster = roster.child(el().key("pinned-bot-group").role("group").label("已置顶的 Bot").a11y_hidden());
     roster = roster.child(row().w_full().center().child(pinned_bot));
     if !chat.fixture && chat.projects_open {
         roster = roster.child(text("项目").font(type_::LABEL).color(theme.text_secondary));
