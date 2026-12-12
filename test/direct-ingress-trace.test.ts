@@ -58,3 +58,26 @@ it('starts one Worker when Router dispatches an already accepted ticket', async 
     expect(starts).toHaveLength(1)
   } finally { await runtime.finish(); fs.rmSync(home, { recursive: true, force: true }) }
 })
+
+it('does not launch a Worker after a Router directly answers a simple question', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-direct-answer-'))
+  const model = new ScriptedModel(request => {
+    const prompt = lastPrompt(request)
+    if (request.tools.length === 0 && prompt.startsWith('MAIN_ASSESSMENT')) {
+      return { text: JSON.stringify({ kind: 'accept', title: 'simple answer', scope: 'answer', strength: 'explicit', reason: 'owner question' }) }
+    }
+    if (request.role === 'router' && prompt.startsWith('TICKET_CREATED')) {
+      return { toolCalls: [{ id: 'answer', name: 'reply_user', args: { ticketId: field(prompt, 'ticketId'), text: '4', purpose: 'answer' } }] }
+    }
+    return { text: 'done' }
+  })
+  const runtime = Runtime.create({ home, model, env: { LOFIBOT_ALLOW_MOCK_FIXTURE: '1' } })
+  try {
+    runtime.ingest(cliTrigger({ id: 'direct-answer-owner', text: 'What is 2+2?' }))
+    await runtime.jobsSettled()
+    const ticket = runtime.store.listDocs<any>('ticket')[0]
+    expect(ticket?.ended).toBeTruthy()
+    expect(runtime.log.text()).not.toContain('ExecutorSession start')
+    expect(runtime.store.listReplies().some(reply => reply.text === '4')).toBe(true)
+  } finally { await runtime.finish(); fs.rmSync(home, { recursive: true, force: true }) }
+})
