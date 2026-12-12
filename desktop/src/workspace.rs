@@ -107,6 +107,11 @@ fn state_avatar(chat: &Chat, state: BotState, size: f32) -> El {
     avatar(chat.avatars.as_ref().map(|images| &images.states[state.index()]), state.name(), size)
 }
 
+fn conversation_avatar(chat: &Chat, session: &str, label: &str, size: f32) -> El {
+    let index = session.bytes().fold(0usize, |sum, byte| sum + byte as usize) % 4;
+    avatar(chat.avatars.as_ref().map(|images| &images.states[index]), label, size)
+}
+
 fn display_status(status: &str) -> String {
     if status == "Checking model…" {
         "正在检查模型…".into()
@@ -234,7 +239,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .fill(if active { tone("#e5e5e5") } else { tone("#f7f7f7") })
             .focusable(!chat.busy).role("button").label(session.title.clone())
             .child(row().center_y().gap(9.0)
-                .child(main_avatar(chat, 30.0))
+                .child(conversation_avatar(chat, &session.id, &session.title, 30.0))
                 .child(text(session.title.clone()).font(type_::LABEL).color(theme.text).truncate().grow(1.0).min_w(0.0)))
             .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
     }
