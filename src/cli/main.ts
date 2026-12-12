@@ -408,6 +408,7 @@ async function submitForeground(trigger: Trigger): Promise<void> {
     const result = await runtime.submitInboxTrigger(trigger)
     if (result === 'queued') console.log('Message queued in the owner inbox.')
     if (result === 'failed') throw new Error('The Agent could not process this message.')
+    if (result === 'stored') await runtime.jobsSettled()
   }, undefined, threadKey(trigger.threads[0]!))
 }
 

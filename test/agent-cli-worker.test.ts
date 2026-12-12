@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { afterEach, expect, it, vi } from 'vitest'
 import { isConversationTicket } from '../src/core/conversation.ts'
 import { AgentCliRunner } from '../src/env/agent-cli.ts'
@@ -133,6 +135,25 @@ it('runs the ticket as a background Claude Code session: instant Router replies,
     expect(rows.some(row => row.name === 'agent.cli.result' && row.attributes['llm.token_count.prompt'] === 11)).toBe(true)
   }, { timeout: 10_000 })
 }, 60_000)
+
+it('waits for the Agent CLI to report its result before standalone chat exits', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-cli-chat-'))
+  roots.push(root)
+  const home = path.join(root, 'home')
+  const command = path.join(root, 'claude')
+  fs.writeFileSync(command, FAKE.replace("if (process.env.FAKE_MODE === 'hold') while (!fs.existsSync(dir + '/release')) await sleep(40)", 'await sleep(750)'), { mode: 0o755 })
+
+  const { stdout } = await promisify(execFile)(process.execPath,
+    ['--import', 'tsx', 'src/cli/main.ts', 'chat', 'Write a standalone result'],
+    { env: {
+      PATH: process.env.PATH, HOME: root, NODE_NO_WARNINGS: '1', LOFIBOT_HOME: home,
+      LOFIBOT_ALLOW_MOCK_FIXTURE: '1', LOFIBOT_AGENT_CLI: 'claude',
+      LOFIBOT_AGENT_CLI_COMMAND: command, LOFIBOT_AGENT_CLI_ENV: 'FAKE_DIR', FAKE_DIR: root,
+    }, timeout: 20_000 })
+
+  expect(stdout).toContain('Final report for Write a standalone result')
+  expect(stdout).toMatch(/purpose=result .*local-sent/)
+}, 25_000)
 
 it('reports a turn that finished while LofiBot was down exactly once and never reruns it', async () => {
   const t = setup('hold')
