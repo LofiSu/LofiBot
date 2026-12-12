@@ -96,11 +96,11 @@ pub(crate) fn view<S: 'static>(
     }
     for task in catalog.tasks.iter().flatten() {
         let status = match task.state {
-            TaskState::Queued => "Queued",
-            TaskState::Running => "Running",
-            TaskState::Paused => "Paused",
-            TaskState::Approval => "Needs approval",
-            TaskState::Finished => "Finished",
+            TaskState::Queued => "排队中",
+            TaskState::Running => "运行中",
+            TaskState::Paused => "已暂停",
+            TaskState::Approval => "需要审批",
+            TaskState::Finished => "已完成",
         };
         let conversation = task.conversation_id.clone();
         let mut badges = row().gap(6.0).child(badge(status.into()));
