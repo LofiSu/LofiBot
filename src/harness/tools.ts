@@ -760,11 +760,20 @@ function mainAgentTools(
         }
         const text = delivery?.text ?? String(args.text ?? '')
         const requestedPurpose = String(args.purpose ?? 'result')
+        const origin = !delivery
+          ? (() => {
+            const owner = store.getDoc<Ticket>('ticket', ticketId)
+            return owner ? store.getDoc<Trigger>('trigger', owner.originTriggerId) : undefined
+          })()
+          : undefined
+        const directQuestion = !delivery && origin?.source === 'cli'
+          && /[?？。.!！]$/.test(origin.text.trim())
         const activeAssignment = !delivery && (() => {
           const ticket = store.getDoc<Ticket>('ticket', ticketId)
           return Boolean(ticket && !ticket.ended && (ticket.assignments?.length ?? 0) > 0)
         })()
         const purpose = delivery ? 'result'
+          : directQuestion ? 'answer'
           : activeAssignment && requestedPurpose === 'result' ? 'progress' : requestedPurpose
         const thread = typeof args.thread === 'string' && args.thread ? args.thread : undefined
         const held = { sent: false, held: true, ticketId }
