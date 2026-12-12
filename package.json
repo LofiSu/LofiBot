@@ -17,22 +17,23 @@
     "docs/MODULES.md",
     "docs/ANTHROPIC_AGENT_MEMORY.md",
     "docs/REAL_CHANNELS.md",
+    "integrations/deepseek-harness",
     "docs/PHOENIX.md"
   ],
   "engines": {
     "node": ">=22.15.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts",
+    "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json && tsx scripts/copy-assets.ts && node scripts/build-client.mjs",
     "prepack": "pnpm build",
     "demo": "NODE_NO_WARNINGS=1 tsx src/cli/demos/run.ts",
     "demo:local": "NODE_NO_WARNINGS=1 tsx src/cli/demo.ts",
     "demo:feishu": "NODE_NO_WARNINGS=1 tsx src/cli/demos/feishu-smoke.ts",
-    "test": "LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run",
+    "test": "pnpm build && LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run",
     "test:live": "node --import tsx test/require-live-config.ts && CI=false GITHUB_ACTIONS=false LOFIBOT_ALLOW_MOCK_FIXTURE=0 NODE_NO_WARNINGS=1 vitest run test/live-demo.test.ts test/live-e2e.test.ts test/live-modules.test.ts",
     "test:desktop-memory:live": "LOFIBOT_DESKTOP_MEMORY_LIVE=1 LOFIBOT_ALLOW_MOCK_FIXTURE=0 NODE_NO_WARNINGS=1 vitest run test/live-desktop-memory.test.ts",
     "test:demo:real": "LOFIBOT_ALLOW_MOCK_FIXTURE=0 NODE_NO_WARNINGS=1 LOFIBOT_REAL_CHANNELS=1 vitest run test/demos-real-channels.test.ts",
-    "test:coverage": "CI=true LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run --coverage --coverage.reporter=text-summary --coverage.reporter=json-summary --exclude 'test/{live-demo,live-e2e,team-live,demos-real-channels}.test.ts'",
+    "test:coverage": "pnpm build && CI=true LOFIBOT_ALLOW_MOCK_FIXTURE=1 NODE_NO_WARNINGS=1 vitest run --coverage --coverage.reporter=text-summary --coverage.reporter=json-summary --exclude 'test/{live-demo,live-e2e,team-live,demos-real-channels}.test.ts'",
     "lint": "NODE_NO_WARNINGS=1 tsx scripts/lint.ts",
     "format:check": "if [ \"${LOFIBOT_FORMAT_BASE:-HEAD}\" = HEAD ]; then git diff --check HEAD; else git diff --check \"$LOFIBOT_FORMAT_BASE\" HEAD && git diff --check HEAD; fi",
     "lofibot": "NODE_NO_WARNINGS=1 tsx src/cli/main.ts",
@@ -52,13 +53,17 @@
     "@vitest/coverage-v8": "^3.2.4",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "esbuild": "^0.27.0"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/exporter-trace-otlp-proto": "0.301.2",
     "@opentelemetry/resources": "^3.1.1",
-    "@opentelemetry/sdk-trace": "3.1.1"
+    "@opentelemetry/sdk-trace": "3.1.1",
+    "@xterm/xterm": "^6.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
   }
 }

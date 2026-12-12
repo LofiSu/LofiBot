@@ -11,7 +11,7 @@ LofiBot 是一个在本地运行的个人 AI 助手。它能跨会话记住上�
 - **对话与执行：** Router 接收消息并分派任务。Worker 在独立的 async ReAct 会话中执行任务，再把结果交回 Router；Router 通过持久化 Outbox 投递需要展示的回复。
 - **跨会话记忆：** LofiBot 按作用域保存会话记录、可编辑笔记、互链主题页和有限的启动上下文。自动整理记忆时，它会先核对来源，再发布新版本。
 - **定时任务：** 常驻进程处理定时例程和信道事件，Watchdog 检查长时间没有进展的任务。
-- **原生桌面端：** Rust/Rune 客户端保存会话和草稿，显示流式回复、任务与审批，并提供项目终端。
+- **原生桌面端：** Rust/NSH 客户端连接统一后台，显示会话、流式回复、任务和项目文件。
 - **工具与控制：** 任务可以使用沙箱工具、可选 MCP 服务和本地专业 Agent；敏感操作可以交给所有者审批。
 - **本地调试：** 可以选择启用 OpenTelemetry，把 Harness 中的模型与工具调用记录到本地 Phoenix。
 
@@ -35,8 +35,7 @@ pnpm lofibot tasks
 
 更换模型服务商或迁移已有安装，请看[安装指南](docs/zh/install.md)。同时启用飞书和 iMessage 时，先运行 `pnpm lofibot channels check`，再运行 `pnpm lofibot serve --imessage --feishu`。详细配置和 GitHub 接入见[信道文档](docs/REAL_CHANNELS.md)。
 
-要在原生窗口中和 Agent 聊天，请参阅 [Rune 桌面客户端](desktop/README.md)。它使用同一套 Agent 运行时，也可以离线生成界面预览。
-
+[NSH 原生桌面客户端](native-client/README.md)和 [dsh 插件](integrations/deepseek-harness/README.md)共用后台、配置目录和 lofibot.db。
 ## 架构
 
 ```mermaid

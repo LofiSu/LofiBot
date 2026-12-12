@@ -1,5 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
+import { resolveClientHome } from '../env/client-config.ts'
 import { githubTrigger } from '../channels/github.ts'
 import { imTrigger } from '../channels/im.ts'
 import { requireLiveModelFromEnv, resolveLiveModelApi, type Model } from '../harness/model.ts'
@@ -23,7 +25,7 @@ export const LIVE_DEMO_PROOFS = [
 export const DEMO_PROOFS = LIVE_DEMO_PROOFS
 
 export function defaultHome(): string {
-  return process.env.LOFIBOT_HOME ?? path.join(process.cwd(), '.lofibot')
+  return resolveClientHome()
 }
 
 /**
@@ -43,10 +45,13 @@ export function demoModel(env: NodeJS.ProcessEnv = process.env): { model: Model;
   return { model, provider: live.provider }
 }
 
-export async function runDemo(home = defaultHome()): Promise<void> {
+/** Run in a fresh temporary profile by default; explicit homes must be disposable and are reset. */
+export async function runDemo(home?: string): Promise<void> {
   const selected = demoModel()
   const model = selected.model
-  fs.rmSync(home, { recursive: true, force: true })
+  // Explicit homes retain the demo's destructive reset contract. Never reset a user's default profile.
+  if (home === undefined) home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-demo-'))
+  else fs.rmSync(home, { recursive: true, force: true })
   const runtime = Runtime.create({
     home,
     model,

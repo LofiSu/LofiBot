@@ -32,12 +32,18 @@ export function runDesktopTasksRequest(store: Store, request: Record<string, unk
         const origin = ticket.originTriggerId
           ? store.getDoc<Trigger>('trigger', ticket.originTriggerId)?.channel
           : undefined
+        const clientRequestId = origin?.address?.desktopRequestId
+        const botRequest = typeof clientRequestId === 'string' && origin?.source === 'cli'
+          ? store.getDoc<{ botId: string; turnId: string }>('client_bot_request_v1', JSON.stringify([origin.thread, clientRequestId])) : undefined
+        const botTurn = botRequest ? store.getDoc<{ botId: string; prompt: string }>('client_bot_turn_v1', botRequest.turnId) : undefined
+        const title = botTurn?.botId === botRequest?.botId && typeof botTurn?.prompt === 'string'
+          ? botTurn.prompt.replace(/\s+/gu, ' ').trim().slice(0, 160) : ticket.title
         const root = origin?.address?.workspaceRoot
         const workspaceProject = origin?.source === 'cli' && origin.thread === 'desktop-' + conversationId
           && origin.address?.desktop === '1' && typeof root === 'string' && isAbsolute(root)
           ? root
           : undefined
-        return [{ id: ticket.id, conversationId, title: ticket.title, createdAt: ticket.createdAt,
+        return [{ id: ticket.id, conversationId, title, createdAt: ticket.createdAt,
           state, pendingApprovals, outcome: ticket.ended?.outcome ?? null,
           ...(workspaceProject ? { workspaceProject } : {}) }]
       })

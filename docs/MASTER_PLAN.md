@@ -594,6 +594,12 @@ interleaving is deterministic.
 - `.super-agent/state.json` reflects the checkpoint; only the main orchestrator
   writes it.
 
+## 2026-12-01 — Unified client consolidation
+
+Retain dsh and desktop as two hosts of one Web UI, stable profile resolver, authenticated resident backend and authoritative `lofibot.db`. Remove Dashboard/Rune/stdio owners, migration tools and legacy integration copies. The owner explicitly cancelled legacy data import and task-created backups; those artifacts are deleted.
+
+Implementation is on `codex/unified-client`, synchronized with protected `main` at `36663f6`. Shared state, configuration, scoped execution, cancellation, bounded history and native lifecycle are implemented. Delivery requires the final integrated offline gate, independent review, package acceptance and required PR CI; any high-risk merge requires owner approval. Evidence and limitations are recorded in DEVELOPMENT_STATUS and PR_REVIEW_LOG.
+
 ## M1 Phoenix local tracing — 2026-12-01
 
 Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-queue redaction, bounded asynchronous export and collector fault isolation. Implementation is on isolated `codex/phoenix-tracing`, baseline `6993588`. Agent `phoenix_implementation` owns harness/runtime integration, regression tests and setup docs; `phoenix_security` performs independent read-only review. Main orchestrator owns real local Phoenix acceptance. Phoenix 22.1.0 installed in temporary isolated Python environment; Docker daemon unavailable. Tests, review, PR and integration remain in progress. Next: finish implementation and verify collector ingestion.

@@ -31,6 +31,9 @@ export interface LocalAgentSpec {
   env?: string[]
 }
 
+export interface LocalAgentDeviceSpec { id: string; transport: 'ssh'; alias: string }
+export interface LocalAgentConfig { agents: LocalAgentSpec[]; devices: LocalAgentDeviceSpec[] }
+
 export interface LocalAgentInfo {
   id: string
   description?: string
@@ -41,6 +44,7 @@ export interface LocalAgentRunResult {
   code: number | null
   signal?: string
   timedOut: boolean
+  aborted?: boolean
   truncated: boolean
   stdout: string
   stderr: string
@@ -76,10 +80,10 @@ const SPEC_KEYS = new Set(['id', 'command', 'args', 'description', 'timeoutMs', 
  * Missing or blank configuration means "no local agents", not an error; a
  * malformed entry fails loudly so the owner can fix it.
  */
-export function loadLocalAgents(
+export function loadLocalAgentConfig(
   home: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
-): LocalAgentSpec[] {
+): LocalAgentConfig {
   const file = path.join(home, LOCAL_AGENTS_FILE)
   let content: string | undefined
   try {
@@ -94,7 +98,7 @@ export function loadLocalAgents(
   if (content !== undefined) {
     // An empty file is "no local agents", and it also suppresses the
     // environment seed: the file wins, including when the owner blanks it.
-    if (!content.trim()) return []
+    if (!content.trim()) return { agents: [], devices: [] }
     try {
       raw = JSON.parse(content)
     } catch (error) {
@@ -102,7 +106,7 @@ export function loadLocalAgents(
     }
   } else {
     const seed = env[LOCAL_AGENTS_ENV]?.trim()
-    if (!seed) return []
+    if (!seed) return { agents: [], devices: [] }
     try {
       raw = JSON.parse(seed)
     } catch (seedError) {
@@ -115,7 +119,25 @@ export function loadLocalAgents(
       ? (raw as { agents: unknown[] }).agents
       : undefined
   if (!list) throw new UserError(`${LOCAL_AGENTS_FILE} must be an array or {"agents": [...]}`)
-  return normalizeLocalAgents(list)
+  const devices: LocalAgentDeviceSpec[] = []
+  if (!Array.isArray(raw)) {
+    const object = raw as Record<string, unknown>
+    if (Object.keys(object).some(key => !['version', 'agents', 'devices'].includes(key)) || (object.version !== undefined && object.version !== 1) || (object.devices !== undefined && object.version !== 1)) throw new UserError('Invalid local-agents.json configuration version or fields')
+    if (object.devices !== undefined) {
+      if (!Array.isArray(object.devices) || object.devices.length > 16) throw new UserError('At most 16 SSH devices may be configured')
+      for (const item of object.devices) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new UserError('Invalid SSH device')
+        const device = item as Record<string, unknown>
+        if (Object.keys(device).some(key => !['id', 'transport', 'alias'].includes(key)) || device.transport !== 'ssh' || typeof device.id !== 'string' || device.id === 'local' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(device.id) || typeof device.alias !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(device.alias) || devices.some(entry => entry.id === device.id || entry.alias === device.alias)) throw new UserError('Invalid or duplicate SSH device identity or alias')
+        devices.push({ id: device.id, transport: 'ssh', alias: device.alias })
+      }
+    }
+  }
+  return { agents: normalizeLocalAgents(list), devices }
+}
+
+export function loadLocalAgents(home: string, env: Readonly<Record<string, string | undefined>> = process.env): LocalAgentSpec[] {
+  return loadLocalAgentConfig(home, env).agents
 }
 
 export function normalizeLocalAgents(list: readonly unknown[]): LocalAgentSpec[] {
@@ -230,7 +252,9 @@ export class LocalAgentRegistry {
     for (const child of children) killGroup(child.pid, child)
   }
 
-  async run(id: string, task: string, workerId: string): Promise<LocalAgentRunResult> {
+  /** Abort stops only this run's process group; it never shuts down sibling agents. */
+  async run(id: string, task: string, workerId: string, signal?: AbortSignal): Promise<LocalAgentRunResult> {
+    if (signal?.aborted) throw new DOMException('Local agent execution aborted before admission.', 'AbortError')
     if (this.closed) throw new UserError('local agents are shut down; delegation is unavailable')
     const spec = this.specs.get(id)
     if (!spec) {
@@ -276,6 +300,7 @@ export class LocalAgentRegistry {
         env: ownerAllowedEnv(this.env, spec.env ?? []),
         timeoutMs,
         maxOutputBytes,
+        signal,
         onSpawn: child => {
           this.active.add(child)
           const ownerFile = this.env.LOFIBOT_TEST_DELEGATE_OWNER_FILE
@@ -332,11 +357,13 @@ function spawnAgent(input: {
   env: NodeJS.ProcessEnv
   timeoutMs: number
   maxOutputBytes: number
+  signal?: AbortSignal
   onSpawn?: (child: ReturnType<typeof spawn>) => void
   onDone?: (child: ReturnType<typeof spawn>) => void
 }): Promise<LocalAgentRunResult> {
-  const { spec, args, cwd, env, timeoutMs, maxOutputBytes } = input
+  const { spec, args, cwd, env, timeoutMs, maxOutputBytes, signal: abortSignal } = input
   return new Promise((resolve, reject) => {
+    if (abortSignal?.aborted) { reject(new DOMException('Local agent execution aborted before admission.', 'AbortError')); return }
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(spec.command, args, {
@@ -350,22 +377,30 @@ function spawnAgent(input: {
       reject(new UserError(`could not start local agent ${spec.id}: ${messageOf(error)}`))
       return
     }
-    let stdout = ''
-    let stderr = ''
+    let stdout: Buffer = Buffer.alloc(0)
+    let stderr: Buffer = Buffer.alloc(0)
     let truncated = false
     let timedOut = false
     let settled = false
     let spawnHookError: unknown
-    const append = (current: string, chunk: Buffer): string => {
-      if (current.length >= maxOutputBytes) {
-        truncated = true
-        return current
-      }
-      const next = current + String(chunk)
-      if (next.length <= maxOutputBytes) return next
-      truncated = true
-      return next.slice(0, maxOutputBytes)
+    // Capture bytes, not UTF-16 code units. Decode only complete trailing UTF-8
+    // sequences so replacement characters cannot make the byte cap grow.
+    const append = (current: Buffer, chunk: Buffer): Buffer => {
+      const remaining = maxOutputBytes - current.length
+      if (chunk.length > remaining) truncated = true
+      if (remaining <= 0) return current
+      return Buffer.concat([current, chunk.subarray(0, remaining)])
     }
+    const decode = (value: Buffer): string => {
+      const decoded = new TextDecoder().decode(value, { stream: true })
+      // Invalid input bytes can expand to multi-byte replacement characters.
+      // Canonicalize and cap again before exposing the decoded string.
+      const canonical = Buffer.from(decoded)
+      if (canonical.length > maxOutputBytes) truncated = true
+      return new TextDecoder().decode(canonical.subarray(0, maxOutputBytes), { stream: true })
+    }
+    const abort = (): void => { killGroup(child.pid, child) }
+    const cleanup = (): void => { clearTimeout(timer); abortSignal?.removeEventListener('abort', abort); input.onDone?.(child) }
     child.stdout?.on('data', (chunk: Buffer) => { stdout = append(stdout, chunk) })
     child.stderr?.on('data', (chunk: Buffer) => { stderr = append(stderr, chunk) })
     const timer = setTimeout(() => {
@@ -375,8 +410,7 @@ function spawnAgent(input: {
     const settle = (result: LocalAgentRunResult): void => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      input.onDone?.(child)
+      cleanup()
       if (spawnHookError !== undefined) {
         reject(new UserError(`could not initialize local agent ${spec.id}: ${messageOf(spawnHookError)}`))
       } else {
@@ -386,21 +420,25 @@ function spawnAgent(input: {
     child.on('error', error => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      input.onDone?.(child)
+      cleanup()
       reject(new UserError(`could not start local agent ${spec.id}: ${messageOf(error)}`))
     })
     child.on('close', (code, signal) => {
+      const stdoutText = decode(stdout)
+      const stderrText = decode(stderr)
       settle({
         agent: spec.id,
         code,
         ...(signal ? { signal } : {}),
         timedOut,
         truncated,
-        stdout,
-        stderr,
+        ...(abortSignal?.aborted ? { aborted: true } : {}),
+        stdout: stdoutText,
+        stderr: stderrText,
       })
     })
+    abortSignal?.addEventListener('abort', abort, { once: true })
+    if (abortSignal?.aborted) abort()
     try {
       input.onSpawn?.(child)
     } catch (error) {
