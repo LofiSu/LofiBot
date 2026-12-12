@@ -767,8 +767,6 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 .child(el().grow(1.0))
                 .child(el().w(72.0).h(48.0).center().radius(10.0).fill(tone("#eeeeee"))
                     .child(text("•••").font(type_::TITLE).color(tone("#9a9a9a")))))
-            .child(text(chat.model.as_deref().unwrap_or("没有活动模型"))
-                .key("active-model").font(type_::LABEL).color(theme.text_secondary).w_full())
             .child(text("语音聊天").font(type_::LABEL).color(theme.text_secondary))
             .child(row().key("voice-status-card").w_full().center_y().gap(10.0).padding(12.0).fill(tone("#ffffff"))
                 .border(1.0, tone("#e9e9e9")).radius(12.0)
@@ -968,7 +966,6 @@ mod tests {
         assert!(ui.find("sidebar-projects").is_some());
         assert!(ui.find("conversation-share").is_some());
         assert!(ui.find("inspector-settings").is_some());
-        assert!(ui.find("active-model").is_some());
         assert!(ui.find("computer-status-card").is_some());
         assert!(ui.find("voice-status-card").is_some());
         assert!(ui.find("recurring-tasks-card").is_some());
