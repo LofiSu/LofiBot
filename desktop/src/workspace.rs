@@ -191,7 +191,8 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
     let pinned_avatar = el().w(56.0).h(56.0).child(main_avatar(chat, 56.0))
         .child(el().absolute(38.0, 38.0).w(20.0).h(20.0).center().radius(10.0)
             .fill(tone("#f5a623")).child(text("★").font(type_::LABEL).color(tone("#ffffff"))));
-    let pinned_bot = el().key("sidebar-pinned-bot").role("button").label("LofiBot").focusable(true)
+    let pinned_bot = el().key("sidebar-pinned-bot").role("button")
+        .label(format!("LofiBot，主 Bot，{}", chat.state.label())).focusable(true)
         .w(120.0).padding(10.0).center().gap(5.0).radius(14.0).fill(tone("#e5e5e5"))
         .child(pinned_avatar)
         .child(text("LofiBot").font(type_::BODY).color(theme.text))
