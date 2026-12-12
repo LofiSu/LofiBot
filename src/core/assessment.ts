@@ -1,3 +1,4 @@
+import { completeWithContext } from '../context/invocation.ts'
 import type { AssessmentOutcome } from '../shared/ports.ts'
 import type { Completion, Model } from '../harness/model.ts'
 import type { Ticket, Trigger } from '../shared/types.ts'
@@ -8,9 +9,9 @@ export type AssessmentCommand = 'unavailable' | 'stop' | 'ignore'
  * Commands that must reach Eval even on a subscribed thread.
  * Anchored so a later "please fix" is not treated as a stop or an ignore.
  */
-const UNAVAILABLE = /^(?:@ds-agent\s+)?(?:please\s+)?(?:assessment unavailable|model unavailable|cannot assess)\b/i
-const STOP = /^(?:@ds-agent\s+)?(?:please\s+)?(?:stop|cancel|abort)\b/i
-const IGNORE = /^(?:@ds-agent\s+)?(?:please\s+)?(?:ignore this|no action needed|fyi only)\b/i
+const UNAVAILABLE = /^(?:@lofibot\s+)?(?:please\s+)?(?:assessment unavailable|model unavailable|cannot assess)\b/i
+const STOP = /^(?:@lofibot\s+)?(?:please\s+)?(?:stop|cancel|abort)\b/i
+const IGNORE = /^(?:@lofibot\s+)?(?:please\s+)?(?:ignore this|no action needed|fyi only)\b/i
 
 export function commandOf(text: string): AssessmentCommand | null {
   const line = text.trim()
@@ -54,7 +55,7 @@ export async function assessWithMainAgent(
     routerSession: history,
   })
   try {
-    const completion = await model.complete({
+    const completion = await completeWithContext(model, {
       role: 'router',
       messages: [
         {
@@ -84,9 +85,6 @@ export async function assessWithMainAgent(
     return { kind: 'unavailable', reason: 'assessor-unavailable' }
   }
 }
-
-/** @deprecated Use `assessWithMainAgent`; kept for callers that have not migrated. */
-export const assessWithRouter = assessWithMainAgent
 
 function parseAssessment(
   completion: Completion,

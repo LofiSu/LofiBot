@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -17,7 +17,7 @@ const homes: string[] = []
 const runtimes: Runtime[] = []
 
 function tempHome(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-agent-routines-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-routines-'))
   homes.push(dir)
   return dir
 }
@@ -38,12 +38,15 @@ function writeRoutines(home: string, value: unknown): void {
   fs.writeFileSync(path.join(home, 'routines.json'), JSON.stringify(value))
 }
 
-afterEach(() => {
+afterEach(async () => {
+  const failures: unknown[] = []
   for (const runtime of runtimes.splice(0)) {
-    runtime.daemon.stop()
-    runtime.store.close()
+    try { await runtime.finish() } catch (error) { failures.push(error) }
   }
-  for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true })
+  for (const home of homes.splice(0)) {
+    try { fs.rmSync(home, { recursive: true, force: true }) } catch (error) { failures.push(error) }
+  }
+  if (failures.length) throw failures[0]
 })
 
 describe('routine configuration', () => {
@@ -67,7 +70,7 @@ describe('routine configuration', () => {
     expect(loadRoutines(tempHome())).toEqual([])
     const home = tempHome()
     fs.writeFileSync(path.join(home, 'routines.json'), '  \n')
-    const env = { DS_AGENT_ROUTINES: JSON.stringify([{ id: 'seeded', everyMinutes: 30, prompt: 'Seed.' }]) }
+    const env = { LOFIBOT_ROUTINES: JSON.stringify([{ id: 'seeded', everyMinutes: 30, prompt: 'Seed.' }]) }
     // A blank owner file wins over the env seed instead of throwing.
     expect(loadRoutines(home, env)).toEqual([])
   })
@@ -75,7 +78,7 @@ describe('routine configuration', () => {
   it('reads the environment seed when no file exists, and the file wins', () => {
     const home = tempHome()
     const env = {
-      DS_AGENT_ROUTINES: JSON.stringify([{ id: 'seeded', everyMinutes: 30, prompt: 'Seed.' }]),
+      LOFIBOT_ROUTINES: JSON.stringify([{ id: 'seeded', everyMinutes: 30, prompt: 'Seed.' }]),
     }
     expect(loadRoutines(home, env).map(routine => routine.id)).toEqual(['seeded'])
     writeRoutines(home, [{ id: 'from-file', everyMinutes: 30, prompt: 'File.' }])
@@ -137,7 +140,10 @@ describe('routine scheduling', () => {
       now: () => 0,
       lastRun: id => lastRun.get(id),
       saveLastRun: (id, at) => { lastRun.set(id, at) },
-      fire: trigger => { fired.push(trigger) },
+      fire: trigger => {
+        fired.push(trigger)
+        return 'stored'
+      },
     })
     return { scheduler: runner, lastRun, fired }
   }
@@ -157,6 +163,31 @@ describe('routine scheduling', () => {
     expect(fired).toHaveLength(1)
     expect(lastRun.get('deploy-check')).toBe(1_000_000 + 60 * 60_000)
   })
+
+  it.each(['stored', 'filtered', 'duplicate'] as const)(
+    'retries incomplete ingestion with the same slot, then advances on %s',
+    terminal => {
+      const armedAt = 1_000_000
+      const due = armedAt + 60 * 60_000
+      let lastRun = armedAt
+      const ids: string[] = []
+      const scheduler = new RoutineScheduler([spec()], {
+        now: () => due,
+        lastRun: () => lastRun,
+        saveLastRun: (_id, at) => { lastRun = at },
+        fire: trigger => {
+          ids.push(trigger.id)
+          return ids.length === 1 ? 'incomplete' : terminal
+        },
+      })
+      scheduler.tick(due)
+      expect(lastRun).toBe(armedAt)
+      scheduler.tick(due + 1)
+      expect(lastRun).toBe(due + 1)
+      const expectedId = routineTrigger(spec(), new Date(due).toISOString()).id
+      expect(ids).toEqual([expectedId, expectedId])
+    },
+  )
 
   it('fires once for a long gap instead of replaying every missed slot', () => {
     const { scheduler: runner, fired } = makeScheduler()
@@ -207,6 +238,7 @@ describe('routine scheduling', () => {
       fire: trigger => {
         fired.push(trigger)
         if (trigger.meta.routine === 'broken') throw new Error('boom')
+        return 'stored'
       },
     })
     expect(runner.tick(1_000_000 + 61 * 60_000).sort()).toEqual(['broken', 'working'])
@@ -245,7 +277,10 @@ describe('daily routine scheduling', () => {
       now: () => 0,
       lastRun: id => lastRun.get(id),
       saveLastRun: (id, at) => { lastRun.set(id, at) },
-      fire: trigger => { fired.push(trigger) },
+      fire: trigger => {
+        fired.push(trigger)
+        return 'stored'
+      },
     })
     return { runner, fired, lastRun }
   }
@@ -355,6 +390,68 @@ describe('routine trigger', () => {
 })
 
 describe('runtime routine wiring', () => {
+  it.each([
+    ['day rollover', '2026-11-06T08:00:00.000Z'],
+    ['clock rollback', '2026-11-02T08:00:00.000Z'],
+  ])('retains an incomplete due slot across restart and %s', async (_scenario, retryAt) => {
+    const home = tempHome()
+    writeRoutines(home, [{ id: 'morning', at: '08:00', prompt: 'Brief me.' }])
+    const open = () => Runtime.create({ home, model: new ScriptedModel(() => ({ text: 'green' })) })
+    const first = open()
+    const due = Date.parse('2026-11-05T08:00:00.000Z')
+    const id = 'trg_routine_morning_' + due
+    try {
+      first.routines?.tick(due - 60_000)
+      const accept = vi.spyOn(first, 'ingest').mockReturnValueOnce('incomplete')
+      first.routines?.tick(due)
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id }))
+      expect(first.store.getDoc('routine_pending_slot', 'morning')).toEqual({ due })
+    } finally {
+      await first.finish()
+    }
+
+    const reopened = open()
+    try {
+      reopened.start({ inbox: true, assessPending: false })
+      const accept = vi.spyOn(reopened, 'acceptInboxTrigger')
+      reopened.routines?.tick(Date.parse(retryAt))
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id }), 'scheduler', true)
+      expect(reopened.store.routineLastRun('morning')).toBe(due)
+      expect(reopened.store.inboxEventState('owner', { source: 'scheduler', sourceEventId: id }))
+        .toBeDefined()
+    } finally {
+      await reopened.finish()
+    }
+  })
+
+  it('preserves a conflicting Inbox event and advances to the next daily slot', async () => {
+    const home = tempHome()
+    writeRoutines(home, [{ id: 'morning', at: '08:00', prompt: 'Brief me.' }])
+    const runtime = Runtime.create({ home, model: new ScriptedModel(() => ({ text: 'green' })) })
+    const due = Date.parse('2026-11-05T08:00:00.000Z')
+    const next = due + 86_400_000
+    const event = {
+      inboxId: 'owner', source: 'scheduler', sourceEventId: 'trg_routine_morning_' + due,
+      payload: JSON.stringify({ existing: true }), readyAt: due,
+    }
+    try {
+      runtime.start({ inbox: true, assessPending: false })
+      runtime.routines?.tick(due - 60_000)
+      expect(runtime.store.appendInboxEvent(event)).toBe('accepted')
+      runtime.routines?.tick(due)
+      expect(runtime.store.appendInboxEvent(event)).toBe('duplicate')
+      expect(runtime.store.routineLastRun('morning')).toBe(due)
+      expect(runtime.store.getDoc('routine_pending_slot', 'morning')).toBeUndefined()
+      runtime.routines?.tick(next)
+      expect(runtime.store.routineLastRun('morning')).toBe(next)
+      expect(runtime.store.inboxEventState('owner', {
+        source: 'scheduler', sourceEventId: 'trg_routine_morning_' + next,
+      })).toBeDefined()
+    } finally {
+      await runtime.finish()
+    }
+  })
+
   it('injects a due routine into ingress and persists its last run', async () => {
     const home = tempHome()
     writeRoutines(home, [{

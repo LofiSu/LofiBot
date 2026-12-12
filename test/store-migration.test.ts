@@ -75,13 +75,13 @@ afterEach(() => {
 })
 
 function tempHome(): string {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-agent-store-migration-'))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-store-migration-'))
   homes.push(home)
   return home
 }
 
 function dbPath(home: string): string {
-  return path.join(home, 'ds-agent.db')
+  return path.join(home, 'lofibot.db')
 }
 
 function inspect<T>(home: string, work: (db: DatabaseSync) => T): T {
@@ -403,7 +403,7 @@ describe('store schema migrations', () => {
 
     const upgraded = new Store(home)
     try {
-      expect(upgraded.schemaVersion).toBe(7)
+      expect(upgraded.schemaVersion).toBe(LATEST_SCHEMA_VERSION)
       expect(upgraded.listPublishAdmissions('ticket_v5')).toEqual([{
         ticketId: 'ticket_v5',
         approvalId: 'approval_v5',

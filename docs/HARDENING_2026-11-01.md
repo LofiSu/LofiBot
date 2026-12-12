@@ -1,5 +1,7 @@
 # Hardening pass — 2026-11-01 (after Session D)
 
+> Historical reference: [November 2026 live review snapshot](https://github.com/LofiSu/LofiBot/blob/7793fca/docs/LIVE_CODE_REVIEW_2026-11-01.md).
+
 Scope: close the open findings in `docs/REVIEW.md` (2026-10-31) and
 `docs/LIVE_CODE_REVIEW_2026-11-01.md` (Session D) against the `main` tree at
 `45c6619`, then make the control-plane checks deterministic so a green suite

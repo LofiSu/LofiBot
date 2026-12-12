@@ -21,13 +21,13 @@ afterEach(() => {
 })
 
 function tempHome(): string {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-agent-lifecycle-persistence-'))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-lifecycle-persistence-'))
   homes.push(home)
   return home
 }
 
 function dbPath(home: string): string {
-  return path.join(home, 'ds-agent.db')
+  return path.join(home, 'lofibot.db')
 }
 
 /**
@@ -389,17 +389,17 @@ describe('lifecycle_events schema migration', () => {
 
   it('creates the lifecycle log on a fresh database at the latest version', () => {
     const home = tempHome()
+    const allVersions = Array.from({ length: LATEST_SCHEMA_VERSION }, (_, index) => index + 1)
     const store = new Store(home)
     try {
       expect(store.schemaVersion).toBe(LATEST_SCHEMA_VERSION)
-      expect(LATEST_SCHEMA_VERSION).toBe(7)
     } finally {
       store.close()
     }
 
     expect(tableNames(home)).toContain('lifecycle_events')
     expect(lifecycleColumns(home)).toEqual(['id', 'at', 'kind', 'payload'])
-    expect(lifecycleMigrations(home).map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(lifecycleMigrations(home).map(row => row.version)).toEqual(allVersions)
 
     // Reopening applies no migration twice.
     const reopened = new Store(home)
@@ -408,7 +408,7 @@ describe('lifecycle_events schema migration', () => {
     } finally {
       reopened.close()
     }
-    expect(lifecycleMigrations(home).map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(lifecycleMigrations(home).map(row => row.version)).toEqual(allVersions)
   })
 })
 

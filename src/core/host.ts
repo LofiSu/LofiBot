@@ -10,6 +10,8 @@ export interface Host {
   scope: SourceScope
   metrics: Metrics
   onQueued?: (threadKey: string, triggerId: string, pending: readonly string[]) => void
+  /** Optional owner-configured workflow admission. Runs inside Ticket creation, before publication. */
+  attachWorkflow?: (ticket: Ticket) => void
   /** Lifecycle hook. Must not throw into the Engine transaction. */
   onTicketCreated?: (ticket: Ticket) => void
   /** Lifecycle hook for every terminal ticket path (deliver, discard, stop, fail). */
@@ -26,9 +28,20 @@ export interface Host {
    */
   onAssignmentEnded?: (ticketId: string) => void
   /** Gate deferred this Thread; the Main Agent should assess the queued Triggers. */
-  onAssessmentNeeded?: (threadKey: string) => void
+  onAssessmentNeeded?: (threadKey: string, claimedIds?: ReadonlySet<string>) => void
   /** A direct 1:1 trigger was attached to the conversation envelope; start a turn. */
   onDirectConversation?: (envelope: Ticket, trigger: Trigger, threadKey: string) => void
   /** Infrastructure cleanup for a speculative ticket that ends without delivering. */
   discardScratch?: (ticketId: string) => void
+}
+
+/** A Decision is Router global memory; observers never abort the transaction. */
+export function notifyDecision(host: Host, decision: Decision): void {
+  const hook = host.onDecision
+  if (!hook) return
+  try {
+    hook(decision)
+  } catch (error) {
+    host.log(`[hook] hook=decision decisionId=${decision.id} error=${error instanceof Error ? error.message : String(error)}`)
+  }
 }

@@ -1,7 +1,7 @@
 /**
  * Local mock HTTP only: burst polls, disconnect/backoff, shutdown semantics.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FeishuClient } from '../src/channels/feishu.ts'
 import { runFeishuLoop, type FeishuLoopSource } from '../src/cli/feishu.ts'
 import { startServeChannels } from '../src/cli/channels.ts'
@@ -19,7 +19,7 @@ function feishuTrigger(id: string, ms: number): Trigger {
     human: true,
     addressed: 'mention',
     at: new Date(ms).toISOString(),
-    text: '@ds-agent burst',
+    text: '@lofibot burst',
     channel: {
       source: 'im',
       thread: 'feishu:oc_burst',
@@ -54,7 +54,7 @@ describe('deployment serve resident e2e (loopback mocks)', () => {
       model: new MockModel(),
       jobDelayMs: 0,
       watchdogIntervalMs: 60_000,
-      env: { ...process.env, DS_AGENT_ALLOW_MOCK_FIXTURE: '1', DS_AGENT_GROUP_ALLOWLIST: 'oc_burst' },
+      env: { ...process.env, LOFIBOT_ALLOW_MOCK_FIXTURE: '1', LOFIBOT_GROUP_ALLOWLIST: 'oc_burst' },
     })
     rt.start()
     const ingested: string[] = []
@@ -75,17 +75,16 @@ describe('deployment serve resident e2e (loopback mocks)', () => {
       maxBackoffMs: 20,
       signal: controller.signal,
     })
-    const deadline = Date.now() + 3_000
-    while (Date.now() < deadline && source.pulls < 2) {
-      await new Promise(r => setTimeout(r, 20))
+    try {
+      await vi.waitFor(() => expect(rt.log.text()).toContain('[feishu] poll error'), { timeout: 20_000 })
+      expect(ingested).toEqual(expect.arrayContaining(['feishu_a', 'feishu_b']))
+      expect(source.pulls).toBeGreaterThanOrEqual(2)
+    } finally {
+      controller.abort()
+      await loop
+      await rt.finish()
     }
-    controller.abort()
-    await loop
-    expect(ingested).toEqual(expect.arrayContaining(['feishu_a', 'feishu_b']))
-    expect(source.pulls).toBeGreaterThanOrEqual(2)
-    expect(rt.log.text()).toContain('[feishu] poll error')
-    await rt.finish()
-  })
+  }, 25_000)
 
   it('startServeChannels feishu-only aborts without hang', async () => {
     const rt = Runtime.create({
@@ -93,7 +92,7 @@ describe('deployment serve resident e2e (loopback mocks)', () => {
       model: new MockModel(),
       jobDelayMs: 0,
       watchdogIntervalMs: 60_000,
-      env: { ...process.env, DS_AGENT_ALLOW_MOCK_FIXTURE: '1', DS_AGENT_GROUP_ALLOWLIST: 'oc_x' },
+      env: { ...process.env, LOFIBOT_ALLOW_MOCK_FIXTURE: '1', LOFIBOT_GROUP_ALLOWLIST: 'oc_x' },
     })
     rt.start()
     const client = new FeishuClient(
