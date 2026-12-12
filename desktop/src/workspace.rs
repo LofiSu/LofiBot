@@ -919,4 +919,12 @@ mod tests {
         assert!(ui.find("voice-status-card").is_some());
         assert!(ui.find("send").is_some());
     }
+
+    #[test]
+    fn status_labels_follow_the_localized_workspace_language() {
+        assert_eq!(display_status("Checking model…"), "正在检查模型…");
+        assert_eq!(display_status("Ready"), "就绪");
+        assert_eq!(display_status("Needs approval: review"), "需要审批: review");
+        assert_eq!(display_status("Working on task"), "任务处理中");
+    }
 }
