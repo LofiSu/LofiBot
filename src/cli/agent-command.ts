@@ -76,7 +76,11 @@ async function traceStandaloneTurn(io: AgentCommandIo, runner: AgentCliRunner, k
       }
       for (const event of events) {
         if (event.type === 'tool_call') { pending = event; continue }
-        if (event.type === 'tool_result' && pending) { emit(event, 'tool.invoke', 'TOOL', pending.input, event.output); pending = undefined; continue }
+        if (event.type === 'tool_result') {
+          emit(event, 'tool.invoke', 'TOOL', pending?.input, event.output)
+          pending = undefined
+          continue
+        }
         if (event.type === 'session') emit(event, 'agent.cli.session', 'CHAIN', undefined, event.sessionId)
         else if (event.type === 'text') emit(event, 'agent.cli.message', 'CHAIN', undefined, event.text)
         else if (event.type === 'result') emit(event, 'agent.cli.result', 'CHAIN', undefined, event.text)
