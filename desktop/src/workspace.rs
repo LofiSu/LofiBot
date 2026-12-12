@@ -114,6 +114,8 @@ fn display_status(status: &str) -> String {
         "就绪".into()
     } else if status.starts_with("Needs approval") {
         status.replacen("Needs approval", "需要审批", 1)
+    } else if status == "Working on task" {
+        "任务处理中".into()
     } else {
         status.to_owned()
     }
@@ -721,7 +723,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
         InspectorTab::Activity => {
             let mut body = col().w_full().gap(7.0);
             for status in chat.turns.iter().flat_map(|turn| &turn.progress) {
-                body = body.child(text(status.clone()).font(type_::LABEL).color(theme.text_secondary).w_full());
+                body = body.child(text(display_status(status)).font(type_::LABEL).color(theme.text_secondary).w_full());
             }
             if chat.turns.iter().all(|turn| turn.progress.is_empty()) {
                 body = body.child(text("还没有任务事件").font(type_::LABEL).color(theme.text_secondary));
