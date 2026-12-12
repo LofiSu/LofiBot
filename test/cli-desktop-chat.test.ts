@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import { createServer } from 'node:http'
@@ -8,7 +8,8 @@ import { createInterface } from 'node:readline'
 import { describe, expect, it, vi } from 'vitest'
 import { cliTrigger } from '../src/channels/cli.ts'
 import { chatTurn } from '../src/cli/desktop-chat.ts'
-import { MockModel } from '../src/harness/model.ts'
+import { readDesktopHistory } from '../src/cli/desktop-history.ts'
+import { MockModel, type VisibleStreamRequest } from '../src/harness/model.ts'
 import { Runtime } from '../src/runtime.ts'
 import { threadKey, type Thread, type Ticket } from '../src/shared/types.ts'
 import { Store } from '../src/store/sqlite.ts'
@@ -32,6 +33,83 @@ describe('desktop chat bridge', () => {
     }
   })
 
+  it.each(['match', 'disconnect', 'unexpected text'])('streams only the approved desktop reply (%s)', async scenario => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-stream-'))
+    const frames: { type: string; text: string; previewId?: string }[] = []
+    const controller = new AbortController()
+    const final = 'The investigation is complete and the final result is ready to review in LofiBot.'
+    const model = Object.assign(new MockModel(), {
+      async complete(request: Parameters<MockModel['complete']>[0]) {
+        const reply = await MockModel.prototype.complete.call(this, request)
+        for (const tool of reply.toolCalls ?? []) {
+          if (tool.name === 'reply_user' && tool.args.text === 'ready: investigation recorded') tool.args.text = final
+        }
+        return reply
+      },
+      async streamVisible(request: VisibleStreamRequest) {
+        request.onText(final.slice(0, 57))
+        expect(frames.some(frame => frame.type === 'preview' && frame.text.includes('investigation is complete'))).toBe(true)
+        expect(frames.some(frame => frame.type === 'reply')).toBe(false)
+        if (scenario === 'disconnect') controller.abort()
+        request.signal?.throwIfAborted()
+        request.onText(scenario === 'unexpected text' ? 'I will do the work now.' : final.slice(57))
+      },
+    })
+    const runtime = Runtime.create({ home, model, env: {} })
+    try {
+      const session = 'desktop-preview'
+      runtime.startForegroundChat(threadKey({ source: 'cli', id: session }))
+      await chatTurn(runtime, session, 'Please investigate and write a note', (type, text, previewId) => {
+        frames.push({ type, text, ...(previewId ? { previewId } : {}) })
+      }, undefined, controller.signal)
+      const committed = final
+      expect(frames.some(frame => frame.text.includes('I will do the work now.'))).toBe(false)
+      expect(frames.filter(frame => frame.type === 'reply')).toEqual([{ type: 'reply', text: committed }])
+      const previewId = frames.find(frame => frame.type === 'preview')?.previewId
+      expect(previewId).toMatch(/^[0-9a-f-]{36}$/)
+      expect(frames.find(frame => frame.type === 'delta' && frame.text === committed)).toMatchObject({ previewId })
+      expect(runtime.store.listReplies({ desktopThread: session }).filter(reply => reply.text === committed))
+        .toEqual([expect.objectContaining({ previewId })])
+    } finally {
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('returns one durable receipt when a desktop send is retried before history is available', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-request-retry-'))
+    const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
+    const clientRequestId = '0ab9061f-40c3-4be7-b52c-ea4c18eaf166'
+    const frames: { type: string; text: string }[] = []
+    const record = (type: string, text: string): void => { frames.push({ type, text }) }
+    const submit = runtime.submitInboxTrigger.bind(runtime)
+    const observer = vi.spyOn(runtime, 'submitInboxTrigger')
+      .mockImplementation((trigger, _wait, options) => submit(trigger, 0, options))
+    try {
+      runtime.store.setInboxClaimsPaused(true)
+      await chatTurn(runtime, 'desktop-first', 'Please investigate and write a note', record, undefined, undefined, clientRequestId)
+      expect(runtime.store.alwaysOnStatus().queued).toBe(1)
+      expect(readDesktopHistory(runtime.store, 'desktop-first')).toEqual([])
+      expect(frames.at(-1)).toEqual({ type: 'reply', text: expect.stringContaining('Message queued') })
+
+      // A new timestamp and preview listener must not make the retry a second delivery.
+      await new Promise(resolve => setTimeout(resolve, 5))
+      await chatTurn(runtime, 'desktop-first', 'Please investigate and write a note', record, undefined,
+        new AbortController().signal, clientRequestId)
+      expect(frames.at(-1)).toEqual({ type: 'receipt', text: 'queued' })
+      expect(observer).toHaveBeenCalledTimes(1)
+      expect(runtime.store.alwaysOnStatus().queued).toBe(1)
+
+      await chatTurn(runtime, 'desktop-second', 'Please investigate and write a note', record, undefined, undefined, clientRequestId)
+      expect(runtime.store.alwaysOnStatus().queued).toBe(2)
+      expect(observer.mock.calls[0][0].id).not.toEqual(observer.mock.calls[1][0].id)
+    } finally {
+      observer.mockRestore()
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('only delivers replies written after a turn starts on an existing ticket', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
     const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
@@ -43,24 +121,120 @@ describe('desktop chat bridge', () => {
           id, text, ticketId, channel: 'cli', purpose: 'result', status: 'sent', createdAt: at,
         })
       }
-      const ticket: Pick<Ticket, 'id' | 'originTriggerId' | 'inputs'> = {
+      const ticket: Pick<Ticket, 'id' | 'originTriggerId' | 'inputs' | 'channels'> = {
         id: ticketId, originTriggerId: 'prior_trigger', inputs: [],
+        channels: [{ source: 'cli', thread: 'desktop-test', address: { desktop: '1' } }],
       }
       runtime.store.putDoc('ticket', ticketId, ticket)
       persistReply('prior_reply', 'Prior reply')
+      const events: { type: string; text: string }[] = []
       vi.spyOn(runtime, 'submitInboxTrigger').mockImplementation(async trigger => {
-        runtime.store.putDoc('ticket', ticketId, { ...ticket, inputs: [{ triggerId: trigger.id }] })
-        persistReply('current_reply', 'Current reply')
+        runtime.store.putDoc('ticket', ticketId, { ...ticket, inputs: [{ kind: 'trigger', triggerId: trigger.id }] })
+        runtime.store.withApprovalContinuation(ticketId, 'ap_fixture', () => {
+          persistReply('continuation_reply', 'Approval continuation reply')
+        })
+        runtime.store.atomic(() => {
+          persistReply('foreign_reply', 'Different conversation')
+          runtime.store.markDesktopReplySent('foreign_reply', 'desktop-other')
+          persistReply('current_reply', 'Current reply')
+          runtime.store.markDesktopReplySent('current_reply', 'desktop-test', 'preview-current')
+          expect(events.some(event => event.type === 'delta')).toBe(false)
+        })
+        await Promise.resolve()
+        expect(events).toContainEqual({ type: 'delta', text: 'Current reply' })
         return 'stored'
       })
 
-      const events: { type: string; text: string }[] = []
       await chatTurn(runtime, 'desktop-test', 'Continue', (type, text) => { events.push({ type, text }) })
 
       expect(events.filter(event => event.type !== 'status')).toEqual([
+        { type: 'task', text: ticketId },
         { type: 'delta', text: 'Current reply' },
         { type: 'reply', text: 'Current reply' },
       ])
+      expect(runtime.store.listReplies({ desktopThread: 'desktop-test' }).find(reply => reply.id === 'current_reply'))
+        .toMatchObject({ previewId: 'preview-current' })
+      expect(runtime.store.listReplies({ desktopThread: 'desktop-other' }).find(reply => reply.id === 'current_reply'))
+        .toBeUndefined()
+      expect(runtime.store.listApprovalContinuationReplies(ticketId, 'ap_fixture')).toEqual([
+        { id: 'continuation_reply', text: 'Approval continuation reply', createdAt: at },
+      ])
+    } finally {
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['stored', 'queued'] as const)('emits a stopped event when a resident turn returns %s', async result => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
+    const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
+    try {
+      const task = {
+        id: 'task_resident', originTriggerId: 'canonical_trigger', inputs: [],
+        channels: [{ source: 'cli', thread: 'desktop-test', address: { desktop: '1' } }],
+      }
+      let settle: (() => void) | undefined
+      vi.spyOn(runtime, 'submitInboxTrigger').mockImplementation(async trigger => {
+        runtime.store.putDoc('inbox_trigger_identity', JSON.stringify([trigger.source, trigger.id]), {
+          id: task.originTriggerId,
+        })
+        runtime.store.putDoc('ticket', 'task_unrelated', {
+          ...task, id: 'task_unrelated', originTriggerId: 'unrelated_trigger',
+          inputs: [{ kind: 'context', triggerId: task.originTriggerId }],
+        })
+        runtime.store.putDoc('ticket', task.id, task)
+        await new Promise<void>(resolve => {
+          const timeout = setTimeout(resolve, 1000)
+          settle = () => { clearTimeout(timeout); resolve() }
+        })
+        return result
+      })
+      const events: { type: string; text: string }[] = []
+      await chatTurn(runtime, 'desktop-test', 'Stop after starting', (type, text) => {
+        events.push({ type, text })
+        if (type === 'task' && text === task.id) {
+          runtime.store.putDoc('ticket', task.id, {
+            ...task,
+            ended: { outcome: 'stopped' },
+            collab: { approvals: [{ id: 'approval-raced-with-stop', status: 'pending' }] },
+          })
+          settle?.()
+        }
+      })
+      expect(events.filter(event => event.type === 'task' || event.type === 'stopped' || event.type === 'reply')).toEqual([
+        { type: 'task', text: task.id },
+        { type: 'stopped', text: '' },
+      ])
+    } finally {
+      await runtime.finish()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('does not stream replies or approval IDs from a ticket shared with another desktop conversation', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-desktop-chat-'))
+    const runtime = Runtime.create({ home, model: new MockModel(), env: {} })
+    const at = '2026-01-01T00:00:00.000Z'
+    try {
+      vi.spyOn(runtime, 'submitInboxTrigger').mockImplementation(async trigger => {
+        const id = 'ticket_shared'
+        runtime.store.putDoc('ticket', id, {
+          id, originTriggerId: trigger.id, inputs: [],
+          channels: ['desktop-test', 'desktop-other'].map(thread => ({
+            source: 'cli', thread, address: { desktop: '1' },
+          })),
+          collab: { approvals: [{ status: 'pending' }] },
+        })
+        runtime.store.addReply({
+          id: 'foreign_reply', text: 'other conversation content', ticketId: id,
+          channel: 'cli', purpose: 'result', status: 'sent', createdAt: at,
+        })
+        return 'stored'
+      })
+      const events: string[] = []
+      await expect(chatTurn(runtime, 'desktop-test', 'Continue', (_, text) => events.push(text)))
+        .rejects.toThrow('The Agent finished without a reply.')
+      expect(events).toEqual(['Working…'])
     } finally {
       await runtime.finish()
       fs.rmSync(home, { recursive: true, force: true })
@@ -141,7 +315,7 @@ describe('desktop chat bridge', () => {
       await once(model, 'listening')
       const address = model.address()
       if (!address || typeof address === 'string') throw new Error('Model fixture has no port')
-      const run = async (conversation: string, text: string): Promise<unknown> => {
+      const run = async (conversation: string, text: string, requestId?: string): Promise<unknown> => {
         const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
           env: {
             PATH: process.env.PATH, NODE_NO_WARNINGS: '1', LOFIBOT_HOME: home,
@@ -155,19 +329,24 @@ describe('desktop chat bridge', () => {
         let stderr = ''
         child.stdout.on('data', chunk => { stdout += String(chunk) })
         child.stderr.on('data', chunk => { stderr += String(chunk) })
-        child.stdin.end(JSON.stringify({ text }) + '\n')
+        child.stdin.end(JSON.stringify({ text, requestId }) + '\n')
         const [code, signal] = await once(child, 'close')
         expect([code, signal], stderr).toEqual([0, null])
         const events = stdout.trim().split('\n').map(line => JSON.parse(line))
         expect(events[0]).toEqual({ type: 'model', text: 'desktop-fixture-model' })
         expect(stdout, stderr).toContain('"type":"reply"')
         expect(events[1]?.type).toBe('history')
+        expect(events[2]).toEqual({
+          type: 'catalog',
+          text: expect.arrayContaining([expect.objectContaining({ id: conversation })]),
+        })
         return events[1]?.text
       }
-      expect(await run('local', source)).toEqual([])
+      const clientRequestId = '56f06d92-4dac-4da3-82b6-0b361da93b87'
+      expect(await run('local', source, clientRequestId)).toEqual([])
       expect(await run('local', 'Please investigate the desktop inbox again and search for the original inbox evidence.'))
         .toEqual(expect.arrayContaining([
-          expect.objectContaining({ role: 'user', text: source }),
+          expect.objectContaining({ role: 'user', text: source, requestId: clientRequestId }),
           expect.objectContaining({ role: 'assistant', text: 'Recorded.' }),
         ]))
       expect(await run('new-chat', 'Please investigate this isolated desktop inbox and search for the original inbox evidence.'))
@@ -236,10 +415,16 @@ describe('desktop chat bridge', () => {
       })
       expect(result.status, result.stderr).toBe(0)
       const events: { type: string; text: string }[] = result.stdout.trim().split('\n').map(line => JSON.parse(line))
-      expect(events.slice(0, 3)).toEqual([
+      expect(events.slice(0, 4)).toEqual([
         { type: 'model', text: 'Offline fixture' },
         { type: 'history', text: [] },
+        { type: 'catalog', text: [{ id: 'local', title: 'New conversation', lastAt: null }] },
         { type: 'status', text: 'Ready' },
+      ])
+      const catalogs = events.filter(event => event.type === 'catalog').map(event => event.text)
+      expect(catalogs.slice(1)).toEqual([
+        [{ id: 'local', title: 'Please investigate and write a note', lastAt: expect.any(String) }],
+        [{ id: 'local', title: 'Please investigate and write a note', lastAt: expect.any(String) }],
       ])
       expect(events.filter(event => event.type === 'error')).toHaveLength(1)
       const statuses = events.filter(event => event.type === 'status').map(event => event.text)
@@ -289,3 +474,203 @@ it('queues CLI chat beside a live owner run without writing a startup recovery b
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('rejects a selected folder that is not a Git checkout root without creating Agent state', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-project-'))
+  try {
+    const home = path.join(temp, 'state')
+    const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        LOFIBOT_HOME: home,
+        LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
+        LOFIBOT_DESKTOP_PROJECT_ROOT: fs.realpathSync(temp),
+      },
+      timeout: 15_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout.trim())).toEqual({
+      type: 'error',
+      text: 'The desktop project must be an accessible Git repository root.',
+    })
+    expect(fs.existsSync(path.join(home, 'lofibot.db'))).toBe(false)
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+it.each([false, true])('seeds the selected Git checkout even when another runtime drains the task (deferred=%s)', async deferred => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-project-'))
+  try {
+    const checkout = path.join(temp, 'project with trailing space ')
+    fs.mkdirSync(checkout)
+    const project = fs.realpathSync(checkout)
+    const home = path.join(temp, 'state')
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' })
+    git('init', '-q')
+    fs.writeFileSync(path.join(project, 'desktop-project-marker.txt'), 'selected checkout')
+    git('add', 'desktop-project-marker.txt')
+    git('-c', 'user.name=LofiBot Fixture', '-c', 'user.email=fixture@example.test',
+      '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
+
+    const store = new Store(home)
+    const now = Date.now()
+    if (deferred) store.appendInboxEvent({
+      inboxId: 'owner', source: 'fixture', sourceEventId: 'live', payload: '{}', readyAt: now,
+    })
+    const active = deferred ? store.claimInboxRun('owner', now, 1) : undefined
+    store.close()
+
+    const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+      encoding: 'utf8',
+      input: JSON.stringify({ text: 'Please investigate and write a note' }) + '\n',
+      env: {
+        PATH: process.env.PATH,
+        LOFIBOT_HOME: home,
+        LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
+        LOFIBOT_DESKTOP_PROJECT_ROOT: project,
+      },
+      timeout: 42_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    if (active) {
+      expect(result.stdout).toContain('Message queued')
+      const resident = Runtime.create({
+        home,
+        model: new MockModel(),
+        jobDelayMs: 20,
+        meshCapacity: 1,
+        env: { ...process.env, LOFIBOT_MESH_REQUIRED_CAPABILITIES: '' },
+      })
+      try {
+        resident.placement.registerRemoteNode({
+          id: 'fixture-remote', peerId: 'fixture-remote', url: 'http://127.0.0.1:9/a2a',
+          secret: 'desktop-project-test-secret-0123456789', capacity: 1,
+          capabilities: ['desktop-fixture-remote'],
+        })
+        expect(resident.store.finishInboxRun(active.id, Date.now())).toBe(true)
+        expect(resident.placement.local.pickNode('fixture-held-capacity')).toBeDefined()
+        const picks = vi.spyOn(resident.placement.local, 'pickNode')
+        resident.start({ inbox: true, assessPending: false })
+        const drained = resident.drainInbox()
+        try {
+          await vi.waitFor(() => expect(picks).toHaveBeenCalled(), { timeout: 5_000 })
+          const ticketId = picks.mock.calls[0]![0]
+          expect(resident.placement.remoteHasTicket(ticketId)).toBe(false)
+        } finally {
+          resident.placement.release('fixture-held-capacity')
+          resident.harness.pumpQueue()
+        }
+        await drained
+      } finally {
+        await resident.finish()
+      }
+    } else {
+      expect(result.stdout).toContain('investigation recorded')
+    }
+    const workspaces = path.join(home, 'workspaces')
+    expect(fs.readdirSync(workspaces).some(entry => {
+      const marker = path.join(workspaces, entry, 'desktop-project-marker.txt')
+      return fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === 'selected checkout'
+    })).toBe(true)
+    expect(fs.readFileSync(path.join(project, 'desktop-project-marker.txt'), 'utf8')).toBe('selected checkout')
+    expect(fs.existsSync(path.join(project, 'notes.txt'))).toBe(false)
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+}, 55_000)
+
+it('negotiates the desktop protocol and rejects an unknown version before creating state', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-protocol-'))
+  try {
+    const home = path.join(temp, 'state')
+    const run = (version: string) => spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+      encoding: 'utf8',
+      input: '',
+      env: {
+        PATH: process.env.PATH, LOFIBOT_HOME: home, LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
+        LOFIBOT_DESKTOP_PROTOCOL: version,
+      },
+      timeout: 15_000,
+    })
+    const rejected = run('2')
+    expect(rejected.status, rejected.stderr).toBe(0)
+    expect(JSON.parse(rejected.stdout.trim())).toMatchObject({ type: 'error' })
+    expect(fs.existsSync(path.join(home, 'lofibot.db'))).toBe(false)
+
+    const current = run('1')
+    expect(current.status, current.stderr).toBe(0)
+    const frames = current.stdout.trim().split('\n').map(line => JSON.parse(line))
+    expect(frames.map(frame => frame.type)).toEqual(['hello', 'model', 'history', 'catalog', 'status'])
+    expect(frames[0]).toEqual({
+      type: 'hello',
+      text: { version: 1, capabilities: ['chat', 'chat.receipt', 'history', 'catalog', 'approvals', 'project.workspace', 'tasks.catalog', 'history.page', 'task.cancel'] },
+    })
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+it('reads a scoped cancel control while a chat turn is waiting for the owner inbox', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-control-'))
+  const store = new Store(home)
+  const now = Date.now()
+  store.appendInboxEvent({
+    inboxId: 'owner', source: 'fixture', sourceEventId: 'hold', payload: '{}', readyAt: now,
+  })
+  const hold = store.claimInboxRun('owner', now, 1)!
+  store.putDoc('ticket', 'fixture-stoppable', {
+    id: 'fixture-stoppable', title: 'Pending fixture task', brief: 'Pending fixture task', speculative: false,
+    originTriggerId: 'fixture-origin', createdAt: new Date(now).toISOString(), inputs: [],
+    mandate: {
+      strength: 'explicit', policyVersion: 'fixture', scope: 'Pending fixture task',
+      actor: { source: 'cli', id: 'you' }, basis: 'addressed',
+    },
+    assignments: [{ id: 'assignment', state: 'running', speculative: false }],
+    channels: [{ source: 'cli', thread: 'desktop-local', address: { desktop: '1' } }],
+    threadKeys: ['cli:desktop-local'],
+  })
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
+    env: {
+      PATH: process.env.PATH, LOFIBOT_HOME: home, LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
+      LOFIBOT_DESKTOP_PROTOCOL: '1',
+    },
+    timeout: 15_000,
+  })
+  const exited = once(child, 'close')
+  const lines = createInterface({ input: child.stdout })
+  let cancelled = false
+  try {
+    for await (const line of lines) {
+      const event = JSON.parse(line)
+      if (event.type === 'status' && event.text === 'Ready') {
+        child.stdin.write(JSON.stringify({ text: 'Please investigate a small fixture note' }) + '\n')
+      } else if (event.type === 'status' && event.text === 'Working…') {
+        child.stdin.write(JSON.stringify({
+          type: 'task.cancel', requestId: 'cancel-fixture', taskId: 'fixture-stoppable',
+        }) + '\n')
+      } else if (event.type === 'task.cancelled') {
+        expect(event).toEqual({
+          type: 'task.cancelled', requestId: 'cancel-fixture', taskId: 'fixture-stoppable', state: 'stopped',
+        })
+        expect(store.getDoc<Ticket>('ticket', 'fixture-stoppable')?.ended).toMatchObject({
+          by: 'human', outcome: 'stopped',
+        })
+        expect(store.finishInboxRun(hold.id, Date.now())).toBe(true)
+        cancelled = true
+        child.stdin.end()
+      } else if (event.type === 'reply') {
+        expect(cancelled).toBe(true)
+      }
+    }
+    expect(await exited).toEqual([0, null])
+    expect(cancelled).toBe(true)
+  } finally {
+    lines.close()
+    child.kill()
+    await exited
+    store.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}, 20_000)

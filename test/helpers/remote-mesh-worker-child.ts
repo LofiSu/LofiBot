@@ -113,7 +113,9 @@ async function main(): Promise<void> {
   const address = server.address()
   if (typeof address !== 'object' || address === null) throw new Error('bind failed')
   const url = `http://127.0.0.1:${address.port}/a2a`
-  fs.writeFileSync(meshMarker, JSON.stringify({ url, pid: process.pid, workerPeer, hostPeer }))
+  const pendingMarker = meshMarker + '.tmp'
+  fs.writeFileSync(pendingMarker, JSON.stringify({ url, pid: process.pid, workerPeer, hostPeer }))
+  fs.renameSync(pendingMarker, meshMarker)
   console.log(`remote-mesh-worker-child ready url=${url}`)
 }
 

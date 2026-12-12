@@ -266,3 +266,41 @@ it('includes qualified references in the serialized transcript page budget', () 
     store.close()
   }
 })
+
+it('skips empty search pages while preserving pagination and source permissions', () => {
+  const store = new Store(testHome())
+  try {
+    const memory = new SessionMemory(store, redact)
+    const at = '2026-01-01T00:00:00Z'
+    const worker = (id: string, thread: string) => {
+      const sessionId = 'worker_' + id
+      store.putDoc('ticket', id, { threadKeys: [thread], memoryThreadKeys: [thread] })
+      store.upsertSession({ id: sessionId, role: 'worker', ticketId: id, status: 'idle', heartbeat: at, createdAt: at })
+      return sessionId
+    }
+    const reader = worker('reader', 'cli:scope')
+    const author = worker('author', 'cli:scope')
+    const unrelated = worker('unrelated', 'cli:different')
+    append(store, author, 'user', '', { evidenceText: 'Current handbook: edition seven. fake-token' })
+    for (let i = 0; i < 1_200; i++) {
+      append(store, reader, 'user', '', { evidenceText: 'Unrelated chatter' })
+    }
+    append(store, unrelated, 'user', '', { evidenceText: 'Another handbook' })
+    const page = memory.transcript(reader, { scope: 'memory', query: 'handbook' })
+    expect(page.entries).toEqual([expect.objectContaining({
+      ref: { id: 1, sessionId: author }, text: 'Current handbook: edition seven. [REDACTED]',
+    })])
+    expect(memory.transcript(unrelated, { ref: { id: 1, sessionId: author } }).entries).toEqual([])
+    expect(memory.transcript(reader, { scope: 'memory', query: 'fake-token' }).entries).toEqual([])
+
+    for (let i = 0; i < 1_600; i++) {
+      append(store, reader, 'user', '', { evidenceText: 'More unrelated chatter' })
+    }
+    const bounded = memory.transcript(reader, { scope: 'memory', query: 'handbook' })
+    expect(bounded.entries).toEqual([])
+    expect(bounded.before).toEqual(expect.any(Number))
+    expect(memory.transcript(reader, { scope: 'memory', query: 'handbook', before: bounded.before })).toEqual(page)
+  } finally {
+    store.close()
+  }
+})

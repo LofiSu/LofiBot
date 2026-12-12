@@ -39,6 +39,19 @@ export class Intake {
     return this.host.repo.atomic(() => this.receiveAtomic(trigger, trust))
   }
 
+  private scheduleConversation(envelope: Ticket, trigger: Trigger, key: string): void {
+    this.host.repo.afterCommit(() => {
+      try {
+        this.host.onDirectConversation?.(envelope, trigger, key)
+      } catch (error) {
+        this.host.log(
+          `[hook] hook=direct-conversation ticketId=${envelope.id} error=${
+            error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    })
+  }
+
   private receiveAtomic(trigger: Trigger, trust: TriggerTrust): ReceiveResult {
     if (!trigger.threads.length) throw new UserError('A trigger must belong to at least one thread')
     const existing = this.host.repo.getDoc<Trigger>('trigger', trigger.id)
@@ -89,16 +102,7 @@ export class Intake {
           if (envelope && !envelope.ended) {
             attachInboundToEnvelope(this.host, envelope, owned)
             const primaryKey = thread.key
-            if (!trust.deferDelivery) this.host.repo.afterCommit(() => {
-              try {
-                this.host.onDirectConversation?.(envelope, owned, primaryKey)
-              } catch (error) {
-                this.host.log(
-                  `[hook] hook=direct-conversation ticketId=${envelope.id} error=${
-                    error instanceof Error ? error.message : String(error)}`,
-                )
-              }
-            })
+            if (!trust.deferDelivery) this.scheduleConversation(envelope, owned, primaryKey)
           }
         } else if (plan.needsEval) {
           this.queueForEval(trigger)
@@ -207,16 +211,7 @@ export class Intake {
       attachInboundToEnvelope(this.host, envelope, owned)
       conversationEnvelope = envelope.id
       const primaryKey = primary.key
-      if (!trust.deferDelivery) this.host.repo.afterCommit(() => {
-        try {
-          this.host.onDirectConversation?.(envelope, owned, primaryKey)
-        } catch (error) {
-          this.host.log(
-            `[hook] hook=direct-conversation ticketId=${envelope.id} error=${
-              error instanceof Error ? error.message : String(error)}`,
-          )
-        }
-      })
+      if (!trust.deferDelivery) this.scheduleConversation(envelope, owned, primaryKey)
     }
 
     // Human follow-ups that reached an actionable subscriber do not need Eval.
