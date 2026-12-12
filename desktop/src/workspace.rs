@@ -317,7 +317,8 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .children(recovered_drafts(chat, theme))
             .child(row().w_full().h(68.0).center_y().gap(10.0).px(14.0)
                 .radius(34.0).fill(tone("#ffffff")).border(1.0, tone("#e5e5e5"))
-                .child(el().w(40.0).h(40.0).center().radius(20.0).fill(tone("#f3f3f3"))
+                .child(el().key("composer-attach").role("button").label("添加附件").focusable(true)
+                    .w(40.0).h(40.0).center().radius(20.0).fill(tone("#f3f3f3"))
                     .child(text("+").font(type_::TITLE).color(theme.text_secondary)))
                 .child(input)
                 .children(chat.can_cancel_active_task().then(||
@@ -935,6 +936,7 @@ mod tests {
         assert!(ui.find("active-model").is_some());
         assert!(ui.find("computer-status-card").is_some());
         assert!(ui.find("voice-status-card").is_some());
+        assert!(ui.find("composer-attach").is_some());
         assert!(ui.find("send").is_some());
     }
 
