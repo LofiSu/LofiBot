@@ -212,9 +212,6 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
                 if !chat.search_open { chat.search = rune::TextEdit::new(""); }
             }))
             .child(round_control("sidebar-new", "+", Chat::new_conversation)))
-        .child(col().w_full().center_y().gap(8.0).py(14.0)
-            .child(main_avatar(chat, 56.0))
-            .child(text("LofiBot").font(type_::BODY).color(theme.text)))
         .children(chat.search_open.then(|| text_input(&chat.search, type_::BODY).key("session-search").label("搜索会话")
             .placeholder("搜索会话", theme.text_secondary).color(theme.text).h(36.0).px(12.0)
             .radius(18.0).fill(tone("#ffffff")).on_edit(|chat: &mut Chat| &mut chat.search)))
