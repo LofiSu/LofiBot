@@ -196,8 +196,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
             .focusable(!chat.busy).role("button").label(session.title.clone())
             .child(row().center_y().gap(9.0)
                 .child(main_avatar(chat, 30.0))
-                .child(text(session.title.clone()).font(type_::LABEL).color(theme.text).truncate().grow(1.0).min_w(0.0))
-                .children(active.then(|| el().w(8.0).h(8.0).radius(4.0).fill(tone("#1fb9a6")))))
+                .child(text(session.title.clone()).font(type_::LABEL).color(theme.text).truncate().grow(1.0).min_w(0.0)))
             .on_press(move |chat: &mut Chat| chat.open_conversation(id.clone())));
     }
     col().key("desktop-sidebar")
