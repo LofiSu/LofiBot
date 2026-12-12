@@ -136,7 +136,29 @@ pub(crate) struct LibraryOptions {
     pub by_name: bool,
     pub ascending: bool,
     pub by_type: bool,
-    pub period: Option<Period>,
+    pub dates: DateFilters,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct DateFilters {
+    pub today: bool,
+    pub week: bool,
+    pub earlier: bool,
+}
+
+impl DateFilters {
+    pub fn active(self) -> bool {
+        self.today || self.week || self.earlier
+    }
+
+    pub fn includes(self, period: Period) -> bool {
+        !self.active()
+            || match period {
+                Period::Today => self.today || self.week,
+                Period::Week => self.week,
+                Period::Earlier => self.earlier,
+            }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -177,9 +199,9 @@ pub(crate) fn library_sort(options: Signal<LibraryOptions>) -> impl IntoElement 
                 Item::submenu(
                     "筛选条件",
                     [
-                        Item::new("today", "今天").checked(o.period == Some(Period::Today)),
-                        Item::new("week", "最近 7 天").checked(o.period == Some(Period::Week)),
-                        Item::new("earlier", "更早").checked(o.period == Some(Period::Earlier)),
+                        Item::new("today", "今天").checked(o.dates.today),
+                        Item::new("week", "最近 7 天").checked(o.dates.week),
+                        Item::new("earlier", "更早").checked(o.dates.earlier),
                     ],
                 ),
             ]
@@ -192,15 +214,10 @@ pub(crate) fn library_sort(options: Signal<LibraryOptions>) -> impl IntoElement 
                 "descending" => o.ascending = false,
                 "type" => o.by_type = true,
                 "time" => o.by_type = false,
-                id => {
-                    let period = match id {
-                        "today" => Period::Today,
-                        "week" => Period::Week,
-                        "earlier" => Period::Earlier,
-                        _ => return,
-                    };
-                    o.period = (o.period != Some(period)).then_some(period);
-                }
+                "today" => o.dates.today ^= true,
+                "week" => o.dates.week ^= true,
+                "earlier" => o.dates.earlier ^= true,
+                _ => (),
             })
         })
         .w(px(26.0))

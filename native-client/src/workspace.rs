@@ -1464,26 +1464,34 @@ fn library_groups(
     options: ui::LibraryOptions,
     today: chrono::NaiveDate,
 ) -> Vec<(&'static str, Vec<crate::bridge::FileEntry>)> {
-    files.sort_by(|a, b| {
-        let order = if options.by_name {
-            a.name.to_lowercase().cmp(&b.name.to_lowercase())
-        } else {
-            match (a.modified_at, b.modified_at) {
-                (Some(a), Some(b)) => a.cmp(&b),
-                _ => {
-                    return b
-                        .modified_at
-                        .cmp(&a.modified_at)
-                        .then_with(|| a.name.cmp(&b.name));
-                }
-            }
+    let names = options.by_name.then(|| {
+        use icu_collator::{
+            Collator, CollatorPreferences,
+            options::{CollatorOptions, Strength},
+            preferences::CollationNumericOrdering,
         };
+        let mut prefs = CollatorPreferences::from(icu_locale_core::locale!("zh-CN"));
+        prefs.numeric_ordering = Some(CollationNumericOrdering::True);
+        let mut settings = CollatorOptions::default();
+        settings.strength = Some(Strength::Primary);
+        Collator::try_new(prefs, settings).expect("compiled Chinese collation data")
+    });
+    files.sort_by(|a, b| {
+        let order = if let Some(names) = &names {
+            names.compare(&a.name, &b.name)
+        } else if a.modified_at.is_some() && b.modified_at.is_some() {
+            a.modified_at.cmp(&b.modified_at)
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        // Equivalent names always show the newest item first. Undated files sort last.
         (if options.ascending {
             order
         } else {
             order.reverse()
         })
-        .then_with(|| a.name.cmp(&b.name))
+        .then_with(|| b.modified_at.cmp(&a.modified_at))
+        .then_with(|| a.path.cmp(&b.path))
     });
     let mut groups: Vec<(&str, Vec<_>)> = Vec::new();
     for file in files {
@@ -1498,14 +1506,8 @@ fn library_groups(
             Some(1..=6) => ui::Period::Week,
             _ => ui::Period::Earlier,
         };
-        if let Some(filter) = options.period {
-            let included = match filter {
-                ui::Period::Week => period != ui::Period::Earlier,
-                _ => period == filter,
-            };
-            if !included {
-                continue;
-            }
+        if !options.dates.includes(period) {
+            continue;
         }
         let label = if file.starred {
             "已加星标"
@@ -1801,7 +1803,7 @@ fn library(
                         text(move || {
                             if project.with(|project| project.is_none()) {
                                 "连接项目后，文件会显示在这里"
-                            } else if library_options.get().period.is_none() && (!mixed_types() || category.get() == LibraryFilter::All)
+                            } else if !library_options.get().dates.active() && (!mixed_types() || category.get() == LibraryFilter::All)
                                 && query.with(|query| query.trim().is_empty())
                             {
                                 "此目录暂无文件"
@@ -2061,7 +2063,7 @@ mod tests {
             ["A.png", "c.PNG"]
         );
         options.by_type = true;
-        options.period = Some(ui::Period::Week);
+        options.dates.week = true;
         let groups = library_groups(files.clone(), options, today);
         assert_eq!(
             groups
@@ -2070,10 +2072,55 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("图片", 2), ("视频", 1)]
         );
-        options.period = Some(ui::Period::Earlier);
+        options.dates.earlier = true;
+        let count = |options| {
+            library_groups(files.clone(), options, today)
+                .iter()
+                .map(|(_, rows)| rows.len())
+                .sum::<usize>()
+        };
+        assert_eq!(count(options), 4);
+        options.dates.today = true;
+        assert_eq!(count(options), 4);
+        options.dates.week = false;
+        assert_eq!(count(options), 3);
+        options.dates.today = false;
         let groups = library_groups(files, options, today);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].1[0].name, "b.txt");
+    }
+
+    #[test]
+    fn name_sort_uses_numeric_chinese_collation_and_newest_first_for_ties() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let files = [
+            ("报告10", 1),
+            ("报告2", 2),
+            ("报告02", 3),
+            ("阿", 4),
+            ("张", 5),
+        ]
+        .map(|(name, timestamp)| crate::bridge::FileEntry {
+            name: name.into(),
+            path: name.into(),
+            kind: "file".into(),
+            modified_at: Some(timestamp),
+            thumbnail: None,
+            starred: false,
+        });
+        let sorted = |ascending| {
+            let options = ui::LibraryOptions {
+                by_name: true,
+                ascending,
+                ..Default::default()
+            };
+            library_groups(files.to_vec(), options, today)
+                .into_iter()
+                .flat_map(|(_, rows)| rows.into_iter().map(|file| file.name))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sorted(true), ["阿", "报告02", "报告2", "报告10", "张"]);
+        assert_eq!(sorted(false), ["张", "报告10", "报告02", "报告2", "阿"]);
     }
 
     #[test]
