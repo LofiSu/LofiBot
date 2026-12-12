@@ -130,7 +130,7 @@ fn control(
 
 fn round_control(key: &'static str, label: &'static str, action: impl Fn(&mut Chat) + 'static) -> El {
     el().key(key).role("button").label(label).focusable(true)
-        .w(34.0).h(34.0).center().radius(17.0)
+        .w(if label.chars().count() > 1 { 58.0 } else { 34.0 }).h(34.0).center().radius(17.0)
         .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
         .hover(tone("#f5f5f5"))
         .child(text(label).font(type_::TITLE).color(tone("#252525")))
