@@ -414,11 +414,11 @@ impl Chat {
     fn interrupted_send_notice(&self) -> Option<&'static str> {
         let send = self.interrupted_send()?;
         Some(if send.failed {
-            "The earlier request failed. Edit the draft to send a new request."
+            "之前的请求失败了。请编辑草稿后重新发送。"
         } else if !self.can_retry_interrupted_draft() && self.connection_error.is_none() {
-            "The last send was interrupted. Check the conversation. This Agent cannot safely retry the unchanged draft."
+            "上次发送被中断。请检查会话，当前 Agent 无法安全重试未修改的草稿。"
         } else {
-            "The last send was interrupted. Check the conversation before sending the draft again."
+            "上次发送被中断。请检查会话后再发送草稿。"
         })
     }
 
@@ -601,9 +601,9 @@ impl Chat {
                 self.timeline.observe_continuations(self.turns.len(), self.busy, &continuations);
                 self.approvals.continuations = continuations;
                 self.approvals.notice = Some(if resume_failed {
-                    "Decision saved. The Agent could not resume the task.".into()
+                    "决定已保存，但 Agent 无法恢复任务。".into()
                 } else {
-                    "Decision saved.".into()
+                    "决定已保存。".into()
                 });
             }
             ApprovalResponse::Error { message, .. } => {
@@ -656,7 +656,7 @@ impl Chat {
         let id = format!("cancel-{}", self.cancellation.next_id);
         match self.shutdown.cancel_task(sender, id.clone(), task_id) {
             Ok(()) => {
-                self.cancellation.notice = Some("Stopping task…".into());
+                self.cancellation.notice = Some("正在停止任务…".into());
                 self.cancellation.pending = Some(id);
             }
             Err(error) => self.cancellation.notice = Some(error.to_string()),
@@ -898,7 +898,7 @@ impl Chat {
                 let awaiting_approval = status.starts_with("Needs approval");
                 let new_approval = awaiting_approval && !self.status.starts_with("Needs approval");
                 self.status = status;
-                self.notify_while_unfocused("approval", "An Agent task needs approval.", new_approval);
+                self.notify_while_unfocused("approval", "Agent 任务需要审批。", new_approval);
             }
             Event::Reply(body) => {
                 let completed_reply = self.busy && !body.is_empty() && turn.reply == body;
@@ -919,7 +919,7 @@ impl Chat {
                 if self.audio && !self.fixture && !awaiting_approval {
                     sound::play();
                 }
-                self.notify_while_unfocused("reply", "The Agent reply is ready.", completed_reply && !awaiting_approval);
+                self.notify_while_unfocused("reply", "Agent 回复已准备好。", completed_reply && !awaiting_approval);
                 self.refresh_approvals();
                 self.refresh_visible_tasks();
             }
@@ -958,9 +958,9 @@ impl Chat {
             return;
         };
         let (accepted, message) = match receipt.state {
-            Queued | Running => (true, "This message was already queued or running."),
-            Finished => (true, "This message was already accepted. Check the conversation and tasks."),
-            Failed => (false, "The earlier request failed. Edit the draft to send a new request."),
+            Queued | Running => (true, "此消息已经排队或正在运行。"),
+            Finished => (true, "此消息已经接受。请检查会话和任务。"),
+            Failed => (false, "之前的请求失败了。请编辑草稿后重新发送。"),
         };
         turn.error = None;
         turn.progress.push(message.into());
@@ -1088,7 +1088,7 @@ impl Chat {
         self.model = None;
         self.retry_supported = false;
         self.checking_model = true;
-        self.status = "Opening conversation…".into();
+                self.status = "正在打开会话…".into();
         self.state = workspace::BotState::Idle;
         self.sync_timeline();
         self.connect_active_conversation(waker);
