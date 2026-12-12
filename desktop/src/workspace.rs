@@ -316,7 +316,12 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(main_avatar(chat, 22.0))
                 .child(text("LofiBot").font(type_::BODY).color(theme.text))
                 .on_press(Chat::toggle_inspector))
-            .children(terminal_toggle))
+            .children(terminal_toggle)
+            .child(el().key("conversation-share").role("button").label("分享").focusable(true)
+                .w(64.0).h(36.0).center().radius(18.0)
+                .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
+                .hover(tone("#f5f5f5"))
+                .child(text("分享").font(type_::BODY).color(theme.text))))
         .children(chat.can_load_older_history().then(|| row().w_full().center()
             .child(control("load-older-history", "加载更早消息", theme, false, Chat::load_older_history))))
             .children(chat.history_pager.pending.is_some().then(|| row().w_full().center()
@@ -719,11 +724,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     let mut project_tabs = row().w_full().center().gap(4.0);
     for (tab, key, label) in [
         (InspectorTab::Details, "details-tab", "动态"),
-        (InspectorTab::Activity, "activity-tab", "活动"),
-        (InspectorTab::Files, "files-tab", "文件"),
-        (InspectorTab::Changes, "changes-tab", "更改"),
-        (InspectorTab::Tasks, "tasks-tab", "任务"),
-        (InspectorTab::Settings, "settings-tab", "设置"),
+        (InspectorTab::Files, "files-tab", "资料库"),
     ] {
         let button = tab_control(key, label, theme, chat.inspector_tab == tab, move |chat| {
             chat.set_inspector_tab(tab);
@@ -734,10 +735,19 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 _ => {}
             }
         });
-        if matches!(tab, InspectorTab::Files | InspectorTab::Changes) {
+        tabs = tabs.child(button);
+    }
+    if chat.selected_project.is_some() {
+        for (tab, key, label) in [
+            (InspectorTab::Changes, "changes-tab", "更改"),
+        ] {
+            let button = tab_control(key, label, theme, chat.inspector_tab == tab, move |chat| {
+                chat.set_inspector_tab(tab);
+                if tab == InspectorTab::Changes {
+                    chat.select_project_changes();
+                }
+            });
             project_tabs = project_tabs.child(button);
-        } else {
-            tabs = tabs.child(button);
         }
     }
     let body = match chat.inspector_tab {
@@ -825,11 +835,6 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone("#fdfdfd"))
         .child(row().w_full().center_y().gap(8.0)
             .child(el().grow(1.0))
-            .child(el().key("inspector-share").role("button").label("分享").focusable(true)
-                .w(64.0).h(36.0).center().radius(18.0)
-                .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
-                .hover(tone("#f5f5f5"))
-                .child(text("分享").font(type_::BODY).color(theme.text)))
             .child(round_control("inspector-settings", "⚙", |chat| chat.set_inspector_tab(InspectorTab::Settings)))
             .child(el().key("close-details").role("button").label("关闭").focusable(true)
                 .w(38.0).h(38.0).center().radius(19.0)
@@ -841,7 +846,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
             .child(main_avatar(chat, 60.0))
             .child(text("LofiBot").font(type_::TITLE).color(theme.text)))
         .child(tabs)
-        .child(project_tabs)
+        .children(chat.selected_project.is_some().then_some(project_tabs))
         .child(body)
 }
 
@@ -958,7 +963,7 @@ mod tests {
         assert!(ui.find("sidebar-new").is_some());
         assert!(ui.find("sidebar-pinned-bot").is_some());
         assert!(ui.find("sidebar-projects").is_some());
-        assert!(ui.find("inspector-share").is_some());
+        assert!(ui.find("conversation-share").is_some());
         assert!(ui.find("inspector-settings").is_some());
         assert!(ui.find("active-model").is_some());
         assert!(ui.find("computer-status-card").is_some());
