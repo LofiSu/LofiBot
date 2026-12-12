@@ -1153,7 +1153,7 @@ fn inspector(
         })
     });
     let refresh = commands.clone();
-    let oldest_first = signal(false);
+    let library_options = signal(ui::LibraryOptions::default());
     let library_toolbar = computed(move || {
         state.with(|s| {
             let files = s.files.iter().filter(|entry| entry.kind == "file");
@@ -1222,7 +1222,7 @@ fn inspector(
                         nsh_core::element::view()
                             .absolute()
                             .right(px(8.0))
-                            .child(ui::library_sort(oldest_first))
+                            .child(ui::library_sort(library_options))
                     },
                 )),
         )
@@ -1403,7 +1403,7 @@ fn inspector(
                         ),
                 )
                 .into_element(),
-            PanelTab::Library => library(state, refresh.clone(), oldest_first, move || {
+            PanelTab::Library => library(state, refresh.clone(), library_options, move || {
                 library_toolbar.get().1
             })
             .into_element(),
@@ -1427,35 +1427,93 @@ impl LibraryFilter {
     }
 
     fn is_media(entry: &crate::bridge::FileEntry) -> bool {
-        std::path::Path::new(&entry.name)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                matches!(
-                    extension.to_ascii_lowercase().as_str(),
-                    "avif"
-                        | "bmp"
-                        | "gif"
-                        | "heic"
-                        | "jpeg"
-                        | "jpg"
-                        | "png"
-                        | "svg"
-                        | "tiff"
-                        | "webp"
-                        | "m4v"
-                        | "mov"
-                        | "mp4"
-                        | "webm"
-                        | "aac"
-                        | "flac"
-                        | "m4a"
-                        | "mp3"
-                        | "ogg"
-                        | "wav"
-                )
-            })
+        Self::media_label(entry).is_some()
     }
+
+    fn media_label(entry: &crate::bridge::FileEntry) -> Option<&'static str> {
+        if entry.kind == "directory" {
+            return None;
+        }
+        match std::path::Path::new(&entry.name)
+            .extension()?
+            .to_str()?
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "avif" | "bmp" | "gif" | "heic" | "jpeg" | "jpg" | "png" | "svg" | "tiff" | "webp" => {
+                Some("图片")
+            }
+            "m4v" | "mov" | "mp4" | "webm" => Some("视频"),
+            "aac" | "flac" | "m4a" | "mp3" | "ogg" | "wav" => Some("音频"),
+            _ => None,
+        }
+    }
+}
+
+fn library_groups(
+    mut files: Vec<crate::bridge::FileEntry>,
+    options: ui::LibraryOptions,
+    today: chrono::NaiveDate,
+) -> Vec<(&'static str, Vec<crate::bridge::FileEntry>)> {
+    files.sort_by(|a, b| {
+        let order = if options.by_name {
+            a.name.to_lowercase().cmp(&b.name.to_lowercase())
+        } else {
+            match (a.modified_at, b.modified_at) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                _ => {
+                    return b
+                        .modified_at
+                        .cmp(&a.modified_at)
+                        .then_with(|| a.name.cmp(&b.name));
+                }
+            }
+        };
+        (if options.ascending {
+            order
+        } else {
+            order.reverse()
+        })
+        .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut groups: Vec<(&str, Vec<_>)> = Vec::new();
+    for file in files {
+        let date = file
+            .modified_at
+            .and_then(|t| DateTime::from_timestamp(t, 0))
+            .map(|d| d.with_timezone(&Local).date_naive());
+        if let Some(period) = options.period {
+            let Some(date) = date else { continue };
+            let days = (today - date).num_days();
+            if !match period {
+                ui::Period::Today => days == 0,
+                ui::Period::Week => (0..7).contains(&days),
+                ui::Period::Earlier => days >= 7,
+            } {
+                continue;
+            }
+        }
+        let label = if options.by_type {
+            if file.kind == "directory" {
+                "文件夹"
+            } else {
+                LibraryFilter::media_label(&file).unwrap_or("文件")
+            }
+        } else {
+            match date {
+                Some(d) if d >= today => "今天",
+                Some(d) if d.iso_week() == today.iso_week() => "本周",
+                Some(_) => "更早",
+                None => "文件",
+            }
+        };
+        if let Some((_, rows)) = groups.iter_mut().find(|(key, _)| *key == label) {
+            rows.push(file);
+        } else {
+            groups.push((label, vec![file]));
+        }
+    }
+    groups
 }
 
 fn library_file_label(file: &crate::bridge::FileEntry, now: i64) -> String {
@@ -1475,7 +1533,7 @@ fn library_file_label(file: &crate::bridge::FileEntry, now: i64) -> String {
 fn library(
     state: Signal<ClientState>,
     commands: Sender<Request>,
-    oldest_first: Signal<bool>,
+    library_options: Signal<ui::LibraryOptions>,
     mixed_types: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let query = signal(String::new());
@@ -1518,41 +1576,16 @@ fn library(
         } else {
             LibraryFilter::All
         };
-        let oldest_first = oldest_first.get();
+        let options = library_options.get();
         entries.with(|entries| {
-            let mut files = entries
+            let files = entries
                 .iter()
                 .filter(|entry| {
                     category.matches(entry) && entry.name.to_lowercase().contains(&filter)
                 })
                 .cloned()
-                .collect::<Vec<_>>();
-            files.sort_by(|a, b| {
-                match (a.modified_at, b.modified_at) {
-                    (Some(a), Some(b)) if oldest_first => a.cmp(&b),
-                    _ => b.modified_at.cmp(&a.modified_at),
-                }
-                .then_with(|| a.name.cmp(&b.name))
-            });
-            let today = Local::now().date_naive();
-            let current_week = today.iso_week();
-            let mut groups: Vec<(&str, Vec<_>)> = Vec::new();
-            for file in files {
-                let group = match file
-                    .modified_at
-                    .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0))
-                {
-                    Some(date) if date.with_timezone(&Local).date_naive() >= today => "今天",
-                    Some(date) if date.with_timezone(&Local).iso_week() == current_week => "本周",
-                    Some(_) => "更早",
-                    None => "文件",
-                };
-                match groups.last_mut() {
-                    Some((label, entries)) if *label == group => entries.push(file),
-                    _ => groups.push((group, vec![file])),
-                }
-            }
-            groups
+                .collect();
+            library_groups(files, options, Local::now().date_naive())
         })
     });
     let empty = computed(move || {
@@ -1626,7 +1659,7 @@ fn library(
                     }),
                 )
                 .child(nsh_core::element::view().flex_1())
-                .child(ui::library_sort(oldest_first))
+                .child(ui::library_sort(library_options))
         }))
         .child(when(empty, || nsh_core::element::view().flex_1()))
         .child(when(
@@ -1660,7 +1693,7 @@ fn library(
                         text(move || {
                             if project.with(|project| project.is_none()) {
                                 "连接项目后，文件会显示在这里"
-                            } else if (!mixed_types() || category.get() == LibraryFilter::All)
+                            } else if library_options.get().period.is_none() && (!mixed_types() || category.get() == LibraryFilter::All)
                                 && query.with(|query| query.trim().is_empty())
                             {
                                 "此目录暂无文件"
@@ -1872,6 +1905,62 @@ fn library(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_sort_preserves_unique_groups_and_local_date_boundaries() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let file = |name: &str, days: i64| crate::bridge::FileEntry {
+            name: name.into(),
+            path: name.into(),
+            kind: "file".into(),
+            modified_at: Some(
+                (today - chrono::Duration::days(days))
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap()
+                    .and_local_timezone(Local)
+                    .unwrap()
+                    .timestamp(),
+            ),
+            thumbnail: None,
+            starred: false,
+        };
+        let files = vec![
+            file("c.PNG", 0),
+            file("b.txt", 7),
+            file("A.png", 0),
+            file("d.mp4", 6),
+        ];
+        let mut options = ui::LibraryOptions {
+            by_name: true,
+            ascending: true,
+            ..Default::default()
+        };
+        let groups = library_groups(files.clone(), options, today);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, "今天");
+        assert_eq!(
+            groups[0]
+                .1
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["A.png", "c.PNG"]
+        );
+        options.by_type = true;
+        options.period = Some(ui::Period::Week);
+        let groups = library_groups(files.clone(), options, today);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(k, v)| (*k, v.len()))
+                .collect::<Vec<_>>(),
+            [("图片", 2), ("视频", 1)]
+        );
+        options.period = Some(ui::Period::Earlier);
+        let groups = library_groups(files, options, today);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].1[0].name, "b.txt");
+    }
 
     #[test]
     fn timeline_groups_only_consecutive_messages_from_the_same_role_and_day() {

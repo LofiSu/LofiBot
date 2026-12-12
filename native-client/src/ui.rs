@@ -131,31 +131,78 @@ pub(crate) fn card() -> View {
         .border_color(border())
 }
 
-pub(crate) fn library_sort(oldest_first: Signal<bool>) -> impl IntoElement {
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct LibraryOptions {
+    pub by_name: bool,
+    pub ascending: bool,
+    pub by_type: bool,
+    pub period: Option<Period>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Period {
+    Today,
+    Week,
+    Earlier,
+}
+
+pub(crate) fn library_sort(options: Signal<LibraryOptions>) -> impl IntoElement {
+    use MenuButtonItem as Item;
     menu_button()
         .accessibility_label("排序和筛选")
         .items(move || {
-            let oldest = oldest_first.get();
+            let o = options.get();
             vec![
-                MenuButtonItem::new(
-                    "newest",
-                    if oldest {
-                        "最新优先"
-                    } else {
-                        "✓ 最新优先"
-                    },
+                Item::submenu(
+                    "排序方式",
+                    [
+                        Item::new("date", "日期").checked(!o.by_name),
+                        Item::new("name", "名称").checked(o.by_name),
+                    ],
                 ),
-                MenuButtonItem::new(
-                    "oldest",
-                    if oldest {
-                        "✓ 最早优先"
-                    } else {
-                        "最早优先"
-                    },
+                Item::submenu(
+                    "顺序",
+                    [
+                        Item::new("ascending", "升序").checked(o.ascending),
+                        Item::new("descending", "降序").checked(!o.ascending),
+                    ],
+                ),
+                Item::submenu(
+                    "分组方式",
+                    [
+                        Item::new("time", "时间").checked(!o.by_type),
+                        Item::new("type", "类型").checked(o.by_type),
+                    ],
+                ),
+                Item::submenu(
+                    "筛选条件",
+                    [
+                        Item::new("today", "今天").checked(o.period == Some(Period::Today)),
+                        Item::new("week", "最近 7 天").checked(o.period == Some(Period::Week)),
+                        Item::new("earlier", "更早").checked(o.period == Some(Period::Earlier)),
+                    ],
                 ),
             ]
         })
-        .on_select(move |choice: &SharedString| oldest_first.set(choice.as_str() == "oldest"))
+        .on_select(move |choice: &SharedString| {
+            options.update(|o| match choice.as_str() {
+                "date" => o.by_name = false,
+                "name" => o.by_name = true,
+                "ascending" => o.ascending = true,
+                "descending" => o.ascending = false,
+                "type" => o.by_type = true,
+                "time" => o.by_type = false,
+                id => {
+                    let period = match id {
+                        "today" => Period::Today,
+                        "week" => Period::Week,
+                        "earlier" => Period::Earlier,
+                        _ => return,
+                    };
+                    o.period = (o.period != Some(period)).then_some(period);
+                }
+            })
+        })
         .w(px(26.0))
         .h(px(26.0))
         .flex_shrink_0()
