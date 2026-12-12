@@ -398,8 +398,8 @@ pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
     }
     if panel.layout_unavailable {
         return Some(col().key("project-terminal-panel").w_full().h(54.0).padding(8.0)
-            .child(text("Terminal layout is unavailable. If another LofiBot window owns it, close that window and retry.").font(type_::LABEL))
-            .child(project_button(project, "retry-project-terminal", "Retry", theme, |chat, _| {
+            .child(text("终端布局不可用。如果另一个 LofiBot 窗口正在使用，请关闭该窗口后重试。").font(type_::LABEL))
+            .child(project_button(project, "retry-project-terminal", "重试", theme, |chat, _| {
                 chat.terminal.claim_layout();
                 if !chat.terminal.layout_unavailable {
                     Panel::persist(chat, TerminalChange::Open(true));
@@ -421,17 +421,17 @@ pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
     }
     if root.is_some() && panel.reopen > 0 {
         toolbar = toolbar
-            .child(project_button(project, "reopen-project-terminal", format!("Reopen shell ({})", panel.reopen), theme, Panel::reopen))
-            .child(project_button(project, "dismiss-previous-terminals", "Dismiss old shells", theme, |chat, _| {
+            .child(project_button(project, "reopen-project-terminal", format!("重新打开终端 ({})", panel.reopen), theme, Panel::reopen))
+            .child(project_button(project, "dismiss-previous-terminals", "关闭旧终端", theme, |chat, _| {
                 let dismissed = std::mem::take(&mut chat.terminal.reopen);
                 Panel::persist(chat, TerminalChange::Shells(-(dismissed as i32)));
             }));
     }
     if root.is_some() {
-        toolbar = toolbar.child(project_button(project, "new-project-terminal", "New shell", theme, Panel::create));
+        toolbar = toolbar.child(project_button(project, "new-project-terminal", "新建终端", theme, Panel::create));
     }
     if Panel::visible_tab(chat).is_some() {
-        toolbar = toolbar.child(project_button(project, "close-project-terminal", "Close shell", theme, Panel::close));
+        toolbar = toolbar.child(project_button(project, "close-project-terminal", "关闭终端", theme, Panel::close));
     }
     toolbar = toolbar
         .child(project_button(project, "resize-terminal-panel", if panel.height.unwrap_or(DEFAULT_HEIGHT) > DEFAULT_HEIGHT { "Smaller" } else { "Larger" }, theme,
@@ -443,7 +443,7 @@ pub(crate) fn view(chat: &Chat, theme: Theme) -> Option<El> {
                 };
                 Panel::persist(chat, TerminalChange::Height(chat.terminal.height));
             }))
-        .child(project_button(project, "hide-terminal-panel", "Hide", theme, Panel::toggle));
+        .child(project_button(project, "hide-terminal-panel", "隐藏", theme, Panel::toggle));
     let screen = match Panel::visible_tab(chat) {
         Some(tab) => {
             let snapshot = tab.terminal.snapshot();

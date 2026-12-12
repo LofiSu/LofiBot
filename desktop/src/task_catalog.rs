@@ -78,7 +78,7 @@ pub(crate) fn view<S: 'static>(
         panel = panel.child(
             el().key("refresh-tasks").role("button").label("Refresh tasks").focusable(true)
                 .padding(8.0).radius(8.0).fill(theme.card).hover(theme.hover)
-                .child(text("Refresh tasks").font(type_::LABEL).color(theme.text))
+            .child(text("刷新任务").font(type_::LABEL).color(theme.text))
                 .on_press(refresh),
         );
     }
@@ -86,13 +86,13 @@ pub(crate) fn view<S: 'static>(
         panel = panel.child(caption(error.clone()));
     }
     if catalog.pending.is_some() {
-        panel = panel.child(caption("Loading tasks…".into()));
+        panel = panel.child(caption("正在加载任务…".into()));
     } else if !ready {
-        panel = panel.child(caption("Connect to the Agent to load tasks.".into()));
+        panel = panel.child(caption("连接 Agent 以加载任务。".into()));
     } else if !catalog.supported {
-        panel = panel.child(caption("The Agent bridge does not support the task overview.".into()));
+        panel = panel.child(caption("Agent 桥接不支持任务概览。".into()));
     } else if catalog.tasks.as_ref().is_some_and(Vec::is_empty) {
-        panel = panel.child(caption("No desktop tasks.".into()));
+        panel = panel.child(caption("没有桌面任务。".into()));
     }
     for task in catalog.tasks.iter().flatten() {
         let status = match task.state {
@@ -105,7 +105,7 @@ pub(crate) fn view<S: 'static>(
         let conversation = task.conversation_id.clone();
         let mut badges = row().gap(6.0).child(badge(status.into()));
         if task.pending_approvals > 0 {
-            badges = badges.child(badge(format!("Pending approvals: {}", task.pending_approvals)));
+            badges = badges.child(badge(format!("待处理审批：{}", task.pending_approvals)));
         }
         let mut item = col().key(format!("task-{}", task.id)).w_full().gap(6.0)
             .padding(8.0).radius(8.0).fill(theme.card)
@@ -120,20 +120,20 @@ pub(crate) fn view<S: 'static>(
             item = item.child(el().key(format!("open-task-{}", task.id)).role("button")
                 .label(format!("Open conversation for {}. {status}", task.title))
                 .focusable(true).hover(theme.hover)
-                .child(text("Open conversation").font(type_::LABEL).color(theme.text))
+                .child(text("打开会话").font(type_::LABEL).color(theme.text))
                 .on_press(move |state| open_conversation(state, &open)));
             if let Some(project) = task.workspace_project.clone() {
                 let task_id = task.id.clone();
                 item = item.child(el().key(format!("changes-task-{task_id}")).role("button")
                     .label("View task changes").focusable(true).hover(theme.hover)
-                    .child(text("View task changes").font(type_::LABEL).color(theme.text))
+                    .child(text("查看任务更改").font(type_::LABEL).color(theme.text))
                     .on_press(move |state| open_changes(state, &task_id, &conversation, &project)));
             }
         }
         panel = panel.child(item);
     }
     if catalog.has_more {
-        panel = panel.child(caption("Showing up to 100 tasks.".into()));
+        panel = panel.child(caption("最多显示 100 个任务。".into()));
     }
     panel
 }
