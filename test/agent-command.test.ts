@@ -44,6 +44,18 @@ it('defaults to Claude Code and runs a task to completion with --wait, then list
   expect(t.lines[0]).toMatch(/^daily\tclaude\tcompleted\tturns=1\t[0-9a-f-]{36}\treport ready/)
 })
 
+it('writes a standalone CLI turn to the configured raw trace directory', async () => {
+  const traceDir = path.join(os.tmpdir(), `lofibot-agent-command-traces-${Date.now()}`)
+  const t = setup({ LOFIBOT_TRACE_ENABLED: '1', LOFIBOT_TRACE_RAW_DIR: traceDir })
+  expect(await t.run('start', 'traced', '--wait', 'trace this')).toBe(0)
+  const files = fs.readdirSync(traceDir).filter(name => name.endsWith('.jsonl'))
+  expect(files.length).toBeGreaterThan(0)
+  const records = files.flatMap(name => fs.readFileSync(path.join(traceDir, name), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)))
+  expect(records.some(record => record.name === 'agent.cli.turn')).toBe(true)
+  expect(records.some(record => record.name === 'agent.cli.result')).toBe(true)
+  fs.rmSync(traceDir, { recursive: true, force: true })
+})
+
 it('starts in the background and lets a later command read progress and continue the same session', async () => {
   const t = setup()
   expect(await t.run('start', 'job', 'first')).toBe(0)

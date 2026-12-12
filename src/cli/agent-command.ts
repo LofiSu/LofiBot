@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { UserError } from '../shared/errors.ts'
 import { AGENT_CLI_KINDS, AgentCliRunner, agentCliConfig, agentCliOpenCommand, oneOf, type AgentCliEvent, type AgentCliKind, type AgentCliSessionInfo } from '../env/agent-cli.ts'
+import { createAgentTracing } from '../harness/tracing.ts'
 
 export { agentCliConfig }
 
@@ -59,6 +60,33 @@ function eventLine(event: AgentCliEvent): string {
   return head
 }
 
+async function traceStandaloneTurn(io: AgentCommandIo, runner: AgentCliRunner, key: string, info: AgentCliSessionInfo): Promise<void> {
+  if (io.env.LOFIBOT_TRACE_ENABLED !== '1' || !io.env.LOFIBOT_TRACE_RAW_DIR) return
+  const tracing = createAgentTracing(io.env, text => text)
+  if (!tracing) return
+  try {
+    await tracing.run('agent.cli.turn', 'CHAIN', {
+      'lofibot.agent_cli': info.kind, 'lofibot.agent_cli_turn': info.turns,
+      'lofibot.agent_cli_session': info.cliSessionId ?? '', 'lofibot.agent_cli_key': key,
+    }, undefined, async () => {
+      let pending: AgentCliEvent | undefined
+      const events = runner.events(key)
+      const emit = (event: AgentCliEvent, name: string, kind: 'CHAIN' | 'TOOL', input?: unknown, output?: unknown) => {
+        tracing.runSync(name, kind, { 'lofibot.agent_cli': info.kind, 'lofibot.agent_cli_seq': event.seq, 'lofibot.agent_cli_turn': event.turn, ...(event.usage?.input !== undefined ? { 'llm.token_count.prompt': event.usage.input } : {}), ...(event.usage?.output !== undefined ? { 'llm.token_count.completion': event.usage.output } : {}) }, input, () => output)
+      }
+      for (const event of events) {
+        if (event.type === 'tool_call') { pending = event; continue }
+        if (event.type === 'tool_result' && pending) { emit(event, 'tool.invoke', 'TOOL', pending.input, event.output); pending = undefined; continue }
+        if (event.type === 'session') emit(event, 'agent.cli.session', 'CHAIN', undefined, event.sessionId)
+        else if (event.type === 'text') emit(event, 'agent.cli.message', 'CHAIN', undefined, event.text)
+        else if (event.type === 'result') emit(event, 'agent.cli.result', 'CHAIN', undefined, event.text)
+        else if (event.type === 'error') emit(event, 'agent.cli.error', 'CHAIN', undefined, event.text)
+      }
+      if (pending) emit(pending, 'tool.invoke', 'TOOL', pending.input, '（Agent 没有返回这次调用的结果）')
+    })
+  } finally { await tracing.shutdown() }
+}
+
 /** Returns the process exit code. Throws UserError for bad input. */
 export async function runAgentCommand(args: string[], io: AgentCommandIo): Promise<number> {
   const [sub, ...rest] = args
@@ -67,6 +95,7 @@ export async function runAgentCommand(args: string[], io: AgentCommandIo): Promi
   const finish = async (key: string, wait: boolean): Promise<number> => {
     if (!wait) { runner.detach(); return 0 } // the CLI keeps running; `status` and `events` read it later
     const info = await runner.done(key)
+    await traceStandaloneTurn(io, runner, key, info)
     io.out(describe(info))
     if (info.result) io.out(info.result)
     return info.state === 'completed' ? 0 : 1
