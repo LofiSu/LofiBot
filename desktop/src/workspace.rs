@@ -283,7 +283,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(el().key("send").role("button").label(if waiting { "Working…" } else if chat.requires_resend_confirmation() { "Send again" } else { "Send" })
                     .focusable(chat.can_send()).w(42.0).h(42.0).center().radius(21.0)
                     .fill(if chat.can_send() { tone("#1fb9a6") } else { tone("#e5e5e5") })
-                    .child(text(if waiting { "…" } else { "↯" }).font(type_::TITLE).color(tone("#ffffff")))
+                    .child(text(if waiting { "…" } else { "▮▮▮" }).font(type_::TITLE).color(tone("#ffffff")))
                     .on_press(Chat::submit_draft).disabled(!chat.can_send())))
         .children(terminal)
 }
