@@ -59,7 +59,7 @@ pub(crate) struct PaneWidths {
 
 impl Default for PaneWidths {
     fn default() -> Self {
-        Self { sidebar: 288.0, inspector: 320.0 }
+        Self { sidebar: 320.0, inspector: 344.0 }
     }
 }
 
