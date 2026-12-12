@@ -62,6 +62,8 @@ function eventLine(event: AgentCliEvent): string {
 
 async function traceStandaloneTurn(io: AgentCommandIo, runner: AgentCliRunner, key: string, info: AgentCliSessionInfo): Promise<void> {
   if (io.env.LOFIBOT_TRACE_ENABLED !== '1' || !io.env.LOFIBOT_TRACE_RAW_DIR) return
+  const marker = path.join(agentSessionsDir(io.home), `.trace-${key}-${info.turns}`)
+  if (fs.existsSync(marker)) return
   const tracing = createAgentTracing(io.env, text => text)
   if (!tracing) return
   try {
@@ -88,7 +90,10 @@ async function traceStandaloneTurn(io: AgentCommandIo, runner: AgentCliRunner, k
       }
       if (pending) emit(pending, 'tool.invoke', 'TOOL', pending.input, '（Agent 没有返回这次调用的结果）')
     })
-  } finally { await tracing.shutdown() }
+  } finally {
+    await tracing.shutdown()
+    fs.writeFileSync(marker, '1\n', { mode: 0o600 })
+  }
 }
 
 /** Returns the process exit code. Throws UserError for bad input. */
@@ -137,6 +142,7 @@ export async function runAgentCommand(args: string[], io: AgentCommandIo): Promi
       const [key] = positional
       const list = key ? [runner.info(key)].filter((info): info is AgentCliSessionInfo => !!info) : runner.list()
       if (key && !list.length) throw new UserError(`unknown agent session ${key}`)
+      for (const info of list) if (info.state !== 'running') await traceStandaloneTurn(io, runner, info.key, info)
       if (flags.has('--json')) io.out(JSON.stringify(key ? list[0] : list, null, 2))
       else if (!list.length) io.out('no agent sessions')
       else for (const info of list) io.out(describe(info))

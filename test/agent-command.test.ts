@@ -75,6 +75,23 @@ it('starts in the background and lets a later command read progress and continue
   expect(JSON.parse(t.lines[0]!)).toMatchObject({ type: 'system', subtype: 'init' }) // the CLI's own line, verbatim
 })
 
+it('writes a trace when a detached turn is observed after the owner process restarts', async () => {
+  const traceDir = path.join(os.tmpdir(), `lofibot-agent-command-detached-traces-${Date.now()}`)
+  const t = setup({ LOFIBOT_TRACE_ENABLED: '1', LOFIBOT_TRACE_RAW_DIR: traceDir })
+  expect(await t.run('start', 'detached-traced', 'first')).toBe(0)
+  for (let i = 0; i < 60; i++) {
+    t.lines.length = 0
+    await t.run('status', 'detached-traced')
+    if (t.lines[0]?.includes('\tcompleted\t')) break
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  const files = fs.readdirSync(traceDir).filter(name => name.endsWith('.jsonl'))
+  expect(files.length).toBeGreaterThan(0)
+  const records = files.flatMap(name => fs.readFileSync(path.join(traceDir, name), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)))
+  expect(records.some(record => record.name === 'agent.cli.turn')).toBe(true)
+  fs.rmSync(traceDir, { recursive: true, force: true })
+})
+
 it('reads the task from stdin when given "-" and supports Codex', async () => {
   const t = setup({ LOFIBOT_AGENT_CLI: 'codex' })
   expect(await t.run('start', 'c', '--wait', '-')).toBe(0)
