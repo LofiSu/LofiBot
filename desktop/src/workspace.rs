@@ -296,9 +296,9 @@ fn recovered_drafts(chat: &Chat, theme: Theme) -> Option<El> {
     for draft in &chat.draft_recovery.entries {
         let generation = draft.generation.clone();
         let preview: String = draft.text.trim().chars().take(48).map(|character| if character.is_whitespace() { ' ' } else { character }).collect();
-        let label = if preview.is_empty() { "Copy recovered draft" } else { &preview };
+        let label = if preview.is_empty() { "复制恢复的草稿" } else { &preview };
         items = items.child(el().key(format!("copy-recovered-draft-{generation}"))
-            .role("button").label(format!("Copy recovered draft: {label}")).focusable(true)
+            .role("button").label(format!("复制恢复的草稿：{label}")).focusable(true)
             .w_full().h(28.0).px(6.0).radius(7.0).fill(tone("#f1f1f1"))
             .child(text(label.to_owned()).font(type_::LABEL).color(theme.text))
             .on_press_tx(move |chat: &mut Chat, tx| {
@@ -308,7 +308,7 @@ fn recovered_drafts(chat: &Chat, theme: Theme) -> Option<El> {
             }));
     }
     Some(col().w_full().gap(4.0)
-        .child(text("Recovered drafts · Select to copy").font(type_::LABEL).color(theme.text_secondary))
+        .child(text("恢复的草稿 · 选择以复制").font(type_::LABEL).color(theme.text_secondary))
         .child(items.max_h(100.0).scroll(ScrollSpec::default())))
 }
 
@@ -338,7 +338,7 @@ fn approval_panel(chat: &Chat, theme: Theme) -> El {
             card = card.child(text(approval.action.clone()).font(type_::LABEL).color(theme.text_secondary).w_full());
         }
         if approval.paused {
-            card = card.child(text("Resume this task before deciding.").font(type_::LABEL).color(theme.text_secondary));
+            card = card.child(text("请先恢复任务，再进行决定。").font(type_::LABEL).color(theme.text_secondary));
         } else if available {
             let mut can_approve = true;
             if let Some(note) = chat.approvals.notes.get(&approval.note_key()) {
@@ -346,13 +346,13 @@ fn approval_panel(chat: &Chat, theme: Theme) -> El {
                 can_approve = !note.text.trim().is_empty() && note.text.trim().encode_utf16().count() <= 300;
                 card = card.child(text_input(note, type_::BODY)
                     .key(format!("approval-note-{}", approval.approval_id))
-                    .label("Clarification")
-                    .placeholder("Clarification (up to 300 characters)", theme.text_secondary)
+                    .label("补充说明")
+                    .placeholder("补充说明（最多 300 个字符）", theme.text_secondary)
                     .w_full().h(38.0)
                     .on_edit(move |chat: &mut Chat| chat.approvals.notes.entry(note_key.clone()).or_insert_with(|| rune::TextEdit::new(""))));
             }
             let mut actions = row().gap(8.0);
-            for (decision, label) in [(Decision::Approved, "Approve"), (Decision::Denied, "Deny")] {
+            for (decision, label) in [(Decision::Approved, "批准"), (Decision::Denied, "拒绝")] {
                 if decision == Decision::Approved && !can_approve {
                     continue;
                 }
