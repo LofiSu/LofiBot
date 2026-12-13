@@ -316,7 +316,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     let header = row().w_full().h(48.0).center()
         .child(el().w(100.0))
         .child(row().key("conversation-profile").role("button").label("查看对话详情")
-            .focusable(true).center_y().gap(7.0).px(12.0).h(38.0)
+            .focusable(true).w(112.0).center_y().gap(7.0).px(12.0).h(38.0)
             .radius(19.0).fill(tone("#ffffff"))
             .child(main_avatar(chat, 22.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text))
