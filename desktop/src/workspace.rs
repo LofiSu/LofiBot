@@ -235,7 +235,7 @@ fn sidebar(chat: &Chat, theme: Theme) -> El {
         let id = session.id.clone();
         let active = id == chat.conversation;
         roster = roster.child(el().key(format!("conversation-{id}"))
-            .w_full().h(52.0).px(9.0).radius(11.0)
+            .w_full().h(58.0).px(9.0).radius(11.0)
             .fill(if active { tone("#e5e5e5") } else { tone("#f7f7f7") })
             .focusable(!chat.busy).role("button").label(session.title.clone())
             .child(row().center_y().gap(9.0)
