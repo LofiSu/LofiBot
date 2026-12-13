@@ -858,7 +858,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 .hover(tone("#f5f5f5"))
                 .child(text("×").font(type_::TITLE).color(theme.text))
                 .on_press(|chat: &mut Chat| chat.set_inspector(false))))
-        .child(col().w_full().center_y().gap(10.0).pt(36.0)
+        .child(col().w_full().center_y().gap(10.0).pt(12.0)
             .child(main_avatar(chat, 60.0))
             .child(text("LofiBot").font(type_::BODY).color(theme.text)))
         .child(tabs)
