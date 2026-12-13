@@ -369,7 +369,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
                 .child(el().key("send").role("button").label(if waiting { "工作中…" } else if chat.requires_resend_confirmation() { "再次发送" } else { "发送" })
                     .focusable(chat.can_send()).w(30.0).h(30.0).center().radius(15.0)
                     .fill(if chat.can_send() { tone("#202020") } else { tone("#e5e5e5") })
-                    .child(text(if waiting { "…" } else { "▮▮▮" }).font(type_::TITLE).color(tone("#ffffff")))
+                    .child(text(if waiting { "…" } else { "▂▆█▆▂" }).font(type_::LABEL).color(tone("#ffffff")))
                     .on_press(Chat::submit_draft).disabled(!chat.can_send()))))
         .children(terminal)
 }
