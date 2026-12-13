@@ -11,7 +11,7 @@ const fs = require('fs')
 const args = process.argv.slice(2)
 const mode = process.env.FAKE_MODE || 'ok'
 const stdin = fs.readFileSync(0, 'utf8')
-fs.appendFileSync('calls.jsonl', JSON.stringify({ args, stdin, pid: process.pid, secret: process.env.SECRET_TOKEN ?? null, leaked: process.env.LEAK_ME ?? null }) + '\\n')
+fs.appendFileSync('calls.jsonl', JSON.stringify({ args, stdin, pid: process.pid, secret: process.env.SECRET_TOKEN ?? null, leaked: process.env.LEAK_ME ?? null, xdg: process.env.XDG_DATA_HOME ?? null }) + '\\n')
 const at = args.indexOf('--resume') >= 0 ? args.indexOf('--resume') : args.indexOf('--session-id')
 const sid = args[at + 1]
 const out = o => console.log(JSON.stringify(o))
@@ -69,7 +69,7 @@ function setup(env: Record<string, string> = {}) {
     return runner
   }
   const cfg = (kind: 'claude' | 'codex', extra: Partial<AgentCliConfig> = {}): AgentCliConfig => ({ kind, command: path.join(bin, kind), env: ['SECRET_TOKEN', 'FAKE_MODE'], ...extra })
-  const calls = () => fs.readFileSync(path.join(work, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { args: string[]; stdin: string; pid: number; secret: string | null; leaked: string | null })
+  const calls = () => fs.readFileSync(path.join(work, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { args: string[]; stdin: string; pid: number; secret: string | null; leaked: string | null; xdg: string | null })
   return { root, work, make, cfg, events, ended, calls }
 }
 
@@ -112,6 +112,7 @@ describe('Claude Code sessions', () => {
     expect(call.stdin).toBe(task)
     expect(call.args).not.toContain(task)
     expect(call.args).toContain('--session-id')
+    expect(call.xdg).toContain(path.join(t.root, 'sessions', 'ticket_1', '.opencode', 'data'))
     expect(fs.existsSync(path.join(t.work, 'pwned'))).toBe(false)
     const events = runner.events('ticket_1')
     expect(events.map(event => event.type)).toEqual(['session', 'text', 'tool_call', 'tool_result', 'result'])
