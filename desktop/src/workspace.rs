@@ -982,6 +982,7 @@ mod tests {
         assert!(ui.find("sidebar-projects").is_some());
         assert!(ui.find("conversation-share").is_some());
         assert!(ui.find("inspector-settings").is_some());
+        assert!(ui.find("inspector-tabs").is_some());
         assert!(ui.find("computer-status-card").is_some());
         assert!(ui.find("voice-status-card").is_some());
         assert!(ui.find("recurring-tasks-card").is_some());
