@@ -850,8 +850,8 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
     };
     col().key("desktop-inspector").w(chat.pane_width(crate::settings::Pane::Inspector)).h_full().padding(14.0).gap(12.0).fill(tone("#fdfdfd"))
         .child(row().w_full().center_y().gap(8.0)
-            .child(el().grow(1.0))
             .child(round_control("inspector-settings", "⚙", |chat| chat.set_inspector_tab(InspectorTab::Settings)))
+            .child(el().grow(1.0))
             .child(el().key("close-details").role("button").label("关闭").focusable(true)
                 .w(38.0).h(38.0).center().radius(19.0)
                 .fill(tone("#ffffff")).border(1.0, tone("#e9e9e9"))
