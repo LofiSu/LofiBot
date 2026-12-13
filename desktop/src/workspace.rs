@@ -728,7 +728,13 @@ fn project_changes_panel(chat: &Chat, theme: Theme) -> El {
 }
 
 fn inspector(chat: &Chat, theme: Theme) -> El {
-    let mut tabs = row().w_full().center().gap(4.0);
+    let mut tabs = row()
+        .key("inspector-tabs")
+        .role("tablist")
+        .label("对话详情")
+        .w_full()
+        .center()
+        .gap(4.0);
     let mut project_tabs = row().w_full().center().gap(4.0);
     for (tab, key, label) in [
         (InspectorTab::Details, "details-tab", "动态"),
