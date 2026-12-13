@@ -295,6 +295,7 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
     } else {
         "请选择此项目中的会话，或新建一个会话。".into()
     };
+    let displayed_status = display_status(&status);
     let input = text_input(&chat.draft, type_::BODY)
         .key("composer")
         .label("消息")
@@ -336,8 +337,8 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .child(text("正在加载更早消息…").font(type_::LABEL).color(theme.text_secondary))))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
-            .children((display_status(&status) != "就绪").then(|| {
-                text(display_status(&status))
+            .children((displayed_status != "就绪").then(|| {
+                text(displayed_status.clone())
                     .key("status")
                     .font(type_::LABEL)
                     .color(theme.text_secondary)
@@ -988,6 +989,11 @@ mod tests {
         assert!(ui.find("recurring-tasks-card").is_some());
         assert!(ui.find("composer-attach").is_some());
         assert!(ui.find("send").is_some());
+        assert!(ui.find("status").is_some());
+        ui.state.status = "Ready".into();
+        ui.state.checking_model = false;
+        ui.frame(0.016);
+        assert!(ui.find("status").is_none());
     }
 
     #[test]
