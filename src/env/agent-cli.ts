@@ -339,6 +339,19 @@ function agentEnv(parent: NodeJS.ProcessEnv, extra: readonly string[]): NodeJS.P
   }
   return env
 }
+
+function sessionEnv(parent: NodeJS.ProcessEnv, extra: readonly string[], folder: string): NodeJS.ProcessEnv {
+  const env = agentEnv(parent, extra)
+  // OpenCode persists its SQLite database under XDG data/state/cache. Keep
+  // those stores private to the resumable session so an old host database
+  // cannot make a fresh turn fail with a schema error.
+  for (const name of ['XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) {
+    const dir = path.join(folder, '.opencode', name.slice(4).toLowerCase())
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    env[name] = dir
+  }
+  return env
+}
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' } }
 function killGroup(pid: number | undefined, signal: NodeJS.Signals = 'SIGTERM'): void {
   if (pid === undefined) return
@@ -452,7 +465,7 @@ export class AgentCliRunner {
     try {
       // The wrapper records the real exit status, which survives a LofiBot restart.
       child = spawn('/bin/sh', ['-c', '"$@"; printf %s "$?" > "$0"', exitFile, command, ...args], {
-        cwd: stored.cwd, env: agentEnv(this.env, config.env ?? []), detached: true, stdio: [inFd, outFd, errFd],
+        cwd: stored.cwd, env: sessionEnv(this.env, config.env ?? [], folder), detached: true, stdio: [inFd, outFd, errFd],
       })
     } finally { for (const fd of [inFd, outFd, errFd]) fs.closeSync(fd) }
     child.unref()
