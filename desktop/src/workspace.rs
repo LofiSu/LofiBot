@@ -787,7 +787,8 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 .border(1.0, tone("#e9e9e9")).radius(12.0)
                 .child(text("语音").font(type_::BODY).color(theme.text))
                 .child(el().grow(1.0))
-                .child(el().h(24.0).center_y().px(10.0).radius(8.0).fill(tone("#f6f6f6"))
+                .child(el().role("combobox").label("语音").focusable(true)
+                    .h(24.0).center_y().px(10.0).radius(8.0).fill(tone("#f6f6f6"))
                     .child(text("声音⌄").font(type_::LABEL).color(theme.text_secondary))))
             .children((!chat.fixture).then(|| approval_panel(chat, theme))),
         InspectorTab::Activity => {
