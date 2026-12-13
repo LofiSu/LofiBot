@@ -83,7 +83,7 @@ impl TaskCatalog {
                         .child(text(status).font(type_::LABEL).color(theme.text_secondary)))
                     .child(el().key(format!("task-enabled-{}", task.id)).role("switch")
                         .label(format!("{} {}", task.title, if enabled { "已启用" } else { "已暂停" }))
-                        .focusable(false).w(36.0).h(22.0).padding(2.0).radius(11.0)
+                        .focusable(true).checked(enabled).w(36.0).h(22.0).padding(2.0).radius(11.0)
                         .fill(if enabled {
                             rune::color::hex("#2f80ed").expect("task switch uses a valid color")
                         } else {
