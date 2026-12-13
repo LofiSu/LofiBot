@@ -336,8 +336,12 @@ fn conversation(chat: &Chat, theme: Theme) -> El {
             .child(text("正在加载更早消息…").font(type_::LABEL).color(theme.text_secondary))))
         .child(transcript.grow(1.0).shrink().min_h(0.0))
         .child(col().w_full().gap(6.0).padding(14.0)
-            .child(text(display_status(&status))
-                .key("status").font(type_::LABEL).color(theme.text_secondary))
+            .children((display_status(&status) != "就绪").then(|| {
+                text(display_status(&status))
+                    .key("status")
+                    .font(type_::LABEL)
+                    .color(theme.text_secondary)
+            }))
             .children(chat.can_reconnect().then(||
                 control("reconnect-agent", "重新连接", theme, true, Chat::reconnect)))
             .children(chat.interrupted_send_notice().filter(|_| viewing_active_project)
