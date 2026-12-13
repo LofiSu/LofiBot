@@ -83,13 +83,13 @@ impl TaskCatalog {
                         .child(text(status).font(type_::LABEL).color(theme.text_secondary)))
                     .child(el().key(format!("task-enabled-{}", task.id)).role("switch")
                         .label(format!("{} {}", task.title, if enabled { "已启用" } else { "已暂停" }))
-                        .focusable(true).checked(enabled).w(36.0).h(22.0).padding(2.0).radius(11.0)
+                        .focusable(true).checked(enabled).w(36.0).h(22.0).radius(11.0)
                         .fill(if enabled {
                             rune::color::hex("#2f80ed").expect("task switch uses a valid color")
                         } else {
                             theme.control_off
                         })
-                        .child(el().w(18.0).h(18.0).radius(9.0)
+                        .child(el().absolute(if enabled { 16.0 } else { 2.0 }, 2.0).w(18.0).h(18.0).radius(9.0)
                             .fill(rune::color::hex("#ffffff").expect("task switch knob uses a valid color")))));
             }
         }
