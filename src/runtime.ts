@@ -3668,6 +3668,7 @@ export class Runtime {
       for (const job of this.store.recoverableInboxJobs(run.id)) this.harness.scheduleJob(job)
       const retries: number[] = []
       const deferred: number[] = []
+      let previewRequested = false
       for (const event of run.events) {
         try {
           const handle = async () => {
@@ -3707,8 +3708,9 @@ export class Runtime {
               if (await this.deliverFollowUp(timer, event.id) === 'held') deferred.push(event.id)
               return
             }
-            const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean; nativeWorkflowAdmission?: string }
+            const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean; nativeWorkflowAdmission?: string; desktopPreview?: DesktopPreviewLease }
             if (payload.version !== 1) throw new Error('unsupported inbox payload version')
+            if (payload.desktopPreview) previewRequested = true
             const trigger = { ...payload.trigger, id: this.inboxTriggerId(event.source, payload.trigger) }
             if (payload.nativeWorkflowAdmission !== undefined) {
               if (payload.nativeWorkflowAdmission !== this.workflowDispatch?.admissionFingerprint) {
@@ -3766,6 +3768,7 @@ export class Runtime {
       // Router decisions only. Workers keep running after the event is acknowledged, so a
       // long task never holds the owner inbox; startup recovery re-runs interrupted ones.
       await this.harness.routingSettled()
+      if (previewRequested) await this.harness.jobsSettled()
       await this.workflowDispatch?.drain()
       const now = Date.now()
       if (retries.length || deferred.length) {

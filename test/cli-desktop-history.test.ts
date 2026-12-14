@@ -300,3 +300,15 @@ describe('desktop conversation catalog', () => {
     }
   })
 })
+
+it('makes a desktop reply committed by one Store visible to a second Store', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-reply-visibility-'))
+  const reader = new Store(home)
+  const writer = new Store(home)
+  try {
+    writer.addReply({ id: 'reply_1', ticketId: 'ticket_1', channel: 'cli', purpose: 'result', text: 'done', status: 'pending', createdAt: new Date().toISOString() })
+    writer.markDesktopReplySent('reply_1', 'desktop-demo')
+    expect(reader.listReplies({ desktopThread: 'demo' })).toHaveLength(0)
+    expect(reader.listReplies({ desktopThread: 'desktop-demo' })).toMatchObject([{ id: 'reply_1', status: 'sent' }])
+  } finally { reader.close(); writer.close(); fs.rmSync(home, { recursive: true, force: true }) }
+})
