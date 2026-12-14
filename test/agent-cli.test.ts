@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentCliRunner, agentCliArgs, parseAgentCliLine, type AgentCliConfig, type AgentCliEvent } from '../src/env/agent-cli.ts'
 
 // The fakes emit the event shapes captured from claude 2.1.325 and codex-cli 0.164.0.
@@ -18,6 +18,7 @@ const out = o => console.log(JSON.stringify(o))
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 ;(async () => {
   out({ type: 'system', subtype: 'init', session_id: sid, cwd: process.cwd(), tools: ['Bash'] })
+  if (mode === 'gated') while (!fs.existsSync('release-init')) await sleep(10)
   if (mode === 'hang') { process.on('SIGTERM', () => process.exit(143)); setInterval(() => {}, 1000); return }
   if (mode === 'slow') await sleep(500)
   out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'working' }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }] } })
@@ -277,20 +278,23 @@ describe('sessions without a watching process', () => {
   })
 
   it('does not append the same output twice when a second reader arrives mid-read (deterministic)', async () => {
-    const t = setup({ FAKE_MODE: 'slow' })
+    const t = setup()
     const dir = path.join(t.root, 'sessions')
     let other: AgentCliRunner | undefined
     let armed = false
-    const env = { PATH: process.env.PATH, HOME: t.root, SECRET_TOKEN: 's3cret', FAKE_MODE: 'slow' }
+    const env = { PATH: process.env.PATH, HOME: t.root, SECRET_TOKEN: 's3cret', FAKE_MODE: 'gated' }
     const first = new AgentCliRunner({ dir, env, beforeOffsetCommit: () => { if (armed) { armed = false; other!.info('s') } } })
     other = new AgentCliRunner({ dir, env })
     runners.push(first, other)
     first.start('s', t.work, 'task', t.cfg('claude'))
     first.detach() // only explicit info() calls advance the session, so the interleaving is exact
-    await new Promise(resolve => setTimeout(resolve, 300)) // the CLI has printed its init line only
+    const output = path.join(dir, 's', 'turn-1.out')
+    await vi.waitFor(() => expect(fs.readFileSync(output, 'utf8'), fs.readFileSync(path.join(dir, 's', 'turn-1.err'), 'utf8')).toMatch(/\n$/))
     armed = true
     first.info('s') // reads the init line; the second reader arrives before the offset is committed
     expect(first.events('s').map(event => event.type)).toEqual(['session'])
+    expect(armed).toBe(false)
+    fs.writeFileSync(path.join(t.work, 'release-init'), '')
     const final = await (async () => { for (let i = 0; i < 60; i++) { const info = first.info('s'); if (info?.state !== 'running') return info; await new Promise(resolve => setTimeout(resolve, 50)) } })()
     expect(final?.state).toBe('completed')
     expect(first.events('s').map(event => event.seq)).toEqual([1, 2, 3, 4, 5])
