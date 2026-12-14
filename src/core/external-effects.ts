@@ -17,10 +17,6 @@ export type ExternalOperationPhase =
   | 'operator_released'
   | 'operator_acknowledged'
 
-export type DelegateOutcome =
-  | { exitCode: number | null; timedOut: boolean; truncated: boolean }
-  | { error: 'execution_error' }
-
 /** Persisted delegation / outbound lifecycle for crash-boundary honesty. */
 export interface ExternalOperationRecord {
   schemaVersion: 1
@@ -29,8 +25,6 @@ export interface ExternalOperationRecord {
   ticketId: string
   assignmentId?: string
   sessionId?: string
-  agentId?: string
-  outcome?: DelegateOutcome
   idempotencyKey: string
   phase: ExternalOperationPhase
   startedAt: string
@@ -93,7 +87,6 @@ export function beginDelegateOperation(input: {
     ticketId: input.ticketId,
     assignmentId: input.assignmentId,
     sessionId: input.sessionId,
-    agentId: input.agent,
     idempotencyKey: delegateIdempotencyKey(input.ticketId, input.assignmentId, input.agent, input.task),
     phase: 'started',
     startedAt: input.now,
@@ -107,20 +100,18 @@ export function beginDelegateOperation(input: {
 export function finishDelegateOperation(
   store: Store,
   id: string,
+  phase: 'completed' | 'failed' | 'unknown_outcome',
   now: string,
-  outcome: DelegateOutcome,
+  detail?: string,
 ): void {
-  store.atomic(() => {
-    const current = store.getDoc<ExternalOperationRecord>(EXTERNAL_OP_KIND, id)
-    if (!current || current.kind !== 'delegate_agent' || current.phase !== 'started') return
-    const completed = 'exitCode' in outcome && outcome.exitCode === 0 && !outcome.timedOut
-    putExternalOp(store, {
-      ...current,
-      phase: completed ? 'completed' : 'failed',
-      updatedAt: now,
-      outcome,
-    })
-  }, 'immediate')
+  const current = store.getDoc<ExternalOperationRecord>(EXTERNAL_OP_KIND, id)
+  if (!current) return
+  putExternalOp(store, {
+    ...current,
+    phase,
+    updatedAt: now,
+    ...(detail ? { detail } : {}),
+  })
 }
 
 export function recordOutboxSendStart(store: Store, row: OutboxRow, now: string): void {
@@ -142,7 +133,7 @@ export function recordOutboxSendStart(store: Store, row: OutboxRow, now: string)
 export function finishOutboxSendOperation(
   store: Store,
   row: OutboxRow,
-  phase: 'completed' | 'failed',
+  phase: 'completed' | 'failed' | 'unknown_outcome',
   now: string,
   detail?: string,
 ): void {
@@ -166,13 +157,14 @@ export function finalizeUncertainExternalEffects(
   now: string,
 ): { unknownOps: number; unknownOutbox: number; approvalsQueued: number } {
   return store.atomic(() => {
+    const unknownOutbox = store.markSendingOutboxUnknownOutcome()
+    const liveSends = new Set(store.listOutbox('sending').map(row => `outbox_${row.id}`))
     let unknownOps = 0
     for (const op of store.listDocs<ExternalOperationRecord>(EXTERNAL_OP_KIND)) {
-      if (op.phase !== 'started') continue
+      if (op.phase !== 'started' || (op.kind === 'outbox_send' && liveSends.has(op.id))) continue
       putExternalOp(store, { ...op, phase: 'unknown_outcome', updatedAt: now })
       unknownOps += 1
     }
-    const unknownOutbox = store.markSendingOutboxUnknownOutcome()
     const tickets = new Set<string>()
     for (const op of store.listDocs<ExternalOperationRecord>(EXTERNAL_OP_KIND)) {
       if (op.phase === 'unknown_outcome') tickets.add(op.ticketId)
@@ -183,7 +175,7 @@ export function finalizeUncertainExternalEffects(
       if (queueUnknownOutcomeApproval(store, ticketId, now)) approvalsQueued += 1
     }
     return { unknownOps, unknownOutbox, approvalsQueued }
-  }, 'immediate')
+  })
 }
 
 function queueUnknownOutcomeApproval(store: Store, ticketId: string, now: string): boolean {

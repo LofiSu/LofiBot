@@ -23,7 +23,7 @@ function markerPath(home: string, mode: 'seed' | 'restart'): string {
   return path.join(home, mode === 'restart' ? '.delegate-os-recovered' : '.delegate-os-ready')
 }
 
-function spawnRecoveryChild(home: string, mode: 'seed' | 'restart', task: string): ChildProcess {
+function spawnRestartChild(home: string, task: string): ChildProcess {
   const child = spawn(
     process.execPath,
     ['--import', 'tsx', 'test/helpers/delegate-recovery-os-child.ts', home],
@@ -33,7 +33,7 @@ function spawnRecoveryChild(home: string, mode: 'seed' | 'restart', task: string
         ...process.env,
         LOFIBOT_HOME: home,
         LOFIBOT_DELEGATE_TASK: task,
-        LOFIBOT_RECOVERY_CHILD_MODE: mode,
+        LOFIBOT_RECOVERY_CHILD_MODE: 'restart',
         NODE_NO_WARNINGS: '1',
         LOFIBOT_ALLOW_MOCK_FIXTURE: '1',
       },
@@ -113,7 +113,7 @@ osFaultDescribe('delegate_agent OS fault boundary', () => {
     expect(supervisor.group_absent).toBe(true)
     expect(supervisor.reaped_pids).toContain(supervisor.delegate_pid)
     expect(supervisor.reaped_delegate_pid).toBe(true)
-    spawnRecoveryChild(home, 'seed', task)
+    // The supervisor already killed and reaped the seed process that wrote this marker.
     const during = await waitForMarker(home, 'seed')
     expect(during.phase).toBe('delegating')
     expect(during.delegateActive).toBe(1)
@@ -131,7 +131,7 @@ osFaultDescribe('delegate_agent OS fault boundary', () => {
       store.close()
     }
 
-    const second = spawnRecoveryChild(home, 'restart', task)
+    const second = spawnRestartChild(home, task)
     const after = await waitForMarker(home, 'restart')
     expect(after.phase).toBe('post-recovery')
     expect(after.recoveryOutcome).toBe('completed')

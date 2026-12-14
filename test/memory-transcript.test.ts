@@ -3,8 +3,8 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SessionMemory } from '../src/memory/tools.ts'
-import { readMemoryTranscript } from '../src/memory/transcript.ts'
-import { MIGRATIONS, migrate } from '../src/store/schema.ts'
+import { readMemoryTranscript, readPendingMemoryEvidence } from '../src/memory/transcript.ts'
+import { LATEST_SCHEMA_VERSION, MIGRATIONS, migrate } from '../src/store/schema.ts'
 import { Store } from '../src/store/sqlite.ts'
 import { tempHome } from './fixtures.ts'
 
@@ -26,6 +26,42 @@ function append(store: Store, session: string, role: string, content: string, ex
 }
 
 describe('transcript evidence', () => {
+  it('recalls controlled verification metadata from sibling sessions without raw tool output', () => {
+    const store = new Store(testHome())
+    try {
+      const keys = ['cli:verification']
+      const at = new Date(0).toISOString()
+      for (const ticketId of ['first', 'next']) {
+        store.putDoc('ticket', ticketId, { id: ticketId, threadKeys: keys, memoryThreadKeys: keys })
+        store.upsertSession({ id: 'worker_' + ticketId, role: 'worker', ticketId, status: 'idle', createdAt: at, heartbeat: at })
+      }
+      store.appendMessage('worker_first', 'tool', JSON.stringify({ kind: 'tool', role: 'tool', name: 'bash', content: 'raw secret' }))
+      store.appendMessage('worker_first', 'verification', JSON.stringify({
+        kind: 'memory.verification', role: 'verification', command: 'pnpm typecheck', exitCode: 0, content: 'raw secret',
+      }))
+      store.appendMessage('worker_first', 'verification', JSON.stringify({
+        kind: 'memory.verification', role: 'verification', command: 'pnpm typecheck && cat secret', exitCode: 0,
+      }))
+      store.putDoc('ticket', 'broken', { id: 'broken', threadKeys: keys[0], memoryThreadKeys: { source: keys[0] } })
+      store.upsertSession({ id: 'worker_broken', role: 'worker', ticketId: 'broken', status: 'idle', createdAt: at, heartbeat: at })
+      store.appendMessage('worker_broken', 'verification', JSON.stringify({
+        kind: 'memory.verification', role: 'verification', command: 'pnpm lint', exitCode: 0,
+      }))
+      expect(store.earliestMemorySibling('worker_first', keys, at, 0, 4)).toBeUndefined()
+      const memory = new SessionMemory(store, redact)
+      const result = memory.transcript('worker_next', { scope: 'memory', query: 'typecheck' })
+      expect(result.entries).toMatchObject([{ id: 2, role: 'verification', text: 'pnpm typecheck returned status code 0' }])
+      expect(JSON.stringify(result)).not.toContain('secret')
+      expect(memory.transcript('worker_next', { ref: { id: 2 } }).entries).toHaveLength(1)
+      expect(readPendingMemoryEvidence(store, 'worker_first', 0, redact)).toEqual({
+        through: 3, entries: [{ id: 2, kind: 'verification', text: 'pnpm typecheck returned status code 0' }],
+      })
+      expect(memory.transcript('router:thread:unrelated', { ref: { id: 2 } }).entries).toEqual([])
+    } finally {
+      store.close()
+    }
+  })
+
   it('uses exclusive cursors scoped to the harness session across reopen and newer appends', () => {
     const home = testHome()
     const original = new Store(home)
@@ -65,7 +101,7 @@ describe('transcript evidence', () => {
     }
     const upgraded = new Store(home)
     try {
-      expect(upgraded.schemaVersion).toBe(8)
+      expect(upgraded.schemaVersion).toBe(LATEST_SCHEMA_VERSION)
       expect(readMemoryTranscript(upgraded, 'router', {}, redact).entries).toEqual([
         { id: 103, role: 'user', at: '2026-01-01T00:00:00Z', text: 'legacy evidence' },
       ])
@@ -226,6 +262,44 @@ it('includes qualified references in the serialized transcript page budget', () 
     expect(result.entries[0]?.text.length).toBeGreaterThan(0)
     expect(JSON.stringify(result).length).toBeLessThan(8_100)
     expect(memory.transcript(sessionId, { ref })).toEqual(result)
+  } finally {
+    store.close()
+  }
+})
+
+it('skips empty search pages while preserving pagination and source permissions', () => {
+  const store = new Store(testHome())
+  try {
+    const memory = new SessionMemory(store, redact)
+    const at = '2026-01-01T00:00:00Z'
+    const worker = (id: string, thread: string) => {
+      const sessionId = 'worker_' + id
+      store.putDoc('ticket', id, { threadKeys: [thread], memoryThreadKeys: [thread] })
+      store.upsertSession({ id: sessionId, role: 'worker', ticketId: id, status: 'idle', heartbeat: at, createdAt: at })
+      return sessionId
+    }
+    const reader = worker('reader', 'cli:scope')
+    const author = worker('author', 'cli:scope')
+    const unrelated = worker('unrelated', 'cli:different')
+    append(store, author, 'user', '', { evidenceText: 'Current handbook: edition seven. fake-token' })
+    for (let i = 0; i < 1_200; i++) {
+      append(store, reader, 'user', '', { evidenceText: 'Unrelated chatter' })
+    }
+    append(store, unrelated, 'user', '', { evidenceText: 'Another handbook' })
+    const page = memory.transcript(reader, { scope: 'memory', query: 'handbook' })
+    expect(page.entries).toEqual([expect.objectContaining({
+      ref: { id: 1, sessionId: author }, text: 'Current handbook: edition seven. [REDACTED]',
+    })])
+    expect(memory.transcript(unrelated, { ref: { id: 1, sessionId: author } }).entries).toEqual([])
+    expect(memory.transcript(reader, { scope: 'memory', query: 'fake-token' }).entries).toEqual([])
+
+    for (let i = 0; i < 1_600; i++) {
+      append(store, reader, 'user', '', { evidenceText: 'More unrelated chatter' })
+    }
+    const bounded = memory.transcript(reader, { scope: 'memory', query: 'handbook' })
+    expect(bounded.entries).toEqual([])
+    expect(bounded.before).toEqual(expect.any(Number))
+    expect(memory.transcript(reader, { scope: 'memory', query: 'handbook', before: bounded.before })).toEqual(page)
   } finally {
     store.close()
   }

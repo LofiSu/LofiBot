@@ -72,6 +72,7 @@ export class WorkerPlacement {
     readonly localNodeId: string,
     readonly local: WorkerMeshRegistry,
     remote?: RemoteMeshRegistry,
+    private readonly allowRemote = true,
   ) {
     this.remoteRegistry = remote
   }
@@ -90,6 +91,7 @@ export class WorkerPlacement {
 
   /** Register a remote peer after worker inbox URL is known (tests / late bind). */
   registerRemoteNode(node: RemoteNodeRegistration): void {
+    if (!this.allowRemote) throw new Error('remote mesh registration is disabled')
     const registry = this.remoteRegistry ?? new RemoteMeshRegistry({ localPeerId: this.localNodeId })
     if (!this.remoteRegistry) {
       this.remoteRegistry = registry
@@ -219,11 +221,4 @@ export class WorkerPlacement {
       if (release) this.release(ticketId)
     }
   }
-}
-
-export function registerRemoteNodes(
-  registry: RemoteMeshRegistry,
-  nodes: readonly RemoteNodeRegistration[],
-): void {
-  for (const node of nodes) registry.register(node)
 }

@@ -8,7 +8,7 @@ import {
 } from '../env/seccomp.ts'
 import type { MachineRegistry } from '../harness/machines.ts'
 import type { Ticket } from '../shared/types.ts'
-import type { Store } from '../store/sqlite.ts'
+import type { AlwaysOnStatus, Store } from '../store/sqlite.ts'
 import { stuckAssignments, stuckSessions } from './watchdog.ts'
 
 /** A capability this process asked for. `unknown` means the probe could not tell. */
@@ -49,6 +49,7 @@ export interface HealthSnapshot {
   machinesOnline: number
   watchdogIdle: boolean
   capabilities: HealthCapabilities
+  alwaysOn: (AlwaysOnStatus & { waitingApprovals: number }) | 'unavailable'
 }
 
 function schemaVersionOf(store: Store): number | 'unknown' {
@@ -121,10 +122,14 @@ export function healthProbe(store: Store, home: string, machines?: MachineRegist
   }
   // On a store read failure, fail closed: never claim the watchdog is idle.
   let watchdogIdle = false
+  let alwaysOn: HealthSnapshot['alwaysOn'] = 'unavailable'
+  let waitingApprovals: number | undefined
   if (storeState === 'ok') {
     try {
       const now = Date.now()
       const tickets = store.listDocs<Ticket>('ticket')
+      waitingApprovals = tickets.filter(ticket =>
+        !ticket.ended && ticket.collab?.approvals?.some(approval => approval.status === 'pending')).length
       const paused = new Set(tickets.filter(ticket => ticket.collab?.paused).map(ticket => ticket.id))
       const sessions = store.listSessions().filter(session =>
         !(session.ticketId != null && paused.has(session.ticketId)))
@@ -134,11 +139,19 @@ export function healthProbe(store: Store, home: string, machines?: MachineRegist
       watchdogIdle = false
     }
   }
+  if (waitingApprovals !== undefined) {
+    try {
+      alwaysOn = { ...store.alwaysOnStatus(), waitingApprovals }
+    } catch {
+      // Older stores can still be inspected before the Always On migration.
+    }
+  }
   return {
     store: storeState,
     vaultMode,
     machinesOnline: onlineMachines(machines),
     watchdogIdle,
+    alwaysOn,
     capabilities: capabilityView(store),
   }
 }

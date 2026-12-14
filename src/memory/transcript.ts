@@ -1,9 +1,11 @@
 import { UserError } from '../shared/errors.ts'
 import type { Store } from '../store/sqlite.ts'
+import { verificationText } from './verification.ts'
 
-const MAX_ENTRIES = 12
+export const MAX_ENTRIES = 12
 const DEFAULT_ENTRIES = 6
 const MAX_CANDIDATES = 96
+const MAX_SEARCH_WINDOWS = 16
 const MAX_ENTRY_CHARS = 1_200
 const MAX_PAGE_CHARS = 8_000
 const MAX_QUERY_CHARS = 240
@@ -16,7 +18,7 @@ export interface MemoryEvidenceRef {
 
 interface TranscriptEvidence {
   id: number
-  role: 'user' | 'assistant'
+  role: 'user' | 'assistant' | 'verification'
   at: string
   text: string
   truncated?: true
@@ -34,11 +36,14 @@ interface TranscriptPage {
 const SYNTHETIC_PREFIX = /^(?:[A-Z][A-Z_]+)\r?\n(?=[a-z]\w*=)/
 const RESERVED_EVIDENCE_PREFIX = /^(?:PROACTIVE_IDLE|CONNECTOR_EVENT)\r?\n/
 
-function evidenceText(body: string | null, role: TranscriptEvidence['role'], authoredOnly = false): string | undefined {
+export function evidenceText(body: string | null, role: TranscriptEvidence['role'], authoredOnly = false): string | undefined {
   if (body === null) return undefined
   try {
     const message = JSON.parse(body) as Record<string, unknown> | null
-    if (message?.kind !== 'message' || message.role !== role) return undefined
+    if (role === 'verification') return verificationText(message)
+    if (message?.role !== role || (message.kind !== 'message' && !(role === 'user' && message.kind === 'evidence'))) {
+      return undefined
+    }
     if (role === 'user' && Object.hasOwn(message, 'evidenceText')) {
       return typeof message.evidenceText === 'string' && (!authoredOnly || !RESERVED_EVIDENCE_PREFIX.test(message.evidenceText))
         ? message.evidenceText
@@ -92,7 +97,7 @@ function evidencePage(
   for (const row of rows.slice(0, MAX_CANDIDATES)) {
     if (entries.length === limit) break
     const role = row.role
-    if (role === 'user' || (!authoredOnly && role === 'assistant')) {
+    if (role === 'user' || role === 'verification' || (!authoredOnly && role === 'assistant')) {
       const raw = evidenceText(row.body, role, authoredOnly)
       const text = raw === undefined ? undefined : redact(raw)
       if (text?.trim() && (query === undefined || text.toLowerCase().includes(query))) {
@@ -164,25 +169,41 @@ export function readScopedMemoryTranscript(
     : integer(args.before, Number.MAX_SAFE_INTEGER, 'before')
   const limit = args.limit === undefined ? DEFAULT_ENTRIES : integer(args.limit, MAX_ENTRIES, 'limit')
   if (!scopeAllowed) return { entries: [] }
-  const rows = sharedThreads
-    ? store.listSharedTranscriptPage(sessionId, sharedThreads, before, MAX_CANDIDATES + 1)
-    : store.listTranscriptPage(sessionId, before, MAX_CANDIDATES + 1).map(row => ({ ...row, sessionId }))
-  return evidencePage(
-    rows.map(row => ({ ...row, ref: { id: row.id, sessionId: row.sessionId } })), limit, redact, query, true,
-  )
+  let cursor = before
+  // Spend a bounded read budget on sparse matches rather than spending a
+  // model tool call on every empty window. Browse and exact references keep
+  // their existing limits.
+  for (let window = 0; window < MAX_SEARCH_WINDOWS; window++) {
+    const rows = sharedThreads
+      ? store.listSharedTranscriptPage(sessionId, sharedThreads, cursor, MAX_CANDIDATES + 1)
+      : store.listTranscriptPage(sessionId, cursor, MAX_CANDIDATES + 1).map(row => ({ ...row, sessionId }))
+    const page = evidencePage(
+      rows.map(row => ({ ...row, ref: { id: row.id, sessionId: row.sessionId } })), limit, redact, query, true,
+    )
+    if (!query || page.entries.length || page.before === undefined) return page
+    cursor = page.before
+  }
+  return { entries: [], before: cursor }
 }
 
-/** Only user evidence contributes to unattended writes. Scan in journal order. */
+export interface PendingMemoryEvidence {
+  id: number
+  text: string
+  kind?: 'verification'
+}
+
+/** Scan user-authored evidence and host-recorded verification outcomes in journal order. */
 export function readPendingMemoryEvidence(
   store: Store, sessionId: string, after: number, redact: (text: string) => string,
-): { through: number; entries: { id: number; text: string }[] } {
+): { through: number; entries: PendingMemoryEvidence[] } {
   const rows = store.listTranscriptAfter(sessionId, after, 8)
   return {
     through: rows.at(-1)?.id ?? after,
     entries: rows.flatMap(row => {
-      const text = evidenceText(row.body, 'user')
+      const role = row.role === 'verification' ? 'verification' : 'user'
+      const text = evidenceText(row.body, role)
       return text?.trim() && !RESERVED_EVIDENCE_PREFIX.test(text)
-        ? [{ id: row.id, text: redact(text).slice(0, MAX_ENTRY_CHARS) }]
+        ? [{ id: row.id, text: redact(text).slice(0, MAX_ENTRY_CHARS), ...(role === 'verification' ? { kind: role } : {}) }]
         : []
     }),
   }

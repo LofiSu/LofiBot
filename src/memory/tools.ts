@@ -1,11 +1,13 @@
 import type { ConsolidatedClaims } from './claims.ts'
+import type { DreamCheckpoint } from './progress.ts'
+import type { MemoryImage } from './image.ts'
 import type { ToolSpec } from '../harness/model.ts'
 import { workerSessionId } from '../harness/session.ts'
 import { UserError } from '../shared/errors.ts'
 import { threadKey, type ChannelRef, type Role, type Ticket } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
-import { memoryNoteResult, MemoryNotes, type Note, type WikiChange } from './notes.ts'
-import { readMemoryTranscript, readScopedMemoryTranscript } from './transcript.ts'
+import { memoryNoteResult, MemoryNotes, type Note, type WikiChange, type MemoryRetrievalOptions } from './notes.ts'
+import { MAX_ENTRIES, readMemoryTranscript, readScopedMemoryTranscript } from './transcript.ts'
 
 export const memorySpec: ToolSpec = {
   anthropicType: 'memory_20250818',
@@ -38,7 +40,10 @@ export const transcriptSpec: ToolSpec = {
   description: 'Read original conversation evidence in this session, newest first. '
     + 'Use scope: memory to browse or search human evidence in authorized sibling conversations. '
     + 'Pass a returned ref or an Evidence rows number as ref.id to retrieve a source. '
-    + 'Use before for older evidence. Assistant statements may be unverified.',
+    + 'Pass the returned before cursor with the same query to check older evidence, including after an empty page. '
+    + 'When records describe the same fact at different times, compare their dates and use the latest applicable update. '
+    + 'Verify every qualifier in the current request. If the evidence supports only a different event or fact, say the requested answer is unavailable. '
+    + 'Assistant statements may be unverified.',
   parameters: {
     type: 'object',
     additionalProperties: false,
@@ -53,7 +58,7 @@ export const transcriptSpec: ToolSpec = {
         },
       },
       before: { type: 'integer', minimum: 1 },
-      limit: { type: 'integer', minimum: 1 },
+      limit: { type: 'integer', minimum: 1, maximum: MAX_ENTRIES },
     },
   },
 }
@@ -71,13 +76,14 @@ export function supportsSessionMemory(role: Role, sessionId?: string): boolean {
 export class SessionMemory {
   private readonly notes: MemoryNotes
 
-  constructor(private readonly store: Store, private readonly redact: (text: string) => string) {
-    this.notes = new MemoryNotes(store, redact)
+  constructor(private readonly store: Store, private readonly redact: (text: string) => string, retrieval: MemoryRetrievalOptions = {}) {
+    this.notes = new MemoryNotes(store, redact, retrieval)
   }
 
-  execute(session: MemorySession, args: Record<string, unknown>): string {
+  execute(session: MemorySession, args: Record<string, unknown>, captureImage?: (image: MemoryImage) => void): string {
     if (args.command === 'view') {
-      return this.notes.execute(this.noteScope(session, this.workerTicket(session)), args)
+      const view = () => this.notes.execute(this.noteScope(session, this.workerTicket(session)), args, captureImage)
+      return captureImage ? this.store.readSnapshot(view) : view()
     }
     const outcome = this.store.atomic(() => {
       const ticket = this.workerTicket(session)
@@ -87,6 +93,14 @@ export class SessionMemory {
       return this.notes.executeWithFeedback(this.noteScope(session, ticket), args)
     })
     return memoryNoteResult(outcome)
+  }
+
+  importImage(session: MemorySession, path: unknown, data: Buffer): string {
+    return this.store.atomic(() => {
+      const scope = this.consolidationScope(session)
+      if (!scope) throw new UserError('This session cannot import memory images')
+      return this.notes.importImage(scope, path, data)
+    })
   }
 
   beginDraft(session: MemorySession) {
@@ -201,11 +215,20 @@ export class SessionMemory {
     return this.notes.readWikiSnapshot(scope)
   }
 
+  hasPendingAutomaticDream(scope: string): boolean {
+    const id = this.notes.pendingAutomaticDreamOwner(scope)
+    if (!id) return false
+    const session = this.store.getSessionIdentity(id)
+    return session !== undefined && this.consolidationScope({
+      sessionId: id, role: session.role, ticketId: session.ticketId,
+    }) === scope
+  }
+
   applyConsolidation(
     scope: string, sessionId: string, page: string | undefined, edits: Note[],
-    wiki?: WikiChange, claims?: ConsolidatedClaims,
+    wiki?: WikiChange, claims?: ConsolidatedClaims, checkpoint?: DreamCheckpoint,
   ): void {
-    this.notes.applyConsolidation(scope, sessionId, page, edits, wiki, claims)
+    this.notes.applyConsolidation(scope, sessionId, page, edits, wiki, claims, checkpoint)
   }
 
   transcript(sessionId: string, args: Record<string, unknown>) {
@@ -219,9 +242,18 @@ export class SessionMemory {
     )
   }
 
-  index(session: MemorySession): string | undefined {
+  async indexAsync(session: MemorySession, query?: string): Promise<string | undefined> {
     try {
-      return this.notes.readIndex(this.noteScope(session, this.workerTicket(session)))
+      const scope = this.noteScope(session, this.workerTicket(session))
+      await this.notes.prepareIndex(scope, query)
+      if (scope !== this.noteScope(session, this.workerTicket(session))) return undefined
+      return this.index(session, query)
+    } catch { return this.index(session, query) }
+  }
+
+  index(session: MemorySession, query?: string): string | undefined {
+    try {
+      return this.notes.readIndex(this.noteScope(session, this.workerTicket(session)), query)
     } catch {
       // An absent or unreadable index must not interrupt a normal turn.
       return undefined
