@@ -1,8 +1,7 @@
 # LofiBot — project instructions
 
 Thin TypeScript harness plus a proactive domain engine. Node.js 22+, pnpm.
-Owner-only repository: only LofiSu
-contributes, and commit trailers naming other authors are not used.
+Pull requests from anyone are accepted; issues and discussions are owner-only (`.github/workflows/owner-only.yml`). Commit trailers naming other authors are not used.
 
 ## Commands
 

@@ -162,3 +162,13 @@ export function redactRecord(
 ): Record<string, unknown> {
   return redactUnknown(value, redact) as Record<string, unknown>
 }
+
+/** Copy base environment names and owner-approved extras, including explicitly selected secrets. */
+export function ownerAllowedEnv(parent: NodeJS.ProcessEnv, extra: readonly string[]): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const name of [...ENV_ALLOWLIST, ...extra]) {
+    const value = parent[name]
+    if (typeof value === 'string') env[name] = value
+  }
+  return env
+}

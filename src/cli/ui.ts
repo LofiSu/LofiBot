@@ -1,3 +1,4 @@
+import { option as flag } from './args.ts'
 import { Store } from '../store/sqlite.ts'
 import {
   DEFAULT_UI_PORT,
@@ -15,11 +16,6 @@ export interface UiCommandOptions {
   token?: string
 }
 
-function flag(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`)
-  if (index < 0) return undefined
-  return process.argv[index + 1]
-}
 
 function resolvePort(explicit: number | undefined): number {
   if (explicit !== undefined) return explicit

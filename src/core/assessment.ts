@@ -1,3 +1,4 @@
+import { completeWithContext } from '../context/invocation.ts'
 import type { AssessmentOutcome } from '../shared/ports.ts'
 import type { Completion, Model } from '../harness/model.ts'
 import type { Ticket, Trigger } from '../shared/types.ts'
@@ -54,7 +55,7 @@ export async function assessWithMainAgent(
     routerSession: history,
   })
   try {
-    const completion = await model.complete({
+    const completion = await completeWithContext(model, {
       role: 'router',
       messages: [
         {

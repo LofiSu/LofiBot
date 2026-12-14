@@ -1,3 +1,4 @@
+import { validDesktopProtocolId as validId } from './desktop-protocol.ts'
 import { approvalActionId, MAX_APPROVAL_NOTE_CHARS, sanitizeApprovalText } from '../core/collab.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Ticket } from '../shared/types.ts'
@@ -54,9 +55,6 @@ function snapshot(store: Store, session: string) {
   })
 }
 
-function validId(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)
-}
 
 /** Handle one request with a single terminal frame, independently of chat turns. */
 export async function runDesktopApprovalRequest(
