@@ -1,0 +1,37 @@
+{
+  "name": "@lofibot/dsh-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LofiBot shared workspace for DeepSeek Harness; connects to the same profile backend as desktop.",
+  "exports": {
+    ".": "./server.mjs",
+    "./client": "./dist/dsh.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "server.mjs",
+    "manifest.json",
+    "README.md",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./manifest.json"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "license": "MIT"
+}

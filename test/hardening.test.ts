@@ -15,11 +15,8 @@ import { field, lastPrompt, ScriptedModel, silentModel } from './scripted-model.
 
 const runtimes: Runtime[] = []
 
-afterEach(() => {
-  for (const runtime of runtimes.splice(0)) {
-    runtime.daemon.stop()
-    if (runtime.store.isOpen) runtime.store.close()
-  }
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0)) await runtime.finish()
 })
 
 function makeRuntime(opts: Partial<RuntimeOptions> = {}): Runtime {

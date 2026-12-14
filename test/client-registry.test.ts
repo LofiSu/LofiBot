@@ -1,0 +1,130 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store/index.ts';
+import { ClientBotRegistry, memberTurnId } from '../src/client/registry.ts';
+const homes: string[] = [];
+const stores: Store[] = [];
+const inventory = [{ id: 'local', status: 'ready', engines: ['ds-agent'], toolScopes: ['conversation'] }];
+function setup() { const home = mkdtempSync(join(tmpdir(), 'client-registry-')); homes.push(home); const store = new Store(home); stores.push(store); return { home, store, registry: new ClientBotRegistry(store, inventory) }; }
+const profile = (name = 'Bot') => ({ name, purpose: 'Help', device: 'local', engine: 'ds-agent' });
+afterEach(() => { for (const store of stores.splice(0))
+    store.close(); for (const home of homes.splice(0))
+    rmSync(home, { recursive: true, force: true }); });
+describe('shared Bot registry', () => {
+    it('validates runtime and identity without partial writes', () => {
+        const { store, registry } = setup();
+        const a = registry.create(profile());
+        expect(() => registry.create(profile('BOT'))).toThrow();
+        expect(() => new ClientBotRegistry(store).create(profile('Unavailable'))).toThrow();
+        expect(registry.list()).toHaveLength(1);
+        expect(registry.getConversationId(a.id)).toMatch(/^bot-[a-f0-9]{60}$/);
+    });
+    it('serializes one running turn across Stores and deduplicates exact requests', () => {
+        const { home, registry } = setup();
+        const second = new Store(home);
+        stores.push(second);
+        const other = new ClientBotRegistry(second, inventory);
+        const bot = registry.create(profile());
+        expect(registry.beginTurn(bot.id, 'request-1', 'Hello').started).toBe(true);
+        expect(other.beginTurn(bot.id, 'request-1', 'Hello').started).toBe(false);
+        expect(() => other.beginTurn(bot.id, 'request-1', 'Different')).toThrow();
+        expect(() => other.beginTurn(bot.id, 'request-2', 'Hello')).toThrow();
+        expect(registry.updateProfile(bot.id, { toolScope: 'conversation' })).toBeNull();
+        expect(other.finishTurn(bot.id, 'request-1', { status: 'completed', reply: 'Done' })).toBe(true);
+        expect(registry.finishTurn(bot.id, 'request-1', { status: 'failed' })).toBe(false);
+        expect(registry.beginTurn(bot.id, 'request-2', 'Next').started).toBe(true);
+        expect(registry.listWithPreviews()[0]?.preview).toBe('Done');
+    });
+    it('preserves ordered team members, dispatch identity and cancellation', () => {
+        const { registry } = setup();
+        const a = registry.create(profile('A'));
+        const b = registry.create(profile('B'));
+        expect(() => registry.createTeam({ name: 'Missing', botIds: [a.id, 'absent'] })).toThrow();
+        expect(registry.listTeams()).toEqual([]);
+        const team = registry.createTeam({ name: 'Team', botIds: [b.id, a.id] });
+        expect(registry.listTeams()[0]?.botIds).toEqual([b.id, a.id]);
+        registry.recordDispatch(team.id, 'dispatch-1', 'Work');
+        registry.recordDispatch(team.id, 'dispatch-1', 'Work');
+        expect(() => registry.recordDispatch(team.id, 'dispatch-1', 'Other')).toThrow();
+        expect(registry.listDispatches(team.id)).toHaveLength(1);
+        expect(registry.cancelDispatch(team.id, 'dispatch-1')).toBe(true);
+        expect(registry.isDispatchCancelled(team.id, 'dispatch-1')).toBe(true);
+        expect(memberTurnId(team.id, 'dispatch-1', a.id)).toMatch(/^[a-f0-9]{64}$/);
+    });
+    it('rotates and revokes trigger authority while preserving audit', () => {
+        const { store, registry } = setup();
+        const bot = registry.create(profile());
+        expect(() => registry.configureTrigger(bot.id, { enabled: true, prompt: 'Work' })).toThrow();
+        registry.updateProfile(bot.id, { toolScope: 'conversation' });
+        const first = registry.configureTrigger(bot.id, { enabled: true, prompt: 'Work' });
+        expect(registry.authenticateTrigger(bot.id, 'Bearer ' + first.token)).toBe('Work');
+        const second = registry.configureTrigger(bot.id, { enabled: true, prompt: 'New' });
+        expect(registry.authenticateTrigger(bot.id, 'Bearer ' + first.token)).toBeUndefined();
+        expect(registry.authenticateTrigger(bot.id, 'Bearer ' + second.token)).toBe('New');
+        registry.configureTrigger(bot.id, { enabled: false });
+        expect(registry.authenticateTrigger(bot.id, 'Bearer ' + second.token)).toBeUndefined();
+        expect(store.listDocs('client_bot_trigger_v1')).toMatchObject([{ enabled: false, revoked: true }]);
+    });
+    it('projects normalized imports as history without granting execution or trigger authority', () => {
+        const { store, registry } = setup();
+        const id = 'saved-' + 'a'.repeat(64);
+        store.putDoc('client_bot_profile_v1', id, { id, version: 1, sourceId: 'old', order: 0, name: 'Imported', purpose: 'Help', execution: { enabled: false, validation: 'pending', device: 'local', deviceId: null, engine: 'ds-agent', toolScope: 'default' }, audit: { legacyToolScope: 'conversation' }, approvalGranted: false });
+        store.putDoc('client_bot_trigger_v1', 'trigger', { id: 'trigger', botId: id, enabled: false, revoked: true, prompt: 'Old', audit: { tokenHash: 'a'.repeat(64) } });
+        store.putDoc('client_bot_turn_v1', 'old-turn', { id: 'old-turn', botId: id, prompt: 'Old', status: 'interrupted', order: 0 });
+        expect(registry.list()[0]).toMatchObject({ id, device: 'local', toolScope: 'default', executionEnabled: false });
+        registry.updateProfile(id, { name: 'Renamed' });
+        expect(registry.list()[0]?.executionEnabled).toBe(false);
+        registry.updateProfile(id, { toolScope: 'conversation' });
+        expect(registry.list()[0]?.executionEnabled).toBe(false);
+        expect(() => registry.beginTurn(id, 'new-turn', 'Run')).toThrow();
+        expect(registry.history(id)[0]?.status).toBe('interrupted');
+        expect(registry.readTrigger(id)).toMatchObject({ enabled: false });
+        expect(registry.getConversationId(id)).toHaveLength(64);
+    });
+    it('accepts offers once with revalidation and rolls back duplicate identities', () => {
+        const { registry } = setup();
+        const offer = registry.propose(profile());
+        const decision = registry.decideOffer(offer.id, 'accepted', 'Reviewed');
+        expect(registry.decideOffer(offer.id, 'accepted').botId).toBe(decision.botId);
+        expect(registry.list()).toHaveLength(1);
+        expect(() => registry.decideOffer(offer.id, 'declined')).toThrow();
+        const duplicate = registry.propose(profile());
+        expect(() => registry.decideOffer(duplicate.id, 'accepted')).toThrow();
+        expect(registry.listOffers().find(o => o.id === duplicate.id)?.status).toBe('pending');
+    });
+});
+it('keeps device configuration separate from readiness and validates avatar mutations', () => {
+    const { registry } = setup();
+    const device = registry.addDevice({ label: 'Office', alias: 'office-host' });
+    expect(device.enabled).toBe(false);
+    expect(() => registry.addDevice({ label: 'Duplicate', alias: 'OFFICE-HOST' })).toThrow();
+    expect(() => registry.create({ ...profile(), device: device.id })).toThrow();
+    const bot = registry.create(profile());
+    expect(() => registry.setAvatar(bot.id, 'unknown')).toThrow();
+    expect(registry.setAvatar(bot.id, 'blue', 'lofi-hitori')).toMatchObject({ avatar: 'blue', avatarBody: 'lofi-hitori' });
+    expect(registry.setAvatar(bot.id, undefined, null)).toMatchObject({ avatar: 'blue', avatarBody: null });
+    expect(registry.listDevices()).toHaveLength(1);
+});
+it('retains normalized imported membership, cancellation, offer, and revoked token audit', () => {
+    const { store, registry } = setup();
+    const bot = registry.create(profile());
+    const team = 'saved-' + 'b'.repeat(64);
+    const dispatch = 'saved-' + 'c'.repeat(64);
+    store.putDoc('client_bot_team_v1', team, { id: team, version: 1, order: 0, name: 'Imported team' });
+    store.putDoc('client_bot_team_member_v1', 'member', { id: 'member', teamId: team, botId: bot.id, position: 3 });
+    store.putDoc('client_bot_dispatch_v1', dispatch, { id: dispatch, teamId: team, prompt: 'Old dispatch', order: 0, executable: false, createdAt: null });
+    store.putDoc('client_bot_dispatch_cancellation_v1', 'cancel', { id: 'cancel', teamId: team, dispatchId: dispatch });
+    store.putDoc('client_bot_offer_v1', 'offer', { id: 'offer', draft: profile('Imported proposal'), status: 'pending', botId: null, trusted: false, approvalGranted: false, order: 0 });
+    store.putDoc('client_bot_trigger_v1', 'trigger', { id: 'trigger', version: 1, order: 0, botId: bot.id, enabled: false, revoked: true, prompt: 'Old', audit: { tokenHash: 'a'.repeat(64) } });
+    expect(registry.listTeams()[0]).toMatchObject({ id: team, botIds: [bot.id] });
+    expect(registry.listDispatches(team)[0]).toMatchObject({ id: dispatch, executable: false });
+    expect(registry.isDispatchCancelled(team, dispatch)).toBe(true);
+    expect(registry.listOffers()[0]).toMatchObject({ trusted: false, approvalGranted: false });
+    registry.updateProfile(bot.id, { toolScope: 'conversation' });
+    registry.configureTrigger(bot.id, { enabled: true, prompt: 'New explicit permission' });
+    expect(store.getDoc('client_bot_trigger_v1', 'trigger')).toMatchObject({ audit: { tokenHash: 'a'.repeat(64) } });
+    registry.updateProfile(bot.id, { toolScope: 'default' });
+    expect(registry.readTrigger(bot.id)).toMatchObject({ enabled: false, revoked: true });
+});

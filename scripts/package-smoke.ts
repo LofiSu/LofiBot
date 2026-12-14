@@ -158,6 +158,12 @@ for (const file of distEvaluatorFiles) {
   check(`tarball file list contains ${relative}`, pack.output.includes(relative), pack.output)
 }
 check('tarball file list contains package.json (bin entry)', pack.output.includes('package.json'), pack.output)
+for (const file of ['dist/client/assets/client-assets.json', 'dist/client/assets/desktop.js', 'integrations/deepseek-harness/dist/dsh.js']) {
+  check(`tarball includes shared client ${file}`, pack.output.includes(file), pack.output)
+}
+for (const file of ['dist/client/migrate.js', 'dist/client/migrate-native.js', 'dist/cli/client-migrate.js', 'dist/cli/desktop-chat.js', 'dist/ui/']) {
+  check(`tarball excludes deleted implementation ${file}`, !pack.output.includes(file), file)
+}
 check(
   'bin target is in the files whitelist',
   typeof binTarget === 'string' && binTarget.replace(/^\.\//, '').startsWith('dist/'),

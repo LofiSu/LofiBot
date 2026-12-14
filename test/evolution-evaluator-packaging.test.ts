@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -56,17 +55,6 @@ function writeFiles(base: string, files: Record<string, string>): void {
   }
 }
 
-function runBuild(): void {
-  const result = spawnSync('pnpm', ['build'], {
-    cwd: root,
-    encoding: 'utf8',
-    env: { ...process.env, NODE_NO_WARNINGS: '1' },
-  })
-  if (result.status !== 0) {
-    throw new Error(`pnpm build failed (${result.status}):\n${result.stdout}\n${result.stderr}`)
-  }
-}
-
 /** Copy only package.json plus the `files` whitelist into a fresh tree. */
 function assemblePublishedTree(target: string): void {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { files: string[] }
@@ -94,7 +82,7 @@ async function loadResolver(): Promise<(moduleDir?: string) => EvaluatorArtifact
 }
 
 beforeAll(() => {
-  runBuild()
+  // The test command builds once before Vitest; never delete shared assets while sibling suites run.
   publishedRoot = makeTemp('lofibot-eval-pack-published-')
   assemblePublishedTree(publishedRoot)
 }, 180_000)
@@ -132,7 +120,7 @@ describe('published package layout', () => {
       splitName: 'train',
     })
     const childScript = argv.find(arg => arg.endsWith('evolution-eval-child.mjs'))
-    expect(childScript).toBe(path.join(publishedRoot, 'dist/scripts/evolution-eval-child.mjs'))
+    expect(childScript).toBe(path.join(fs.realpathSync(publishedRoot), 'dist/scripts/evolution-eval-child.mjs'))
     expect(childScript && fs.existsSync(childScript)).toBe(true)
     expect(argv).not.toContain('--import')
     expect(argv).not.toContain('tsx')

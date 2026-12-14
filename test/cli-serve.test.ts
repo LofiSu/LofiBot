@@ -207,6 +207,58 @@ describe('lofibot serve', () => {
     }
   })
 
+  it('handles SIGTERM synchronously triggered by its ready line before startup resolves', async () => {
+    const state = home()
+    const script = `
+      import { runClientCommand } from './src/cli/client.ts';
+      const log = console.log;
+      console.log = (line, ...rest) => {
+        log(line, ...rest);
+        if (String(line).startsWith('lofibot serve ready')) {
+          log('[test] ready SIGTERM handlers=' + process.listenerCount('SIGTERM'));
+          process.kill(process.pid, 'SIGTERM');
+        }
+      };
+      await runClientCommand(process.env.LOFIBOT_HOME, ['--daemon']);
+    `
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      cwd: process.cwd(), env: offlineEnv(state), stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    children.push(child)
+    const running: RunningServe = { child, out: [], err: [] }
+    child.stdout?.on('data', chunk => running.out.push(String(chunk)))
+    child.stderr?.on('data', chunk => running.err.push(String(chunk)))
+    const exit = await waitForExit(running)
+    expect(exit.signal, text(running.out) + text(running.err)).toBeNull()
+    expect(exit.code, text(running.err)).toBe(0)
+    expect(text(running.out)).toContain('[test] ready SIGTERM handlers=1')
+    expect(text(running.out)).toContain('[serve] stopped')
+    const store = new Store(state)
+    try { expect(store.health()).toBe('ok') } finally { store.close() }
+  })
+
+  it('removes startup signal handlers when backend startup rejects', async () => {
+    const state = home()
+    const script = `
+      import assert from 'node:assert/strict';
+      import { runClientCommand } from './src/cli/client.ts';
+      const before = ['SIGINT', 'SIGTERM'].map(signal => process.listenerCount(signal));
+      await assert.rejects(runClientCommand(process.env.LOFIBOT_HOME, ['--daemon']), /No live model configured/);
+      assert.deepEqual(['SIGINT', 'SIGTERM'].map(signal => process.listenerCount(signal)), before);
+      console.log('[test] startup handlers removed');
+    `
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      cwd: process.cwd(), env: { ...offlineEnv(state), LOFIBOT_ALLOW_MOCK_FIXTURE: '0' }, stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    children.push(child)
+    const running: RunningServe = { child, out: [], err: [] }
+    child.stdout?.on('data', chunk => running.out.push(String(chunk)))
+    child.stderr?.on('data', chunk => running.err.push(String(chunk)))
+    expect(await waitForExit(running), text(running.out) + text(running.err)).toEqual({ code: 0, signal: null })
+    expect(text(running.out)).toContain('[test] startup handlers removed')
+    expect(text(running.out)).not.toContain('lofibot serve ready')
+  })
+
   it('exits 0 on SIGINT', async () => {
     const running = startServe(home())
     await waitFor(running, 'lofibot serve ready')

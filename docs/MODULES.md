@@ -419,7 +419,7 @@ ticket scope), and emits nudge/fail actions. `health.ts` is the offline probe.
 
 `src/cli/main.ts` exposes `init`, `tasks`, `status`, `health`, `channels check`,
 `serve`, `chat`, `emit`, `metrics`, `memory`, `a2a`, `pause`, `intervene`,
-`resume`, `collab`, `team`, `teams`, `agents`, `skills`, `routines`, `connectors`, `approvals`, `approve`, `deny`, `dismiss`, `prompt`, `ui`, `backup`, and `restore`. `src/cli/demos/run.ts` drives the
+`resume`, `collab`, `team`, `teams`, `agents`, `skills`, `routines`, `connectors`, `approvals`, `approve`, `deny`, `dismiss`, `prompt`, `backup`, and `restore`. `src/cli/demos/run.ts` drives the
 acceptance scenarios against the
 real GitHub/Feishu channels and a live model; `src/cli/demo.ts` is the offline
 fixture baseline used by `demo:local`. `src/cli/bakeoff.ts` compares the
@@ -441,15 +441,7 @@ does not run a webhook or long-connection listener.
 `lofibot a2a [--limit N]` prints persisted A2A envelopes. Both are offline
 reads over SQLite.
 
-The read-only local UI is a self-contained module: `src/ui/server.ts`
-(`buildSnapshot`, `startUiServer`, required token auth, loopback bind,
-Host/method guards, SSE), `src/ui/render.ts` (server-rendered HTML and escaping),
-and `src/cli/ui.ts` (`runUi`). It reads visible tickets, threads,
-outbox metadata for visible tickets (never message bodies), health, metrics, and
-whitelisted lifecycle-event fields without a Session, model, or daemon.
-`lofibot ui` is wired through `main.ts` and stays fail-closed: it needs
-`LOFIBOT_UI_TOKEN` or `--token` (at least 16 characters) and binds loopback
-only; see `docs/UI.md` for the endpoints and security model.
+The independent local Dashboard and `lofibot ui` command have been removed. Both client hosts use the shared backend and Web UI in `src/client`; see `docs/superpowers/specs/2026-12-01-unified-client-design.md`.
 
 `lofibot backup --out <file.db>` and `lofibot restore <file.db> [--force]`
 call `src/cli/backup.ts` over `src/store/backup.ts`: backup is a WAL-safe

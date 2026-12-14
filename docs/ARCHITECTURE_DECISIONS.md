@@ -864,3 +864,9 @@ rewrite `PLAN.md`; link to the contract instead.
     around 0.1-0.2; a lower floor turns recall into noise.
   - **Writing every missing vector during a query.** It makes a read an
     unbounded write and blocks recall behind the slowest provider call.
+
+## 2026-12-01 — One shared client and authoritative profile
+
+Decision: use one Web UI implementation with thin dsh and Wry desktop hosts. Both attach to the same profile-scoped authenticated backend, with OS-owned discovery preventing duplicate resident owners. All business records, drafts, settings, Bot/team/device state and workflow receipts use lofibot.db; diagnostic JSONL is export-only. Preserve descriptor-relative filesystem safety, confined Git and real PTY in a stateless worker. Explicit profile selection is supported. Per the owner’s final scope, legacy import, transition guards and task-created backups are removed. Deleted dashboard code and Rune renderers are not compatibility fallbacks.
+
+Status: implementation/acceptance ongoing; see unified-client spec/plan.

@@ -1,16 +1,16 @@
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { approvalActionId } from '../src/core/collab.ts'
 import { runDesktopApprovalRequest } from '../src/cli/desktop-approvals.ts'
+import { MockModel } from '../src/harness/model.ts'
 import { Runtime } from '../src/runtime.ts'
 import type { Disposition, Ticket } from '../src/shared/types.ts'
 import { approvalInboxEventKey, OWNER_INBOX_ID, Store } from '../src/store/sqlite.ts'
 import { lastPrompt, ScriptedModel } from './scripted-model.ts'
 
-it('scopes desktop decisions, requires the displayed action and deduplicates after a bridge restart', () => {
+it('scopes desktop decisions, requires the displayed action and deduplicates after Runtime reopen', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-desktop-approvals-'))
   const at = '2026-01-01T00:00:00.000Z'
   const action = 'Persist the approved fixture note'
@@ -40,20 +40,19 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
   const decide = (requestId: string, taskId: string, decision: 'approved' | 'denied') => ({
     type: 'approval.decide', requestId, taskId, approvalId: 'ap_fixture', actionId, decision,
   })
-  const run = (conversation: string, ...requests: object[]) => {
-    const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'desktop-bridge'], {
-      encoding: 'utf8',
-      input: requests.map(request => JSON.stringify(request)).join('\n') + '\n',
-      env: {
-        PATH: process.env.PATH, NODE_NO_WARNINGS: '1', LOFIBOT_HOME: home,
-        LOFIBOT_ALLOW_MOCK_FIXTURE: '1', LOFIBOT_AUTO_DREAM: '0', LOFIBOT_DESKTOP_CONVERSATION: conversation,
-      },
-      timeout: 30_000,
-    })
-    expect(result.status, result.stderr).toBe(0)
-    const frames = result.stdout.trim().split('\n').map(line => JSON.parse(line))
-    expect(frames.slice(0, 4).map(frame => frame.type)).toEqual(['model', 'history', 'catalog', 'status'])
-    return frames.slice(4)
+  const run = async (conversation: string, ...requests: Record<string, unknown>[]) => {
+    const runtime = Runtime.create({ home, model: new MockModel(), env: {}, jobDelayMs: 20, watchdogIntervalMs: 60_000 })
+    try {
+      runtime.startForegroundChat('cli:desktop-' + conversation)
+      const frames: string[] = []
+      for (const request of requests) {
+        await runDesktopApprovalRequest(runtime, 'desktop-' + conversation, request, frame => frames.push(JSON.stringify(frame)))
+      }
+      expect(frames).toHaveLength(requests.length)
+      return frames.map(frame => JSON.parse(frame))
+    } finally {
+      await runtime.finish()
+    }
   }
 
   try {
@@ -67,7 +66,7 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
     } finally {
       store.close()
     }
-    const [listed, foreign, ambiguous, stale, approved, after] = run('local',
+    const [listed, foreign, ambiguous, stale, approved, after] = await run('local',
       list('list'),
       decide('foreign', 'ticket_other', 'approved'),
       decide('ambiguous', 'ticket_shared', 'approved'),
@@ -97,12 +96,12 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
       type: 'approvals.snapshot', requestId: 'after', approvals: [], continuations: [retrying],
     })
 
-    const [retried, conflict] = run('local',
+    const [retried, conflict] = await run('local',
       decide('retry', 'ticket_local', 'approved'), decide('conflict', 'ticket_local', 'denied'),
     )
     expect(retried).toEqual({ ...approved, requestId: 'retry' })
     expect(conflict).toMatchObject({ type: 'request.error', requestId: 'conflict', code: 'approval_already_decided' })
-    const [other, denied] = run('other', list('other'), decide('deny', 'ticket_other', 'denied'))
+    const [other, denied] = await run('other', list('other'), decide('deny', 'ticket_other', 'denied'))
     expect(other).toMatchObject({
       type: 'approvals.snapshot', requestId: 'other', approvals: [{ taskId: 'ticket_other' }],
     })
@@ -131,7 +130,7 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
     } finally {
       inspect.close()
     }
-    const [queued] = run('queued', decide('queued', 'ticket_queued', 'approved'))
+    const [queued] = await run('queued', decide('queued', 'ticket_queued', 'approved'))
     expect(queued).toMatchObject({
       type: 'approval.decided',
       continuations: [{
@@ -144,7 +143,7 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
       const held = competing.claimInboxRun(OWNER_INBOX_ID, Date.now(), 1, process.pid,
         approvalInboxEventKey('ticket_queued', 'ap_fixture'))
       expect(held).toBeDefined()
-      const [blocked] = run('ready', decide('ready', 'ticket_ready', 'approved'))
+      const [blocked] = await run('ready', decide('ready', 'ticket_ready', 'approved'))
       expect(blocked).toMatchObject({
         type: 'approval.decided',
         continuations: [{ taskId: 'ticket_ready', approvalId: 'ap_fixture', state: 'queued' }],
@@ -153,7 +152,7 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
     } finally {
       competing.close()
     }
-    const [foreignList] = run('other', list('foreign-after-contention'))
+    const [foreignList] = await run('other', list('foreign-after-contention'))
     expect(foreignList.continuations).not.toContainEqual(expect.objectContaining({ taskId: 'ticket_ready' }))
     const afterContention = new Store(home)
     try {
@@ -162,7 +161,7 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
     } finally {
       afterContention.close()
     }
-    const [completed] = run('ready', list('recovered-after-contention'))
+    const [completed] = await run('ready', list('recovered-after-contention'))
     expect(completed).toMatchObject({
       type: 'approvals.snapshot',
       requestId: 'recovered-after-contention',
@@ -180,7 +179,7 @@ it('scopes desktop decisions, requires the displayed action and deduplicates aft
     } finally {
       unrelated.close()
     }
-    const [afterRestart] = run('ready', list('after-restart'))
+    const [afterRestart] = await run('ready', list('after-restart'))
     expect(afterRestart).toMatchObject({
       type: 'approvals.snapshot', requestId: 'after-restart', continuations: completed.continuations,
     })

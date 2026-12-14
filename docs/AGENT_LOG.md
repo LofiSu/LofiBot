@@ -771,6 +771,14 @@ with a new entry.
   new gateway/iMessage code.
 - Created the project-state documents and the master plan.
 
+## 2026-12-01 — Unified client consolidation
+
+Consolidated dsh/desktop around one Web UI, profile, backend and Store. Removed independent dashboards, Rune rendering, the old stdio Runtime owner and legacy integration source copies. Owner later cancelled legacy imports and task-created backups; removed the migration modules, tests, transition guard and artifacts.
+
+Independent reviews drove fixes for bounded history, cross-host pagination, durable cancellation, shared UI/SSH controller ownership, Unicode messages, default Bot edits, channel shutdown failures and host disposal. Real browser acceptance verified fixture project registration, files/Git and PTY command/close. A packaged native WebView attached to the same fixture backend; a draft entered before normal window close was present after reopening. Existing installed app/plugin and original legacy profiles were not replaced or migrated.
+
+The final branch includes `main` Phoenix tracing (`36663f6`) without dropping tracing, cancellation or shutdown changes. Final command evidence is in PR_REVIEW_LOG.
+
 ## M1 Phoenix local tracing — 2026-12-01
 
 Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-queue redaction, bounded asynchronous export and collector fault isolation. Implementation is on isolated `codex/phoenix-tracing`, baseline `6993588`. Agent `phoenix_implementation` owns harness/runtime integration, regression tests and setup docs; `phoenix_security` performs independent read-only review. Main orchestrator owns real local Phoenix acceptance. Phoenix 22.1.0 installed in temporary isolated Python environment; Docker daemon unavailable. Tests, review, PR and integration remain in progress. Next: finish implementation and verify collector ingestion.

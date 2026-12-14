@@ -19,3 +19,6 @@ __pycache__/
 
 # Scratch directories written by tests (MCP tool results)
 test/tmp-*/
+
+# Generated thin plugin bundle (shared UI source lives under src/client/web).
+integrations/deepseek-harness/dist/

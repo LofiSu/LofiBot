@@ -138,6 +138,19 @@
   corrective PR immediately and record the incident in `docs/AGENT_LOG.md`.
   PR #77 is the current example.
 
+## 2026-12-01 — Unified client consolidation
+
+| Agent | Completed responsibility |
+| --- | --- |
+| client_backend | Configured SSH execution, bounded previews, remote receipt reconciliation, shared cancellation controller, terminal leases, native close handshake |
+| shared_frontend | Shared workbench/project binding, scoped preferences/theme, bounded history, cross-host polling, awaitable host disposal |
+| history_backend | Complete native conversation/history projection and bounded pagination |
+| client_config / client_state | Common profile/configuration resolver and Store-backed shared state |
+| webview_desktop | Wry shell and protected files/Git/PTY worker |
+| final_consolidation_review | Independent review; findings resolved and final APPROVE, including main integration |
+
+All implementation contracts are collected. The root owns final checks and PR delivery on `codex/unified-client`; no agent may merge or modify project orchestration state. Legacy migration work was cancelled by the owner and its code/backups deleted.
+
 ## M1 Phoenix local tracing — 2026-12-01
 
 Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-queue redaction, bounded asynchronous export and collector fault isolation. Implementation is on isolated `codex/phoenix-tracing`, baseline `6993588`. Agent `phoenix_implementation` owns harness/runtime integration, regression tests and setup docs; `phoenix_security` performs independent read-only review. Main orchestrator owns real local Phoenix acceptance. Phoenix 22.1.0 installed in temporary isolated Python environment; Docker daemon unavailable. Tests, review, PR and integration remain in progress. Next: finish implementation and verify collector ingestion.

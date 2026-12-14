@@ -17,7 +17,7 @@ function setup() {
   let store = new Store(home)
   const make = () => new SessionJournal(path.join(home, 'sessions'), store, () => {})
   cleanup.push(() => { if (store.isOpen) store.close(); fs.rmSync(home, { recursive: true, force: true }) })
-  return { home, make, get store() { return store }, restart() { store.close(); store = new Store(home) } }
+  return { home, make, get store() { return store }, restart() { if (store.isOpen) store.close(); store = new Store(home) } }
 }
 it('uses the physical tail across independent writers', () => {
   const s = setup(), a = s.make()
@@ -81,16 +81,23 @@ it('fails closed on ambiguous duplicate IDs and orphan results', () => {
   expect(() => assertToolProtocol(journal.history('orphan') as ModelMessage[])).toThrow(/orphan result/)
 })
 
-it('keeps independent closed-store JSONL appends linked to the physical tail', () => {
+it('rejects closed-store writes and links reopened independent writers to the SQLite tail', () => {
   const s = setup(), a = s.make(), b = s.make()
   const first = a.append('s', { role: 'user', content: 'first' })
+  const file = path.join(s.home, 'sessions/s.jsonl'), before = fs.readFileSync(file, 'utf8')
   s.store.close()
-  const second = b.append('s', { role: 'user', content: 'second' })
+  expect(() => b.append('s', { role: 'user', content: 'rejected' })).toThrow(/open.*store/i)
+  expect(fs.readFileSync(file, 'utf8')).toBe(before)
+  const otherStore = new Store(s.home)
+  cleanup.push(() => { if (otherStore.isOpen) otherStore.close() })
+  const reopened = new SessionJournal(path.join(s.home, 'sessions'), otherStore, () => {})
+  const second = reopened.append('s', { role: 'user', content: 'second' })
   expect(second.parentId).toBe(first.id)
-  expect(a.append('s', { role: 'user', content: 'third' }).parentId).toBe(second.id)
-  expect(a.history('s')).toHaveLength(3)
+  s.restart()
+  expect(s.make().append('s', { role: 'user', content: 'third' }).parentId).toBe(second.id)
+  expect(reopened.history('s')).toHaveLength(3)
 })
-it('reconstructs completed out-of-order mirrors from their unambiguous UUID parent chain', () => {
+it('reopens SQLite order when diagnostic mirrors complete out of order', () => {
   const s = setup(), a = s.make()
   const otherStore = new Store(s.home)
   cleanup.push(() => { if (otherStore.isOpen) otherStore.close() })
@@ -106,30 +113,32 @@ it('reconstructs completed out-of-order mirrors from their unambiguous UUID pare
   expect(raw.indexOf('"content":"B"')).toBeLessThan(raw.indexOf('"content":"A"'))
   s.store.close()
   otherStore.close()
-  expect(a.history('s')).toEqual(expected)
+  expect(() => a.history('s')).toThrow(/open.*store/i)
+  s.restart()
+  expect(s.make().history('s')).toEqual(expected)
   expect(fs.readFileSync(file, 'utf8')).toBe(raw)
 })
-it('preserves explicit root nulls and never reorders ambiguous or cross-session fallback rows', () => {
+it('keeps authoritative parent links unchanged when diagnostic roots or chains are corrupted', () => {
   const s = setup(), a = s.make()
   const first = a.append('s', { role: 'user', content: 'A' })
   const second = a.append('s', { role: 'user', content: 'B' })
-  s.store.close()
+  const expected = a.history('s')
+  s.restart()
   const file = path.join(s.home, 'sessions/s.jsonl')
-  const roots = [{ ...second, parentId: null }, first]
-  fs.writeFileSync(file, roots.map(row => JSON.stringify(row)).join('\n') + '\n')
-  expect(a.history('s').map(row => [row.id, row.parentId])).toEqual(roots.map(row => [row.id, null]))
   for (const rows of [
-    [{ ...second, parentId: first.id }], // Missing root, possibly unfinished mirror.
+    [{ ...second, parentId: null }, first], // Forged second root.
+    [{ ...second, parentId: first.id }], // Missing root.
     [{ ...second, parentId: first.id }, { ...first, parentId: second.id }], // Cycle.
     [second, first, { ...second, id: '00000000-0000-4000-8000-000000000000' }], // Branch.
+    [{ ...second, sessionId: 'other' }, first], // Foreign identity.
   ]) {
-    fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
-    expect(a.history('s').map(row => [row.id, row.parentId])).toEqual(rows.map(row => [row.id, row.parentId]))
+    const raw = rows.map(row => JSON.stringify(row)).join('\n') + '\n'
+    fs.writeFileSync(file, raw)
+    expect(s.make().history('s')).toEqual(expected)
+    expect(fs.readFileSync(file, 'utf8')).toBe(raw)
   }
-  fs.writeFileSync(file, [{ ...second, sessionId: 'other' }, first].map(row => JSON.stringify(row)).join('\n') + '\n')
-  expect(a.history('s').map(row => [row.id, row.parentId])).toEqual([[first.id, null]])
 })
-it('preserves legacy prefix cursors while reordering a delayed UUID mirror suffix', () => {
+it('preserves SQLite legacy cursors despite a reordered or corrupted diagnostic mirror suffix', () => {
   const s = setup()
   const dir = path.join(s.home, 'sessions'), file = path.join(dir, 's.jsonl')
   fs.mkdirSync(dir, { recursive: true })
@@ -148,7 +157,9 @@ it('preserves legacy prefix cursors while reordering a delayed UUID mirror suffi
   expect(raw.split('\n').slice(0, 2)).toEqual(prefix)
   s.store.close()
   otherStore.close()
-  expect(a.history('s')).toEqual(expected)
+  expect(() => a.history('s')).toThrow(/open.*store/i)
+  s.restart()
+  expect(s.make().history('s')).toEqual(expected)
   expect(fs.readFileSync(file, 'utf8')).toBe(raw)
   // A legacy row appearing after a UUID row is not a valid upgrade prefix.
   const physical = raw.trimEnd().split('\n')
@@ -159,9 +170,9 @@ it('preserves legacy prefix cursors while reordering a delayed UUID mirror suffi
     [mirroredB, mirroredA, { ...mirroredB, id: '00000000-0000-4000-8000-000000000000', content: 'branch' }],
   ]) {
     fs.writeFileSync(file, [...prefix, ...suffix.map(row => JSON.stringify(row))].join('\n') + '\n')
-    expect(a.history('s').map(row => row.content)).toEqual(['legacy first', 'legacy second', ...suffix.map(row => row.content)])
+    expect(s.make().history('s')).toEqual(expected)
   }
   const interleaved = [physical[0]!, physical[2]!, physical[1]!, physical[3]!]
   fs.writeFileSync(file, interleaved.join('\n') + '\n')
-  expect(a.history('s').map(row => row.content)).toEqual(['legacy first', 'B', 'legacy second', 'A'])
+  expect(s.make().history('s')).toEqual(expected)
 })

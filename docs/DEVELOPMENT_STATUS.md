@@ -204,6 +204,14 @@ live suite was run on `f6e5972`.
 3. Draft the optional `--rotate-token` operator flag only if the owner asks.
 4. Keep `.super-agent/state.json` truthful at every checkpoint.
 
+## 2026-12-01 — Unified client consolidation
+
+Branch `codex/unified-client` implements one shared Web UI/backend/profile/lofibot.db for dsh and desktop. Obsolete UI/Runtime owners, migration code, migration-only identities, task-created backups and old UI source copies are deleted. The latest main Phoenix tracing change is integrated.
+
+Before main synchronization, the complete offline gate passed 249 files / 2,427 tests, with 71 explicit skips. Typecheck/lint/build, 31 Rust tests, 42 package checks and relocated macOS discovery/UI smoke passed. Independent final code review approved the corrected implementation and main integration. Final integrated gate at `ec3b96a`: `TMPDIR=/private/tmp/lofibot-integrated-gate pnpm run test --maxWorkers=1` passed 252 files / 2,445 tests, 71 explicit skips (no failures). Typecheck and lint passed; real Rust worker/broker suites passed 26 tests; Rust unit suite passed 31 tests; package smoke passed 42/42 checks. Independent final review and main-integration review approved.
+
+Real isolated acceptance verified chat/task history, project registration, file preview, Git status, real PTY I/O/close and native close/reopen draft persistence. This did not replace installed apps/plugins or migrate original legacy profiles. Plugin-only native project capabilities require the protected helper; Linux Git inspection returns explicit 501. PR delivery remains subject to required CI and owner approval for any high-risk merge.
+
 ## M1 Phoenix local tracing — 2026-12-01
 
 Owner approved local Phoenix + opt-in OpenTelemetry model/tool tracing with pre-queue redaction, bounded asynchronous export and collector fault isolation. Implementation is on isolated `codex/phoenix-tracing`, baseline `6993588`. Agent `phoenix_implementation` owns harness/runtime integration, regression tests and setup docs; `phoenix_security` performs independent read-only review. Main orchestrator owns real local Phoenix acceptance. Phoenix 22.1.0 installed in temporary isolated Python environment; Docker daemon unavailable. Tests, review, PR and integration remain in progress. Next: finish implementation and verify collector ingestion.
