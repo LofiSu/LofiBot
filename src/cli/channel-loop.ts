@@ -7,6 +7,7 @@
  * `Runtime`, while tests pass fakes.
  */
 
+import { abortableSleep } from './abortable-sleep.ts'
 import { isDirectConversationIngress } from '../core/conversation.ts'
 import {
   DEFAULT_IMESSAGE_INTERVAL_MS,
@@ -103,24 +104,6 @@ export function coalesceTriggers(triggers: readonly Trigger[]): Trigger[] {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-/** Sleep that resolves immediately when aborted; clears its timer on abort. */
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.resolve()
-  return new Promise(resolve => {
-    let settled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const done = (): void => {
-      if (settled) return
-      settled = true
-      if (timer) clearTimeout(timer)
-      signal?.removeEventListener('abort', done)
-      resolve()
-    }
-    timer = setTimeout(done, ms)
-    signal?.addEventListener('abort', done, { once: true })
-  })
 }
 
 /**
@@ -242,7 +225,7 @@ export async function runImessageLoop(options: ImessageLoopOptions): Promise<Ime
       const delay = failures === 0
         ? intervalMs
         : Math.min(intervalMs * 2 ** Math.min(failures, 8), maxBackoffMs)
-      await sleep(delay, options.signal)
+      await abortableSleep(delay, options.signal)
     }
   } finally {
     outbox.stop()

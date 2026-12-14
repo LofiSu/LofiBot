@@ -1,0 +1,16 @@
+BUG unavailable tools advertised: ["spawn_team","team_status","complete_team","publish_feature_pr"]
+BUG wrong bash argument reached executor: ["worker_attacker","[object Object]",{"isolated":false}]
+BUG missing write body reaches executor as empty string: ["worker_attacker","existing.txt","",{"isolated":false}]
+BUG foreign job stop: {"status":"stopped","jobId":"job_1"} stopped
+BUG nonexistent job stop reports: {"status":"stopped","jobId":"missing-job"}
+BUG undiscovered MCP forwarded: {"executed":"mcp__fake__not_listed"}
+BUG create_worker no launch: {"status":"engine-assigns"}
+BUG absent nudge callback reports: {"nudged":"missing"}
+BUG OpenAI accepts non-object args: null [{"id":"id","name":"bash","args":null}]
+BUG OpenAI accepts non-object args: [] [{"id":"id","name":"bash","args":[]}]
+BUG OpenAI accepts non-object args: "text" [{"id":"id","name":"bash","args":"text"}]
+BUG OpenAI accepts non-object args: 42 [{"id":"id","name":"bash","args":42}]
+BUG OpenAI accepts duplicate call IDs: [{"id":"same","name":"bash","args":{}},{"id":"same","name":"bash","args":{}}]
+Audit assertions verified; no production shell/model/MCP/network operation performed.
+(node:46369) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)

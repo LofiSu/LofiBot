@@ -3,7 +3,7 @@ import { refsForDecision, refsForTicket } from '../memory/graph.ts'
 import { isSpeculative } from '../speculate/gate.ts'
 import { UserError } from '../shared/errors.ts'
 import { threadKey, type Decision, type Strength, type Thread, type Ticket, type Trigger } from '../shared/types.ts'
-import type { Host } from './host.ts'
+import { notifyDecision, type Host } from './host.ts'
 import type { Replies } from './replies.ts'
 
 export class Tickets {
@@ -105,7 +105,7 @@ export class Tickets {
     this.host.metrics.increment('eval.accept')
     this.host.repo.addEvent('ticket.created', { ticketId: id, decisionId: decision.id, speculative })
     this.host.repo.addEvent('decision.recorded', { decisionId: decision.id, kind: 'accept' })
-    this.notifyDecision(decision)
+    notifyDecision(this.host, decision)
     if (speculative) this.host.log(`[speculate] speculative silent ticketId=${id} until deliver`)
     else this.replies.acknowledge(ticket, threadKey(input.primary.threads[0]!))
     this.notifyTicket('created', ticket)
@@ -120,17 +120,6 @@ export class Tickets {
       hook(ticket)
     } catch (error) {
       this.host.log(`[hook] hook=${kind} ticketId=${ticket.id} error=${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-
-  /** A Decision is Router global memory; observers never abort the transaction. */
-  private notifyDecision(decision: Decision): void {
-    const hook = this.host.onDecision
-    if (!hook) return
-    try {
-      hook(decision)
-    } catch (error) {
-      this.host.log(`[hook] hook=decision decisionId=${decision.id} error=${error instanceof Error ? error.message : String(error)}`)
     }
   }
 

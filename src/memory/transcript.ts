@@ -36,7 +36,7 @@ interface TranscriptPage {
 const SYNTHETIC_PREFIX = /^(?:[A-Z][A-Z_]+)\r?\n(?=[a-z]\w*=)/
 const RESERVED_EVIDENCE_PREFIX = /^(?:PROACTIVE_IDLE|CONNECTOR_EVENT)\r?\n/
 
-function evidenceText(body: string | null, role: TranscriptEvidence['role'], authoredOnly = false): string | undefined {
+export function evidenceText(body: string | null, role: TranscriptEvidence['role'], authoredOnly = false): string | undefined {
   if (body === null) return undefined
   try {
     const message = JSON.parse(body) as Record<string, unknown> | null
