@@ -1,3 +1,4 @@
+import { option as flag } from './args.ts'
 import { Store } from '../store/sqlite.ts'
 import {
   DEFAULT_UI_PORT,
@@ -15,14 +16,6 @@ export interface UiCommandOptions {
   token?: string
 }
 
-/** Callback shape for the follow-up `main.ts` wiring PR. */
-export type UiCommandRegistrar = (name: 'ui', run: (home: string) => Promise<void>) => void
-
-function flag(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`)
-  if (index < 0) return undefined
-  return process.argv[index + 1]
-}
 
 function resolvePort(explicit: number | undefined): number {
   if (explicit !== undefined) return explicit
@@ -104,12 +97,4 @@ export async function runUi(home: string, options: UiCommandOptions = {}): Promi
     process.once('SIGINT', stop)
     process.once('SIGTERM', stop)
   })
-}
-
-/**
- * Hook for the follow-up CLI wiring PR. The function is exported now so the
- * command descriptor and behavior are testable without touching main.ts.
- */
-export function registerUi(register: UiCommandRegistrar): void {
-  register('ui', home => runUi(home))
 }

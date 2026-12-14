@@ -4,12 +4,12 @@ title: Install and run
 lang: en
 nav: install
 alt: /zh/install/
-description: "Install lofibot and run the live demo. Node.js 22, pnpm, and an OpenAI-compatible model."
+description: "Install lofibot and run the live demo. Node.js 22.15, pnpm, and an OpenAI-compatible model."
 ---
 
 # Install and run
 
-Node.js 22 or newer. See `engines` in [package.json]({{ site.repository_url }}/blob/main/package.json). The store uses `node:sqlite`. Install [pnpm](https://pnpm.io/).
+Node.js 22.15 or newer. See `engines` in [package.json]({{ site.repository_url }}/blob/main/package.json). The store uses `node:sqlite`. Install [pnpm](https://pnpm.io/).
 
 ```bash
 git clone https://github.com/LofiSu/LofiBot.git

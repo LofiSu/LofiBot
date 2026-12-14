@@ -1,0 +1,7 @@
+{"case":"utf8_byte_limit","configured":10,"actualBytes":42,"text":"你你你你你你你你你你\n[truncated]"}
+{"case":"split_utf8","expected":"你","actual":"���"}
+{"case":"explicit_private_allowed","input":"http://127.0.0.1:99/path","result":"http://127.0.0.1:99/path"}
+{"case":"explicit_private_allowed","input":"http://169.254.169.254/latest/meta-data","result":"http://169.254.169.254/latest/meta-data"}
+{"case":"explicit_private_allowed","input":"http://2130706433/path","result":"http://127.0.0.1/path"}
+{"case":"file_boundary","p":"../outside","error":"path escapes workspace"}
+{"case":"file_boundary","p":"link","error":"path escapes workspace: symlinks are not allowed"}

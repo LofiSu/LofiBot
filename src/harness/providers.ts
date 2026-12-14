@@ -162,7 +162,7 @@ function presetKey(env: NodeJS.ProcessEnv, preset: ProviderPreset): string | und
   return undefined
 }
 
-function findPreset(name: string): ProviderPreset | undefined {
+export function findProviderPreset(name: string): ProviderPreset | undefined {
   const id = name.toLowerCase()
   return PROVIDER_PRESETS.find(preset => preset.id === id || preset.aliases.includes(id))
 }
@@ -215,7 +215,7 @@ export function resolveLiveApi(env: NodeJS.ProcessEnv = process.env): LiveApi | 
     if (providerName === 'custom') {
       throw new Error('LOFIBOT_PROVIDER=custom needs LOFIBOT_API_BASE, LOFIBOT_API_KEY and LOFIBOT_API_MODEL; refusing MockModel.')
     }
-    const preset = findPreset(providerName)
+    const preset = findProviderPreset(providerName)
     if (!preset) {
       throw new Error(`Unknown LOFIBOT_PROVIDER "${providerName.slice(0, 64)}". Known: ${knownProviders()}.`)
     }

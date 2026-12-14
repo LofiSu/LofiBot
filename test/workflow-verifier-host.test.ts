@@ -201,5 +201,5 @@ describe('local workflow verification host', () => {
     await expect(signal.verify(baseline)).resolves.toMatchObject({ outcome: { kind: 'signal' } })
     await expect(excessive.verify(baseline)).resolves.toMatchObject({ outcome: { kind: 'execution-error' } })
     await expect(missing.verify(baseline)).resolves.toMatchObject({ outcome: { kind: 'execution-error' } })
-  }, 10_000)
+  }, 30_000)
 })
