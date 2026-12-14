@@ -1,3 +1,4 @@
+import { completeWithContext } from '../context/invocation.ts'
 import { traceOutcome, type TracePort } from '../shared/trace.ts'
 import type { AssessmentOutcome } from '../shared/ports.ts'
 import type { Completion, CompletionRequest, Model } from '../harness/model.ts'
@@ -94,7 +95,7 @@ async function assessBody(
       ],
       tools: [],
     }
-    const complete = () => model.complete(request)
+    const complete = () => completeWithContext(model, request)
     const completion = tracing ? await tracing.run('intake.model.complete', 'LLM', { 'llm.model_name': model.modelId ?? model.name }, request, complete) : await complete()
     return parseAssessment(completion, live, policyVersion)
   } catch {
