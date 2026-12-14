@@ -17,7 +17,7 @@ import { enforceRequiredSandbox } from './sandbox-probe.ts'
 import { readIsolationFromEnv, sandboxEnabledFromEnv, wrapBashCommand, type SandboxPolicy } from './seccomp.ts'
 
 function unsharePidRequiredFromEnv(env: NodeJS.ProcessEnv): boolean {
-  const raw = env.DS_AGENT_SANDBOX_REQUIRED?.trim()
+  const raw = env.LOFIBOT_SANDBOX_REQUIRED?.trim()
   if (!raw) return false
   return raw.split(',').map(t => t.trim()).includes('process')
 }
@@ -40,7 +40,7 @@ export interface LocalEnvOptions {
   redactValues?: readonly string[]
   sandbox?: SandboxPolicy
   /**
-   * Opt-in strict read confinement. Overrides `DS_AGENT_SANDBOX_READ_ISOLATION`
+   * Opt-in strict read confinement. Overrides `LOFIBOT_SANDBOX_READ_ISOLATION`
    * and the sandbox policy's own flag; default is off.
    */
   readIsolation?: boolean
@@ -48,6 +48,7 @@ export interface LocalEnvOptions {
   readRoots?: readonly string[]
   /** `git clone --no-hardlinks` source when a worker workspace directory is empty. */
   sourceRepo?: string
+  sourceRepoForWorker?: (workerId: string) => string | undefined
   /** Credential paths to tmpfs-hide in Linux bwrap; defaults to well-known host paths. */
   credentialHidePaths?: readonly string[]
 }
@@ -72,6 +73,7 @@ export class LocalEnv implements EnvPort {
   private readonly vaultNames: readonly string[]
   private readonly sandbox: SandboxPolicy
   private readonly sourceRepo?: string
+  private readonly sourceRepoForWorker?: LocalEnvOptions['sourceRepoForWorker']
   private readonly credentialHidePaths: readonly string[]
 
   constructor(private readonly root: string, timeoutOrOptions: number | LocalEnvOptions = {}) {
@@ -96,6 +98,7 @@ export class LocalEnv implements EnvPort {
       allowNetwork,
     }
     const unsharePid = (process.platform === 'linux' && unsharePidRequiredFromEnv(env)) || sandbox.unsharePid === true
+    this.sourceRepoForWorker = options.sourceRepoForWorker
     this.sourceRepo = options.sourceRepo?.trim() || undefined
     this.credentialHidePaths = options.credentialHidePaths
       ? [...options.credentialHidePaths]
@@ -106,7 +109,7 @@ export class LocalEnv implements EnvPort {
       readRoots: [...(sandbox.readRoots ?? []), ...(options.readRoots ?? [])],
       unsharePid,
     }
-    if (env.DS_AGENT_SANDBOX_REQUIRED?.trim()) {
+    if (env.LOFIBOT_SANDBOX_REQUIRED?.trim()) {
       enforceRequiredSandbox(env, this.sandbox)
     }
     const vaultSecrets = this.vault
@@ -120,7 +123,7 @@ export class LocalEnv implements EnvPort {
   }
 
 
-  /** Read-only config for `ds-agent health` and tests. */
+  /** Read-only config for `lofibot health` and tests. */
   get readIsolation(): boolean {
     return this.sandbox.readIsolation === true
   }
@@ -139,7 +142,8 @@ export class LocalEnv implements EnvPort {
   workspace(workerId: string): string {
     const dir = path.join(this.root, workerId)
     fs.mkdirSync(dir, { recursive: true })
-    if (this.sourceRepo) seedWorkspaceCheckout(dir, this.sourceRepo)
+    const sourceRepo = this.sourceRepoForWorker?.(workerId) ?? this.sourceRepo
+    if (sourceRepo) seedWorkspaceCheckout(dir, sourceRepo)
     return dir
   }
 

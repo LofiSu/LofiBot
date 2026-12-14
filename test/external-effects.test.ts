@@ -145,7 +145,7 @@ describe('external-effects lifecycle', () => {
         status: 'pending', createdAt: now,
       })
       store.claimOutbox('obx_ended')
-      store.markSendingOutboxUnknownOutcome()
+      store.markSendingOutboxUnknownOutcome(() => false)
       expect(resolveUnknownOutcomeEffects(store, 'ticket_ended', ['outbox_obx_ended'], 'acknowledge', now)).toBe(1)
       expect(store.listOutbox()[0]?.status).toBe('failed')
     } finally {

@@ -8,14 +8,14 @@
  * `auth` / `apiKeyEnv` fields) — the gateway just forwards it.
  */
 
-import { PROVIDER_PRESETS } from '../harness/providers.ts'
+import { findProviderPreset } from '../harness/providers.ts'
 
 /** How the gateway presents a credential to an upstream. */
 export type GatewayAuth = 'bearer' | 'x-api-key' | 'header' | 'none'
 
 export interface GatewayProvider {
   id: string
-  /** OpenAI-compatible base, e.g. `https://api.deepseek.com` or `http://127.0.0.1:3425/v1`. */
+  /** OpenAI-compatible base, e.g. `https://model.example/v1` or `http://127.0.0.1:3425/v1`. */
   baseUrl: string
   /** Primary credential (empty allowed for `auth: 'none'`). */
   apiKey: string
@@ -83,11 +83,6 @@ export function upstreamUrl(provider: GatewayProvider, path: string): string {
   return `${providerBaseUrl(provider.baseUrl)}${path.startsWith('/') ? path : `/${path}`}`
 }
 
-function findPreset(name: string) {
-  const id = name.toLowerCase()
-  return PROVIDER_PRESETS.find(preset => preset.id === id || preset.aliases.includes(id))
-}
-
 function presetKey(env: NodeJS.ProcessEnv, preset: { keyEnv: readonly string[] }): string {
   for (const name of preset.keyEnv) {
     const value = env[name]?.trim()
@@ -100,7 +95,7 @@ function normalizeProvider(input: GatewayProviderInput, env: NodeJS.ProcessEnv, 
   if (!input || typeof input !== 'object') throw new Error(`provider ${index} must be an object`)
   const id = String(input.id ?? input.preset ?? `p${index}`).trim()
   if (!id) throw new Error(`provider ${index} needs an id`)
-  const preset = input.preset ? findPreset(input.preset) : undefined
+  const preset = input.preset ? findProviderPreset(input.preset) : undefined
   if (input.preset && !preset) throw new Error(`provider ${id} references unknown preset "${input.preset}"`)
   const baseUrl = String(input.baseUrl ?? preset?.base ?? '').trim()
   if (!baseUrl) throw new Error(`provider ${id} needs baseUrl or a known preset`)
@@ -110,7 +105,7 @@ function normalizeProvider(input: GatewayProviderInput, env: NodeJS.ProcessEnv, 
   const models = Array.isArray(input.models)
     ? input.models.map(String)
     : preset
-      ? [env.DS_AGENT_API_MODEL?.trim() || preset.defaultModel]
+      ? [env.LOFIBOT_API_MODEL?.trim() || preset.defaultModel]
       : undefined
   const apiKeys = Array.isArray(input.apiKeys) ? input.apiKeys.map(String) : undefined
   return {
@@ -141,42 +136,42 @@ export function gatewayProvidersFromInput(inputs: unknown, env: NodeJS.ProcessEn
 }
 
 /**
- * Build the provider list from `DS_AGENT_GATEWAY_PROVIDERS` (a JSON array).
+ * Build the provider list from `LOFIBOT_GATEWAY_PROVIDERS` (a JSON array).
  * With no JSON, fall back to the single BYOM provider in
- * `DS_AGENT_API_BASE` + `DS_AGENT_API_KEY`.
+ * `LOFIBOT_API_BASE` + `LOFIBOT_API_KEY`.
  */
 export function gatewayProvidersFromEnv(env: NodeJS.ProcessEnv = process.env): GatewayProvider[] {
-  const raw = env.DS_AGENT_GATEWAY_PROVIDERS?.trim()
+  const raw = env.LOFIBOT_GATEWAY_PROVIDERS?.trim()
   if (raw) {
     let parsed: unknown
     try {
       parsed = JSON.parse(raw)
     } catch {
-      throw new Error('DS_AGENT_GATEWAY_PROVIDERS is not valid JSON')
+      throw new Error('LOFIBOT_GATEWAY_PROVIDERS is not valid JSON')
     }
     return gatewayProvidersFromInput(parsed, env)
   }
-  const baseUrl = env.DS_AGENT_API_BASE?.trim()
-  const apiKey = env.DS_AGENT_API_KEY?.trim()
+  const baseUrl = env.LOFIBOT_API_BASE?.trim()
+  const apiKey = env.LOFIBOT_API_KEY?.trim()
   if (baseUrl && apiKey) {
-    const model = env.DS_AGENT_API_MODEL?.trim()
+    const model = env.LOFIBOT_API_MODEL?.trim()
     return [{ id: 'default', baseUrl, apiKey, priority: 0, ...(model ? { models: [model] } : {}) }]
   }
   return []
 }
 
-/** Routing groups from `DS_AGENT_GATEWAY_ALIASES` (JSON object of name -> string[]). */
+/** Routing groups from `LOFIBOT_GATEWAY_ALIASES` (JSON object of name -> string[]). */
 export function gatewayAliasesFromEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string[]> {
-  const raw = env.DS_AGENT_GATEWAY_ALIASES?.trim()
+  const raw = env.LOFIBOT_GATEWAY_ALIASES?.trim()
   if (!raw) return {}
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch {
-    throw new Error('DS_AGENT_GATEWAY_ALIASES is not valid JSON')
+    throw new Error('LOFIBOT_GATEWAY_ALIASES is not valid JSON')
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('DS_AGENT_GATEWAY_ALIASES must be a JSON object')
+    throw new Error('LOFIBOT_GATEWAY_ALIASES must be a JSON object')
   }
   const aliases: Record<string, string[]> = {}
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {

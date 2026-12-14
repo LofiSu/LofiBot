@@ -10,7 +10,7 @@ import {
   type WorkerPorts,
   type WorkerReport,
 } from '../shared/ports.ts'
-import type { PublishApprovalBinding, ReceiveResult, Trigger } from '../shared/types.ts'
+import type { ReceiveResult, Trigger } from '../shared/types.ts'
 import type { Engine } from './engine.ts'
 
 /**
@@ -19,15 +19,7 @@ import type { Engine } from './engine.ts'
  * Reading those names returns a function that throws.
  */
 export function bindRolePorts(engine: Engine): RolePorts {
-  const routerMethods: Omit<RouterPorts, typeof rolePortBrand> = {
-    receive: (trigger: Trigger): ReceiveResult => engine.receive(trigger),
-    decide: (triggerId: string, outcome: AssessmentOutcome) => engine.decide(triggerId, outcome),
-    reply: (ticketId: string, text: string, purpose: string, threadKey?: string): void => {
-      engine.reply(ticketId, text, purpose, threadKey)
-    },
-    stop: (ticketId: string, reason: string): void => {
-      engine.stop(ticketId, reason)
-    },
+  const subscriptions = {
     subscribe: (ticketId: string, threadKey: string, opts?: { contextOnly?: boolean }): void => {
       engine.subscribe(ticketId, threadKey, opts)
     },
@@ -35,27 +27,27 @@ export function bindRolePorts(engine: Engine): RolePorts {
       engine.unsubscribe(ticketId, threadKey, reason)
     ),
   }
+  const routerMethods: Omit<RouterPorts, typeof rolePortBrand> = {
+    receive: (trigger: Trigger): ReceiveResult => engine.receive(trigger),
+    decide: (triggerId: string, outcome: AssessmentOutcome) => engine.decide(triggerId, outcome),
+    reply: (ticketId: string, text: string, purpose: string, threadKey?: string, previewId?: string): void => {
+      engine.reply(ticketId, text, purpose, threadKey, previewId)
+    },
+    stop: (ticketId: string, reason: string): void => {
+      engine.stop(ticketId, reason)
+    },
+    ...subscriptions,
+  }
   const workerMethods: Omit<WorkerPorts, typeof rolePortBrand> = {
     report: (ticketId: string, report: WorkerReport) => engine.report(ticketId, report),
-    subscribe: (ticketId: string, threadKey: string, opts?: { contextOnly?: boolean }): void => {
-      engine.subscribe(ticketId, threadKey, opts)
-    },
-    unsubscribe: (ticketId: string, threadKey: string, reason?: string): boolean => (
-      engine.unsubscribe(ticketId, threadKey, reason)
-    ),
+    ...subscriptions,
     handback: (ticketId: string, triggerId: string, reason: string): boolean => (
       engine.handback(ticketId, triggerId, reason)
     ),
-    requestApproval: (ticketId: string, input: {
-      action: string
-      reason?: string
-      publish?: PublishApprovalBinding
-    }) => {
+    requestApproval: (ticketId, input) => {
       const { approval } = engine.requestApproval(ticketId, {
-        action: input.action,
-        ...(input.reason ? { reason: input.reason } : {}),
-        ...(input.publish ? { publish: input.publish } : {}),
-        requestedBy: '',
+        ...input,
+        requestedBy: (input.deferredPublish ?? input.deferredClarification)?.sessionId ?? '',
       })
       return { approvalId: approval.id, actionId: approval.actionId, status: 'pending' as const }
     },

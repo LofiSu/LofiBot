@@ -1,0 +1,185 @@
+# Anthropic 的 Agent Memory 及其在 lofibot 中的落地
+
+Anthropic 的工程文章给出了跨会话记忆的结构与评估。Claude Platform 文档定义了模型如何请求应用读写记忆。前者回答信息应如何组织、校验与复用，后者回答应用应怎样执行一次具体操作。本文先解释两份资料，再把它们映射到 lofibot 的 M6 Memory 和现有执行链路。[Agent memory 研究文章](https://www.anthropic.com/research/components-of-agent-memory) · [Memory tool 接口](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)
+
+## 1. 四层记忆与两条写入路径
+
+| 层 | 保存的内容 | 读取时机 | 维护职责 |
+| --- | --- | --- | --- |
+| Transcripts | 会话消息、工具结果、评估与事件 | 需要还原经过或核查事实时 | 宿主记录、索引并执行保留策略 |
+| Memory notes | 用户偏好、任务检查点、验证过的规则、待查假设 | 当前任务命中相关主题时 | Agent 在当场记录，整理任务随后更正或归并 |
+| Memory representations | 关联主题页、Wiki、导航和索引 | 跨多段记录综合信息时 | 整理任务构建，维护指向原始材料的引用 |
+| Injected context | 体积受限的高价值提示及下层入口 | 会话或任务初始化时 | 宿主按预算装载，整理任务负责筛选与降级 |
+
+这里的记忆是跨会话保留、以后可以重新读取的经验。Compaction 压缩较早的上下文，帮助同一执行过程继续。会话记录则给后续过程保留复查依据，笔记与索引保存未来可能用到的结论或入口。[研究文章的记忆层次](https://www.anthropic.com/research/components-of-agent-memory#memory-notes) · [Memory tool 与 compaction](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool#using-with-compaction)
+
+**在线路径。** 任务执行期间保存已形成的决策、明确要求记住的偏好或具有后续价值的检查点。以“下次从迁移验证继续”为例，笔记可以写当前检查点、证据入口和下一条检查命令。每次运行产生的完整输出保留在记录层，需要时再追溯。把规则与适用范围、证据和当前验证状态一起保存，能让下个会话知道何时可以直接使用，何时需要复核。
+
+**整理路径。** Anthropic 称离开任务主路径后回读、核查和重组记忆的过程为 dreaming。它能把记录中的相互矛盾之处与相关笔记对照，修订结论，补全失效链接，构建主题索引，也能把稳定、频繁有用的条目提升到会话入口。原始记录表明某条消息曾经出现，记录中的断言仍需按其出处与验证情况判断。[Dreaming 的纠错示例](https://www.anthropic.com/research/components-of-agent-memory#dreaming-can-correct-memory) · [Dreaming 如何构建表示](https://www.anthropic.com/research/components-of-agent-memory#dreaming-can-build-new-memory-representations)
+
+**读取路径。** 初始化时载入简短导航。需要了解某个主题时读取相关笔记。涉及精确事实、冲突或引用时，沿着引用进入原始记录。对事实变化频繁的系统，当前工具查询通常是判断现状的直接证据。既有笔记仍可用于找出应查询的对象、命令和历史决策背景。
+
+## 2. 研究结果及其工程含义
+
+- CL-Bench 1.0 的数据库任务给每道题开启一个新的会话，并让目录跨题保留。Opus 5 的平均奖励从 0.564 到 0.828，Sonnet 4.6 从 0.330 到 0.364。两组提升的差距说明工具接口之外，模型如何找回笔记、验证假设和修订规则也需要单独测量。[CL-Bench 实验](https://www.anthropic.com/research/components-of-agent-memory#memory-can-be-a-prediction-about-what-the-future-will-need)
+- Anthropic 用 Pokémon Red 观察信息筛选。Sonnet 3.7 的一次运行保存了 413 个文件，Fable 5 的一次运行保存了 10 个文件。后者使用顶层短导航和按主题拆分的策略笔记。这项观察给出了设计例子，文件数量本身无法衡量任务效果。[信息筛选实验](https://www.anthropic.com/research/components-of-agent-memory#claude-has-learned-to-judge-salience)
+- 在 Stainless 的 25 道语料题中，搜索单独得分 53%，成熟 Wiki 与搜索组合得分 61%。需要在多份资料间综合时，主题页能缩短探索路径。另一项任务的 Wiki 体积超过资料总量，说明要跟踪表示层规模、答案质量和命中成本。[Wiki 实验](https://www.anthropic.com/research/components-of-agent-memory#dreaming-can-build-new-memory-representations)
+- 合同实验暴露了并发覆盖及抽象损失。共享页保留了 57 条评分事实中的 41 条，按合同分配写入者并保留原文后能满足全部 57 项标准。lofibot 可以据此采用独立来源页、版本检查和可回查引用，防止两个任务的修改互相覆盖。这是工程推导，原文数据来自 Anthropic 的特定实验。[目标导向的整理](https://www.anthropic.com/research/components-of-agent-memory#dreaming-can-focus-memory-on-a-specific-goal)
+- 自动注入带来固定上下文成本和错误传播风险。Claude Code 将入口限制为 `MEMORY.md` 前 200 行或 25 KB，详细内容通过链接访问。lofibot 可以按自己的模型和现有提示预算设置更小的上限，并用相关性、稳定性及可复查性约束晋升。[注入上下文实验与示例](https://www.anthropic.com/research/components-of-agent-memory#dreaming-can-promote-notes-up-the-memory-hierarchy)
+
+## 3. 客户端 Memory tool
+
+Claude Messages API 的工具注册项为 `{"type":"memory_20250818","name":"memory"}`。模型输出 `tool_use` 后，应用执行命令，将内容与原调用 ID 放入 `tool_result` 并继续推理。应用可以把 `/memories` 映射成数据库键、目录或其他持久化实现。新会话获得相同工具且路由至相同作用域的存储后，可以读到旧笔记。[Memory tool 调用流程](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool#how-it-works)
+
+| 命令 | 入参 | 行为 |
+| --- | --- | --- |
+| `view` | `path`，可选 `view_range` | 查看目录或带行号的文件。行范围从 1 起算，两端包含，结束位置 `-1` 表示文件末尾。空根目录应成功返回。 |
+| `create` | `path`，`file_text` | 新建文件。参考处理器在路径已存在时返回错误，文档同时允许应用明确采用覆盖策略。 |
+| `str_replace` | `path`，`old_str`，可选 `new_str` | 仅在旧文本唯一命中时编辑。省略新文本时删除匹配内容。零次或多次匹配返回错误并保留原内容。 |
+| `insert` | `path`，`insert_line`，`insert_text` | 在指定行之后插入，`0` 表示文件开头。 |
+| `delete` | `path` | 删除文件或递归删除目录，保护虚拟根。 |
+| `rename` | `old_path`，`new_path` | 移动文件或目录，拒绝覆盖已有目标并保护虚拟根。 |
+
+Claude API 为原生工具追加提示，要求开始时检查记忆目录并在工作中记录必要状态。lofibot 在通用 function tool 上复用相同行为时，需要由 Harness 提示引导模型，并按自己的工具响应格式携带成功或失败。大文本支持有界返回和按行继续读取，工具调用失败应显式反馈，便于模型改正参数。[命令定义及提示](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool#tool-commands) · [错误返回](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool#error-handling)
+
+### 使用 Claude Messages 原生记忆工具
+
+将 `LOFIBOT_PROVIDER` 设为 `anthropic-native`，并提供 `ANTHROPIC_API_KEY`。可用 `ANTHROPIC_MODEL` 选择 Claude 模型，用 `ANTHROPIC_BASE_URL` 覆盖 Messages 地址。常用的 `LOFIBOT_API_KEY`、`LOFIBOT_API_MODEL` 和 `LOFIBOT_API_BASE` 优先于对应的 Anthropic 设置。已配置的本地 Gateway 仍有优先权。现有 `anthropic` 和 `claude` provider 名称继续使用 OpenAI 兼容传输。
+
+原生传输向 Claude 注册 `memory_20250818`，并由同一套本地作用域规则执行记忆操作。手动 Dreaming 需要额外的证据编号，因此仍注册自定义工具。〔协议〕[Claude Memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)
+
+可通过 `lofibot memory import-image --session <id> --file <local-file> --path /memories/example.png` 将本机 PNG 或 JPEG 加入指定作用域。图片限 128 KiB，最长边限 4096 像素。宿主校验容器结构及尺寸，图片解码由模型服务处理。Claude 原生传输只在首次回传且重新核验作用域后发送原始图片，每次请求的图片总量限 512 KiB。后续会话上下文、日志和文本传输使用图片描述。应只导入获准提供给所配置模型的素材。
+
+## 4. lofibot 的映射
+
+各层共用同一套 M6 授权规则。笔记、Wiki、结论、索引和整理版本存放在 SQLite 中。 [M6 Memory](MODULES.md#m6--memory)
+
+| 层 | LofiBot 的实现 |
+| --- | --- |
+| 记录 | 会话 journal 保留原始记录。会话证据工具按编号回查或分页检索获授权的会话。 |
+| 笔记 | Agent 通过 `memory` 读取、写入和修订作用域内的虚拟文件。 |
+| 表示 | AutoDream 将可复用结论与当前、历史证据编号一起保存，构建互链 Wiki 主题页。 |
+| 注入 | 会话加载有界的 `MEMORY.md` 和生成摘要入口。详细页由 Agent 按需读取。 |
+| 整理 | Daemon 读取新增证据，比较现有版本，验证作用域和引用，再原子发布或保存待审草稿。 |
+
+```mermaid
+flowchart TB
+    A["会话消息、工具结果和任务事件"] --> B["记录与对象引用"]
+    A --> C["Agent 通过 memory 写入笔记"]
+    B --> D["Dreaming 核查与整理"]
+    C --> D
+    D --> C
+    D --> E["主题页、索引和引用"]
+    E --> F["有预算的启动导航"]
+    F --> G["新会话"]
+    G -->|按需读取| C
+    G -->|搜索与复查| B
+    G -->|索引导航| E
+```
+
+### 从入口走一遍
+
+1. Worker 接到一项数据迁移任务。运行时根据可信的调用上下文确定存储作用域，并提供该作用域的记忆工具。模型可先用 `view` 检查相关主题，再调用当前环境的工具确认状态。
+2. 用户补充了一条长期生效的仓库约定。Agent 写入小笔记，记录原始会话引用、适用范围和验证状态。终态 Ticket 及执行事件仍通过已有记录路径持久化。
+3. 维护任务在可见的记录范围内查找新增证据。如果约定已变更，整理层记录新证据并修订或标记旧笔记。如果条目仍有效且有明确的复用价值，则更新对应主题页或启动导航。
+4. 后续进程重启并开始新会话时，宿主载入受预算限制的导航和任务相关召回。Agent 用工具读取详细笔记，遇到差异时按引用检查原始记录，再根据当前状态完成任务。
+
+### 权限、错误和保留
+
+- 工具的命名空间来自宿主绑定的身份与工作范围。模型提交的路径只标识命名空间内的对象。查看、编辑、删除、移动和索引均要使用相同的授权检查，移动需要检查目标和来源。
+- 文件式接口适合映射到逻辑键。若采用物理目录，还需验证规范路径及符号链接。内容在存储、索引或交给外部服务前使用既有脱敏路径，读回文本仍作为不可信资料处理。
+- 部分写入失败可通过事务避免。并发写需要在同一个原子操作内完成存在性或版本检查。删除与改名应同步更新可见的目录、索引及授权引用，避免后续召回已经删除的数据。
+- 保留策略覆盖原始记录与派生内容的关联。记录过期后，整理任务应识别失去依据的条目。对写入冲突、证据不足或超过维护预算的项目，可以保留当前版本并安排后续处理。
+- 现有 hot/cold digest 继续承担历史 Ticket 和 Decision 的有界保留。笔记和主题页的保留、修订及重新索引属于各自的生命周期。参考实现的保留时限和提示长度属于产品配置。[Memory tool 安全与容量](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool#security-considerations) · [M6 Memory](MODULES.md#m6--memory)
+
+## 5. 验收如何证明记忆有效
+
+### lofibot 的实现入口
+
+```bash
+pnpm lofibot memory --limit 10
+pnpm lofibot memory archive --limit 10
+pnpm lofibot memory dream --session <id>
+```
+
+第一条显示当前会话的记忆索引。第二条查看旧版快照归档。第三条使用当前模型整理指定会话，最多八次模型请求，每次至多四个工具调用。手动整理使用原文和笔记工具，写入需引用已读证据，至少包含一条用户原话或结构化验证结果。修改先暂存，模型成功结束后原子发布。加入 `--draft` 可先审阅。
+
+直聊 Router 按线程分片隔离。Worker 仅在当前及历史线程集合完全一致时共享笔记。默认原文读取限当前会话，也可用 `memory_transcript` 的 `scope: "memory"` 检索获授权的兄弟会话，并用 `ref: { id }` 回查指定证据。回查会在同一 SQLite 快照中检查来源和调用方。线程授权缩小后，写入改为工单私有。推测任务与静默结束的推测任务不能写入持久笔记。删除笔记不删除历史 journal。
+
+每个存储域允许 128 个文件，总正文上限 512 KiB，单文件 64 KiB。文本文件的单次查看限 16,000 字符，目录通过两层路径列出条目。`MEMORY.md` 注入前 200 行或 25 KiB，以先达到的上限为准，并作为不可信资料提供。超限写入仍会保存，工具结果会提示将细节移入主题笔记。SQLite v8 添加会话证据分页索引，保留既有日志和长期记忆。〔实现入口〕[笔记](../src/memory/notes.ts) · [证据](../src/memory/transcript.ts) · [整理](../src/memory/dream.ts)
+
+| 验收场景 | 需要观察的结果 |
+| --- | --- |
+| 两个会话和一次进程重启 | 相同授权范围可从真实入口读取笔记，其他范围的记忆访问被拒绝 |
+| 六条工具命令 | 空目录、范围读取、唯一替换、首行插入、递归删除、目录移动均按接口约定处理 |
+| 早期存量数据 | 旧数据库仍可打开，原有 Ticket、Decision、Thread digest 与 CLI 查询继续工作 |
+| 两个写入者 | 不覆盖无关修改，失败的操作保留原版本和授权状态 |
+| 整理与证据冲突 | 可从记录追到修订缘由，后续会话读取更正内容，重复运行不会生成重复条目 |
+| 表示层与上下文预算 | 主题页链接可回查，目录和自动注入有界，少量相关笔记足以恢复任务 |
+| 任务质量 | 用同一组跨会话任务比较基线、按需记忆、整理后记忆，记录任务正确率、召回命中、输入 token 和维护耗时 |
+
+接口语义、权限和持久化可用离线测试覆盖。任务质量需要有标准答案或操作结果的案例。Anthropic 的实验指标用于确定评价维度，LofiBot 的实际收益需要独立测量。
+
+
+## 自动 Dreaming
+
+Claude Code 的公开文档描述了自动记录笔记和启动时载入索引。公开文档没有给出本地 Auto Dream 的触发阈值。Managed Agents 的 Dreams 是由应用提交的异步整理任务。Anthropic 的 Cookbook 演示了定时自动提交的方式。[Claude Code Memory](https://code.claude.com/docs/en/memory) · [Dreams API](https://platform.claude.com/docs/en/managed-agents/dreams) · [官方定时示例](https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow)
+
+LofiBot 配置可用模型后默认由 Daemon 驱动 AutoDream，可用 `LOFIBOT_AUTO_DREAM=0` 关闭。合格会话闲置至少 30 秒后可整理。每个进程每分钟最多发起一次，每次处理至多八条用户原话或已验证结果。普通 CLI 退出前最多尝试五秒。Rune 前台使用同一套调度与作用域租约，限制在当前会话范围，重启后相同对话身份可继续读取。
+
+后台逐会话跟踪证据进度。晚到的独立事实仍可补录，同键旧结论不能覆盖更新结论。发布前检查租约、会话状态、授权、证据进度及完整笔记版本。程序将结论写入 `/memories/wiki/runtime.md`，还可新建、合并和修复互链主题，并更新宿主管理的索引链接区块。提升列表接受裸路径或指向同一主题的本地 Markdown 链接，仍按规范路径、主题存在性和预算校验。每次发布都可查差异和恢复。
+
+
+## 收敛前后的架构选择
+
+旧版在工单结束和 Router 判定时生成 `ltm` 快照，再以标题、线程及可选向量相似度检索，并把命中的摘要注入任务。可预测的工单回顾适合这种机制。用户习惯、规则纠正、跨会话综合和受控晋升更适合 Anthropic 的记忆架构，因此生产运行时改用后者。
+
+Ticket、Decision、Thread、对象引用和 spill 继续记录可追溯的事实。旧版 `ltm` 快照通过 `memory archive` 查阅。运行时只有一条长期知识路径。模型可以维护笔记，后台整理把原始用户证据与已发布页面合并，下一次任务从同一作用域装载入口。延后判定和主动回访也从这套已发布记忆取用数据。
+
+## 公开工单验收
+
+以下验收根据公开 PR 重建输入。场景保留原故障的技术约束，使用替代的消息、身份和标识。测试使用隔离的 SQLite，涉及 Feishu、iMessage 和连接器的场景也在本地重放。
+
+| 公开案例 | 回归检查 |
+| --- | --- |
+| [#188](https://github.com/LofiSu/LofiBot/pull/188) | 直聊 Router 能在 Worker 启动前保存并复用证据，另一个直聊隔离 |
+| [#184](https://github.com/LofiSu/LofiBot/pull/184) | 过时的消息和整理草稿不能覆盖用户更正 |
+| [#198](https://github.com/LofiSu/LofiBot/pull/198) | 证据跨多个批次时，重启从持久检查点继续处理 |
+| [#90](https://github.com/LofiSu/LofiBot/pull/90) · [#107](https://github.com/LofiSu/LofiBot/pull/107) | iMessage 群聊和直聊的相似身份保持隔离，退订的线程不能借用原记忆域 |
+| [#174](https://github.com/LofiSu/LofiBot/pull/174) | 定时信号、助手陈述和脱敏内容无法作为新的用户依据 |
+| [#124](https://github.com/LofiSu/LofiBot/pull/124) | 两个 SQLite 实例竞争同一记忆域时，只产生一次发布 |
+| [#131](https://github.com/LofiSu/LofiBot/pull/131) | 在线备份恢复后，既有笔记和处理进度可以一起读回 |
+| [#99](https://github.com/LofiSu/LofiBot/pull/99) | Worker 失败后保持同域证据顺序，独立记忆域继续处理 |
+| [#185](https://github.com/LofiSu/LofiBot/pull/185) | 暂停后的人为纠正能够进入退出整理，重启后可读 |
+| [#112](https://github.com/LofiSu/LofiBot/pull/112) · [#204](https://github.com/LofiSu/LofiBot/pull/204) | 历史快照仍可用归档命令查看，当前索引和模型证据保持分离 |
+
+```bash
+CI=true LOFIBOT_ALLOW_MOCK_FIXTURE=1 pnpm run test test/memory-real-cases.test.ts
+```
+
+以上测试使用确定性模型替身，验证运行时、工具、SQLite、事务和作用域。设置可用的模型配置后，下面的命令把同一批公开故障模式的重建消息交给真实模型，检查跨会话整理后的知识更正、索引和隔离。脚本使用临时状态库，每个场景输出判定结果。
+
+```bash
+node --import tsx scripts/memory-live-acceptance.ts
+node --import tsx scripts/memory-live-acceptance.ts 1 4
+```
+
+## 审阅手动 Dreaming
+
+`lofibot memory dream --session <id> --draft` 生成待审阅草稿并返回 `draftId`。模型异常退出或达到执行上限时，已提出的修改不会发布。省略 `--draft` 时，模型成功结束后原子提交并保留恢复点。
+
+`lofibot memory draft --session <id> --id <draftId>` 显示改动前后的笔记。通过 `--action accept` 发布、`--action discard` 丢弃，或用 `--action restore` 恢复已发布草稿的输入版本。接受和恢复会重新检查作用域及完整版本，检测到并发内容发生变化时会拒绝操作。`lofibot memory drafts --session <id>` 可列出该会话的手动草稿和自动整理恢复点。每个作用域保留最近 20 个草稿，后台整理后的恢复不会重新重放已处理的证据。
+
+## 可回查的验证结果
+
+Worker 在非隔离工作区执行内置 shell 工具中的 `pnpm typecheck`、`pnpm lint` 或 `pnpm test` 时，Harness 在原始工具日志之外记录一条结构化证据，只保存标准命令和执行环境返回的状态码。工具输出、参数和非标准命令不会进入记忆检索。跨会话读取仍由双方当前及历史线程授权约束。Dreaming 可引用这些记录，出处只证明该次运行的状态码。
+
+## 后台审阅和整理重点
+
+设置 `LOFIBOT_AUTO_DREAM_REVIEW=1` 时，后台仍会自动整理，但先保存待审阅产物。使用 `memory drafts` 查看，再执行 `memory draft --action accept` 或 `discard`。线上笔记在接受前保持原样。同一个作用域有可接受的后台草稿时会等待审阅，其他作用域继续运行。
+
+后台可用 `LOFIBOT_AUTO_DREAM_FOCUS` 指定需要优先维护的知识，例如「优先整理发布与回滚决策」。手动整理可用 `--focus`。焦点只影响取舍，仍需用作用域内证据支撑每次写入。
+
+## 官方 Claude 端点验收
+
+官方端点验收通过 `node --import tsx scripts/memory-anthropic-live-acceptance.ts` 显式运行。它需要 `LOFIBOT_PROVIDER=anthropic-native` 和已配置的 Claude API 密钥，只访问 `https://api.anthropic.com`，且使用临时记忆与一张合成 PNG。结果分别报告原生工具注册、文本写入、图片响应被服务接受、日志是否含图片字节。离线回归仍使用本地 HTTP 夹具。

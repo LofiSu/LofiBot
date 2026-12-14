@@ -3,7 +3,7 @@ import { refsForDecision, refsForTicket } from '../memory/graph.ts'
 import { isSpeculative } from '../speculate/gate.ts'
 import { UserError } from '../shared/errors.ts'
 import { threadKey, type Decision, type Strength, type Thread, type Ticket, type Trigger } from '../shared/types.ts'
-import type { Host } from './host.ts'
+import { notifyDecision, type Host } from './host.ts'
 import type { Replies } from './replies.ts'
 
 export class Tickets {
@@ -54,6 +54,7 @@ export class Tickets {
         rules: input.rules,
       },
       threadKeys,
+      memoryThreadKeys: [...threadKeys],
       channels,
       inputs: input.triggers.map(trigger => ({
         id: this.host.repo.nextId('input'),
@@ -71,6 +72,9 @@ export class Tickets {
     }
     ticket.refs = refsForTicket(ticket)
     this.host.repo.putDoc('ticket', id, ticket)
+    if (!speculative && ticket.mandate.strength === 'explicit' && input.primary.human) {
+      this.host.attachWorkflow?.(ticket)
+    }
     grantTicketSpill(this.host.repo, spillId, id)
     for (const row of ticket.inputs) grantTicketSpill(this.host.repo, row.spillId, id)
     for (const key of threadKeys) {
@@ -101,7 +105,7 @@ export class Tickets {
     this.host.metrics.increment('eval.accept')
     this.host.repo.addEvent('ticket.created', { ticketId: id, decisionId: decision.id, speculative })
     this.host.repo.addEvent('decision.recorded', { decisionId: decision.id, kind: 'accept' })
-    this.notifyDecision(decision)
+    notifyDecision(this.host, decision)
     if (speculative) this.host.log(`[speculate] speculative silent ticketId=${id} until deliver`)
     else this.replies.acknowledge(ticket, threadKey(input.primary.threads[0]!))
     this.notifyTicket('created', ticket)
@@ -119,19 +123,8 @@ export class Tickets {
     }
   }
 
-  /** A Decision is Router global memory; observers never abort the transaction. */
-  private notifyDecision(decision: Decision): void {
-    const hook = this.host.onDecision
-    if (!hook) return
-    try {
-      hook(decision)
-    } catch (error) {
-      this.host.log(`[hook] hook=decision decisionId=${decision.id} error=${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-
   /** End a live ticket from Eval or the Router. A stopped ticket is not resumed by the next report. */
-  stop(ticketId: string, reason: string, by: 'human' | 'router' = 'human'): void {
+  stop(ticketId: string, reason: string, by: 'human' | 'router' = 'human', suppressReplies = false): void {
     const ticket = this.host.repo.getDoc<Ticket>('ticket', ticketId)
     if (!ticket) throw new UserError(`unknown ticket ${ticketId}`)
     if (ticket.ended) return
@@ -161,7 +154,11 @@ export class Tickets {
         this.host.log(`[speculate] scratch cleanup failed ticketId=${ticket.id} error=${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    ticket.ended = { at: now, outcome: 'stopped', by, silent: wasSpeculative }
+    ticket.ended = {
+      at: now, outcome: 'stopped', by, silent: wasSpeculative,
+      ...(suppressReplies ? { suppressReplies: true } : {}),
+    }
+    this.host.repo.workflows.cancelForTicket(ticket.id, Date.parse(now))
     this.host.repo.putDoc('ticket', ticket.id, ticket)
     this.host.repo.addEvent('ticket.ended', { ticketId: ticket.id, outcome: 'stopped', by })
     this.notifyTicket('ended', ticket)
@@ -184,6 +181,7 @@ export class Tickets {
       ticket.contextOnlyThreads = (ticket.contextOnlyThreads ?? []).filter(item => item !== key)
     }
     if (!ticket.threadKeys.includes(key)) ticket.threadKeys.push(key)
+    if (ticket.memoryThreadKeys && !ticket.memoryThreadKeys.includes(key)) ticket.memoryThreadKeys.push(key)
     this.host.repo.putDoc('thread', key, thread)
     this.host.repo.putDoc('ticket', ticketId, ticket)
     this.host.repo.addSubscription(key, ticketId, this.host.now())

@@ -25,11 +25,12 @@ can present to unlock anything.
    ask the question.
 3. The tool asks the Router to tell the owner what needs approval. The Router
    gets the action, the reason, and the approval id.
-4. The owner runs `ds-agent approvals`, then `ds-agent approve`, `deny`, or
+4. The owner runs `lofibot approvals`, then `lofibot approve`, `deny`, or
    `dismiss` with the ticket id and approval id. The card shows the action id.
-5. The decision is stored with the note and timestamp, guidance is written for
-   the Worker, and the Harness starts the normal RESUME turns. The Worker sees
-   the decision as guidance before it acts again.
+5. The decision, Worker guidance, and a resume event commit together. The
+   resident inbox worker verifies the saved action before starting the normal
+   RESUME turns. The CLI can process its own event immediately when the inbox
+   is available, or leave it for the resident worker when a run is active.
 
 ```
 Worker ── request_approval ──▶ pending on Ticket ──▶ Router asks owner
@@ -37,15 +38,36 @@ Worker ── request_approval ──▶ pending on Ticket ──▶ Router asks
    └──── RESUME + decision guidance ◀── approve / deny ◀──┘
 ```
 
+Workers can set `resume_publish: true` with a structured `publish` request.
+The card shows that the host will execute the bound operation after approval.
+The inbox worker checks the action, session, and publish parameters, then uses
+the existing one-use publisher admission. A denied or dismissed decision
+records an outcome without invoking the publisher. An uncertain publisher
+result requires verification before further action.
+
+A Worker can ask an owner question with `request_approval` by setting
+`clarification: true` and putting the question in `action`. Answer with
+`lofibot approve <ticketId> <approvalId> --note "answer"`. The host accepts a
+non-empty answer of at most 300 characters and carries it into the original
+tool result when the session resumes. Deny and dismiss resume without an
+answer. A clarification grants no capability permission. Use the existing
+vault flow for credentials.
+
+Only supported continuations run from the inbox. Shell, local agent, MCP and
+credential fill tools retain their current manual approval and execution
+boundaries. In particular a credential write could have partially changed a
+live target before a crash. A later process also needs to verify it has the same
+live target before it can safely use any existing UI plan.
+
 ## CLI
 
 ```bash
-ds-agent approvals                     # pending cards across live tickets
-ds-agent approvals --json
-ds-agent approve <ticketId> <approvalId> [--note "ship it"] [--action-id act_...]
-ds-agent deny <ticketId> <approvalId> [--note "use the staging bucket"]
-ds-agent dismiss <ticketId> <approvalId> [--note "not now"]
-ds-agent collab <ticketId>             # pending and decided requests on one ticket
+lofibot approvals                     # pending cards across live tickets
+lofibot approvals --json
+lofibot approve <ticketId> <approvalId> [--note "ship it"] [--action-id act_...]
+lofibot deny <ticketId> <approvalId> [--note "use the staging bucket"]
+lofibot dismiss <ticketId> <approvalId> [--note "not now"]
+lofibot collab <ticketId>             # pending and decided requests on one ticket
 ```
 
 `ticketId` accepts an exact id, a unique prefix, or `latest`.
@@ -54,7 +76,7 @@ ds-agent collab <ticketId>             # pending and decided requests on one tic
 
 - **One pending request per ticket.** A second request is refused; the Worker
   must wait for the first decision.
-- **Requests and pauses are separate.** A human pause (`ds-agent pause`) still
+- **Requests and pauses are separate.** A human pause (`lofibot pause`) still
   blocks replies. An approval hold does not, because the question has to reach
   the owner. A paused ticket cannot request approval.
 - **The decision is checked, not inferred.** Deciding requires the exact
@@ -83,13 +105,13 @@ ds-agent collab <ticketId>             # pending and decided requests on one tic
 - Decisions are CLI-only. A channel adapter cannot approve yet; wiring a
   channel reply to the command requires an authenticated owner identity and a
   signed approval, which is a later change.
-- Approving resumes the ticket, which starts model turns. Like `ds-agent resume`,
+- Approving resumes the ticket, which starts model turns. Like `lofibot resume`,
   `approve`, `deny`, and `dismiss` require a configured live model; without one
   the command fails before deciding, so guidance is not consumed by a mock.
   There is no "approve but keep paused" mode: while the ticket is paused, all
-  three commands refuse and leave the request pending; run `ds-agent resume`
+  three commands refuse and leave the request pending; run `lofibot resume`
   first.
-- `ds-agent approvals` lists live tickets only. A pending request on an ended
+- `lofibot approvals` lists live tickets only. A pending request on an ended
   ticket is stale and is not shown; `collab` still shows the history.
 - The structured `actionId` binds the card to its text; it is not a machine
   description of the operation. The Worker is still trusted to describe the
@@ -101,3 +123,29 @@ ds-agent collab <ticketId>             # pending and decided requests on one tic
   or readable by group/world.
 - A routine, local specialist agent, or team does not get its own approval
   channel; if the Work needs one, it goes through the same Worker path.
+
+## Restricted tool mode
+
+Stop instances sharing the same state, including channel and mesh services,
+before enabling restricted mode. Start the serving process with
+`LOFIBOT_TOOL_PERMISSIONS=restricted`. The setting is saved in SQLite and
+applies when any LofiBot Runtime opens that state, including CLI and desktop
+processes without the variable. The environment can enable the restriction,
+and omitting it does not disable a saved policy. State with no saved policy
+and no opt-in keeps the existing defaults.
+
+Restricted mode allows scoped workspace file reads, memory and
+transcript reads, local ticket controls, follow-ups, owner clarification, and
+the host's exact deferred publisher after owner approval. Role checks, workspace
+boundaries, ACLs, and the one-use publisher admission still apply. The model
+cannot run Bash or local specialists, write files, modify long-term notes through the memory
+tool, execute MCP commands, use browser or vault tools, or invoke the publisher
+directly. Unsupported tool calls fail before tool execution. Automatic
+Dreaming is disabled in this mode because it can change durable memory.
+
+The policy applies to LofiBot Runtimes and prevents their Outbox from starting
+remote sends. It cannot cancel already-running external effects or constrain
+commands the owner runs directly. Restricted mode refuses remote mesh,
+Google connectors, MCP servers, and resident iMessage, Feishu, or GitHub
+Webhook delivery. Provider traffic for inference and the exact approved
+publisher operation remains possible.

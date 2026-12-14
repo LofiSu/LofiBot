@@ -1,3 +1,7 @@
+import { resolveContextBudget } from '../context/budget.ts'
+import { prepareCompletion } from '../context/invocation.ts'
+import type { ContextBudgetConfig, TokenEstimator } from '../context/types.ts'
+import type { MemoryImage } from '../memory/image.ts'
 import path from 'node:path'
 import { readGatewayToken } from '../gateway/token.ts'
 import { ruleClassify, type SemanticHit, type SemanticModel } from '../ingress/filter.ts'
@@ -10,9 +14,11 @@ import {
 } from '../ingress/policy.ts'
 import type { Role } from '../shared/types.ts'
 import type { Trigger } from '../shared/types.ts'
-import { resolveLiveApi } from './providers.ts'
+import { resolveLiveApi, type LiveApi } from './providers.ts'
+import { readVisibleStream } from './visible-stream.ts'
 
 export interface ToolSpec {
+  anthropicType?: 'memory_20250818'
   name: string
   description: string
   parameters: {
@@ -31,17 +37,23 @@ export interface ToolCall {
 }
 
 export interface ModelMessage {
+  /** Internal journal identity; provider serializers never transmit it. */
+  contextEntryId?: string
+  contextCategory?: 'compaction'
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string
   name?: string
   toolCallId?: string
+  toolImage?: MemoryImage
   toolCalls?: ToolCall[]
 }
 
 export interface CompletionRequest {
+  maxOutputTokens?: number
   role: Role
   messages: ModelMessage[]
   tools: ToolSpec[]
+  signal?: AbortSignal
 }
 
 export interface Completion {
@@ -49,8 +61,40 @@ export interface Completion {
   toolCalls?: ToolCall[]
 }
 
+export interface VisibleStreamRequest {
+  maxOutputTokens?: number
+  messages: { role: Exclude<ModelMessage['role'], 'tool'>; content: string }[]
+  signal?: AbortSignal
+  /** Receives protocol text only. The caller must redact and authorize it before display. */
+  onText: (text: string) => void
+}
+
 export interface Model extends SemanticModel {
+  contextBudget?: Partial<ContextBudgetConfig>
+  tokenEstimator?: TokenEstimator
+  readonly defaultOutputTokens?: number
+  /** Provider model identifier, distinct from the diagnostic adapter name. */
+  readonly modelId?: string
   complete(request: CompletionRequest): Promise<Completion>
+  streamVisible?(request: VisibleStreamRequest): Promise<void>
+}
+
+function parseStreamFrame(data: string): Record<string, unknown> {
+  let frame: unknown
+  try {
+    frame = JSON.parse(data)
+  } catch {
+    throw new Error('Invalid visible stream event')
+  }
+  if (!isRecord(frame) || 'error' in frame || frame.type === 'error') {
+    throw new Error('Invalid visible stream event')
+  }
+  return frame
+}
+
+function streamSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([timeout, signal]) : timeout
 }
 
 /** System prompt for the opt-in Slow Path policy. One JSON object, no prose, no tools. */
@@ -216,7 +260,10 @@ export class MockModel implements Model, SemanticPolicy {
 
 /** OpenAI-compatible chat completions. Posts to `{base}/chat/completions` with a Bearer token. */
 export class HttpOpenAI implements Model, SemanticPolicy {
+  contextBudget?: Partial<ContextBudgetConfig>
+  tokenEstimator?: TokenEstimator
   readonly name = 'HttpOpenAI'
+  get modelId(): string { return this.model }
   private policyTimeoutMs: number
 
   constructor(
@@ -246,6 +293,10 @@ export class HttpOpenAI implements Model, SemanticPolicy {
    * output are never logged or attached to an error.
    */
   async classifyPolicy(trigger: Trigger): Promise<SemanticHit> {
+    const prepared = prepareCompletion(this, {
+      role: 'router', tools: [], maxOutputTokens: 96,
+      messages: [{ role: 'system', content: POLICY_SYSTEM_PROMPT }, { role: 'user', content: policyUserContent(trigger) }],
+    })
     const url = `${this.base.replace(/\/$/, '')}/chat/completions`
     const response = await fetch(url, {
       method: 'POST',
@@ -257,11 +308,8 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       body: JSON.stringify({
         model: this.model,
         temperature: 0,
-        max_tokens: 96,
-        messages: [
-          { role: 'system', content: POLICY_SYSTEM_PROMPT },
-          { role: 'user', content: policyUserContent(trigger) },
-        ],
+        max_tokens: prepared.maxOutputTokens,
+        messages: prepared.messages,
       }),
     })
     if (!response.ok) throw new Error(`slow-path policy HTTP ${response.status}`)
@@ -273,17 +321,53 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     return parsePolicyContent(content)
   }
 
+  async streamVisible(request: VisibleStreamRequest): Promise<void> {
+    const prepared = prepareCompletion(this, {
+      role: 'router', tools: [], messages: request.messages, maxOutputTokens: request.maxOutputTokens, signal: request.signal,
+    })
+    const signal = streamSignal(this.timeoutMs, request.signal)
+    const response = await fetch(`${this.base.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      signal,
+      redirect: 'error',
+      headers: {
+        Accept: 'text/event-stream',
+        Authorization: `Bearer ${this.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: this.model,
+        stream: true,
+        max_tokens: prepared.maxOutputTokens,
+        messages: prepared.messages.map(({ role, content }) => ({ role, content })),
+      }),
+    })
+    await readVisibleStream(response, signal, data => {
+      if (data === '[DONE]') return { done: true }
+      const { choices } = parseStreamFrame(data)
+      if (!Array.isArray(choices)) return
+      const choice: unknown = choices[0]
+      if (!isRecord(choice) || (choice.index !== undefined && choice.index !== 0)) return
+      const { delta, finish_reason: reason } = choice
+      if (typeof reason === 'string' && reason !== 'stop') throw new Error('Visible text generation did not finish')
+      if (isRecord(delta) && typeof delta.content === 'string') return { text: delta.content }
+    }, request.onText)
+  }
+
   async complete(request: CompletionRequest): Promise<Completion> {
+    request = prepareCompletion(this, request)
     const url = `${this.base.replace(/\/$/, '')}/chat/completions`
+    const timeout = AbortSignal.timeout(this.timeoutMs)
     const response = await fetch(url, {
       method: 'POST',
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: request.signal ? AbortSignal.any([timeout, request.signal]) : timeout,
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
         model: this.model,
+        max_tokens: request.maxOutputTokens,
         messages: request.messages.map(message => {
           if (message.role === 'tool') {
             return { role: 'tool', tool_call_id: message.toolCallId, content: message.content }
@@ -339,7 +423,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
     if (malformed && toolCalls.length === 0) {
       return { text: '[model] malformed tool arguments ignored', toolCalls: [] }
     }
-    // Magpie DeepSeek may return content:null with reasoning_content filled.
+    // Reasoning models may return content:null with reasoning_content filled.
     const text = (message?.content
       ?? message?.reasoning_content
       ?? message?.reasoning
@@ -348,40 +432,272 @@ export class HttpOpenAI implements Model, SemanticPolicy {
   }
 }
 
+type AnthropicImageBlock = {
+  type: 'image'
+  source: { type: 'base64'; media_type: MemoryImage['mediaType']; data: string }
+}
+
+type AnthropicBlock =
+  | { type: 'text'; text: string }
+  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'tool_result'; tool_use_id: string; content: string | AnthropicImageBlock[]; is_error?: true }
+
+function anthropicResult(call: ToolCall, message: ModelMessage): AnthropicBlock {
+  const { content, toolImage } = message
+  if (call.name === 'memory' && toolImage) {
+    return { type: 'tool_result', tool_use_id: call.id, content: [
+      { type: 'image', source: { type: 'base64', media_type: toolImage.mediaType, data: toolImage.data } },
+    ] }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(content)
+  } catch {
+    // Older tool output may already be plain text.
+  }
+  if (isRecord(parsed) && Object.keys(parsed).length === 1 && typeof parsed.error === 'string') {
+    return { type: 'tool_result', tool_use_id: call.id, content: parsed.error, is_error: true }
+  }
+  return {
+    type: 'tool_result',
+    tool_use_id: call.id,
+    content: call.name === 'memory' && typeof parsed === 'string' ? parsed : content,
+  }
+}
+
+function anthropicMessages(history: ModelMessage[]) {
+  const messages: { role: 'user' | 'assistant'; content: AnthropicBlock[] }[] = []
+  const systems: string[] = []
+  let pending: ToolCall[] = []
+  const results = new Map<string, ModelMessage>()
+  const append = (role: 'user' | 'assistant', content: AnthropicBlock[]): void => {
+    if (!content.length) return
+    const last = messages.at(-1)
+    if (last?.role === role) last.content.push(...content)
+    else messages.push({ role, content })
+  }
+  const flushResults = (): void => {
+    append('user', pending.map(call => {
+      const result = results.get(call.id)
+      return result === undefined
+        ? { type: 'tool_result', tool_use_id: call.id, is_error: true, content: 'Tool result unavailable.' }
+        : anthropicResult(call, result)
+    }))
+    pending = []
+    results.clear()
+  }
+
+  for (const message of history) {
+    if (message.role === 'system') {
+      if (message.content) systems.push(message.content)
+      continue
+    }
+    if (message.role === 'tool') {
+      if (message.toolCallId && pending.some(call => call.id === message.toolCallId)
+        && !results.has(message.toolCallId)) {
+        results.set(message.toolCallId, message)
+      }
+      continue
+    }
+    flushResults()
+    const blocks: AnthropicBlock[] = message.content ? [{ type: 'text', text: message.content }] : []
+    if (message.role === 'assistant') {
+      pending = message.toolCalls ?? []
+      blocks.push(...pending.map(call => ({
+        type: 'tool_use' as const, id: call.id, name: call.name, input: call.args,
+      })))
+    }
+    append(message.role, blocks)
+  }
+  flushResults()
+  return { system: systems.join('\n\n') || undefined, messages }
+}
+
+/** Native Claude Messages transport. Local tool execution stays in the existing Harness. */
+export class HttpAnthropic implements Model, SemanticPolicy {
+  contextBudget?: Partial<ContextBudgetConfig>
+  tokenEstimator?: TokenEstimator
+  readonly name = 'HttpAnthropic'
+  readonly defaultOutputTokens = 8192
+  get modelId(): string { return this.model }
+  private policyTimeoutMs = DEFAULT_POLICY_TIMEOUT_MS
+
+  constructor(
+    private readonly base: string,
+    private readonly apiKey: string,
+    private readonly model: string,
+    private readonly timeoutMs = 60_000,
+  ) {}
+
+  classify(trigger: Trigger): SemanticHit {
+    return ruleClassify(trigger)
+  }
+
+  setPolicyTimeout(timeoutMs: number): void {
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) this.policyTimeoutMs = timeoutMs
+  }
+
+  async classifyPolicy(trigger: Trigger): Promise<SemanticHit> {
+    const prepared = prepareCompletion(this, {
+      role: 'router', tools: [], maxOutputTokens: 96,
+      messages: [{ role: 'system', content: POLICY_SYSTEM_PROMPT }, { role: 'user', content: policyUserContent(trigger) }],
+    })
+    const result = await this.send({
+      ...anthropicMessages(prepared.messages),
+      temperature: 0,
+      max_tokens: prepared.maxOutputTokens,
+    }, AbortSignal.timeout(this.policyTimeoutMs))
+    if (!result.text || result.toolCalls?.length) throw new PolicyOutputError()
+    return parsePolicyContent(result.text)
+  }
+
+  async streamVisible(request: VisibleStreamRequest): Promise<void> {
+    const prepared = prepareCompletion(this, {
+      role: 'router', tools: [], messages: request.messages, maxOutputTokens: request.maxOutputTokens, signal: request.signal,
+    })
+    const signal = streamSignal(this.timeoutMs, request.signal)
+    const base = this.base.replace(/\/+$/, '')
+    const url = base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
+    const response = await fetch(url, {
+      method: 'POST',
+      signal,
+      redirect: 'error',
+      headers: {
+        Accept: 'text/event-stream',
+        'x-api-key': this.apiKey,
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: this.model,
+        stream: true,
+        max_tokens: prepared.maxOutputTokens,
+        ...anthropicMessages(prepared.messages),
+      }),
+    })
+    // Anthropic interleaves thinking, tool and text blocks by index.
+    const textBlocks = new Set<number>()
+    await readVisibleStream(response, signal, data => {
+      const { type, index, content_block: block, delta } = parseStreamFrame(data)
+      if (type === 'message_stop') return { done: true }
+      if (type === 'message_delta' && isRecord(delta) && typeof delta.stop_reason === 'string'
+        && delta.stop_reason !== 'end_turn' && delta.stop_reason !== 'stop_sequence') {
+        throw new Error('Visible text generation did not finish')
+      }
+      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return
+      if (type === 'content_block_stop') textBlocks.delete(index)
+      if (type === 'content_block_start') {
+        textBlocks.delete(index)
+        if (!isRecord(block) || block.type !== 'text') return
+        if (textBlocks.size >= 128) throw new Error('Visible stream has too many open blocks')
+        textBlocks.add(index)
+        if (typeof block.text === 'string') return { text: block.text }
+      }
+      if (type === 'content_block_delta' && textBlocks.has(index)
+        && isRecord(delta) && delta.type === 'text_delta' && typeof delta.text === 'string') {
+        return { text: delta.text }
+      }
+    }, request.onText)
+  }
+
+  async complete(request: CompletionRequest): Promise<Completion> {
+    request = prepareCompletion(this, { maxOutputTokens: 8192, ...request })
+    const timeout = AbortSignal.timeout(this.timeoutMs)
+    const tools = request.tools.map(tool => tool.anthropicType
+      ? { type: tool.anthropicType, name: tool.name }
+      : { name: tool.name, description: tool.description, input_schema: tool.parameters })
+    return this.send({
+      ...anthropicMessages(request.messages),
+      max_tokens: request.maxOutputTokens,
+      ...(tools.length ? { tools } : {}),
+    }, request.signal ? AbortSignal.any([timeout, request.signal]) : timeout)
+  }
+
+  private async send(body: Record<string, unknown>, signal: AbortSignal): Promise<Completion> {
+    const base = this.base.replace(/\/+$/, '')
+    const url = base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
+    const response = await fetch(url, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers: {
+        'x-api-key': this.apiKey,
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ model: this.model, ...body }),
+    })
+    if (!response.ok) throw new Error(`HttpAnthropic HTTP ${response.status}`)
+    let payload: unknown
+    try {
+      payload = await response.json()
+    } catch {
+      throw new Error('HttpAnthropic returned invalid JSON')
+    }
+    if (!isRecord(payload) || !Array.isArray(payload.content)) {
+      throw new Error('HttpAnthropic returned an invalid message')
+    }
+
+    const text: string[] = []
+    const toolCalls: ToolCall[] = []
+    for (const block of payload.content as unknown[]) {
+      if (!isRecord(block)) continue
+      if (block.type === 'text' && typeof block.text === 'string') text.push(block.text)
+      if (block.type === 'tool_use' && typeof block.id === 'string' && block.id
+        && typeof block.name === 'string' && block.name && isRecord(block.input)
+        && !toolCalls.some(call => call.id === block.id)) {
+        toolCalls.push({ id: block.id, name: block.name, args: block.input })
+      }
+    }
+    return { text: text.join('\n'), toolCalls }
+  }
+}
+
+function createLiveModel(live: LiveApi, env: NodeJS.ProcessEnv): HttpAnthropic | HttpOpenAI {
+  const Client = live.protocol === 'anthropic-messages' ? HttpAnthropic : HttpOpenAI
+  const client = new Client(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+  client.contextBudget = resolveContextBudget(env.LOFIBOT_CONTEXT_BUDGET ? JSON.parse(env.LOFIBOT_CONTEXT_BUDGET) : undefined)
+  return client
+}
+
 function timeoutFromEnv(env: NodeJS.ProcessEnv): number {
-  const raw = Number(env.DS_AGENT_API_TIMEOUT_MS)
+  const raw = Number(env.LOFIBOT_API_TIMEOUT_MS)
   return Number.isFinite(raw) && raw > 0 ? raw : 60_000
 }
 
 /**
- * A local gateway takes priority when `DS_AGENT_GATEWAY_URL` is set. The bearer
- * token comes from `DS_AGENT_GATEWAY_TOKEN` or the gateway's persisted 0600
+ * A local gateway takes priority when `LOFIBOT_GATEWAY_URL` is set. The bearer
+ * token comes from `LOFIBOT_GATEWAY_TOKEN` or the gateway's persisted 0600
  * token file, so the agent reuses the gateway's self-issued token automatically.
  */
 function gatewayApiFromEnv(env: NodeJS.ProcessEnv): { base: string; apiKey: string; model: string } | undefined {
-  const raw = env.DS_AGENT_GATEWAY_URL?.trim()
+  const raw = env.LOFIBOT_GATEWAY_URL?.trim()
   if (!raw) return undefined
   const trimmed = raw.replace(/\/+$/, '')
   const base = trimmed.endsWith('/v1') ? trimmed : `${trimmed}/v1`
-  const home = env.DS_AGENT_HOME?.trim() || path.join(process.cwd(), '.ds-agent')
-  const token = env.DS_AGENT_GATEWAY_TOKEN?.trim() || readGatewayToken(home)
+  const home = env.LOFIBOT_HOME?.trim() || path.join(process.cwd(), '.lofibot')
+  const token = env.LOFIBOT_GATEWAY_TOKEN?.trim() || readGatewayToken(home)
   if (!token) return undefined
-  const model = env.DS_AGENT_GATEWAY_MODEL?.trim() || env.DS_AGENT_API_MODEL?.trim() || 'auto'
+  const model = env.LOFIBOT_GATEWAY_MODEL?.trim() || env.LOFIBOT_API_MODEL?.trim() || 'auto'
   return { base, apiKey: token, model }
+}
+
+/** The configured local gateway takes precedence over a direct endpoint. */
+export function resolveLiveModelApi(env: NodeJS.ProcessEnv = process.env): LiveApi | null {
+  const gateway = gatewayApiFromEnv(env)
+  return gateway ? { provider: 'gateway', ...gateway } : resolveLiveApi(env)
 }
 
 /** MockModel when no provider is configured. A partial key/base pair throws instead of returning MockModel. */
 export function createModelFromEnv(env: NodeJS.ProcessEnv = process.env): Model {
-  const gateway = gatewayApiFromEnv(env)
-  if (gateway) return new HttpOpenAI(gateway.base, gateway.apiKey, gateway.model, timeoutFromEnv(env))
-  const live = resolveLiveApi(env)
+  const live = resolveLiveModelApi(env)
   if (!live) return new MockModel()
-  return new HttpOpenAI(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+  return createLiveModel(live, env)
 }
 
 /**
  * Per-role model ids (T07/T10). The Router can run a lighter model than the Worker.
- * Only creates a client when the corresponding DS_AGENT_*_MODEL id is set; otherwise
+ * Only creates a client when the corresponding LOFIBOT_*_MODEL id is set; otherwise
  * the runtime keeps one model for every role.
  */
 export function roleModelsFromEnv(
@@ -398,23 +714,21 @@ export function roleModelsFromEnv(
   }
   if (!live) return {}
   const ids: Record<Role, string | undefined> = {
-    router: env.DS_AGENT_ROUTER_MODEL,
-    worker: env.DS_AGENT_WORKER_MODEL,
-    watchdog: env.DS_AGENT_WATCHDOG_MODEL,
+    router: env.LOFIBOT_ROUTER_MODEL,
+    worker: env.LOFIBOT_WORKER_MODEL,
+    watchdog: env.LOFIBOT_WATCHDOG_MODEL,
   }
   const models: Partial<Record<Role, Model>> = {}
   for (const role of ['router', 'worker', 'watchdog'] as const) {
     const id = ids[role]
-    if (id) models[role] = new HttpOpenAI(live.base, live.apiKey, id, timeoutFromEnv(env))
+    if (id) models[role] = createLiveModel({ ...live, model: id }, env)
   }
   return models
 }
 
-/** Live HttpOpenAI (or the local gateway), or an error. Never returns MockModel. */
-export function requireLiveModelFromEnv(env: NodeJS.ProcessEnv = process.env): HttpOpenAI {
-  const gateway = gatewayApiFromEnv(env)
-  if (gateway) return new HttpOpenAI(gateway.base, gateway.apiKey, gateway.model, timeoutFromEnv(env))
-  const live = resolveLiveApi(env)
+/** Live provider or the local gateway. Never returns MockModel. */
+export function requireLiveModelFromEnv(env: NodeJS.ProcessEnv = process.env): HttpAnthropic | HttpOpenAI {
+  const live = resolveLiveModelApi(env)
   if (!live) throw new Error('No live model configured; refusing MockModel.')
-  return new HttpOpenAI(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+  return createLiveModel(live, env)
 }
