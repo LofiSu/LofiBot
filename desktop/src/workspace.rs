@@ -790,7 +790,7 @@ fn inspector(chat: &Chat, theme: Theme) -> El {
                 .child(el().grow(1.0))
                 .child(el().role("combobox").label("语音").focusable(true)
                     .h(24.0).center_y().px(10.0).radius(8.0).fill(tone("#f6f6f6"))
-                    .child(text("声音⌄").font(type_::LABEL).color(theme.text_secondary))))
+                    .child(text("Liora⌄").font(type_::LABEL).color(theme.text_secondary))))
             .children((!chat.fixture).then(|| approval_panel(chat, theme))),
         InspectorTab::Activity => {
             let mut body = col().w_full().gap(7.0);
