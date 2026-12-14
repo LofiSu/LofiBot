@@ -61,6 +61,8 @@ are prepared to lose.
 
 ## As the Worker backend
 
+When no CLI is configured, the first normal Worker dispatch scans the supported CLI names on `PATH` (`claude`, `codex`, `opencode`, `hermes`, `deepseek`, then `pi`). The selected kind is saved under the current `LOFIBOT_HOME` and reused after restart. Set `LOFIBOT_WORKER_BACKEND=builtin` to disable discovery. Offline fixture tests set `LOFIBOT_ALLOW_MOCK_FIXTURE=1`, which also disables implicit host CLI discovery.
+
 Set `LOFIBOT_AGENT_CLI=claude` (or `codex`), or `LOFIBOT_WORKER_BACKEND=agent-cli`, and every
 normal ticket's Worker is a CLI session keyed by the ticket id (`LOFIBOT_WORKER_BACKEND=builtin`
 forces the built-in Worker). The Router only answers and dispatches; it never waits for the
