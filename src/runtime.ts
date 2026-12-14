@@ -67,7 +67,7 @@ import { redactKnownSecrets, secretValues } from './env/sanitize.ts'
 import { Daemon } from './harness/daemon.ts'
 import { Harness, normalizeQueueLimit } from './harness/loop.ts'
 import { CliWorkers } from './harness/cli-worker.ts'
-import { AgentCliRunner, agentCliConfig, agentCliWorkerEnabled, resolveAgentCliCommand } from './env/agent-cli.ts'
+import { AGENT_CLI_KINDS, type AgentCliKind, AgentCliRunner, agentCliConfig, agentCliWorkerEnabled, resolveAgentCliCommand } from './env/agent-cli.ts'
 import { loadRoutines, nextRoutineDue, normalizeRoutines, RoutineScheduler, type RoutineSchedulerOptions, type RoutineSpec } from './harness/routines.ts'
 import {
   loadProactiveConfig,
@@ -2136,11 +2136,15 @@ export class Runtime {
     const assignmentPlaced = (ticketId: string, assignmentId: string, node: string): void => {
       engine.assignmentPlaced(ticketId, assignmentId, node, placement.remote?.get(node)?.peerId)
     }
-    // Agent CLI Worker backend: opt-in by configuration, with the built-in Worker as fallback
-    // when the CLI is not configured or its executable cannot be found.
     let agentCli: CliWorkers | undefined
-    if (agentCliWorkerEnabled(baseEnv)) {
-      const config = agentCliConfig(baseEnv)
+    const savedWorker = store.getDoc<{ kind: AgentCliKind }>('worker_config', 'local_cli')
+    const configureWorker = (): CliWorkers | undefined => {
+      if (agentCli || baseEnv.LOFIBOT_WORKER_BACKEND === 'builtin') return agentCli
+      const explicit = agentCliWorkerEnabled(baseEnv) || !!baseEnv.LOFIBOT_AGENT_CLI_COMMAND
+      const kind = explicit ? undefined : [savedWorker?.kind, ...AGENT_CLI_KINDS].find(candidate =>
+        candidate && AGENT_CLI_KINDS.includes(candidate) && resolveAgentCliCommand({ kind: candidate }, baseEnv))
+      if (!explicit && !kind) return undefined
+      const config = agentCliConfig(baseEnv, kind ? { kind } : {})
       const found = resolveAgentCliCommand(config, baseEnv)
       if (!found) log.info(`[agent-cli] ${config.command ?? config.kind} not found on PATH; using the built-in Worker`)
       else {
@@ -2153,16 +2157,20 @@ export class Runtime {
           workspace: ticketId => path.join(opts.home, 'agent-workspaces', ticketId),
           store, tools, tracing, redact, log: line => log.info(line), assignmentStarted, assignmentPlaced,
         })
+        if (kind && kind !== savedWorker?.kind) store.putDoc('worker_config', 'local_cli', { kind })
         log.info(`[agent-cli] Workers run as ${config.kind} sessions (${found})`)
       }
+      return agentCli
     }
+    if (savedWorker || agentCliWorkerEnabled(baseEnv)) configureWorker()
     const harness = new Harness({
       tracing,
       model,
       models,
       tools,
       store,
-      ...(agentCli ? { agentCli } : {}),
+      get agentCli() { return agentCli },
+      configureWorker,
       assignmentStarted,
       assignmentPlaced,
       journal,

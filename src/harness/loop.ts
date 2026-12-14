@@ -98,6 +98,7 @@ export interface HarnessOptions {
    * Agent CLI Worker backend. When set, every normal (non-speculative) ticket's Worker is
    * a resumable Claude Code / Codex session; the built-in ReAct Worker is the fallback.
    */
+  configureWorker?: () => CliWorkers | undefined
   agentCli?: CliWorkers
 }
 
@@ -630,9 +631,10 @@ export class Harness {
       })
     }
     // Speculative work needs the built-in Worker's rollback; the CLI cannot undo its edits.
-    if (this.opts.agentCli && !ticket.speculative) {
+    const cli = ticket.speculative ? undefined : this.opts.agentCli ?? this.opts.configureWorker?.()
+    if (cli) {
       try {
-        this.opts.agentCli.launch(ticket, node)
+        cli.launch(ticket, node)
         return Promise.resolve() // background session: the Router and the inbox are not held
       } catch (error) {
         // Could not start the CLI at all: nothing ran, so the built-in Worker is a safe fallback.
@@ -1461,8 +1463,10 @@ async function runTurnBody(input: {
           failedDispatch = dispatched ? undefined : 'dispatch_work returned without accepting a work Ticket'
         }
         if (toolCall.name === 'reply_user' && result && typeof result === 'object' && 'sent' in result && result.sent === true) {
-          terminalReplySent = true
-          if (dispatchRecoveryPrompted) failedDispatch = undefined
+          if (!('purpose' in result) || result.purpose !== 'progress') {
+            terminalReplySent = true
+            if (dispatchRecoveryPrompted) failedDispatch = undefined
+          }
         }
       } catch (error) {
         readImage = undefined

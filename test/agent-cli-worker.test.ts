@@ -53,7 +53,7 @@ function turnTools(request: { messages: Array<{ role: string; name?: string }> }
   return request.messages.slice(last + 1).filter(message => message.role === 'tool').map(message => message.name ?? '')
 }
 
-function setup(mode: 'ok' | 'hold', overrides: Record<string, string> = {}) {
+function setup(mode: 'ok' | 'hold', overrides: Record<string, string | undefined> = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-cli-worker-'))
   roots.push(root)
   const dir = path.join(root, 'fake'); fs.mkdirSync(dir)
@@ -81,7 +81,7 @@ function setup(mode: 'ok' | 'hold', overrides: Record<string, string> = {}) {
   const env = {
     ...process.env, LOFIBOT_ALLOW_MOCK_FIXTURE: '1', LOFIBOT_ACTOR_ALLOWLIST: 'ou_user',
     LOFIBOT_AGENT_CLI: 'claude', LOFIBOT_AGENT_CLI_COMMAND: claude, LOFIBOT_AGENT_CLI_ENV: 'FAKE_MODE,FAKE_DIR',
-    FAKE_MODE: mode, FAKE_DIR: dir, LOFIBOT_TRACE_ENABLED: '1', LOFIBOT_TRACE_RAW_DIR: traces, ...overrides,
+    PATH: dir + path.delimiter + process.env.PATH, FAKE_MODE: mode, FAKE_DIR: dir, LOFIBOT_TRACE_ENABLED: '1', LOFIBOT_TRACE_RAW_DIR: traces, ...overrides,
   }
   const make = () => {
     const runtime = freshRuntime({ home, model, allowMockModel: true, batchWindowMs: 0, jobDelayMs: 0, env })
@@ -171,6 +171,18 @@ it('reports a turn that finished while LofiBot was down exactly once and never r
   await second.drainInbox(); await sleep(500)
   expect(t.resultReplies(second)).toHaveLength(1)
   expect(t.calls()).toHaveLength(1) // not run a second time
+  expect(t.workerCalls).toEqual([])
+}, 60_000)
+
+it('discovers the installed CLI on first Worker dispatch without owner configuration', async () => {
+  const t = setup('ok', { LOFIBOT_AGENT_CLI: undefined, LOFIBOT_AGENT_CLI_COMMAND: undefined, LOFIBOT_WORKER_BACKEND: undefined })
+  const runtime = t.make()
+  await runtime.submitInboxTrigger(direct('discover', '帮我写今天的收盘日报'), 30_000)
+  await runtime.routingSettled()
+  await runtime.jobsSettled()
+  expect(t.calls()).toHaveLength(1)
+  expect(runtime.store.getDoc('worker_config', 'local_cli')).toEqual({ kind: 'claude' })
+  expect(t.resultReplies(runtime)).toHaveLength(1)
   expect(t.workerCalls).toEqual([])
 }, 60_000)
 
