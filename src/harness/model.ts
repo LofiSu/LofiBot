@@ -1,3 +1,6 @@
+import { resolveContextBudget } from '../context/budget.ts'
+import { prepareCompletion } from '../context/invocation.ts'
+import type { ContextBudgetConfig, TokenEstimator } from '../context/types.ts'
 import type { MemoryImage } from '../memory/image.ts'
 import path from 'node:path'
 import { readGatewayToken } from '../gateway/token.ts'
@@ -34,6 +37,9 @@ export interface ToolCall {
 }
 
 export interface ModelMessage {
+  /** Internal journal identity; provider serializers never transmit it. */
+  contextEntryId?: string
+  contextCategory?: 'compaction'
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string
   name?: string
@@ -43,6 +49,7 @@ export interface ModelMessage {
 }
 
 export interface CompletionRequest {
+  maxOutputTokens?: number
   role: Role
   messages: ModelMessage[]
   tools: ToolSpec[]
@@ -72,6 +79,7 @@ function completionUsage(value: unknown, anthropic = false): Completion['usage']
 }
 
 export interface VisibleStreamRequest {
+  maxOutputTokens?: number
   messages: { role: Exclude<ModelMessage['role'], 'tool'>; content: string }[]
   signal?: AbortSignal
   /** Receives protocol text only. The caller must redact and authorize it before display. */
@@ -79,6 +87,9 @@ export interface VisibleStreamRequest {
 }
 
 export interface Model extends SemanticModel {
+  contextBudget?: Partial<ContextBudgetConfig>
+  tokenEstimator?: TokenEstimator
+  readonly defaultOutputTokens?: number
   /** Provider model identifier, distinct from the diagnostic adapter name. */
   readonly modelId?: string
   complete(request: CompletionRequest): Promise<Completion>
@@ -266,6 +277,8 @@ export class MockModel implements Model, SemanticPolicy {
 
 /** OpenAI-compatible chat completions. Posts to `{base}/chat/completions` with a Bearer token. */
 export class HttpOpenAI implements Model, SemanticPolicy {
+  contextBudget?: Partial<ContextBudgetConfig>
+  tokenEstimator?: TokenEstimator
   readonly name = 'HttpOpenAI'
   get modelId(): string { return this.model }
   private policyTimeoutMs: number
@@ -297,6 +310,10 @@ export class HttpOpenAI implements Model, SemanticPolicy {
    * output are never logged or attached to an error.
    */
   async classifyPolicy(trigger: Trigger): Promise<SemanticHit> {
+    const prepared = prepareCompletion(this, {
+      role: 'router', tools: [], maxOutputTokens: 96,
+      messages: [{ role: 'system', content: POLICY_SYSTEM_PROMPT }, { role: 'user', content: policyUserContent(trigger) }],
+    })
     const url = `${this.base.replace(/\/$/, '')}/chat/completions`
     const response = await fetch(url, {
       method: 'POST',
@@ -308,11 +325,8 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       body: JSON.stringify({
         model: this.model,
         temperature: 0,
-        max_tokens: 96,
-        messages: [
-          { role: 'system', content: POLICY_SYSTEM_PROMPT },
-          { role: 'user', content: policyUserContent(trigger) },
-        ],
+        max_tokens: prepared.maxOutputTokens,
+        messages: prepared.messages,
       }),
     })
     if (!response.ok) throw new Error(`slow-path policy HTTP ${response.status}`)
@@ -325,6 +339,9 @@ export class HttpOpenAI implements Model, SemanticPolicy {
   }
 
   async streamVisible(request: VisibleStreamRequest): Promise<void> {
+    const prepared = prepareCompletion(this, {
+      role: 'router', tools: [], messages: request.messages, maxOutputTokens: request.maxOutputTokens, signal: request.signal,
+    })
     const signal = streamSignal(this.timeoutMs, request.signal)
     const response = await fetch(`${this.base.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
@@ -338,7 +355,8 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       body: JSON.stringify({
         model: this.model,
         stream: true,
-        messages: request.messages.map(({ role, content }) => ({ role, content })),
+        max_tokens: prepared.maxOutputTokens,
+        messages: prepared.messages.map(({ role, content }) => ({ role, content })),
       }),
     })
     await readVisibleStream(response, signal, data => {
@@ -354,6 +372,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
   }
 
   async complete(request: CompletionRequest): Promise<Completion> {
+    request = prepareCompletion(this, request)
     const url = `${this.base.replace(/\/$/, '')}/chat/completions`
     const timeout = AbortSignal.timeout(this.timeoutMs)
     const response = await fetch(url, {
@@ -365,6 +384,7 @@ export class HttpOpenAI implements Model, SemanticPolicy {
       },
       body: JSON.stringify({
         model: this.model,
+        max_tokens: request.maxOutputTokens,
         messages: request.messages.flatMap<Record<string, unknown>>(message => {
           if (message.role === 'tool') {
             const result = { role: 'tool', tool_call_id: message.toolCallId, content: message.content }
@@ -520,7 +540,10 @@ function anthropicMessages(history: ModelMessage[]) {
 
 /** Native Claude Messages transport. Local tool execution stays in the existing Harness. */
 export class HttpAnthropic implements Model, SemanticPolicy {
+  contextBudget?: Partial<ContextBudgetConfig>
+  tokenEstimator?: TokenEstimator
   readonly name = 'HttpAnthropic'
+  readonly defaultOutputTokens = 8192
   get modelId(): string { return this.model }
   private policyTimeoutMs = DEFAULT_POLICY_TIMEOUT_MS
 
@@ -540,19 +563,23 @@ export class HttpAnthropic implements Model, SemanticPolicy {
   }
 
   async classifyPolicy(trigger: Trigger): Promise<SemanticHit> {
+    const prepared = prepareCompletion(this, {
+      role: 'router', tools: [], maxOutputTokens: 96,
+      messages: [{ role: 'system', content: POLICY_SYSTEM_PROMPT }, { role: 'user', content: policyUserContent(trigger) }],
+    })
     const result = await this.send({
-      ...anthropicMessages([
-        { role: 'system', content: POLICY_SYSTEM_PROMPT },
-        { role: 'user', content: policyUserContent(trigger) },
-      ]),
+      ...anthropicMessages(prepared.messages),
       temperature: 0,
-      max_tokens: 96,
+      max_tokens: prepared.maxOutputTokens,
     }, AbortSignal.timeout(this.policyTimeoutMs))
     if (!result.text || result.toolCalls?.length) throw new PolicyOutputError()
     return parsePolicyContent(result.text)
   }
 
   async streamVisible(request: VisibleStreamRequest): Promise<void> {
+    const prepared = prepareCompletion(this, {
+      role: 'router', tools: [], messages: request.messages, maxOutputTokens: request.maxOutputTokens, signal: request.signal,
+    })
     const signal = streamSignal(this.timeoutMs, request.signal)
     const base = this.base.replace(/\/+$/, '')
     const url = base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
@@ -569,8 +596,8 @@ export class HttpAnthropic implements Model, SemanticPolicy {
       body: JSON.stringify({
         model: this.model,
         stream: true,
-        max_tokens: 8192,
-        ...anthropicMessages(request.messages.map(({ role, content }) => ({ role, content }))),
+        max_tokens: prepared.maxOutputTokens,
+        ...anthropicMessages(prepared.messages),
       }),
     })
     // Anthropic interleaves thinking, tool and text blocks by index.
@@ -599,13 +626,14 @@ export class HttpAnthropic implements Model, SemanticPolicy {
   }
 
   async complete(request: CompletionRequest): Promise<Completion> {
+    request = prepareCompletion(this, { maxOutputTokens: 8192, ...request })
     const timeout = AbortSignal.timeout(this.timeoutMs)
     const tools = request.tools.map(tool => tool.anthropicType
       ? { type: tool.anthropicType, name: tool.name }
       : { name: tool.name, description: tool.description, input_schema: tool.parameters })
     return this.send({
       ...anthropicMessages(request.messages),
-      max_tokens: 8192,
+      max_tokens: request.maxOutputTokens,
       ...(tools.length ? { tools } : {}),
     }, request.signal ? AbortSignal.any([timeout, request.signal]) : timeout)
   }
@@ -653,7 +681,9 @@ export class HttpAnthropic implements Model, SemanticPolicy {
 
 function createLiveModel(live: LiveApi, env: NodeJS.ProcessEnv): HttpAnthropic | HttpOpenAI {
   const Client = live.protocol === 'anthropic-messages' ? HttpAnthropic : HttpOpenAI
-  return new Client(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+  const client = new Client(live.base, live.apiKey, live.model, timeoutFromEnv(env))
+  client.contextBudget = resolveContextBudget(env.LOFIBOT_CONTEXT_BUDGET ? JSON.parse(env.LOFIBOT_CONTEXT_BUDGET) : undefined)
+  return client
 }
 
 function timeoutFromEnv(env: NodeJS.ProcessEnv): number {

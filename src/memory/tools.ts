@@ -251,10 +251,19 @@ export class SessionMemory {
     )
   }
 
-  index(session: MemorySession): string | undefined {
+  async indexAsync(session: MemorySession, query?: string): Promise<string | undefined> {
+    try {
+      const scope = this.noteScope(session, this.workerTicket(session))
+      await this.notes.prepareIndex(scope, query)
+      if (scope !== this.noteScope(session, this.workerTicket(session))) return undefined
+      return this.index(session, query)
+    } catch { return this.index(session, query) }
+  }
+
+  index(session: MemorySession, query?: string): string | undefined {
     const operation = () => {
       try {
-        const result = this.notes.readIndex(this.noteScope(session, this.workerTicket(session)))
+        const result = this.notes.readIndex(this.noteScope(session, this.workerTicket(session)), query)
         traceOutcome(this.store.tracing, result ? 'loaded' : 'empty')
         return result
       } catch {
