@@ -2920,6 +2920,7 @@ export class Runtime {
     try {
       await this.assessmentsSettled()
       await this.harness.routingSettled()
+      if (previewRequested) await this.harness.jobsSettled()
       await this.workflowDispatch?.drain()
     } catch (error) {
       failed = true
@@ -3668,6 +3669,7 @@ export class Runtime {
       for (const job of this.store.recoverableInboxJobs(run.id)) this.harness.scheduleJob(job)
       const retries: number[] = []
       const deferred: number[] = []
+      let previewRequested = false
       for (const event of run.events) {
         try {
           const handle = async () => {
@@ -3707,8 +3709,9 @@ export class Runtime {
               if (await this.deliverFollowUp(timer, event.id) === 'held') deferred.push(event.id)
               return
             }
-            const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean; nativeWorkflowAdmission?: string }
+            const payload = JSON.parse(event.payload) as { version: number; trigger: Trigger; rulesOnly?: boolean; nativeWorkflowAdmission?: string; desktopPreview?: unknown }
             if (payload.version !== 1) throw new Error('unsupported inbox payload version')
+            if (payload.desktopPreview) previewRequested = true
             const trigger = { ...payload.trigger, id: this.inboxTriggerId(event.source, payload.trigger) }
             if (payload.nativeWorkflowAdmission !== undefined) {
               if (payload.nativeWorkflowAdmission !== this.workflowDispatch?.admissionFingerprint) {
