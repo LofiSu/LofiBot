@@ -67,16 +67,16 @@ it('classifies a durable Slack report once after its receiving process has close
   }
 })
 
-it('ends a held Benny event after owner classification or the admission grace period', async () => {
+it.each(['rotated', undefined])('ends a held Benny event after classification or expiry with admission %s', async admissionAfterRestart => {
   const home = tempHome()
   const scope = (thread: string) => ({ owner: 'owner', project: 'product', origin: {
     workspace: 'TTEAM', channel: 'CPRODUCT', thread, message: thread,
   } })
   const handler = vi.fn<NonNullable<RuntimeOptions['bennyTriage']>['classify']>(async () => 'classified')
-  const open = (admission: string) => Runtime.create({
+  const open = (admission: string | undefined) => Runtime.create({
     home,
     model: new ScriptedModel(() => ({ text: 'fixture' })),
-    bennyTriage: { admission, classify: handler },
+    bennyTriage: admission ? { admission, classify: handler } : undefined,
   })
   const now = Date.now.bind(Date)
   let offset = 0
@@ -89,7 +89,7 @@ it('ends a held Benny event after owner classification or the admission grace pe
     const key = (id: string) => ({ source: 'benny-triage', sourceEventId: id })
     await runtime.finish()
 
-    runtime = open('rotated')
+    runtime = open(admissionAfterRestart)
     new BennyReports(runtime.store, () => true).classify(scope('200.000001'), { kind: 'defect', summary: 'Wrong list count' })
     const log = vi.spyOn(runtime.log, 'info')
     runtime.start({ inbox: true })

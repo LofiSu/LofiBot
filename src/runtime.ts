@@ -3465,9 +3465,9 @@ export class Runtime {
             if (payload.version !== 1 || payload.reportId !== event.sourceEventId || !/^[a-f0-9]{64}$/.test(payload.reportId)) {
               throw new Error('invalid Benny triage event')
             }
-            if (!this.bennyTriage || this.stopBennyTriage.signal.aborted) {
+            if (this.stopBennyTriage.signal.aborted) {
               deferred.push(event.id)
-            } else if (payload.admission !== this.bennyTriage.admission) {
+            } else if (!this.bennyTriage || payload.admission !== this.bennyTriage.admission) {
               // Settings changed after admission. Hold the report for the
               // original settings, but end the hold once the owner has
               // classified it explicitly or the grace period has passed.
