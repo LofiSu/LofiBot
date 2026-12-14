@@ -1,11 +1,8 @@
+import { option as flag } from './args.ts'
 import fs from 'node:fs'
 import { discoverLocalEndpoints, type DiscoveredEndpoint } from '../gateway/discover.ts'
 import { gatewayConfigPath } from '../gateway/config-file.ts'
 
-function flag(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`)
-  return index < 0 ? undefined : process.argv[index + 1]
-}
 
 function slug(label: string): string {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'local'

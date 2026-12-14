@@ -135,6 +135,8 @@ them. Turn facts (principal, channel, recalled memory, clock, task) stay in the
 turn prompt so the system prefix remains cacheable. `lofibot prompt --layers`
 shows the sections and each one's source; see `docs/PROMPTS.md`.
 
+Context construction remains an M1 service in `src/context/`: every model invocation is budgeted, ReAct history rebuilds from persistent journal compaction, and M6 owns scoped knowledge retrieval and Dreaming. Original journal records remain the source of evidence.
+
 ## M2 — store
 
 `sqlite.ts` provides atomic document/spill operations, `replaceSpill` upsert,
