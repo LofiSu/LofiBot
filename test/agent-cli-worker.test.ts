@@ -174,8 +174,18 @@ it('reports a turn that finished while LofiBot was down exactly once and never r
   expect(t.workerCalls).toEqual([])
 }, 60_000)
 
-it('discovers the installed CLI on first Worker dispatch without owner configuration', async () => {
+it('keeps implicit host CLIs out of offline fixture tasks', async () => {
   const t = setup('ok', { LOFIBOT_AGENT_CLI: undefined, LOFIBOT_AGENT_CLI_COMMAND: undefined, LOFIBOT_WORKER_BACKEND: undefined })
+  const runtime = t.make()
+  await runtime.submitInboxTrigger(direct('fixture', '帮我写今天的收盘日报'), 30_000)
+  await runtime.routingSettled()
+  await runtime.jobsSettled()
+  expect(t.calls()).toHaveLength(0)
+  expect(t.workerCalls.length).toBeGreaterThan(0)
+}, 60_000)
+
+it('discovers the installed CLI on first Worker dispatch without owner configuration', async () => {
+  const t = setup('ok', { LOFIBOT_ALLOW_MOCK_FIXTURE: '0', LOFIBOT_AGENT_CLI: undefined, LOFIBOT_AGENT_CLI_COMMAND: undefined, LOFIBOT_WORKER_BACKEND: undefined })
   const runtime = t.make()
   await runtime.submitInboxTrigger(direct('discover', '帮我写今天的收盘日报'), 30_000)
   await runtime.routingSettled()

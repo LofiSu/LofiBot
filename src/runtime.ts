@@ -2210,6 +2210,7 @@ export class Runtime {
     const configureWorker = (): CliWorkers | undefined => {
       if (agentCli || baseEnv.LOFIBOT_WORKER_BACKEND === 'builtin') return agentCli
       const explicit = agentCliWorkerEnabled(baseEnv) || !!baseEnv.LOFIBOT_AGENT_CLI_COMMAND
+      if (!explicit && baseEnv.LOFIBOT_ALLOW_MOCK_FIXTURE === '1') return undefined
       const kind = explicit ? undefined : [savedWorker?.kind, ...AGENT_CLI_KINDS].find(candidate =>
         candidate && AGENT_CLI_KINDS.includes(candidate) && resolveAgentCliCommand({ kind: candidate }, baseEnv))
       if (!explicit && !kind) return undefined
