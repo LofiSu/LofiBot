@@ -211,10 +211,16 @@ export async function chatTurn(
       return
     }
     if (!replies.length) {
-      // The Router may stay silent while it hands the work on. Background work is not "no reply".
+      // A resident Worker can finish just after the foreground runtime settles.
+      // Give its committed reply a short handoff window before declaring the turn empty.
+      const deadline = Date.now() + (options.background ? 0 : 5_000)
+      while (!replies.length && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        collect()
+      }
       const working = [...ids].some(id => { const task = scopedTicket(id); return task && !task.ended })
-      if (!(options.background && working)) throw new Error('The Agent finished without a reply.')
-      replies.push('Working on it in the background. The result will appear here when it is ready.')
+      if (!replies.length && !(options.background && working)) throw new Error('The Agent finished without a reply.')
+      if (!replies.length) replies.push('Working on it in the background. The result will appear here when it is ready.')
     }
     emit('reply', replies.join('\n\n'))
   } finally {
