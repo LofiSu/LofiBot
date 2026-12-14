@@ -1,3 +1,5 @@
+import { completeWithContext, prepareCompletion } from '../context/invocation.ts'
+import { ContextBudgetError } from '../context/builder.ts'
 import { dreamFocusInstruction } from './dream-focus.ts'
 import { SavedMemoryIndexOverflow } from './notes.ts'
 import { redactRecord } from '../env/sanitize.ts'
@@ -48,11 +50,64 @@ export async function dreamMemory(
   const draft = memory.beginDraft(scope)
   let writes = 0
   const evidence = new Map<number, 'user' | 'assistant' | 'verification'>()
+  const omittedPaths = new Set<string>()
   for (let step = 0; step < MAX_STEPS; step++) {
     draft.assertCurrentScope()
-    const result = await model.complete({
-      role: session.role, messages, tools: [dreamMemorySpec, transcriptSpec],
-    })
+    const tools = [dreamMemorySpec, transcriptSpec]
+    try {
+      while (true) {
+        try {
+          prepareCompletion(model, { role: session.role, messages, tools })
+          break
+        } catch (error) {
+          if (!(error instanceof ContextBudgetError)) throw error
+          // Keep tool batches intact. Large receipts are retrievable from the
+          // journal or current draft instead of silently clipping source text.
+          let reduced = false
+          for (const receipt of messages) {
+            if (receipt.role !== 'tool') continue
+            const owner = messages.find(message => message.toolCalls?.some(call => call.id === receipt.toolCallId))
+            const call = owner?.toolCalls?.find(call => call.id === receipt.toolCallId)
+            if (call?.name !== transcriptSpec.name && !(call?.name === memorySpec.name && call.args.command === 'view')) continue
+            let output: { error?: unknown; contextOmitted?: boolean; entries?: { id: number; ref?: unknown }[] } = {}
+            try { output = JSON.parse(receipt.content) } catch { /* Plain memory view. */ }
+            if (output?.error !== undefined || output?.contextOmitted) continue
+            const replacement = JSON.stringify({ contextOmitted: true,
+              retrieve: call.name === transcriptSpec.name
+                ? (output?.entries ?? []).map(entry => ({ ref: entry.ref ?? { id: entry.id } }))
+                : { tool: memorySpec.name, command: 'view', path: call.args.path, view_range: [1, 40] },
+              instruction: 'Result omitted to fit context. Retrieve relevant evidence or memory ranges before relying on its contents.' })
+            if (replacement.length >= receipt.content.length) continue
+            receipt.content = replacement
+            reduced = true
+            break
+          }
+          if (reduced) continue
+          // Drop only complete old assistant/result batches, preserving system,
+          // owner goal and the latest batch. Its receipts still carry references.
+          const nextBatch = messages.findIndex((message, index) => index > 2 && message.role === 'assistant')
+          if (nextBatch > 2) {
+            const discarded = messages.splice(2, nextBatch - 2)
+            for (const message of discarded) {
+              for (const call of message.toolCalls ?? []) {
+                if (typeof call.args.path === 'string') omittedPaths.add(call.args.path)
+              }
+            }
+            messages[1]!.content = 'Review and consolidate this session’s persistent memory. '
+              + 'Earlier complete tool batches were omitted for context space. Re-read original memory paths and memory_transcript references before relying on omitted contents. Proposed writes remain in the current draft. '
+              + JSON.stringify({ memory_transcript: [...evidence.keys()].map(id => ({ ref: { id } })), memoryPaths: [...omittedPaths] })
+            continue
+          }
+          throw error
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof ContextBudgetError)) throw error
+      const draftId = writes ? draft.save(false) : undefined
+      return { summary: 'Context budget reached; unfinished writes retained for review.', writes: 0, limitReached: true,
+        ...(draftId ? { draftId } : {}) }
+    }
+    const result = await completeWithContext(model, { role: session.role, messages, tools })
     const calls = (result.toolCalls ?? []).map(call => ({
       ...call, args: redactRecord(call.args, redact),
     }))
@@ -98,5 +153,6 @@ export async function dreamMemory(
     }
     for (const [id, role] of readThisStep) evidence.set(id, role)
   }
-  return { summary: '', writes: 0, limitReached: true }
+  const draftId = writes ? draft.save(false) : undefined
+  return { summary: '', writes: 0, limitReached: true, ...(draftId ? { draftId } : {}) }
 }

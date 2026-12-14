@@ -16,6 +16,18 @@ export function validDesktopConversationId(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value)
 }
 
+/** Identify the exclusive desktop destination of a ticket. Shared tickets have no desktop scope. */
+export function desktopTicketConversation(ticket: Ticket | undefined): string | undefined {
+  if (!Array.isArray(ticket?.channels) || !ticket.channels.length) return undefined
+  const first = ticket.channels[0]
+  if (typeof first?.thread !== 'string' || !first.thread.startsWith(DESKTOP_SESSION_PREFIX)) return undefined
+  const conversationId = first.thread.slice(DESKTOP_SESSION_PREFIX.length)
+  if (!validDesktopConversationId(conversationId)) return undefined
+  return ticket.channels.every(channel =>
+    channel?.source === 'cli' && channel.thread === first.thread && channel.address?.desktop === '1',
+  ) ? conversationId : undefined
+}
+
 function desktopPromptSession(trigger: Trigger): string | undefined {
   const channel = trigger.channel
   if (trigger.source !== 'cli' || !trigger.human
@@ -70,6 +82,8 @@ export function listDesktopConversations(store: Store, currentId: string): Deskt
 export interface DesktopHistoryEntry {
   id: string
   role: 'user' | 'assistant'
+  requestId?: string
+  previewId?: string
   text: string
   at: string
 }
@@ -86,6 +100,8 @@ interface HistoryRow extends DesktopHistoryEntry {
 
 function resolveHistoryText(store: Store, row: HistoryRow): DesktopHistoryEntry {
   const { trigger, ...entry } = row
+  const requestId = trigger?.channel?.address?.desktopRequestId
+  if (typeof requestId === 'string') entry.requestId = requestId
   const spillId = trigger?.meta.spillId
   if (!trigger || typeof spillId !== 'string') return entry
 
@@ -109,8 +125,8 @@ function readScopedHistory<T>(store: Store, session: string, select: (entries: H
       }
     }
 
-    // CLI reply rows omit the destination. A ticket with multiple CLI
-    // destinations cannot establish which conversation received any given reply.
+    // Legacy reply rows omit the destination. Require unambiguous ownership
+    // for history and also honor any resolved destination saved with a reply.
     const ticketIds = new Set<string>()
     for (const ticket of store.listDocs<Ticket>('ticket')) {
       const cliChannels = ticket.channels?.filter(channel => channel.source === 'cli') ?? []
@@ -118,10 +134,10 @@ function readScopedHistory<T>(store: Store, session: string, select: (entries: H
     }
 
     if (ticketIds.size) {
-      for (const reply of store.listReplies()) {
+      for (const reply of store.listReplies({ desktopThread: session })) {
         if (ticketIds.has(reply.ticketId) && reply.channel === 'cli' && reply.status === 'sent'
           && !/^acknowledgement(?: |$)/.test(reply.purpose)) {
-          entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt })
+          entries.push({ id: reply.id, role: 'assistant', text: reply.text, at: reply.createdAt, ...(reply.previewId ? { previewId: reply.previewId } : {}) })
         }
       }
     }

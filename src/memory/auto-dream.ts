@@ -1,5 +1,9 @@
+import { completeWithContext, prepareCompletion } from '../context/invocation.ts'
+import { ContextBudgetError } from '../context/builder.ts'
+import type { CompletionRequest } from '../harness/model.ts'
 import { dreamFocusInstruction } from './dream-focus.ts'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
+import { createTokenEstimator } from '../context/budget.ts'
 import type { Model } from '../harness/model.ts'
 import type { Role } from '../shared/types.ts'
 import type { Store } from '../store/sqlite.ts'
@@ -11,6 +15,7 @@ import { readPendingMemoryEvidence, type PendingMemoryEvidence } from './transcr
 import { advanceDreamCheckpoint, STATE_KIND, SCOPE_KIND, type DreamProgress } from './progress.ts'
 const LEASE_KIND = 'memory_dream_lease'
 const SCAN_KIND = 'memory_dream_scan'
+const BLOCKED_KIND = 'memory_dream_context_blocked'
 const SESSION_SCAN_LIMIT = 32
 const IDLE_MS = 30_000
 const INTERVAL_MS = 60_000
@@ -37,6 +42,7 @@ interface Work {
   scopeThrough: number
   through: number
   entries: PendingMemoryEvidence[]
+  contextKey?: string
 }
 
 interface Consolidation {
@@ -147,16 +153,20 @@ export class AutoDream {
         const plan = await this.consolidate(work, signal)
         signal.throwIfAborted()
         if (!this.stopped && this.store.isOpen) this.commit(work, plan)
-      } catch {
+      } catch (error) {
         if (!this.stopped && this.store.isOpen) {
           this.store.atomic(() => {
             if (!this.owns(work)) return
             const original = this.progress(work.session.sessionId)
-            this.store.putDoc(STATE_KIND, work.session.sessionId, {
-              ...original, retryAt: now + RETRY_MS,
-            })
+            if (error instanceof ContextBudgetError) {
+              this.store.putDoc(BLOCKED_KIND, work.session.sessionId, work.contextKey)
+            } else {
+              this.store.putDoc(STATE_KIND, work.session.sessionId, { ...original, retryAt: now + RETRY_MS })
+            }
           })
-          this.log('[memory] background consolidation failed; will retry')
+          this.log(error instanceof ContextBudgetError
+            ? '[memory] background consolidation blocked by mandatory context budget; evidence retained for manual review'
+            : '[memory] background consolidation failed; will retry')
         }
       } finally {
         if (this.store.isOpen) this.release(work)
@@ -243,8 +253,7 @@ export class AutoDream {
         const entries = boundary === undefined ? work.entries : work.entries.filter(entry => entry.id < boundary)
         if (!entries.length) continue
         const lease = { token: randomUUID(), expires: now + LEASE_MS }
-        this.store.putDoc(LEASE_KIND, work.scope, lease)
-        return {
+        const claimed: Work = {
           ...work, entries, lease, revision: this.memory.revision(work.scope),
           through: boundary === undefined ? work.through : entries.at(-1)!.id,
           previous: this.memory.readConsolidated(work.scope),
@@ -252,6 +261,20 @@ export class AutoDream {
           wikiSnapshot: this.memory.readWikiSnapshot(work.scope),
           claims: this.memory.readConsolidatedClaims(work.scope),
         }
+        // A blocked payload stays queued. Configuration/tokenizer changes or
+        // new source revisions make it eligible without repeating unchanged failures.
+        const source = JSON.stringify({ entries: claimed.entries, scopeThrough: claimed.scopeThrough,
+          previous: claimed.previous, claims: claimed.claims, notes: claimed.notes, wiki: claimed.wikiSnapshot })
+        claimed.contextKey = createHash('sha256').update(JSON.stringify({
+          source, revision: claimed.revision, budget: claimed.model.contextBudget,
+          model: claimed.model.modelId ?? claimed.model.name, focus: this.focus,
+          estimator: claimed.model.tokenEstimator?.estimateMessages.toString(),
+          estimate: createTokenEstimator(claimed.model.tokenEstimator).estimateMessages([{ role: 'user', content: source }], []),
+        })).digest('hex')
+        if (this.store.getDoc<string>(BLOCKED_KIND, work.session.sessionId) === claimed.contextKey) continue
+        this.store.deleteDoc(BLOCKED_KIND, work.session.sessionId)
+        this.store.putDoc(LEASE_KIND, work.scope, lease)
+        return claimed
       }
       return undefined
     })
@@ -262,7 +285,7 @@ export class AutoDream {
     const topics = work.wikiSnapshot.filter(note => note.path === '/memories/MEMORY.md'
       || note.path.startsWith('/memories/wiki/'))
     const supplied = selectWikiContext(topics, work.entries)
-    const response = await work.model.complete({
+    const request: CompletionRequest = {
       role: work.session.role,
       tools: [],
       signal,
@@ -307,7 +330,37 @@ export class AutoDream {
           })),
         }) },
       ],
-    })
+    }
+    // Optional context must never crowd out journal evidence. Only fully supplied
+    // notes/pages remain eligible for replacement in this pass.
+    const body = JSON.parse(request.messages[1]!.content)
+    while (true) {
+      request.messages[1]!.content = JSON.stringify(body)
+      try {
+        prepareCompletion(work.model, request)
+        break
+      } catch (error) {
+        if (!(error instanceof ContextBudgetError)) throw error
+        const page = [...body.wiki].reverse().find((note: { text?: string }) => note.text !== undefined)
+        if (page) {
+          delete page.text
+          supplied.delete(topics[body.wiki.indexOf(page)]!.path)
+        } else if (body.notes.length) {
+          body.notes.pop()
+        } else if (body.wiki.length) {
+          body.wiki.pop()
+        } else if (work.entries.length > 1) {
+          work.entries = work.entries.slice(0, -1)
+          work.through = work.entries.at(-1)!.id
+          body.evidence = work.entries
+        } else {
+          // Never discard evidence or claims to force a call through the gate.
+          throw error
+        }
+      }
+    }
+    work.notes = work.notes.filter(note => body.notes.some((supplied: Note) => supplied.path === note.path))
+    const response = await completeWithContext(work.model, request)
     const text = response.text?.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
     if (!text || text.length > 20_000 || response.toolCalls?.length) throw new Error('Invalid consolidation response')
     const proposed = JSON.parse(text) as {
@@ -340,6 +393,10 @@ export class AutoDream {
     if (legacyPage === '') throw new Error('Consolidation page requires content')
     const wiki = parseWiki(proposed.wiki)
     const edits = this.parseEdits(work, proposed.edits)
+    if (wiki?.promote !== undefined && topics.some(note => note.path === '/memories/MEMORY.md')
+      && !supplied.has('/memories/MEMORY.md')) {
+      throw new Error('Wiki promotions require the complete existing index')
+    }
     if (wiki && (wiki.remove.some(path => !supplied.has(path))
       || wiki.pages.some(page => topics.some(note => note.path === page.path) && !supplied.has(page.path))
       || wiki.pages.some(page => edits.some(edit => edit.path === page.path)))) {
