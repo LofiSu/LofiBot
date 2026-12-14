@@ -1,3 +1,4 @@
+import { isLoopbackHostname as isLoopbackHost } from '../shared/network.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { A2ADelivery, A2AEnvelope, A2ARouter } from './a2a.ts'
 import type { A2ATransport } from './a2a-transport.ts'
@@ -120,10 +121,6 @@ function positiveTimeout(value: number | undefined): number {
   return A2A_HTTP_DEFAULT_TIMEOUT_MS
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.toLowerCase()
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
-}
 
 /**
  * Fail closed on endpoints that cannot protect the peer secret in transit.

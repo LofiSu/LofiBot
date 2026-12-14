@@ -1355,15 +1355,6 @@ export class Store {
     return changed
   }
 
-  /** After UNKNOWN-OUTCOME approval: return rows to pending for idempotent drain. */
-  requeueUnknownOutcomeOutbox(ticketId: string): number {
-    this.assertWritable()
-    const result = this.db.prepare(
-      `UPDATE outbox SET status = 'pending', next_attempt_at = NULL WHERE status = 'unknown_outcome' AND ticket_id = ?`,
-    ).run(ticketId)
-    return Number(result.changes ?? 0)
-  }
-
   /** Release only the named uncertain rows after an effect-scoped decision. */
   requeueUnknownOutcomeOutboxIds(ticketId: string, ids: readonly string[]): number {
     this.assertWritable()
@@ -1388,14 +1379,6 @@ export class Store {
        WHERE status = 'unknown_outcome' AND ticket_id = ? AND id IN (${placeholders})`,
     ).run(ticketId, ...ids)
     return Number(result.changes ?? 0)
-  }
-
-  /**
-   * @deprecated Uncertain sends use `unknown_outcome`; operator must approve before requeue.
-   */
-  requeueSending(): number {
-    this.assertWritable()
-    return this.markSendingOutboxUnknownOutcome()
   }
 
   addSubscription(threadKey: string, ticketId: string, at: string): void {
@@ -1563,30 +1546,14 @@ export class Store {
       'SELECT id, session_id, ticket_id, name, status, created_at, finished_at FROM jobs WHERE id = ?',
     ).get(id) as Record<string, string | null> | undefined
     if (!row) return undefined
-    return {
-      id: String(row.id),
-      sessionId: String(row.session_id),
-      ticketId: String(row.ticket_id),
-      name: String(row.name),
-      status: row.status as JobRow['status'],
-      createdAt: String(row.created_at),
-      finishedAt: row.finished_at ? String(row.finished_at) : undefined,
-    }
+    return jobFromRow(row)
   }
 
   listJobs(): JobRow[] {
     const rows = this.db.prepare(
       'SELECT id, session_id, ticket_id, name, status, created_at, finished_at FROM jobs ORDER BY rowid',
     ).all() as Record<string, string | null>[]
-    return rows.map(row => ({
-      id: String(row.id),
-      sessionId: String(row.session_id),
-      ticketId: String(row.ticket_id),
-      name: String(row.name),
-      status: row.status as JobRow['status'],
-      createdAt: String(row.created_at),
-      finishedAt: row.finished_at ? String(row.finished_at) : undefined,
-    }))
+    return rows.map(jobFromRow)
   }
 
   upsertSession(row: SessionRow): void {
@@ -1600,6 +1567,10 @@ export class Store {
          status = excluded.status,
          heartbeat = excluded.heartbeat`,
     ).run(row.id, row.role, row.ticketId ?? null, row.status, row.heartbeat, row.createdAt)
+  }
+
+  updateSessionHeartbeat(sessionId: string, heartbeat: string): void {
+    this.db.prepare('UPDATE sessions SET heartbeat = ? WHERE id = ?').run(heartbeat, sessionId)
   }
 
   listSessions(): SessionRow[] {
@@ -1654,6 +1625,12 @@ export class Store {
     this.db.prepare(
       'INSERT INTO messages(session_id, role, body, created_at) VALUES(?, ?, ?, ?)',
     ).run(sessionId, role, body, new Date().toISOString())
+  }
+
+  /** Bounded physical tail lookup; callers can hold the writer transaction. */
+  lastMessage(sessionId: string): { body: string } | undefined {
+    return this.db.prepare('SELECT body FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 1')
+      .get(sessionId) as { body: string } | undefined
   }
 
   listMessages(sessionId?: string): { sessionId: string; role: string; body: string }[] {
@@ -1775,6 +1752,18 @@ export class Store {
       'INSERT INTO artifacts(id, ticket_id, path, created_at) VALUES(?, ?, ?, ?)',
     ).run(id, ticketId, filePath, new Date().toISOString())
     return id
+  }
+}
+
+function jobFromRow(row: Record<string, string | null>): JobRow {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    ticketId: String(row.ticket_id),
+    name: String(row.name),
+    status: row.status as JobRow['status'],
+    createdAt: String(row.created_at),
+    finishedAt: row.finished_at ? String(row.finished_at) : undefined,
   }
 }
 
