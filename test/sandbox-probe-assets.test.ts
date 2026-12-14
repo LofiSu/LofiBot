@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 /**
  * The published sandbox probe must load its host-side fixtures from beside the
  * compiled module. A repo-root `test/fixtures` path works only when the source
@@ -148,7 +149,7 @@ describe('sandbox probe fixture packaging', () => {
     expect(existsSync(path.join(dir, 'test'))).toBe(false)
     const result = runLayout(dir)
     expect(result.present).toEqual({ loopback: true, externalPid: true })
-    expect(result.loopbackPath.startsWith(path.join(dir, 'src', 'env', 'fixtures') + path.sep)).toBe(true)
+    expect(result.loopbackPath.startsWith(path.join(realpathSync(dir), 'src', 'env', 'fixtures') + path.sep)).toBe(true)
     expect(result.dimensions.network).toBe('enforced')
     expect(result.dimensions.process).toBe('enforced')
   })

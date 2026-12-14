@@ -379,12 +379,14 @@ export class Harness {
     } else {
       for (const shard of shards) {
         const session = routerSessionId(shard)
-        chain = chain.then(() => this.enqueue(session, () => this.run(
+        chain = chain.then(() => this.enqueue(session, () => {
+          if (!this.opts.store.isOpen) return Promise.resolve()
+          return this.run(
           session,
           'router',
           undefined,
           `${this.withRouterHistory(shard, routerPrompt)}\nshard=${shard}`,
-        )))
+        ) }))
       }
     }
     const work = chain

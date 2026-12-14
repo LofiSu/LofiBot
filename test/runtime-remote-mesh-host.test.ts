@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { imTrigger } from '../src/channels/im.ts'
 import { createA2AReplayCache } from '../src/channels/a2a-auth.ts'
 import { createRemoteMeshHandler } from '../src/harness/remote-node.ts'
@@ -219,18 +219,20 @@ describe('Runtime remote mesh host queue', () => {
     runtime.start({ assessPending: false })
 
     const blockId = createTicket(runtime, 'block_to')
-    held.set(blockId, gate())
-    void runtime.harness.launch(loadTicket(runtime, blockId))
-    await new Promise(resolve => setTimeout(resolve, 40))
+    const localWorker = gate()
+    held.set(blockId, localWorker)
+    try {
+      void runtime.harness.launch(loadTicket(runtime, blockId))
+      const remoteId = createTicket(runtime, 'remote_hang')
+      await runtime.harness.launch(loadTicket(runtime, remoteId))
 
-    const remoteId = createTicket(runtime, 'remote_hang')
-    await runtime.harness.launch(loadTicket(runtime, remoteId))
-    await new Promise(resolve => setTimeout(resolve, 800))
-
-    expect(runtime.placement.remote?.inFlight(REMOTE_NODE_ID)).toBe(0)
-    expect(runtime.log.text()).toContain('remote result timeout')
-
-    held.get(blockId)?.release()
-    await shutdown(runtime)
+      await vi.waitFor(() => {
+        expect(runtime.log.text()).toContain('remote result timeout')
+        expect(runtime.placement.remote?.inFlight(REMOTE_NODE_ID)).toBe(0)
+      }, { timeout: 10_000, interval: 25 })
+    } finally {
+      localWorker.release()
+      await shutdown(runtime)
+    }
   }, 60_000)
 })

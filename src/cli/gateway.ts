@@ -12,13 +12,13 @@ export function isLoopbackHost(host: string): boolean {
 }
 
 /**
- * Non-loopback binds expose the unauthenticated `/health` and dashboard to the
+ * Non-loopback binds expose the unauthenticated `/health` endpoint to the
  * network, so the CLI must say so instead of silently widening exposure.
  */
 export function gatewayHostWarning(host: string): string | undefined {
   if (isLoopbackHost(host)) return undefined
   return `WARNING: gateway --host ${host} is not a loopback address. `
-    + '/health and the dashboard are unauthenticated in this mode, so anyone who can reach '
+    + '/health is unauthenticated in this mode, so anyone who can reach '
     + 'this port can read provider status and metrics. Bind 127.0.0.1 unless the network is trusted.'
 }
 

@@ -7,8 +7,6 @@ import { MAX_MEMORY_IMAGE_BYTES } from '../memory/image.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { githubTrigger } from '../channels/github.ts'
-import { createGithubWebhookOutboxAdapter, resolveGithubWebhookConfig, startGithubWebhook } from '../channels/github-webhook.ts'
-import { Outbox } from '../channels/outbox-adapter.ts'
 import { cliTrigger } from '../channels/cli.ts'
 import { imTrigger } from '../channels/im.ts'
 import { formatApprovalCard } from '../core/approval-card.ts'
@@ -51,12 +49,12 @@ import { healthProbe } from '../watchdog/health.ts'
 import { startEmbeddedGateway } from '../gateway/embedded.ts'
 import { defaultHome, runDemo } from './demo.ts'
 import { runGatewayCommand } from './gateway.ts'
+import { runClientCommand } from './client.ts'
+import { runNativeBridge } from './native-client.ts'
 import { runImessageCommand } from './imessage.ts'
 import { preflightToolPermissions } from '../harness/tool-permissions.ts'
-import { resolveServeChannelConfigs, runChannelsCheck, startServeChannels } from './channels.ts'
+import { runChannelsCheck } from './channels.ts'
 import { backupUsage, runBackupCli } from './backup.ts'
-import { runUi } from './ui.ts'
-import { runDesktopChat } from './desktop-chat.ts'
 import { runProfileCommand, runWireCommand } from './wiring.ts'
 import { runSetupCommand } from './setup.ts'
 import { readPackageVersion } from './version.ts'
@@ -207,6 +205,7 @@ function help(): void {
   pnpm demo:local           in-memory fixture baseline (not channel acceptance)
   pnpm demo:feishu          real Feishu message API smoke (needs app creds)
   pnpm lofibot init
+  pnpm lofibot client --connect # attach to the shared client backend
   pnpm lofibot tasks
   pnpm lofibot panel            # Panel · Execution (tickets, mandate, executor, outbox)
   pnpm lofibot workflow bug-fix <project> <task> # start the owner-configured native repair
@@ -228,9 +227,6 @@ function help(): void {
   pnpm lofibot chat "fix the login timeout"
   pnpm lofibot gateway [--port 4319] [--host 127.0.0.1]  # local OpenAI-compatible model gateway
   pnpm lofibot setup [--write] [--url http://host:port/v1]  # discover local LLMs, write gateway.config.json
-  pnpm lofibot ui [--host 127.0.0.1] [--port <n>] [--token <token>]
-                            # read-only loopback dashboard over existing state; does not
-                            # create state; requires LOFIBOT_UI_TOKEN or --token (16+ chars)
   pnpm lofibot backup --out <file.db>  # WAL-safe snapshot of the SQLite store
   pnpm lofibot restore <file.db> [--force]
                             # replace the store from a snapshot; --force is required
@@ -369,7 +365,7 @@ one target chat, copy its oc_... chat id, then set FEISHU_APP_ID, FEISHU_APP_SEC
 and FEISHU_CHAT_ID (or pass --chat). Inbound CLI delivery is one-chat polling only;
 webhook servers and long-connection/WebSocket delivery are not implemented.
 
-State lives in LOFIBOT_HOME or ./.lofibot (SQLite).
+State lives in LOFIBOT_HOME or the platform user-state LofiBot profile (SQLite).
 Section 7 counters are written to <stateDir>/metrics.json and printed by metrics.
 Cloud model: LOFIBOT_API_BASE + LOFIBOT_API_KEY + LOFIBOT_API_MODEL,
 or one provider key: DEEPSEEK_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY,
@@ -460,139 +456,7 @@ async function runWithEmbeddedGateway(home: string, run: () => Promise<void>): P
  * docs/MODULES.md.
  */
 async function serve(home: string): Promise<void> {
-  // Resolve and validate every opt-in inbound channel before Runtime.create
-  // opens SQLite (and long before ChatDbImessageApi opens chat.db or a Feishu
-  // client makes a network call). A missing allowlist or app credential must
-  // leave every permissioned resource untouched.
-  const restricted = preflightToolPermissions(home, process.env)
-  if (restricted && process.env.LOFIBOT_GITHUB_WEBHOOK_PORT?.trim()) {
-    throw new Error('restricted tool permissions do not support resident channel delivery')
-  }
-  const configs = resolveServeChannelConfigs(process.argv, process.env, restricted)
-  const githubConfig = resolveGithubWebhookConfig()
-
-  const runtime = Runtime.create({
-    home,
-    nativeBugFix: createLocalBugFixProfile(home),
-    jobDelayMs: 20,
-    watchdogIntervalMs: 60_000,
-  })
-  const canAssess = runtime.model.name !== 'MockModel'
-  // Independent loops: each channel owns its AbortController and Outbox, but
-  // both run over this one Runtime and SQLite store.
-  let channels: ReturnType<typeof startServeChannels> | undefined
-  let githubAdapter: Awaited<ReturnType<typeof createGithubWebhookOutboxAdapter>> | undefined
-  let github: ReturnType<typeof startGithubWebhook> | undefined
-  let githubOutbox: Outbox | undefined
-  let stopping = false
-  const shutdown = (signal: NodeJS.Signals): void => {
-    if (stopping) {
-      runtime.log.info(`[serve] second signal=${signal}; force exit`)
-      process.exit(1)
-    }
-    stopping = true
-    // Stop polling first so no new Trigger is ingested while finish() drains.
-    channels?.abort()
-    runtime.log.info(`[serve] shutdown signal=${signal}; draining (send again to force exit)`)
-    void (async () => {
-      // The loops own their outbox and cursor writes; let both finish before
-      // the iMessage API closes and Runtime.finish() closes SQLite.
-      await github?.close()
-      githubOutbox?.stop()
-      await githubOutbox?.flush()
-      if (channels) {
-        await channels.wait()
-        channels.close()
-      }
-      await runtime.finish()
-    })()
-      .then(() => {
-        runtime.log.info('[serve] stopped')
-        // Let the event loop drain so buffered stdout is flushed; the daemon
-        // timer is stopped, so nothing keeps the process alive.
-        process.exitCode = 0
-      })
-      .catch(error => {
-        console.error(`[serve] shutdown failed: ${error instanceof Error ? error.message : String(error)}`)
-        // Runtime.finish() releases both on its own, but keep shutdown safe if
-        // a future finish() path rejects before it reaches that block.
-        channels?.close()
-        githubOutbox?.stop()
-        runtime.daemon.stop()
-        if (runtime.store.isOpen) {
-          try {
-            runtime.store.close()
-          } catch {
-            // The signal path is already failing; preserve the exit code.
-          }
-        }
-        process.exitCode = 1
-      })
-  }
-  // Install handlers before start() so a signal cannot race the ready line.
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
-  try {
-    if (githubConfig) githubAdapter = await createGithubWebhookOutboxAdapter(githubConfig)
-    if (stopping) return
-    // Only the long-lived serving process ticks owner routines, the
-    // owner-gated idle wake, and connector polling. One-shot commands
-    // (approve, retry, chat, resume, emit) must not fire them.
-    runtime.start({ assessPending: canAssess, routines: true, proactive: true, connectors: true, inbox: true })
-  } catch (error) {
-    channels?.abort()
-    channels?.close()
-    await runtime.finish().catch(() => undefined)
-    throw error
-  }
-  if (!canAssess) {
-    runtime.log.info('[serve] MockModel: deferred assessments left queued until a live-model start')
-  }
-  if (configs.imessage && !stopping) {
-    if (configs.imessage.allowAny) {
-      runtime.log.info(
-        '[imessage] WARNING: --allow-any is active; any sender in a 1:1 chat can trigger work. '
-        + 'Prefer --handle or LOFIBOT_ACTOR_ALLOWLIST unless this is intentional.',
-      )
-    }
-    if (configs.imessage.allowGroups) {
-      runtime.log.info(
-        '[imessage] WARNING: --allow-groups is active; group messages are ingested, '
-        + 'but they are never marked direct and still pass normal admission.',
-      )
-    }
-  }
-  if (!stopping) {
-    try {
-      channels = startServeChannels({ runtime, ...configs })
-      if (githubConfig && githubAdapter) {
-        github = startGithubWebhook(githubConfig, (trigger, namespace) => runtime.acceptInboxTrigger(trigger, namespace))
-        const port = await github.ready
-        if (!stopping) {
-          githubOutbox = new Outbox(runtime.store, [githubAdapter], {
-            channels: ['github'],
-            log: line => runtime.log.info(line),
-          })
-          githubOutbox.start()
-          runtime.log.info(`[github] Webhook listening on 127.0.0.1:${port}`)
-        }
-      }
-    } catch (error) {
-      if (stopping) return
-      channels?.abort()
-      await github?.close()
-      githubOutbox?.stop()
-      await channels?.wait()
-      channels?.close()
-      await runtime.finish().catch(() => undefined)
-      throw error
-    }
-  }
-  if (stopping) return
-  runtime.log.info(`lofibot serve ready home=${home} pid=${process.pid} model=${runtime.model.name}`)
-  // Keep the CLI promise pending; the daemon timer keeps the process alive and a
-  // signal handler exits after the drain.
-  await new Promise<void>(() => undefined)
+  await runClientCommand(home, ['--daemon'])
 }
 
 function getReceiptTicket(store: Store, id: string): ReceiptTicket | undefined {
@@ -618,8 +482,16 @@ async function main(): Promise<void> {
   const home = defaultHome()
   if (cmd === 'demo') {
     // Legacy local fixture flow. `pnpm demo` is the real-channel acceptance runner.
-    await runDemo(home)
+    await runDemo()
     console.log('demo:local ok (fixture baseline; use pnpm demo for real channels)')
+    return
+  }
+  if (cmd === 'desktop-bridge') {
+    await runNativeBridge({ home })
+    return
+  }
+  if (cmd === 'client') {
+    await runClientCommand(home, process.argv.slice(3))
     return
   }
   if (cmd === 'init') {
@@ -1177,10 +1049,7 @@ async function main(): Promise<void> {
     }
     return
   }
-  if (cmd === 'desktop-bridge') {
-    await runWithEmbeddedGateway(home, () => runDesktopChat(home))
-    return
-  }
+
   if (cmd === 'workflow') {
     const project = process.argv[4]
     const task = process.argv.slice(5).join(' ').trim()
@@ -1241,21 +1110,6 @@ async function main(): Promise<void> {
   }
   if (cmd === 'profile') {
     runProfileCommand(home)
-    return
-  }
-  if (cmd === 'ui') {
-    // Token enforcement (>=16 chars, --token or LOFIBOT_UI_TOKEN) and the
-    // loopback-only bind stay in runUi; this dispatch only forwards options.
-    const rawPort = option('port')
-    const port = rawPort === undefined ? undefined : Number(rawPort)
-    if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
-      throw new Error(`invalid ui port: ${rawPort}`)
-    }
-    await runUi(home, {
-      host: option('host'),
-      port,
-      token: option('token'),
-    })
     return
   }
   if (cmd === 'backup' || cmd === 'restore') {
