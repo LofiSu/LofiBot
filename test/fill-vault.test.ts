@@ -292,7 +292,7 @@ describe('fill-only vault', () => {
       expect(result.stdout).toContain('read-denied')
       expect(result.stdout).not.toContain('SYNTHETIC-SECRET-173')
       expect(result.stdout).not.toContain(Buffer.from('SYNTHETIC-SECRET-173').toString('base64'))
-      await expect(env.readFile('w1', file)).rejects.toThrow(/path escapes workspace/)
+      await expect(env.readFile('w1', file)).rejects.toThrow(/absolute paths are not supported by file tools/)
     },
   )
 
