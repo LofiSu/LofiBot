@@ -113,7 +113,7 @@ export async function chatTurn(
     const scopedIds = new Set([...ids].filter(scopedTicket))
     for (const id of scopedIds) announceTask(id)
     for (const reply of turnReplies()) {
-      if (!scopedIds.has(reply.ticketId) || reply.channel !== 'cli' || reply.status !== 'sent' || seen.has(reply.id)) continue
+      if (!scopedIds.has(reply.ticketId) || reply.channel !== 'cli' || !['sent', 'local-sent'].includes(reply.status) || seen.has(reply.id)) continue
       seen.add(reply.id)
       options.ledger?.mark(reply.id)
       if (reply.purpose === 'acknowledgement') {
