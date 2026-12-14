@@ -153,4 +153,3 @@ export function setLink(repo: Store, a: string, b: string, on: boolean, at: stri
   repo.putDoc('ticket_link', id, { ...current, removed: { at, by: 'owner' } } satisfies TicketLink)
   return 'unlinked'
 }
-
