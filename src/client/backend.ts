@@ -21,6 +21,8 @@ import { startEmbeddedGateway } from '../gateway/embedded.ts'
 import { claimClientProfile, type ClientConnection } from './discovery.ts'
 import { createClientService } from './service.ts'
 import { startClientServer } from './server.ts'
+import { ProviderKeyStore } from './integrations.ts'
+import { createIntegrationRoutes } from './integration-routes.ts'
 
 /** One resident Runtime owns work and memory across both UI hosts. */
 export async function startClientBackend({ home, model, env = process.env, assetsDirectory }: { home: string; model?: Model; env?: NodeJS.ProcessEnv; assetsDirectory?: string | false }): Promise<{ connection: ClientConnection; close(): Promise<void>; closed: Promise<void> }> {
@@ -57,6 +59,8 @@ export async function startClientBackend({ home, model, env = process.env, asset
     const token = randomBytes(32).toString('hex')
     const state = new ClientState(runtime.store)
     const registry = new ClientBotRegistry(runtime.store, () => execution?.inventory() ?? [])
+    const providerKeys = new ProviderKeyStore()
+    const integrationRoutes = createIntegrationRoutes(providerKeys, loadConfiguredHarnesses(runtimeEnv))
     registry.interruptRunningTurns()
     ensureConversationProfiles(runtime.store)
     const builtWorker = [resolve(moduleDirectory, '../../native-client/target/debug/lofibot-native-worker'), resolve(moduleDirectory, '../../../../MacOS/lofibot-native-worker')].find(candidate => existsSync(candidate))
@@ -79,7 +83,7 @@ export async function startClientBackend({ home, model, env = process.env, asset
     const stateRoutes = createClientStateRoutes(state)
     let stop: () => Promise<void> = async () => {}
     server = await startClientServer({ service, token, assets, onShutdown: () => stop(),
-      handleRequest: async request => await stateRoutes(request) ?? await workspace!(request) ?? historyRoutes(request) ?? await remoteRoutes(request) ?? await botRoutes(request) })
+      handleRequest: async request => await stateRoutes(request) ?? await workspace!(request) ?? await integrationRoutes(request) ?? historyRoutes(request) ?? await remoteRoutes(request) ?? await botRoutes(request) })
     const connection: ClientConnection = { version: 1, address: server.address, token }
     runtime.log.info(`lofibot serve ready home=${home} pid=${process.pid} model=${runtime.model.name}`)
     publish(connection)
@@ -111,4 +115,14 @@ export async function startClientBackend({ home, model, env = process.env, asset
     await attempt(() => lease.close())
     if (failed) throw firstError
   }
+}
+
+function loadConfiguredHarnesses(env: NodeJS.ProcessEnv): string[] {
+  try {
+    const raw = env.LOFIBOT_LOCAL_AGENTS
+    if (!raw) return []
+    const value = JSON.parse(raw) as { agents?: Array<{ id?: unknown }> } | Array<{ id?: unknown }>
+    const list = Array.isArray(value) ? value : value.agents ?? []
+    return list.flatMap(item => typeof item.id === 'string' ? [item.id] : [])
+  } catch { return [] }
 }
