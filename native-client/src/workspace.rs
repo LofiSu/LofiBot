@@ -1847,7 +1847,7 @@ fn library(
                             let commands = commands.clone();
                             move |group, _| {
                                 let commands = commands.clone();
-                                const COLLAPSED_ROWS: usize = 5;
+                                const COLLAPSED_ROWS: usize = 10;
                                 let expanded = signal(false);
                                 let files = computed(move || group.with(|(_, files)| {
                                     let count = if expanded.get() { files.len() } else { COLLAPSED_ROWS };
