@@ -26,7 +26,7 @@ import { buildSystemPrompt, describePromptSections, loadPrompts } from '../harne
 import { parseMcpServers } from '../harness/mcp-config.ts'
 import { redactSecrets, secretValues } from '../env/sanitize.ts'
 import { rejectLegacyConfig } from '../env/legacy-config.ts'
-import { LOCAL_AGENTS_FILE, loadLocalAgents } from '../env/local-agents.ts'
+import { LOCAL_AGENTS_FILE, effectiveLocalAgents } from '../env/local-agents.ts'
 import { SKILLS_DIR, SKILL_FILE, SkillRegistry } from '../env/skills.ts'
 import { loadRoutines, ROUTINES_ENV, ROUTINES_FILE } from '../harness/routines.ts'
 import { CONNECTORS_FILE, loadConnectorConfig } from '../connectors/config.ts'
@@ -1159,7 +1159,7 @@ async function main(): Promise<void> {
     if (role !== 'router' && role !== 'worker' && role !== 'watchdog') {
       throw new Error('role must be router, worker, or watchdog')
     }
-    const agents = loadLocalAgents(home, process.env).map(agent => ({
+    const agents = effectiveLocalAgents(home, process.env).map(agent => ({
       id: agent.id,
       ...(agent.description ? { description: agent.description } : {}),
     }))
@@ -1228,7 +1228,7 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'agents') {
-    const agents = loadLocalAgents(home, process.env)
+    const agents = effectiveLocalAgents(home, process.env)
     if (process.argv.includes('--json')) {
       console.log(JSON.stringify(agents, null, 2))
       return

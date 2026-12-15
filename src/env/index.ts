@@ -24,6 +24,9 @@ export {
 } from './browser-errands.ts'
 export {
   LocalAgentRegistry,
+  discoverLocalAgents,
+  localAgentDiscoveryAllowed,
+  effectiveLocalAgents,
   loadLocalAgents,
   normalizeLocalAgents,
   LOCAL_AGENTS_FILE,

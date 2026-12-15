@@ -47,6 +47,9 @@ export {
 } from './connectors/types.ts'
 export {
   LocalAgentRegistry,
+  discoverLocalAgents,
+  localAgentDiscoveryAllowed,
+  effectiveLocalAgents,
   loadLocalAgents,
   normalizeLocalAgents,
   type LocalAgentSpec,

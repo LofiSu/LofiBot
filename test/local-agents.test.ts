@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { bindRolePorts } from '../src/core/role-ports.ts'
 import {
   LocalAgentRegistry,
+  discoverLocalAgents,
   loadLocalAgents,
   type LocalAgentSpec,
 } from '../src/env/local-agents.ts'
@@ -102,6 +103,26 @@ function echoAgent(extra: Partial<LocalAgentSpec> = {}): LocalAgentSpec {
 }
 
 describe('local agent configuration', () => {
+  it('discovers only known executable Harness commands from PATH', () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'lofibot-discovery-'))
+    cleanups.push(() => fs.rmSync(bin, { recursive: true, force: true }))
+    for (const command of ['claude', 'codex', 'opencode', 'hermes', 'dsh', 'pi']) {
+      const executable = path.join(bin, command)
+      fs.writeFileSync(executable, '#!/bin/sh\nexit 0\n')
+      fs.chmodSync(executable, 0o755)
+    }
+    const agents = discoverLocalAgents({ PATH: bin })
+    expect(agents.map(agent => agent.id)).toEqual(['claude', 'codex', 'opencode', 'hermes', 'deepseek', 'pi'])
+    expect(agents.every(agent => path.isAbsolute(agent.command))).toBe(true)
+  })
+
+  it('does not discover when the owner supplies an explicit empty file', () => {
+    const home = tempHome()
+    cleanups.push(() => fs.rmSync(home, { recursive: true, force: true }))
+    fs.writeFileSync(path.join(home, 'local-agents.json'), '')
+    expect(loadLocalAgents(home, { PATH: '/usr/local/bin' })).toEqual([])
+  })
+
   it('loads agents from local-agents.json and falls back to the environment', () => {
     const home = tempHome()
     cleanups.push(() => fs.rmSync(home, { recursive: true, force: true }))
