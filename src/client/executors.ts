@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { ModelMessage } from '../harness/model.ts'
 import { setTimeout as delay } from 'node:timers/promises'
-import { loadLocalAgentConfig } from '../env/local-agents.ts'
+import { effectiveLocalAgents, loadLocalAgentConfig } from '../env/local-agents.ts'
 import { createSshTransport, remoteTurnReceiptId, validateRemoteReply, type RemoteTransport, type RemoteRequest, type RemoteReply } from './remote.ts'
 import type { Runtime } from '../runtime.ts'
 import { createClientService } from './service.ts'
@@ -82,7 +82,7 @@ export function createClientExecutors({ runtime, registry, home, env = {}, remot
   if (!Number.isSafeInteger(refreshTimeoutMs) || refreshTimeoutMs < 1 || refreshTimeoutMs > 30_000) throw new Error('Invalid remote refresh timeout.')
   if (resolve(home) !== resolve(runtime.home)) throw new Error('Executor profile must match the shared Runtime.')
   const local = runtime.localAgents
-  const configured = local?.list() ?? []
+  const configured = local?.list() ?? effectiveLocalAgents(home, env).map(agent => ({ id: agent.id, description: agent.description }))
   if (configured.some(agent => agent.id === 'ds-agent')) throw new Error('Local agent ID ds-agent is reserved for the shared LofiBot Runtime.')
   const service = injectedService ?? createClientService({ runtime, home })
   const requireBot = (bot: BotProfile, engine: string): BotProfile => {

@@ -75,7 +75,7 @@ import { TeamRegistry } from './harness/team.ts'
 import { createModelFromEnv, HttpAnthropic, HttpOpenAI, roleModelsFromEnv, type Model } from './harness/model.ts'
 import { directChatRouterShard, SessionJournal, workerSessionId, type DeferredToolResolution } from './harness/session.ts'
 import { loadPromptFiles, type PromptFiles } from './harness/prompts.ts'
-import { LocalAgentRegistry, loadLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
+import { LocalAgentRegistry, effectiveLocalAgents, type LocalAgentSpec } from './env/local-agents.ts'
 import { SkillRegistry } from './env/skills.ts'
 import { persistToolPermissions, preflightToolPermissions, storedRestrictedToolPermissions } from './harness/tool-permissions.ts'
 import { ToolRegistry, type ToolSession } from './harness/tools.ts'
@@ -917,7 +917,7 @@ export class Runtime {
       + `minIntervalMinutes=${connectorConfig.wake.minIntervalMinutes} maxPerDay=${connectorConfig.wake.maxPerDay}`,
     )
     const promptFiles = opts.prompts ?? loadPromptFiles(opts.home, baseEnv, line => log.info(line))
-    const localAgentSpecs = opts.localAgents ?? loadLocalAgents(opts.home, baseEnv)
+    const localAgentSpecs = opts.localAgents ?? effectiveLocalAgents(opts.home, baseEnv)
     const localAgents = localAgentSpecs.length
       ? new LocalAgentRegistry(localAgentSpecs, {
         env: baseEnv,
