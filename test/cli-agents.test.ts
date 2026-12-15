@@ -16,11 +16,11 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
 })
 
-function runCli(home: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
+function runCli(home: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', ...args], {
     cwd: process.cwd(),
     encoding: 'utf8',
-    env: { ...process.env, LOFIBOT_HOME: home, NODE_NO_WARNINGS: '1' },
+    env: { ...process.env, ...extraEnv, LOFIBOT_HOME: home, NODE_NO_WARNINGS: '1' },
   })
   return { status: result.status, stdout: result.stdout, stderr: result.stderr }
 }
@@ -53,9 +53,24 @@ describe('lofibot agents', () => {
     expect(agents.map(agent => agent.id)).toEqual(['codex'])
   })
 
-  it('says so when nothing is configured', () => {
-    const result = runCli(tempHome(), ['agents'])
+  it('says so when no Harness is present on PATH', () => {
+    const result = runCli(tempHome(), ['agents'], { PATH: '/definitely-empty' })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toContain('no local agents configured')
+  })
+
+  it('lists detected Harnesses when no local-agent config exists', () => {
+    const home = tempHome()
+    const bin = tempHome()
+    for (const command of ['claude', 'codex', 'opencode', 'hermes', 'dsh', 'pi']) {
+      const executable = path.join(bin, command)
+      fs.writeFileSync(executable, '#!/bin/sh\nexit 0\n')
+      fs.chmodSync(executable, 0o755)
+    }
+    const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/main.ts', 'agents', '--json'], {
+      cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, LOFIBOT_HOME: home, PATH: bin, NODE_NO_WARNINGS: '1' },
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect((JSON.parse(result.stdout) as Array<{ id: string }>).map(agent => agent.id)).toEqual(['claude', 'codex', 'opencode', 'hermes', 'deepseek', 'pi'])
   })
 })

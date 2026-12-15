@@ -70,6 +70,18 @@ export const MAX_LOCAL_AGENT_OUTPUT_BYTES = 1_000_000
 export const MAX_LOCAL_AGENT_TASK_CHARS = 16_000
 export const MAX_LOCAL_AGENTS = 16
 
+export const DISCOVERED_LOCAL_AGENT_IDS = ['claude', 'codex', 'opencode', 'hermes', 'deepseek', 'pi'] as const
+
+type DiscoveredLocalAgent = { id: string; command: string; args: string[]; description: string }
+const DISCOVERED_LOCAL_AGENTS: readonly Omit<DiscoveredLocalAgent, 'command'>[] = [
+  { id: 'claude', args: ['-p', '--permission-mode', 'dontAsk', '{task}'], description: 'Claude Code' },
+  { id: 'codex', args: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '{task}'], description: 'Codex CLI' },
+  { id: 'opencode', args: ['run', '{task}'], description: 'OpenCode' },
+  { id: 'hermes', args: ['chat', '--quiet', '--ignore-rules', '--max-turns', '1', '--query={task}'], description: 'Hermes Agent' },
+  { id: 'deepseek', args: ['--profile', 'headless', '{task}'], description: 'DeepSeek Harness' },
+  { id: 'pi', args: ['--print', '--no-tools', '--no-extensions', '{task}'], description: 'Pi' },
+]
+
 const ID = /^[a-z][a-z0-9_-]{0,31}$/
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 const COMMAND = /^[A-Za-z0-9._-]+$/
@@ -138,6 +150,33 @@ export function loadLocalAgentConfig(
 
 export function loadLocalAgents(home: string, env: Readonly<Record<string, string | undefined>> = process.env): LocalAgentSpec[] {
   return loadLocalAgentConfig(home, env).agents
+}
+
+/** Discover only the known one-shot Harness commands on PATH. This is a
+ * read-only executable check and never starts a Harness or reads its config. */
+export function discoverLocalAgents(env: Readonly<Record<string, string | undefined>> = process.env): LocalAgentSpec[] {
+  const directories = (env.PATH ?? '').split(path.delimiter).filter(Boolean)
+  return normalizeLocalAgents(DISCOVERED_LOCAL_AGENTS.flatMap(template => {
+    for (const directory of directories) {
+      const candidate = path.resolve(directory, template.id === 'deepseek' ? 'dsh' : template.id)
+      try {
+        const stat = fs.statSync(candidate)
+        if (stat.isFile() && (stat.mode & 0o111) !== 0) return [{ ...template, command: candidate }]
+      } catch { /* PATH entries can disappear during startup. */ }
+    }
+    return []
+  }))
+}
+
+export function localAgentDiscoveryAllowed(home: string, env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  return !fs.existsSync(path.join(home, LOCAL_AGENTS_FILE)) && !env[LOCAL_AGENTS_ENV]?.trim()
+}
+
+/** Resolve the owner's explicit list first, then use the read-only built-in
+ * discovery policy when no local-agent configuration exists. */
+export function effectiveLocalAgents(home: string, env: Readonly<Record<string, string | undefined>> = process.env): LocalAgentSpec[] {
+  const configured = loadLocalAgents(home, env)
+  return configured.length || !localAgentDiscoveryAllowed(home, env) ? configured : discoverLocalAgents(env)
 }
 
 export function normalizeLocalAgents(list: readonly unknown[]): LocalAgentSpec[] {
