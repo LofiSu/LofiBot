@@ -46,8 +46,13 @@ Create `local-agents.json` in the agent home (`$LOFIBOT_HOME`, by default
 ```
 
 A deployer can seed the same list with `LOFIBOT_LOCAL_AGENTS` (JSON). The file
-wins over the environment seed. An empty or missing configuration disables
-delegation; a malformed entry fails at startup instead of being ignored.
+wins over the environment seed. When both are absent, LofiBot read-only
+discovers the mainstream Harness commands `claude`, `codex`, `opencode`,
+`hermes`, `dsh` and `pi` when executable on `PATH`. Discovery does not start a
+Harness or read its account/config files. An empty configuration file is an
+explicit opt-out. A malformed entry fails at startup instead of being ignored.
+Automatic discovery reports availability, while a Bot still needs the normal
+owner validation before execution.
 
 Check what is configured without starting a model:
 
