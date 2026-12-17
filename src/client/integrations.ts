@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { access } from 'node:fs/promises'
 import { constants } from 'node:fs'
+import type { Vault } from '../env/vault.ts'
 
 export interface HarnessDescriptor { id: string; label: string; command: string; available: boolean; source: 'path' | 'configured' | 'builtin' }
 export interface ProviderKey { provider: string; model?: string; masked: string; configuredAt: string }
@@ -43,13 +44,26 @@ export async function startGithubLogin(): Promise<{ started: boolean; message: s
 
 export class ProviderKeyStore {
   private readonly keys = new Map<string, { value: string; model?: string; configuredAt: string }>()
+  constructor(private readonly vault?: Vault) {
+    for (const name of vault?.names() ?? []) {
+      if (!name.startsWith('provider-api-key:')) continue
+      const provider = name.slice('provider-api-key:'.length)
+      const value = this.vault?.resolveForChild([name])?.[name]
+      if (value) this.keys.set(provider, { value, configuredAt: new Date().toISOString() })
+    }
+  }
   set(provider: string, value: string, model?: string): ProviderKey {
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(provider) || typeof value !== 'string' || value.trim().length < 8 || value.length > 4096) throw new RangeError('Invalid provider API key.')
     const entry = { value: value.trim(), model: model?.trim() || undefined, configuredAt: new Date().toISOString() }; this.keys.set(provider, entry)
+    this.vault?.set('provider-api-key:' + provider, entry.value)
     return this.view(provider, entry)
   }
   list(): ProviderKey[] { return [...this.keys].map(([provider, entry]) => this.view(provider, entry)) }
-  delete(provider: string): boolean { return this.keys.delete(provider) }
+  delete(provider: string): boolean {
+    const deleted = this.keys.delete(provider)
+    if (deleted) this.vault?.set('provider-api-key:' + provider, '')
+    return deleted
+  }
   get(provider: string): string | undefined { return this.keys.get(provider)?.value }
   private view(provider: string, entry: { value: string; model?: string; configuredAt: string }): ProviderKey { return { provider, ...(entry.model ? { model: entry.model } : {}), masked: entry.value.slice(0, 3) + '…' + entry.value.slice(-4), configuredAt: entry.configuredAt } }
 }

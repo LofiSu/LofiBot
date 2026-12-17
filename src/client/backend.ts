@@ -23,6 +23,8 @@ import { createClientService } from './service.ts'
 import { startClientServer } from './server.ts'
 import { ProviderKeyStore } from './integrations.ts'
 import { createIntegrationRoutes } from './integration-routes.ts'
+import { FileVault } from '../env/vault.ts'
+import { fillVaultPath } from '../env/fill-vault.ts'
 
 /** One resident Runtime owns work and memory across both UI hosts. */
 export async function startClientBackend({ home, model, env = process.env, assetsDirectory }: { home: string; model?: Model; env?: NodeJS.ProcessEnv; assetsDirectory?: string | false }): Promise<{ connection: ClientConnection; close(): Promise<void>; closed: Promise<void> }> {
@@ -59,7 +61,7 @@ export async function startClientBackend({ home, model, env = process.env, asset
     const token = randomBytes(32).toString('hex')
     const state = new ClientState(runtime.store)
     const registry = new ClientBotRegistry(runtime.store, () => execution?.inventory() ?? [])
-    const providerKeys = new ProviderKeyStore()
+    const providerKeys = new ProviderKeyStore(new FileVault(fillVaultPath(home, runtimeEnv)))
     const integrationRoutes = createIntegrationRoutes(providerKeys, loadConfiguredHarnesses(runtimeEnv))
     registry.interruptRunningTurns()
     ensureConversationProfiles(runtime.store)

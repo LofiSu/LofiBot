@@ -115,10 +115,16 @@ export function createSharedSettings(React, transport, host = {}) {
   }
   function SettingsPanel() {
     const state=usePreferences();const p=state.preferences;
+    const [harnesses,setHarnesses]=React.useState([]); const [github,setGithub]=React.useState(null); const [providers,setProviders]=React.useState([]);
+    const [provider,setProvider]=React.useState('openai'); const [key,setKey]=React.useState(''); const [model,setModel]=React.useState(''); const [integrationError,setIntegrationError]=React.useState(''); const [busy,setBusy]=React.useState(false);
+    const loadIntegrations=React.useCallback(async()=>{ try { const [h,g,pv]=await Promise.all([transport.request('/api/integrations/harnesses'),transport.request('/api/integrations/github'),transport.request('/api/integrations/providers')]); if(!h.ok||!g.ok||!pv.ok) throw new Error('无法加载集成状态。'); setHarnesses((await h.json()).harnesses??[]); setGithub(await g.json()); setProviders((await pv.json()).providers??[]); } catch(error) { setIntegrationError(error.message??String(error)); } },[]);
+    React.useEffect(()=>{void loadIntegrations();},[loadIntegrations]);
+    const saveProvider=async event=>{event.preventDefault();if(!key.trim())return;setBusy(true);setIntegrationError('');try{const response=await transport.request('/api/integrations/providers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider,key,model:model||undefined})});if(!response.ok)throw new Error('API Key 保存失败。');setKey('');setModel('');await loadIntegrations();}catch(error){setIntegrationError(error.message??String(error));}finally{setBusy(false);}};
+    const loginGithub=async()=>{setBusy(true);try{const response=await transport.request('/api/integrations/github/login',{method:'POST'});if(!response.ok)throw new Error('无法启动 GitHub 登录。');}catch(error){setIntegrationError(error.message??String(error));}finally{setBusy(false);}};
     const run=action=>void Promise.resolve().then(action).catch(controller.reportError);
     const checkbox=(key,label)=>h('label',null,h('input',{type:'checkbox',checked:p[key],onChange:event=>controller.set({[key]:event.target.checked})}),label);
     const range=(key,label,min,max)=>h('label',null,label+' '+Math.round(p[key])+'px',h('input',{type:'range',min,max,value:p[key],onChange:event=>controller.set({[key]:Number(event.target.value)})}));
-    return h('section',{className:'workspace-settings','aria-label':'Shared settings'},h('h2',null,'Shared settings'),
+    return h('section',{className:'workspace-settings','aria-label':'Settings'},h('h2',null,'Settings'),
       h('p',null,'These settings follow the active profile in both hosts.'),
       state.error&&h('p',{role:'alert'},state.error),state.saving&&h('p',{role:'status'},'Saving settings…'),
       h('label',null,'Theme ',h('select',{value:p.theme,onChange:event=>controller.set({theme:event.target.value})},...['system','light','dark'].map(theme=>h('option',{key:theme,value:theme},theme)))),
@@ -130,6 +136,9 @@ export function createSharedSettings(React, transport, host = {}) {
       checkbox('sidebarCollapsed','Compact Bot sidebar'),checkbox('inspector','Show Bot inspector'),
       h('label',null,'Inspector view ',h('select',{value:p.inspectorTab,onChange:event=>controller.set({inspectorTab:event.target.value})},...inspectorTabs.map(tab=>h('option',{key:tab,value:tab},tab)))),
       range('sidebarWidth','Sidebar width',80,328),range('inspectorWidth','Inspector width',224,600),range('terminalHeight','Terminal height',120,1000),
+      h('section',{className:'workspace-settings-card','aria-label':'Harnesses'},h('h3',null,'Harnesses'),h('p',null,'本机已发现的 Harness 可用于 Bot 运行时切换。'),h('ul',null,...harnesses.map(item=>h('li',{key:item.id},item.label+' · '+(item.available?'可用':'未安装')))),h('button',{type:'button',onClick:()=>void loadIntegrations()},'重新扫描')),
+      h('section',{className:'workspace-settings-card','aria-label':'GitHub'},h('h3',null,'GitHub'),h('p',{role:'status'},github?.authenticated?'已登录'+(github.login?' · '+github.login:''):'未登录'),h('button',{type:'button',disabled:busy,onClick:loginGithub},'登录 GitHub')),
+      h('section',{className:'workspace-settings-card','aria-label':'Provider API keys'},h('h3',null,'Provider / API Key'),integrationError&&h('p',{role:'alert'},integrationError),h('ul',null,...providers.map(item=>h('li',{key:item.provider},item.provider+' · '+item.masked+(item.model?' · '+item.model:'')))),h('form',{onSubmit:saveProvider},h('label',null,'Provider ',h('input',{value:provider,onChange:event=>setProvider(event.target.value),pattern:'[a-z][a-z0-9_-]{0,31}',required:true})),h('label',null,'Model ',h('input',{value:model,onChange:event=>setModel(event.target.value)})),h('label',null,'API Key ',h('input',{type:'password',value:key,onChange:event=>setKey(event.target.value),required:true,autoComplete:'new-password'})),h('button',{type:'submit',disabled:busy},busy?'保存中…':'保存 API Key'))),
       h('button',{type:'button',onClick:()=>run(()=>controller.flush())},'Save settings'));
   }
   function ActivityPanel() {
